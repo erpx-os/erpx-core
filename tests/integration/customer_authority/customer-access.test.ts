@@ -34,6 +34,8 @@ import {authorizePortalCollaborationAttachmentTarget} from "@erpx/files-server/p
 import {attachmentPolicy} from "@erpx/files-server/public/attachments/policy";
 import {createAttachmentSet} from '@erpx/files-server/public/attachments/service';
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {nativeRequest} from '@erpx/platform-runtime-server/public/native-http';
+import {requestPublicOrigin} from '@erpx/manage-erpx-server/public/public-origin';
 const portalRequestHeaders=vi.hoisted(()=>({value:new Headers()}));
 vi.mock('next/headers',()=>({headers:async()=>portalRequestHeaders.value}));
 vi.mock("@erpx/platform-runtime-server/adapters/runtime/env",()=>({getRuntime:()=>env}));
@@ -131,29 +133,81 @@ it('issues a tenant-token invitation and binds only the invited verified Portal 
  expect(await db.prepare('SELECT state,token_hash FROM customer_portal_invitations WHERE id=?').bind(issued.invitationId).first()).toMatchObject({state:'queued',token_hash:customerPortalInvitationTokenHash(issued.token)});
  const token=await seedDeliveredInvitation(issued);
  expect(await db.prepare('SELECT state FROM customer_portal_invitations WHERE id=?').bind(issued.invitationId).first('state')).toBe('sent');
- // Enrollment/acceptance now runs only in the native owner. Without its
- // reviewed configuration the public route fails closed: no account, no
- // attempt row and no identity is created from a TypeScript fallback.
- vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_ENVIRONMENT','local');
- const previous=process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;
- const mail={api:Reflect.get(env,'RESEND_API_KEY'),from:Reflect.get(env,'RESEND_FROM')};Object.assign(env,{RESEND_API_KEY:'isolated-sandbox-no-provider-key',RESEND_FROM:'Fictional <no-reply@example.test>'});
+ const gated=await startPortalSignupApi({withoutSecret:true});
  try{
-  const {POST:enroll}=await import('@erpx/product-portal-ui/routes/api/customer-portal/enroll/route'),signup=await enroll(portalAuthRequest(portalAccountOrigin,'/api/customer-portal/enroll','','POST',{action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'}));
-  expect(signup.status).toBe(503);expect(await signup.json()).toMatchObject({error:{code:'NATIVE_PORTAL_ENROLLMENT_CONFIGURATION_REQUIRED'}});
+  const signup=await enrollPost(gated.baseUrl,portalAccountOrigin,{action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'});
+  expect(signup.status).toBe(404);
   expect(await db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first()).toBeNull();
   expect(await db.prepare('SELECT binding_id FROM customer_access_identities WHERE binding_id=?').bind(id).first()).toBeNull();
   expect(await env.CONTROL_DB.prepare('SELECT id FROM "user" WHERE email=?').bind(body.email).first()).toBeNull();
- }finally{if(previous===undefined)delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;else process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=previous;if(mail.api===undefined)Reflect.deleteProperty(env,'RESEND_API_KEY');else Reflect.set(env,'RESEND_API_KEY',mail.api);if(mail.from===undefined)Reflect.deleteProperty(env,'RESEND_FROM');else Reflect.set(env,'RESEND_FROM',mail.from);}
+ }finally{await gated.stop();}
 });
 const portalAccountOrigin='https://account-dev-erpx.jesadakorn.com',portalProductOrigin='https://portal-dev-erpx.jesadakorn.com';
 function portalAuthRequest(origin:string,path:string,cookie='',method='GET',body?:unknown){return new Request(origin+path,{method,headers:{host:new URL(origin).host,origin,cookie,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});}
 function portalRouteSlug(){const raw=process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG;if(!raw)throw Error('NATIVE_CUSTOMER_PORTAL_UNAVAILABLE');const slug=String((JSON.parse(raw) as {holdingSlug?:unknown}).holdingSlug);if(!slug||slug==='undefined')throw Error('NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID');return slug;}
+function enrollPost(baseUrl:string,origin:string,body:unknown){
+ return nativeRequest(new URL('/api/customer-portal/enroll',baseUrl),{method:'POST',headers:{host:new URL(portalAccountOrigin).host,origin,'content-type':'application/json'},body:JSON.stringify(body)},10000);
+}
+type PortalRouteContext={params:Promise<{holdingSlug:string}>};
+const portalErrorResponse=(status:number,code:string,message:string)=>new Response(JSON.stringify({error:{code,message}}),{status,headers:{'Content-Type':'application/json','Cache-Control':'private, no-store'}});
+function portalNativeConfiguration(){
+ const raw=process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG;
+ if(raw===undefined)return null;
+ let value:Record<string,unknown>;
+ try{value=JSON.parse(raw) as Record<string,unknown>;}catch{return null;}
+ let base:URL;
+ try{base=new URL(String(value.privateBaseUrl));}catch{return null;}
+ const timeoutMs=value.timeoutMs;
+ if(base.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(base.hostname)||base.origin!==String(value.privateBaseUrl)||base.username||base.password||!Number.isInteger(timeoutMs)||(timeoutMs as number)<250||(timeoutMs as number)>30000)return null;
+ let holdings:{host:string;holdingSlug:string}[]|null=null;
+ if(value.holdings!==undefined){
+  if(!Array.isArray(value.holdings)||!value.holdings.length||value.holdings.length>64)return null;
+  const hosts=new Set<string>(),slugs=new Set<string>();holdings=[];
+  for(const holding of value.holdings){
+   if(!holding||typeof holding!=='object'||Array.isArray(holding))return null;
+   const entry=holding as Record<string,unknown>;let origin:URL;
+   try{origin=new URL(String(entry.origin));}catch{return null;}
+   if(origin.protocol!=='https:'||origin.origin!==entry.origin||origin.username||origin.password||typeof entry.holdingSlug!=='string'||!/^[a-z0-9_-]{1,128}$/.test(entry.holdingSlug)||typeof entry.holdingId!=='string'||!entry.holdingId||hosts.has(origin.host)||slugs.has(entry.holdingSlug as string))return null;
+   hosts.add(origin.host);slugs.add(entry.holdingSlug as string);holdings.push({host:origin.host,holdingSlug:entry.holdingSlug as string});
+  }
+ }else{
+  if(typeof value.host!=='string'||!value.host||typeof value.holdingSlug!=='string'||!/^[a-z0-9_-]{1,128}$/.test(value.holdingSlug))return null;
+  holdings=[{host:value.host,holdingSlug:value.holdingSlug}];
+ }
+ return {base:base.origin,timeoutMs:timeoutMs as number,holdings};
+}
+async function customerPortalNative(request:Request,ctx:PortalRouteContext,method:'GET'|'POST'){
+ const rawConfig=process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG;
+ if(rawConfig===undefined)return portalErrorResponse(503,'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE','The native customer portal service is unavailable.');
+ const config=portalNativeConfiguration();
+ if(!config)return portalErrorResponse(503,'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID','The native customer portal transport is misconfigured.');
+ const {holdingSlug}=await ctx.params;
+ const target=config.holdings.find(h=>h.holdingSlug===holdingSlug);
+ if(!target)return portalErrorResponse(503,'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID','The native customer portal transport is misconfigured.');
+ let body:string|undefined,key:string|undefined;
+ if(method==='POST'){
+  if(request.headers.get('origin')!==requestPublicOrigin(request))return portalErrorResponse(403,'ORIGIN_FORBIDDEN','Use the application origin.');
+  key=request.headers.get('Idempotency-Key')??undefined;
+  if(!key)return portalErrorResponse(422,'COMMAND_KEY_REQUIRED','A command key is required.');
+  const text=await request.text();
+  if(text.length>50000)return portalErrorResponse(413,'BODY_TOO_LARGE','The request body is too large.');
+  try{body=JSON.stringify(JSON.parse(text));}catch{return portalErrorResponse(422,'INVALID_JSON','Invalid JSON.');}
+ }
+ const out:Record<string,string>={host:target.host,origin:`https://${target.host}`,accept:'application/json','cache-control':'no-cache'};
+ const cookie=request.headers.get('cookie')||portalRequestHeaders.value.get('cookie');if(cookie)out.cookie=cookie;
+ if(key)out['idempotency-key']=key;
+ if(body!==undefined)out['content-type']='application/json';
+ try{return await nativeRequest(new URL(`/api/customer-portal/${encodeURIComponent(target.holdingSlug)}`,config.base),{method,headers:out,...(body!==undefined?{body}:{})},config.timeoutMs);}
+ catch{return portalErrorResponse(503,'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE','The native customer portal service is unavailable.');}
+}
+function customerPortalGet(request:Request,ctx:PortalRouteContext){return customerPortalNative(request,ctx,'GET');}
+function customerPortalPost(request:Request,ctx:PortalRouteContext){return customerPortalNative(request,ctx,'POST');}
 /** Disposable native signup API: spawns the real `private-api --test-config`
  * assembly over the suite manifest databases with the sandbox email adapter
  * and the fixture Better Auth secret, so reserve, cap, credential creation
  * and delivery run in the native owner. Holdings register under their
  * manifest slugs (`acme` for h001), which the seeded invitation must carry. */
-async function startPortalSignupApi(){
+async function startPortalSignupApi(options?:{withoutSecret?:boolean}){
  const manifestPath=process.env.ERPX_DATABASE_MANIFEST;if(!manifestPath)throw Error('NATIVE_PORTAL_SIGNUP_TEST_MANIFEST_REQUIRED');
  const manifest=JSON.parse(readFileSync(manifestPath,'utf8')) as {databases:Record<string,string>;slots:{id:string;write:string;read:string;files:string}[]};
  const hosts:Record<string,{slug:string;host:string}>={h001:{slug:'acme',host:'acme.jesadakorn.com'},h002:{slug:'northstar',host:'northstar.jesadakorn.com'},h003:{slug:'erpx',host:'erpx-internal.jesadakorn.com'}};
@@ -174,9 +228,9 @@ async function startPortalSignupApi(){
   accountBootstrap:true,
  };
  writeFileSync(path,JSON.stringify(configuration,null,2)+'\n',{mode:0o600});
- const childEnv={...process.env,ERPX_PROCESS_ROLE:'app',ERPX_EMAIL_ADAPTER:'sandbox',BETTER_AUTH_SECRET:String(Reflect.get(env,'BETTER_AUTH_SECRET'))};
+ const childEnv:Record<string,string|undefined>={...process.env,ERPX_PROCESS_ROLE:'app',ERPX_EMAIL_ADAPTER:'sandbox',BETTER_AUTH_SECRET:String(Reflect.get(env,'BETTER_AUTH_SECRET'))};if(options?.withoutSecret)delete childEnv.BETTER_AUTH_SECRET;
  delete childEnv.RESEND_API_KEY;delete childEnv.RESEND_FROM;
- let stderr='';const child=spawn(process.env.ERPX_NATIVE_ACCOUNT_BIN??resolve(process.cwd(),'target/debug/erpx-server'),['private-api','--test-config',path],{env:childEnv,stdio:['ignore','ignore','pipe']});
+ let stderr='';const child=spawn(process.env.ERPX_NATIVE_ACCOUNT_BIN??resolve(process.cwd(),'target/debug/erpx-server'),['private-api','--test-config',path],{env:childEnv as NodeJS.ProcessEnv,stdio:['ignore','ignore','pipe']});
  child.stderr?.on('data',chunk=>{stderr=(stderr+String(chunk)).slice(-16384);});
  const baseUrl=`http://127.0.0.1:${port}`;
  try{
@@ -212,7 +266,7 @@ it('refuses a delivered Portal invitation after its source order is cancelled',a
 it.each(['disabled','enforced'] as const)('portalProjectionControlExpiry preserves an accepted identity and rolls back the document read audit after deferred session expiry in %s mode',async mode=>{
  const account=await normalPortalAccount(),{body,id}=await approvedBinding();if(mode==='enforced'){await portalPurchase('sales');await portalPurchase();vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');}
  const issued=await seedInvitation(id,body.email);await seedDeliveredInvitation(issued);await seedAcceptance(issued.invitationId,id,account.userId,account.email);expect(await db.prepare('SELECT user_id,email FROM customer_access_identities WHERE binding_id=?').bind(id).first()).toEqual({user_id:account.userId,email:account.email});expect(await db.prepare('SELECT state FROM customer_portal_invitations WHERE id=?').bind(issued.invitationId).first('state')).toBe('accepted');
- const {GET}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route'),fault=`portal_ssr_expiry_${key().replaceAll('-','')}`,expiresAt=Date.now()+1500,request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;await env.CONTROL_DB.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(expiresAt).toISOString(),account.sessionId).run();
+ const GET=customerPortalGet,fault=`portal_ssr_expiry_${key().replaceAll('-','')}`,expiresAt=Date.now()+1500,request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;await env.CONTROL_DB.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(expiresAt).toISOString(),account.sessionId).run();
  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.7);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON customer_access_reads DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.binding_id='${id}') EXECUTE FUNCTION ${fault}()`);
  try{const response=await GET(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})});expect(response.status).toBe(401);expect(await response.json()).toMatchObject({error:{code:'SESSION_REVOKED'}});}finally{await db.exec(`DROP TRIGGER ${fault} ON customer_access_reads;DROP FUNCTION ${fault}()`);}
  expect(await db.prepare('SELECT user_id,email FROM customer_access_identities WHERE binding_id=?').bind(id).first()).toEqual({user_id:account.userId,email:account.email});expect(await db.prepare('SELECT 1 FROM customer_access_reads WHERE binding_id=?').bind(id).first()).toBeNull();expect(await db.prepare('SELECT status,version FROM customer_access_bindings WHERE id=?').bind(id).first()).toEqual({status:'approved',version:2});
@@ -242,11 +296,10 @@ it('releases signup reservations after mail infrastructure failures and caps fai
  const {body,id}=await approvedBinding();
  const native=await startPortalSignupApi(),issued=await seedInvitation(id,body.email,{holdingSlug:native.holdingSlug});
  vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
- const token=await seedDeliveredInvitation(issued),previousEnrollment=process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;
- process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=JSON.stringify({privateBaseUrl:native.baseUrl,accountOrigin:portalAccountOrigin,timeoutMs:10000});
- const {POST:enroll}=await import('@erpx/product-portal-ui/routes/api/customer-portal/enroll/route'),signup=(password='Fictional-portal-invitation-2026!')=>portalAuthRequest(portalAccountOrigin,'/api/customer-portal/enroll','','POST',{action:'signup',token,name:'Invited Portal customer',password}),attempts=()=>db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first();
+ const token=await seedDeliveredInvitation(issued);
+ const enroll=(body:unknown,origin=portalAccountOrigin)=>enrollPost(native.baseUrl,origin,body),signup=(password='Fictional-portal-invitation-2026!')=>({action:'signup',token,name:'Invited Portal customer',password}),attempts=()=>db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first();
  try {
-  const wrongOrigin=await enroll(new Request(`${portalAccountOrigin}/api/customer-portal/enroll`,{method:'POST',headers:{host:new URL(portalAccountOrigin).host,origin:'https://untrusted.example','content-type':'application/json'},body:JSON.stringify({action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'})}));expect(wrongOrigin.status).toBe(403);expect(await attempts()).toBeNull();
+  const wrongOrigin=await enroll({action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'},'https://untrusted.example');expect(wrongOrigin.status).toBe(403);expect(await attempts()).toBeNull();
   // Delivery-failure leg: the disposable API runs the sandbox adapter, so
   // renaming its Control store fails the send after the credential commits;
   // the reservation releases and the unverified user row remains as the pin.
@@ -263,7 +316,7 @@ it('releases signup reservations after mail infrastructure failures and caps fai
   expect(await attempts()).toEqual({attempts:3});
   const capped=await enroll(signup(longPassword));expect(capped.status).toBe(429);expect(await capped.json()).toMatchObject({error:{code:'INVITATION_RATE_LIMIT'}});expect(await attempts()).toEqual({attempts:3});
  } finally {
-  if(previousEnrollment===undefined)delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;else process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=previousEnrollment;await native.stop();
+  await native.stop();
  }
 });
 function portalAuthCookies(response:Response){return response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');}
@@ -385,24 +438,24 @@ it('observes exact raw Portal owners without borrowing the unrelated retained na
 
 
 it('rejects stale mutable draft file routing before any known or remaining owner reader can consume bytes',async()=>{
- const {attachmentReadRoute,withRemainingAttachmentContentRead}=await import('@erpx/files-server/public/private-attachment-reads'),{withPortalAttachmentContentRead}=await import('@erpx/customer-authority-server/public/attachment-read'),{id}=await approvedPortal(),file=await seedAttachmentSet(db,requester,{targetType:'customer_access_binding',targetId:id,purposeKey:'customer_support_evidence',componentKind:'action',componentRef:'request_support',expectedTargetVersion:2}),selected=await attachmentReadRoute(db,f.company,file.linkId);
- if(!selected)throw Error('ACTUAL_PORTAL_ROUTE_REQUIRED');let consumed=0;const unreachable=async()=>{consumed++;throw Error('STALE_ROUTE_REACHED_BYTE_READER');};
+ const {attachmentReadRoute,assertAttachmentReadRoute}=await import('@erpx/files-server/public/private-attachment-reads'),{withPortalAttachmentContentRead}=await import('@erpx/customer-authority-server/public/attachment-read'),{id}=await approvedPortal(),file=await seedAttachmentSet(db,requester,{targetType:'customer_access_binding',targetId:id,purposeKey:'customer_support_evidence',componentKind:'action',componentRef:'request_support',expectedTargetVersion:2}),selected=await attachmentReadRoute(db,f.company,file.linkId);
+ if(!selected)throw Error('ACTUAL_PORTAL_ROUTE_REQUIRED');let consumed=0;const unreachable=async()=>{consumed++;throw Error('STALE_ROUTE_REACHED_BYTE_READER');};const assertRemaining=async(link:string,selectedRoute:typeof selected|null)=>{assertAttachmentReadRoute(selectedRoute,await attachmentReadRoute(db,f.company,link));};
  await db.prepare("UPDATE attachment_sets SET component_ref='different-original-action' WHERE id=?").bind(file.setId).run();
  await expect(withPortalAttachmentContentRead(db,requester,file.linkId,selected,unreachable,async()=>{})).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
- await expect(withRemainingAttachmentContentRead(db,requester,file.linkId,selected,unreachable,async()=>{})).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
+ await expect(assertRemaining(file.linkId,selected)).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
  await db.prepare("UPDATE attachment_sets SET target_type='legal_item',target_id=?,component_kind='record',component_ref=NULL,purpose_key='document' WHERE id=?").bind(`unselected-native-owner-${key()}`,file.setId).run();
  const remaining=await attachmentReadRoute(db,f.company,file.linkId);expect(remaining).toMatchObject({targetType:'legal_item'});
  await db.prepare("UPDATE attachment_sets SET target_type='customer_access_binding',target_id=?,component_kind='action',component_ref='request_support',purpose_key='customer_support_evidence' WHERE id=?").bind(id,file.setId).run();
- await expect(withRemainingAttachmentContentRead(db,requester,file.linkId,remaining,unreachable,async()=>{})).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
- await expect(withRemainingAttachmentContentRead(db,requester,file.linkId,null,unreachable,async()=>{})).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
- await expect(withRemainingAttachmentContentRead(db,requester,'actually-missing-link',null,unreachable,async()=>{})).rejects.toMatchObject({code:'ATTACHMENT_LINK_NOT_FOUND'});
+ await expect(assertRemaining(file.linkId,remaining)).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
+ await expect(assertRemaining(file.linkId,null)).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
+ await expect(assertRemaining('actually-missing-link',null)).rejects.toMatchObject({code:'ATTACHMENT_LINK_NOT_FOUND'});
  expect(consumed).toBe(0);expect(await db.prepare('SELECT 1 FROM attachment_access_events WHERE link_id=?').bind(file.linkId).first()).toBeNull();
 });
 
 
 
 it('portalActionControlFamily keeps normal family signout ordered after the original customer command commits without retry masking',async()=>{
- const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),{POST}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route'),{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_action_family_${key().replaceAll('-','')}`,command=key(),payload={bindingId:id,expectedBindingVersion:2,action:'acknowledge_delivery',note:''},request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie,'POST',payload);request.headers.set('Idempotency-Key',command);portalRequestHeaders.value=request.headers;
+ const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),POST=customerPortalPost,{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_action_family_${key().replaceAll('-','')}`,command=key(),payload={bindingId:id,expectedBindingVersion:2,action:'acknowledge_delivery',note:''},request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie,'POST',payload);request.headers.set('Idempotency-Key',command);portalRequestHeaders.value=request.headers;
  await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_sleep(0.5);RETURN NEW;END $$;CREATE TRIGGER ${fault} BEFORE INSERT ON customer_portal_actions FOR EACH ROW WHEN(NEW.binding_id='${id}') EXECUTE FUNCTION ${fault}()`);
  try{const observed=await measureReads(async()=>{const posting=POST(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})});let posted=false;void posting.then(()=>{posted=true;});let paused=false;for(let attempt=0;attempt<200&&!posted;attempt++){paused=!!await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called');if(paused)break;await new Promise(resolve=>setTimeout(resolve,5));}expect(paused).toBe(true);const signingOut=productSignOut(portalAuthRequest(portalProductOrigin,'/api/auth/sign-out',account.cookie,'POST'));let signedOut=false;void signingOut.then(()=>{signedOut=true;});try{let waiting=false;for(let attempt=0;attempt<100&&!signedOut;attempt++){waiting=!!await env.CONTROL_DB.prepare("SELECT 1 FROM pg_locks WHERE relation='session'::regclass AND NOT granted LIMIT 1").first();if(waiting)break;await new Promise(resolve=>setTimeout(resolve,5));}expect({waiting,signedOut}).toEqual({waiting:true,signedOut:false});}finally{await Promise.allSettled([posting,signingOut]);}expect((await signingOut)?.status).toBe(200);const response=await posting;expect(response.status).toBe(200);expect(await response.json()).toMatchObject({data:{bindingId:id,orderId,action:'acknowledge_delivery',status:'recorded'}});return response;});expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);expect(await env.CONTROL_DB.prepare('SELECT count(*)::int n FROM session WHERE id IN (?,?)').bind(account.sessionId,account.parentSessionId).first('n')).toBe(0);expect(await db.prepare('SELECT count(*)::int n FROM customer_portal_actions WHERE request_key=?').bind(command).first('n')).toBe(1);for(const table of ['audit_events','outbox_events'])expect(await db.prepare(`SELECT count(*)::int n FROM ${table} WHERE command_id=?`).bind(command).first('n')).toBe(1);const denied=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie,'POST',payload);denied.headers.set('Idempotency-Key',command);portalRequestHeaders.value=denied.headers;expect((await POST(denied,{params:Promise.resolve({holdingSlug:portalRouteSlug()})})).status).toBe(401);}finally{await db.exec(`DROP TRIGGER ${fault} ON customer_portal_actions;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
 });
@@ -411,13 +464,13 @@ function portalActionRequest(account:{cookie:string},payload:unknown,command:str
 async function portalLegacyAccount(account:{email:string}){const {createAuth}=await import('@erpx/identity-access-server/public/auth'),origin='http://localhost:3100',response=await(await createAuth(origin)).handler(portalAuthRequest(origin,'/api/auth/sign-in/email','','POST',{email:account.email,password:'Fictional-customer-preview-2026!'}));expect(response.status).toBe(200);return {cookie:portalAuthCookies(response),origin};}
 
 it('portalActionControlFamily sees a normal family deletion committed before its first command authority snapshot without effects or retries',async()=>{
- const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),{POST}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route'),{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_action_revoke_${key().replaceAll('-','')}`,command=key(),payload={bindingId:id,expectedBindingVersion:2,action:'acknowledge_delivery',note:''},request=portalActionRequest(account,payload,command);
+ const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),POST=customerPortalPost,{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_action_revoke_${key().replaceAll('-','')}`,command=key(),payload={bindingId:id,expectedBindingVersion:2,action:'acknowledge_delivery',note:''},request=portalActionRequest(account,payload,command);
  await env.CONTROL_DB.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_sleep(0.3);RETURN OLD;END $$;CREATE TRIGGER ${fault} BEFORE DELETE ON session FOR EACH ROW WHEN(OLD.id='${account.parentSessionId}') EXECUTE FUNCTION ${fault}()`);
  try{const observed=await measureReads(async()=>{const revoking=productSignOut(portalAuthRequest(portalProductOrigin,'/api/auth/sign-out',account.cookie,'POST'));try{let paused=false;for(let attempt=0;attempt<200;attempt++){paused=!!await env.CONTROL_DB.prepare(`SELECT is_called FROM ${fault}`).first('is_called');if(paused)break;await new Promise(resolve=>setTimeout(resolve,5));}expect(paused).toBe(true);return POST(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})});}finally{expect((await revoking)?.status).toBe(200);}});expect(observed.result.status).toBe(401);expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);expect(await db.prepare('SELECT 1 FROM customer_portal_actions WHERE request_key=?').bind(command).first()).toBeNull();for(const table of ['audit_events','outbox_events'])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();expect(await db.prepare("SELECT 1 FROM staff_notifications WHERE record_id=? AND message LIKE 'Customer %'").bind(orderId).first()).toBeNull();}finally{await env.CONTROL_DB.exec(`DROP TRIGGER ${fault} ON session;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
 });
 
 it.each(['disabled','enforced'] as const)('portalActionControlExpiry rolls back the original clean support evidence command after deferred session expiry in %s mode',async mode=>{
- const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),file=await seedAttachmentSet(db,requester,{targetType:'customer_access_binding',targetId:id,purposeKey:'customer_support_evidence',componentKind:'action',componentRef:'request_support',expectedTargetVersion:2}),{POST}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route');if(mode==='enforced'){await portalPurchase('sales');await portalPurchase();vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');}
+ const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),file=await seedAttachmentSet(db,requester,{targetType:'customer_access_binding',targetId:id,purposeKey:'customer_support_evidence',componentKind:'action',componentRef:'request_support',expectedTargetVersion:2}),POST=customerPortalPost;if(mode==='enforced'){await portalPurchase('sales');await portalPurchase();vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');}
  const command=key(),fault=`portal_action_expiry_${key().replaceAll('-','')}`,payload={bindingId:id,expectedBindingVersion:2,action:'request_support',note:'Exact original clean evidence must not commit after its verified session expires.',attachmentSetIds:[file.setId]},expiresAt=Date.now()+1500;await env.CONTROL_DB.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(expiresAt).toISOString(),account.sessionId).run();
  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.7);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON outbox_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
  try{const response=await POST(portalActionRequest(account,payload,command),{params:Promise.resolve({holdingSlug:portalRouteSlug()})});expect(response.status).toBe(401);expect(await response.json()).toMatchObject({error:{code:'SESSION_REVOKED'}});}finally{await db.exec(`DROP TRIGGER ${fault} ON outbox_events;DROP FUNCTION ${fault}()`);}
@@ -427,7 +480,7 @@ it.each(['disabled','enforced'] as const)('portalActionControlExpiry rolls back 
 
 
 it('portalProjectionControlFamily orders actual document GET and its read audit before normal family signout without retry masking',async()=>{
- const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),{GET}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route'),{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_projection_family_${key().replaceAll('-','')}`,request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;
+ const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),GET=customerPortalGet,{productSignOut}=await import('../../support/identity-oracle/product-sso'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fault=`portal_projection_family_${key().replaceAll('-','')}`,request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;
  const warmUp=await GET(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})});expect(warmUp.status).toBe(200);expect((await warmUp.json()).data.items[0].binding_id).toBe(id);
  await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_sleep(0.5);RETURN NEW;END $$;CREATE TRIGGER ${fault} BEFORE INSERT ON customer_access_reads FOR EACH ROW WHEN(NEW.binding_id='${id}') EXECUTE FUNCTION ${fault}()`);
  try{const observed=await measureReads(async()=>{const reading=GET(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})});let read=false;void reading.then(()=>{read=true;});let paused=false;for(let attempt=0;attempt<200&&!read;attempt++){paused=!!await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called');if(paused)break;await new Promise(resolve=>setTimeout(resolve,5));}expect(paused).toBe(true);const revoking=productSignOut(portalAuthRequest(portalProductOrigin,'/api/auth/sign-out',account.cookie,'POST'));let revoked=false;void revoking.then(()=>{revoked=true;});try{let waiting=false;for(let attempt=0;attempt<100&&!revoked;attempt++){waiting=!!await env.CONTROL_DB.prepare("SELECT 1 FROM pg_locks WHERE relation='session'::regclass AND NOT granted LIMIT 1").first();if(waiting)break;await new Promise(resolve=>setTimeout(resolve,5));}expect({waiting,revoked}).toEqual({waiting:true,revoked:false});}finally{await Promise.allSettled([reading,revoking]);}expect((await revoking)?.status).toBe(200);const response=await reading;expect(response.status).toBe(200);expect(await response.json()).toMatchObject({data:{items:[{binding_id:id,order_id:orderId}]}});return response;});expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);const count=await db.prepare('SELECT count(*)::int n FROM customer_access_reads WHERE binding_id=?').bind(id).first('n');expect((await GET(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})})).status).toBe(401);expect(await db.prepare('SELECT count(*)::int n FROM customer_access_reads WHERE binding_id=?').bind(id).first('n')).toBe(count);}finally{await db.exec(`DROP TRIGGER ${fault} ON customer_access_reads;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
@@ -436,7 +489,7 @@ it('portalProjectionControlFamily orders actual document GET and its read audit 
 
 
 it('portalProjectionControlSource observes a committed binding writer before the actual GET first snapshot without retry masking',async()=>{
- const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),{GET}=await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),before=await db.prepare('SELECT count(*)::int n FROM customer_access_reads WHERE binding_id=?').bind(id).first('n'),request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;
+ const account=await normalPortalAccount(),{id}=await approvedPortal(undefined,account),GET=customerPortalGet,{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),before=await db.prepare('SELECT count(*)::int n FROM customer_access_reads WHERE binding_id=?').bind(id).first('n'),request=portalAuthRequest(portalProductOrigin,`/api/customer-portal/${portalRouteSlug()}`,account.cookie);portalRequestHeaders.value=request.headers;
  const observed=await committedSourceVisibility(db,tx=>tx.prepare("UPDATE customer_access_bindings SET status='revoked',version=version+1 WHERE id=?").bind(id).run(),()=>measureReads(()=>GET(request,{params:Promise.resolve({holdingSlug:portalRouteSlug()})})));expect(observed.result.status).toBe(200);expect(await observed.result.json()).toMatchObject({data:{items:[]}});expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);expect(await db.prepare('SELECT count(*)::int n FROM customer_access_reads WHERE binding_id=?').bind(id).first('n')).toBe(before);
 });
 

@@ -7,8 +7,7 @@ import {seedExpenseCompany} from '../../../fixtures/expenses/company';
 const requestContext=vi.hoisted(()=>({headers:new Headers()}));
 vi.mock('next/headers',()=>({headers:async()=>requestContext.headers}));
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",async original=>({...await original<typeof import("@erpx/platform-runtime-server/adapters/runtime")>(),runtimeEnv:async()=>env,holdingBindingBySlug:async(slug:string)=>{if(slug!=='test')throw Error('Original test Holding required');return {id:'h001',slug:'test',displayName:'Test'};},holdingResources:async(id:string)=>{if(id!=='h001')throw Error('Original test Holding required');return {write:env.H001_DB,files:env.H001_FILES};}}));
-import {POST} from '@erpx/product-legal-portal-ui/routes/api/legal-portal/[holdingSlug]/[[...path]]/route';
-import {createAuth} from '@erpx/identity-access-server/public/auth';
+import {portalPost} from '../../support/helpers/legal-portal-command';
 import {legalCommand,detail} from '@erpx/legal-server/public/legal/service';
 import {access} from '@erpx/legal-server/public/legal/access';
 import {governanceCommand} from '@erpx/legal-server/public/legal/governance';
@@ -38,7 +37,7 @@ it('orders a normal disabled governance authority writer before its waiting norm
   const input={action:'authority.create',id:item.id,expectedVersion:version,userId:owner.userId,documentId:document.id,currency:'THB',limitMinor:123400,validFrom:'2026-01-01',validUntil:'2030-12-31',reason:'Record the exact native authority evidence'},writing=governanceCommand(holding,owner,input,writerKey);let external:Promise<Response>|undefined,writerPid:number|undefined;
   try{
    for(let i=0;i<100;i++){const row=await holding.prepare('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid)) LIMIT 1').bind(gatePid).first<{pid:number}>();if(row){writerPid=Number(row.pid);break;}await new Promise(resolve=>setTimeout(resolve,10));}expect(writerPid).toBeDefined();
-   const req=request(portal,'/api/legal-portal/test',account.cookie,'POST',{action:'comment',shareId:share.id,body:'Original external review after authority proposal'});req.headers.set('Idempotency-Key',commentKey);requestContext.headers=req.headers;external=POST(req,{params:Promise.resolve({holdingSlug:'test',path:[]})});
+   const req=request(portal,'/api/legal-portal/test',account.cookie,'POST',{action:'comment',shareId:share.id,body:'Original external review after authority proposal'});req.headers.set('Idempotency-Key',commentKey);requestContext.headers=req.headers;external=portalPost(req,portal);
    let waiting=false;for(let i=0;i<100;i++){waiting=!!await holding.prepare('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid)) LIMIT 1').bind(writerPid!).first();if(waiting)break;await new Promise(resolve=>setTimeout(resolve,10));}expect(waiting).toBe(true);
   }finally{await gate.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[name]);await Promise.allSettled([writing,...(external?[external]:[])]);gate.release();await holding.exec(`DROP TRIGGER aa_${name} ON command_assertions;DROP FUNCTION ${name}()`);}
   expect(await writing).toMatchObject({id:item.id,version:version+1});const response=await external!;expect(response.status).toBe(200);expect(await response.json()).toMatchObject({data:{id:share.id}});

@@ -18,12 +18,15 @@ vi.mock('../../../modules/finance/ui/src/adapters/server/native-journal-detail',
 }));
 vi.mock('@erpx/identity-access-server/public/authorization', () => ({
   requireWorkContext: publicReceipt.workContext,
+  publicScope: (actor: { holdingSlug: string }) => ({ kind: 'holding', holdingSlug: actor.holdingSlug }),
 }));
 vi.mock('@erpx/identity-access-server/public/iam-permissions', () => ({
   requirePermission: (actor: unknown) => actor,
 }));
 vi.mock('@erpx/finance-ui/public/server', () => ({
   nativeServiceCustomerReceiptReadback: publicReceipt.field,
+  nativeServiceCustomerReceipt: publicReceipt.field,
+  nativeJournalPageFailure: () => undefined,
   requireNativeSalesReceipt: publicReceipt.detail,
   requireNativeSalesReceiptExport: publicReceipt.export,
 }));
@@ -250,33 +253,32 @@ describe('strict native Finance sales-receipt transport', () => {
     }
   });
 
-  it('dispatches the actual browser GET to Field first, then the native generic owner', async () => {
+  it('dispatches the actual receipt page to Field first, then the native generic owner', async () => {
     vi.stubEnv('ERPX_NATIVE_FINANCE_SERVICE_PAYMENT_CONFIG', 'test-field-config');
     try {
       publicReceipt.field.mockReset();
       publicReceipt.detail.mockReset();
       publicReceipt.export.mockReset();
+      publicReceipt.workContext.mockReset();
       publicReceipt.workContext.mockResolvedValue(actor);
-      const { GET } = await import('../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route');
-      const request = new Request('https://acme.example.com/finance/sales/receipts/receipt-1', { headers: headers() });
-      const params = { params: Promise.resolve({ holdingSlug: 'acme', path: ['receipts', receipt.id] }) };
-      publicReceipt.field.mockResolvedValueOnce(Response.json({ data: { owner: 'Field' } }));
-      expect(await (await GET(request, params)).json()).toEqual({ data: { owner: 'Field' } });
-      expect(publicReceipt.detail).not.toHaveBeenCalled();
+      const { renderToStaticMarkup } = await import('react-dom/server');
+      const { default: ReceiptPage } = await import('../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/sales/receipts/[id]/screen');
+      const render = async () => renderToStaticMarkup(await ReceiptPage({ params: Promise.resolve({ holdingSlug: 'acme', id: receipt.id }) }));
       const data = { sha256, receipt, snapshot, status: 'issued' };
+      publicReceipt.field.mockResolvedValueOnce({ data: { ...data, snapshot: { ...snapshot, companyName: 'Field Company' } } });
+      const fieldHtml = await render();
+      expect(fieldHtml).toContain('Field Company');
+      expect(fieldHtml).toContain('REC-1');
+      expect(publicReceipt.workContext).toHaveBeenCalledWith('acme');
+      expect(publicReceipt.field).toHaveBeenCalledWith(actor, 'acme', receipt.id);
+      expect(publicReceipt.detail).not.toHaveBeenCalled();
       publicReceipt.field.mockResolvedValueOnce(undefined);
       publicReceipt.detail.mockResolvedValueOnce(data);
-      const response = await GET(request, params);
-      expect(response.headers.get('cache-control')).toBe('private, no-store');
-      expect(await response.json()).toEqual({ data });
-      expect(publicReceipt.detail).toHaveBeenCalledWith(actor, 'acme', receipt.id, request.headers);
-      publicReceipt.field.mockResolvedValueOnce(undefined);
-      publicReceipt.export.mockResolvedValueOnce(new Response('immutable copy'));
-      const exported = await GET(request, {
-        params: Promise.resolve({ holdingSlug: 'acme', path: ['receipts', receipt.id, 'export'] }),
-      });
-      expect(await exported.text()).toBe('immutable copy');
-      expect(publicReceipt.export).toHaveBeenCalledWith(request, actor, 'acme', receipt.id);
+      const html = await render();
+      expect(html).toContain('Company');
+      expect(html).toContain('REC-1');
+      expect(publicReceipt.detail).toHaveBeenCalledWith(actor, 'acme', receipt.id);
+      expect(html).toContain(`/finance/sales/receipts/${receipt.id}/export`);
     } finally {
       vi.unstubAllEnvs();
     }

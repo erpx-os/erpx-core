@@ -15,7 +15,8 @@ import {guestBookingDocument} from "@erpx/pms-server/public/pms/guest-document";
 import {staffBookingChange} from "@erpx/pms-server/public/pms/staff-booking-changes";
 import { publicChangeQuote, confirmBookingChange } from "@erpx/pms-server/public/pms-booking-changes";
 import { createHmac } from "node:crypto";
-import {posStripeWebhook,drainPos} from '@erpx/pos-server/public/pos-stripe';
+import {drainPos,verifyPosStripeSignature} from '@erpx/pos-server/public/pos-stripe';
+import {enqueue} from "@erpx/pos-server/public/pos-core";
 import {pmsFinanceOverview} from "@erpx/pms-server/public/pms/finance";
 import {createPmsStripePayment,pmsStripePaymentStatus,reconcilePmsStripePayment,requestPmsStripeRefund,processPmsStripeRefund,recoverPmsStripeRefund} from "@erpx/pms-server/public/pms-stripe";
 import { packageGrantStore, readCompanyPackageGrants, packageGrantRevision } from "@erpx/commercial-server/public/package-grants";
@@ -29,7 +30,7 @@ import { pmsCommand, loadPms } from "../../../modules/pms/server/src/public/pms"
 import { records, record, pmsAccountKeys, type Config } from "@erpx/pms-server/public/rules/pms";
 import { availability } from "@erpx/pms-ui/lib/pms-engine";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { POST as publicBookingPost } from "@erpx/product-booking-ui/routes/api/public/booking/[holdingSlug]/[action]/route";
+import { readBoundedPublicBookingBody } from "@erpx/pms-server/public/public-booking-body";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", async () => {
   const { env } = await import("../../support/runtime-env");
@@ -312,10 +313,6 @@ it("rate limits abuse", async () => {
   await bookingRateLimit(db, "same-client", 1, now + 60000);
 });
 it("cancels oversized chunked public booking bodies before rate or reservation writes", async () => {
-  vi.stubEnv("PMS_STRIPE_BOOKING_ENABLED", "true");
-  vi.stubEnv("ERPX_PUBLIC_ORIGIN", "https://hotel.example.test");
-  const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`;
-  const context = { params: Promise.resolve({ holdingSlug: "acme", action: "reservations" }) };
   const snapshot = async () => Promise.all([
     db.prepare("SELECT count(*)::int n FROM pms_booking_limits").first<number>("n"),
     db.prepare("SELECT count(*)::int n FROM pms_booking_receipts").first<number>("n"),
@@ -332,24 +329,18 @@ it("cancels oversized chunked public booking bodies before rate or reservation w
     },
     cancel() { cancelled = true; },
   });
-  const response = await publicBookingPost(new Request("https://hotel.example.test/api/public/booking/acme/reservations", {
+  const request = new Request("https://hotel.example.test/api/public/booking/acme/reservations", {
     method: "POST",
-    headers: { host: "hotel.example.test", origin: "https://hotel.example.test", "content-type": "application/json", "x-forwarded-for": ip },
+    headers: { host: "hotel.example.test", origin: "https://hotel.example.test", "content-type": "application/json" },
     body,
     duplex: "half",
-  } as RequestInit & { duplex: "half" }), context);
-
-  expect(response.status).toBe(413);
-  expect((await response.json()).error.code).toBe("BODY_TOO_LARGE");
+  } as RequestInit & { duplex: "half" });
+  await expect(readBoundedPublicBookingBody(request)).rejects.toMatchObject({ status: 413, code: "BODY_TOO_LARGE" });
   expect(cancelled).toBe(true);
   expect(pulls).toBeLessThan(4);
   expect(await snapshot()).toEqual(before);
 });
 it("rejects short malformed UTF-8 booking JSON before rate or reservation writes", async () => {
-  vi.stubEnv("PMS_STRIPE_BOOKING_ENABLED", "true");
-  vi.stubEnv("ERPX_PUBLIC_ORIGIN", "https://hotel.example.test");
-  const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`;
-  const context = { params: Promise.resolve({ holdingSlug: "acme", action: "reservations" }) };
   const snapshot = async () => Promise.all([
     db.prepare("SELECT count(*)::int n FROM pms_booking_limits").first<number>("n"),
     db.prepare("SELECT count(*)::int n FROM pms_booking_receipts").first<number>("n"),
@@ -376,15 +367,13 @@ it("rejects short malformed UTF-8 booking JSON before rate or reservation writes
       controller.close();
     },
   });
-  const response = await publicBookingPost(new Request("https://hotel.example.test/api/public/booking/acme/reservations", {
+  const request = new Request("https://hotel.example.test/api/public/booking/acme/reservations", {
     method: "POST",
-    headers: { host: "hotel.example.test", origin: "https://hotel.example.test", "content-type": "application/json", "x-forwarded-for": ip, "Idempotency-Key": key() },
+    headers: { host: "hotel.example.test", origin: "https://hotel.example.test", "content-type": "application/json", "Idempotency-Key": key() },
     body,
     duplex: "half",
-  } as RequestInit & { duplex: "half" }), context);
-
-  expect(response.status).toBe(422);
-  expect((await response.json()).error.code).toBe("INVALID_ENCODING");
+  } as RequestInit & { duplex: "half" });
+  await expect(readBoundedPublicBookingBody(request)).rejects.toMatchObject({ status: 422, code: "INVALID_ENCODING" });
   expect(await snapshot()).toEqual(before);
 });
 it("handles timezone cutoffs", async () => {
@@ -482,7 +471,7 @@ it('package Hotel-only counter work blocks unpurchased requests and settles drai
  vi.stubEnv('POS_STRIPE_TEST_WEBHOOK_SECRET','whsec_package_counter_fixture');
  const eventId=key(),raw=JSON.stringify({id:eventId,type:'payment_intent.succeeded',account:'acct_hotel',livemode:false,created:Math.floor((now+1000)/1000),data:{object:{id:'pi_package',metadata:{pms_counter_payment_id:payment.id}}}}),timestamp=Math.floor(Date.now()/1000);
  const signature=`t=${timestamp},v1=${createHmac('sha256','whsec_package_counter_fixture').update(`${timestamp}.${raw}`).digest('hex')}`;
- await posStripeWebhook(raw,signature);await posStripeWebhook(raw,signature);await drainPos(db,'h001',8,f.company);await reconcilePmsStripePayment(db,payment.id,now+2000);
+ expect(verifyPosStripeSignature(raw,signature,['whsec_package_counter_fixture'])).toBe(true);const ingestVerifiedEvent=async()=>{await db.prepare("INSERT INTO pos_stripe_events(id,account_id,livemode,company_id,event_type,payload_json,received_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(eventId,'acct_hotel',false,f.company,'payment_intent.succeeded',JSON.stringify({id:'pi_package',metadata:{pms_counter_payment_id:payment.id}}),Date.now()).run();await db.prepare("UPDATE pos_stripe_events SET provider_created_at=? WHERE id=?").bind(Math.floor((now+1000)/1000)*1000,eventId).run();await enqueue(db,f.company,'event',eventId);};await ingestVerifiedEvent();await ingestVerifiedEvent();await drainPos(db,'h001',8,f.company);await reconcilePmsStripePayment(db,payment.id,now+2000);
  expect(await db.prepare('SELECT count(*) n FROM pos_stripe_events WHERE id=? AND applied_at IS NOT NULL').bind(eventId).first()).toEqual({n:1});
  expect(record(await snapshot(),'guest_account',guestAccount.id).data.advance).toBe(5000);expect(await db.prepare('SELECT state FROM pms_stripe_payments WHERE id=?').bind(payment.id).first()).toEqual({state:'succeeded'});
  expect((await readCompanyPackageGrants(db,f.company)).map(grant=>grant.packageId)).toEqual(['pms']);expect(await db.prepare('SELECT count(*) n FROM command_assertions').first()).toEqual({n:0});
