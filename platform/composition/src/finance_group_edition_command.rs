@@ -23,22 +23,22 @@
 //! `companyPurchases` callback inside its transaction.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    lock_commercial_authority_sources, CapabilityPurpose, CommercialCatalogue,
-    PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest, PurchaseWitness,
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_group_edition_command::{
-    decide_group_edition, group_edition_purchase_companies,
-    lock_finance_group_edition_command_sources, prepare_group_edition,
-    FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts,
+    FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts, decide_group_edition,
+    group_edition_purchase_companies, lock_finance_group_edition_command_sources,
+    prepare_group_edition,
 };
 use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
-    AccountPolicy, RequestAudience,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -92,9 +92,7 @@ impl HoldingWorkSourcePreparation for GroupEditionCommandSources {
 /// user ids are wired from the command IAM metadata, which does
 /// expose them synchronously. The Holding scope fact is the
 /// assignment `scope_kind` (the TS `actor.scope.kind` gate).
-fn group_edition_actor(
-    current: &AuthorizedWorkContext,
-) -> (FinanceGroupEditionCommandActor, bool) {
+fn group_edition_actor(current: &AuthorizedWorkContext) -> (FinanceGroupEditionCommandActor, bool) {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -151,43 +149,37 @@ async fn inspect_group_scopes(
     now: TimestampMillis,
 ) -> Result<(bool, bool, Vec<(CompanyId, PurchaseWitness)>), BusinessError> {
     let mut witnesses: Vec<(CompanyId, PurchaseWitness)> = Vec::new();
-    let advanced = PgCompanyPurchaseReader::new(
-        holding.clone(),
-        actor_company.clone(),
-        &mut *c,
-        catalogue,
-    )
-    .inspect(
-        &PurchaseRequest {
-            capabilities: vec!["finance.advanced".into()],
-            purpose: CapabilityPurpose::SettleExisting,
-            mode,
-        },
-        now,
-    )
-    .await.map_err(business_group_edition)?;
+    let advanced =
+        PgCompanyPurchaseReader::new(holding.clone(), actor_company.clone(), &mut *c, catalogue)
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["finance.advanced".into()],
+                    purpose: CapabilityPurpose::SettleExisting,
+                    mode,
+                },
+                now,
+            )
+            .await
+            .map_err(business_group_edition)?;
     advanced.require_allowed()?;
     let advanced_purchased = advanced.access.iter().all(|a| a.allowed_by_mode);
     witnesses.push((actor_company.clone(), advanced.witness));
     let mut source_purchased = true;
     for company in source_companies {
         let company_id = CompanyId::new(company.clone())?;
-        let inspection = PgCompanyPurchaseReader::new(
-            holding.clone(),
-            company_id.clone(),
-            &mut *c,
-            catalogue,
-        )
-        .inspect(
-            &PurchaseRequest {
-                capabilities: vec!["finance.accounting".into()],
-                purpose: CapabilityPurpose::History,
-                mode,
-            },
-            now,
-        )
-        .await.map_err(business_group_edition)?;
-        inspection.require_allowed()?;
+        let inspection =
+            PgCompanyPurchaseReader::new(holding.clone(), company_id.clone(), &mut *c, catalogue)
+                .inspect(
+                    &PurchaseRequest {
+                        capabilities: vec!["finance.accounting".into()],
+                        purpose: CapabilityPurpose::History,
+                        mode,
+                    },
+                    now,
+                )
+                .await
+                .map_err(business_group_edition)?;
+        let witness = inspection.require_allowed()?.clone();
         source_purchased &= inspection.access.iter().all(|a| a.allowed_by_mode);
         witnesses.push((company_id, inspection.witness));
     }
@@ -204,7 +196,8 @@ async fn revalidate_witnesses(
     for (company, witness) in witnesses {
         PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
             .revalidate(witness, now)
-            .await.map_err(business_group_edition)?
+            .await
+            .map_err(business_group_edition)?
             .require_allowed()?;
     }
     Ok(())

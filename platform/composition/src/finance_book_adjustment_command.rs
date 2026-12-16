@@ -23,8 +23,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_book_adjustment_command::{
     FinanceBookAdjustmentCommandActor, FinanceBookAdjustmentCommandFacts, decide_book_adjustment,
-    lock_finance_book_adjustment_command_sources, prepare_book_adjustment,
-    reverse_book_adjustment,
+    lock_finance_book_adjustment_command_sources, prepare_book_adjustment, reverse_book_adjustment,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -36,7 +35,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -67,10 +68,7 @@ fn business_book_adjustment(error: PgTransactionError<BusinessError>) -> Busines
 struct BookAdjustmentCommandSources;
 
 impl HoldingWorkSourcePreparation for BookAdjustmentCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_book_adjustment_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -98,8 +96,14 @@ fn book_adjustment_actor(current: &AuthorizedWorkContext) -> FinanceBookAdjustme
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -218,7 +222,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBookAdjustmentCommandFacts {
@@ -229,7 +233,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
                             let actor = book_adjustment_actor(&current);
@@ -361,7 +365,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBookAdjustmentCommandFacts {
@@ -372,7 +376,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
                             let actor = book_adjustment_actor(&current);
@@ -505,7 +509,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBookAdjustmentCommandFacts {
@@ -516,7 +520,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
                             let actor = book_adjustment_actor(&current);

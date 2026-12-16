@@ -14,21 +14,21 @@
 //! custom impl like `FinanceBillingCorrectionCommandBackend`.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    lock_commercial_authority_sources, CapabilityPurpose, CommercialCatalogue,
-    PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_zero_usage_bill_command::{
-    decide_zero_usage_bill, lock_finance_zero_usage_bill_command_sources,
-    FinanceZeroUsageBillCommandActor, FinanceZeroUsageBillCommandFacts,
+    FinanceZeroUsageBillCommandActor, FinanceZeroUsageBillCommandFacts, decide_zero_usage_bill,
+    lock_finance_zero_usage_bill_command_sources,
 };
 use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
-    AccountPolicy, RequestAudience,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -213,7 +213,7 @@ impl erpx_finance_server::public::finance_zero_usage_bill_command_http::FinanceZ
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceZeroUsageBillCommandFacts {
@@ -222,7 +222,7 @@ impl erpx_finance_server::public::finance_zero_usage_bill_command_http::FinanceZ
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_zero_usage_bill_command_sources(c).await?;
                             let actor = zero_usage_bill_actor(&current);

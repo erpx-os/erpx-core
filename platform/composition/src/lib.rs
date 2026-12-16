@@ -41,6 +41,52 @@ pub mod legal_destruction_worker;
 pub mod legal_queue_administration;
 
 #[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
+pub mod finance_workspace_reads;
+pub mod finance_accounting_profiles_command;
+pub mod finance_accrual_command;
+pub mod finance_asset_command;
+pub mod finance_bank_match_command;
+pub mod finance_collection_command;
+pub mod finance_configuration_command;
+pub mod finance_consolidation_command;
+pub mod finance_intercompany_command;
+pub mod finance_refund_command;
+pub mod finance_starter_command;
+pub mod finance_tax_identity_command;
+pub mod finance_payment_export_stub;
+pub mod finance_export_workspace;
+pub mod finance_company_workspace;
+pub mod finance_ops_workspace;
+pub mod finance_tax_workspace;
+pub mod finance_group_edition_workspace;
+pub mod finance_refund_workspace;
+pub mod finance_refund_export_recovery;
+pub mod finance_withholding_month_workspace;
+pub mod finance_accrual_workspace;
+pub mod finance_aging;
+pub mod finance_calculation_run_detail;
+pub mod finance_charts_list;
+pub mod finance_intercompany_workspace;
+pub mod finance_periods_list;
+pub mod finance_statement_package;
+pub mod finance_instrument_command;
+pub mod finance_asset_policy_command;
+pub mod finance_book_adjustment_command;
+pub mod finance_business_contract_command;
+pub mod finance_billing_correction_command;
+pub mod finance_book_rule_command;
+pub mod finance_company_tool_command;
+pub mod finance_dimension_command;
+pub mod finance_acquisition_edition_command;
+pub mod finance_recognition_command;
+pub mod finance_group_edition_command;
+pub mod finance_ownership_edition_command;
+pub mod finance_plan_command;
+pub mod finance_year_closing_command;
+pub mod finance_calculation_run_command;
+pub mod finance_fx_revaluation_command;
+pub mod finance_period_close_check_command;
+pub mod finance_zero_usage_bill_command;
 pub mod finance_journal_review;
 
 #[cfg(feature = "legal-queue")]
@@ -170,44 +216,6 @@ pub mod finance_owner_write;
 pub mod financial_asset_ports;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_payments_list;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_workspace_reads;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_book_rule_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_dimension_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_asset_policy_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_instrument_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_business_contract_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_recognition_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_billing_correction_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_period_close_check_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_calculation_run_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_year_closing_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_fx_revaluation_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_zero_usage_bill_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_plan_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_acquisition_edition_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_ownership_edition_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_group_edition_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_book_adjustment_command;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_company_tool_command;
 #[cfg(feature = "existing-business")]
 pub mod commerce;
 #[cfg(feature = "existing-business")]

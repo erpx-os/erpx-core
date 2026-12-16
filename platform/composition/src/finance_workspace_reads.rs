@@ -204,7 +204,7 @@ macro_rules! workspace_backend {
                                             clock.now(),
                                         )
                                         .await?;
-                                        inspection.require_allowed()?;
+                                        let witness = inspection.require_allowed()?.clone();
                                         let purchased =
                                             inspection.access.iter().all(|a| a.allowed_by_mode);
                                         let facts = ReadFacts {
@@ -212,7 +212,7 @@ macro_rules! workspace_backend {
                                             purchased,
                                             enforcement_disabled: false,
                                         };
-                                        (facts, Some(inspection.witness))
+                                        (facts, Some(witness))
                                     };
                                     $lock(c).await?;
                                     let rows = $read(c, company.as_str(), &facts).await?;
@@ -401,7 +401,7 @@ impl erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspac
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = ReadFacts {
@@ -409,7 +409,7 @@ impl erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspac
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             erpx_finance_server::public::finance_due_workspace::lock_finance_due_workspace_sources(c)
                                 .await?;
@@ -641,7 +641,7 @@ impl erpx_finance_server::public::financial_events_http::FinanceFinancialEventsH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = ReadFacts {
@@ -649,7 +649,7 @@ impl erpx_finance_server::public::financial_events_http::FinanceFinancialEventsH
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             erpx_finance_server::public::accounting_profiles_list::lock_financial_events_sources(c)
                                 .await?;

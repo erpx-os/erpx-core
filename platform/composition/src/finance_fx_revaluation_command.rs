@@ -36,7 +36,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -67,10 +69,7 @@ fn fx_revaluation(error: PgTransactionError<BusinessError>) -> BusinessError {
 struct FxRevaluationCommandSources;
 
 impl HoldingWorkSourcePreparation for FxRevaluationCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_fx_revaluation_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -81,9 +80,7 @@ impl HoldingWorkSourcePreparation for FxRevaluationCommandSources {
 /// Organization-id actor for the owner fingerprint and the
 /// independent-approver rule. The TS authority/iam facts stay
 /// unset (landed C2/C3 shape); linked person user ids are wired.
-fn fx_revaluation_actor(
-    current: &AuthorizedWorkContext,
-) -> FinanceFxRevaluationCommandActor {
+fn fx_revaluation_actor(current: &AuthorizedWorkContext) -> FinanceFxRevaluationCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -94,8 +91,14 @@ fn fx_revaluation_actor(
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -215,7 +218,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceFxRevaluationCommandFacts {
@@ -227,7 +230,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_fx_revaluation_command_sources(c).await?;
                             let actor = fx_revaluation_actor(&current);
@@ -360,7 +363,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceFxRevaluationCommandFacts {
@@ -372,7 +375,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_fx_revaluation_command_sources(c).await?;
                             let actor = fx_revaluation_actor(&current);

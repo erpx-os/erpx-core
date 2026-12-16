@@ -40,7 +40,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -71,10 +73,7 @@ fn finance_plan(error: PgTransactionError<BusinessError>) -> BusinessError {
 struct PlanCommandSources;
 
 impl HoldingWorkSourcePreparation for PlanCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_plan_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -96,8 +95,14 @@ fn plan_actor(current: &AuthorizedWorkContext) -> FinancePlanCommandActor {
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -186,9 +191,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -216,18 +219,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);
@@ -326,9 +327,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -356,18 +355,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);
@@ -466,9 +463,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -496,18 +491,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);
@@ -606,9 +599,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -636,18 +627,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);
@@ -682,7 +671,9 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
 
     fn decide_plan<'a>(
         &'a self,
-        request: erpx_finance_server::public::finance_plan_command_http::FinancePlanDecideRequest<'a>,
+        request: erpx_finance_server::public::finance_plan_command_http::FinancePlanDecideRequest<
+            'a,
+        >,
     ) -> erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandHttpFuture<
         'a,
         erpx_finance_server::public::finance_plan_command::DecidedPlanResult,
@@ -754,9 +745,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.approve")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -784,18 +773,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);
@@ -832,7 +819,9 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
 
     fn snapshot_report<'a>(
         &'a self,
-        request: erpx_finance_server::public::finance_plan_command_http::FinancePlanSnapshotRequest<'a>,
+        request: erpx_finance_server::public::finance_plan_command_http::FinancePlanSnapshotRequest<
+            'a,
+        >,
     ) -> erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandHttpFuture<
         'a,
         erpx_finance_server::public::finance_plan_command::SnapshotResult,
@@ -898,9 +887,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinancePlanCommandFacts {
                                         has_write_permission: current
@@ -928,18 +915,16 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinancePlanCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
                             let actor = plan_actor(&current);

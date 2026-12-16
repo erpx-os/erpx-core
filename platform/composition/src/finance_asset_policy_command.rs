@@ -17,22 +17,22 @@
 //! a custom impl like `FinanceBookRuleCommandBackend`.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    lock_commercial_authority_sources, CapabilityPurpose, CommercialCatalogue,
-    PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_asset_policy_command::{
-    decide_asset_policy, decide_asset_policy_run, lock_finance_asset_policy_command_sources,
-    prepare_asset_policy, prepare_asset_policy_run, reverse_asset_policy_run,
-    FinanceAssetPolicyCommandActor, FinanceAssetPolicyCommandFacts,
+    FinanceAssetPolicyCommandActor, FinanceAssetPolicyCommandFacts, decide_asset_policy,
+    decide_asset_policy_run, lock_finance_asset_policy_command_sources, prepare_asset_policy,
+    prepare_asset_policy_run, reverse_asset_policy_run,
 };
 use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
-    AccountPolicy, RequestAudience,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -222,7 +222,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceAssetPolicyCommandFacts {
@@ -233,7 +233,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
                             let actor = asset_policy_actor(&current);
@@ -365,7 +365,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceAssetPolicyCommandFacts {
@@ -376,7 +376,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
                             let actor = asset_policy_actor(&current);
@@ -509,7 +509,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceAssetPolicyCommandFacts {
@@ -520,7 +520,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
                             let actor = asset_policy_actor(&current);
@@ -653,7 +653,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceAssetPolicyCommandFacts {
@@ -664,7 +664,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
                             let actor = asset_policy_actor(&current);
@@ -797,7 +797,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceAssetPolicyCommandFacts {
@@ -808,7 +808,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
                             let actor = asset_policy_actor(&current);

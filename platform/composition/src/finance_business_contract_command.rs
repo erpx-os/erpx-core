@@ -35,7 +35,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -66,10 +68,7 @@ fn business_contract(error: PgTransactionError<BusinessError>) -> BusinessError 
 struct BusinessContractCommandSources;
 
 impl HoldingWorkSourcePreparation for BusinessContractCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_business_contract_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -86,9 +85,7 @@ impl HoldingWorkSourcePreparation for BusinessContractCommandSources {
 /// byte parity is required before pinning). The linked person
 /// user ids are wired from the command IAM metadata, which does
 /// expose them synchronously.
-fn business_contract_actor(
-    current: &AuthorizedWorkContext,
-) -> FinanceBusinessContractCommandActor {
+fn business_contract_actor(current: &AuthorizedWorkContext) -> FinanceBusinessContractCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -99,8 +96,14 @@ fn business_contract_actor(
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -217,7 +220,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBusinessContractCommandFacts {
@@ -228,7 +231,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
                             let actor = business_contract_actor(&current);
@@ -349,7 +352,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBusinessContractCommandFacts {
@@ -360,7 +363,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
                             let actor = business_contract_actor(&current);
@@ -480,7 +483,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBusinessContractCommandFacts {
@@ -491,7 +494,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
                             let actor = business_contract_actor(&current);

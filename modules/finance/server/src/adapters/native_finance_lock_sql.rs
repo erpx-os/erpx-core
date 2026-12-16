@@ -32,8 +32,10 @@ pub const FINANCE_LOCK_ASSET_DISPOSALS_ROWU: &str = "finance_lock_asset_disposal
 pub const FINANCE_LOCK_DUE_DRAFTS_ROWU_SKIP: &str = "finance_lock_due_drafts_rowu_skip";
 pub const FINANCE_LOCK_REPORTING_REVISIONS_ROWU: &str = "finance_lock_reporting_revisions_rowu";
 pub const FINANCE_LOCK_WITHHOLDING_PACKAGES_ROWU: &str = "finance_lock_withholding_packages_rowu";
-pub const FINANCE_LOCK_WITHHOLDING_ASSESSMENTS_ROWU: &str = "finance_lock_withholding_assessments_rowu";
-pub const FINANCE_LOCK_WITHHOLDING_REMITTANCES_ROWU: &str = "finance_lock_withholding_remittances_rowu";
+pub const FINANCE_LOCK_WITHHOLDING_ASSESSMENTS_ROWU: &str =
+    "finance_lock_withholding_assessments_rowu";
+pub const FINANCE_LOCK_WITHHOLDING_REMITTANCES_ROWU: &str =
+    "finance_lock_withholding_remittances_rowu";
 pub const FINANCE_LOCK_CHARTS_THB_ROWS: &str = "finance_lock_charts_thb_rows";
 pub const FINANCE_LOCK_ACCOUNTS_ID_ROWS: &str = "finance_lock_accounts_id_rows";
 pub const FINANCE_LOCK_ACCOUNTS_CODE_ROWS: &str = "finance_lock_accounts_code_rows";
@@ -72,7 +74,8 @@ pub const FINANCE_LOCK_SALES_DEFAULTS_ROWU: &str = "finance_lock_sales_defaults_
 pub const FINANCE_LOCK_SALES_DEFAULTS_ROWS: &str = "finance_lock_sales_defaults_rows";
 pub const FINANCE_LOCK_ACTIVE_WORK_CONTEXTS_EXCL: &str = "finance_lock_active_work_contexts_excl";
 pub const FINANCE_LOCK_SUPPLIER_BATCHES_SRE: &str = "finance_lock_supplier_batches_sre";
-pub const FINANCE_LOCK_COMPANY_MONEY_SETTINGS_SHARE: &str = "finance_lock_company_money_settings_share";
+pub const FINANCE_LOCK_COMPANY_MONEY_SETTINGS_SHARE: &str =
+    "finance_lock_company_money_settings_share";
 pub const FINANCE_LOCK_INVOICES_SUPPLY_SHARE: &str = "finance_lock_invoices_supply_share";
 pub const FINANCE_LOCK_TAX_IDENTITIES_SRE: &str = "finance_lock_tax_identities_sre";
 pub const FINANCE_LOCK_ASSETS_FINANCE_SHARE: &str = "finance_lock_assets_finance_share";
@@ -92,7 +95,8 @@ pub const FINANCE_LOCK_DOCUMENT_INVOICE_ROWS: &str = "finance_lock_document_invo
 pub const FINANCE_LOCK_DOCUMENT_JOURNAL_ROWS: &str = "finance_lock_document_journal_rows";
 pub const FINANCE_LOCK_DOCUMENT_PAYMENT_ROWS: &str = "finance_lock_document_payment_rows";
 pub const FINANCE_LOCK_DOCUMENT_REFUND_ROWS: &str = "finance_lock_document_refund_rows";
-pub const FINANCE_LOCK_DOCUMENT_SUPPLIER_BATCH_ROWS: &str = "finance_lock_document_supplier_batch_rows";
+pub const FINANCE_LOCK_DOCUMENT_SUPPLIER_BATCH_ROWS: &str =
+    "finance_lock_document_supplier_batch_rows";
 pub const FINANCE_LOCK_PACKAGE_OBLIGATIONS_SHARE: &str = "finance_lock_package_obligations_share";
 pub const FINANCE_LOCK_BANK_MATCH_GROUPS_ROWU: &str = "finance_lock_bank_match_groups_rowu";
 pub const FINANCE_LOCK_BOOK_RULES_ROWU: &str = "finance_lock_book_rules_rowu";
@@ -100,54 +104,82 @@ pub const FINANCE_LOCK_POS_ACCOUNT_BY_ID_ROWS: &str = "finance_lock_pos_account_
 pub const FINANCE_LOCK_POS_BANK_ACCOUNTS_ROWU: &str = "finance_lock_pos_bank_accounts_rowu";
 pub const FINANCE_LOCK_PARTIES_SHARE: &str = "finance_lock_parties_share";
 pub const FINANCE_LOCK_PARTIES_SRE: &str = "finance_lock_parties_sre";
-pub const FINANCE_LOCK_COMMERCE_POSTING_SETUP_SHARE: &str = "finance_lock_commerce_posting_setup_share";
+pub const FINANCE_LOCK_COMMERCE_POSTING_SETUP_SHARE: &str =
+    "finance_lock_commerce_posting_setup_share";
 pub const FINANCE_LOCK_ADVISORY_XACT_HASHED: &str = "finance_lock_advisory_xact_hashed";
-pub const FINANCE_LOCK_PERFORMANCE_COMPENSATION_SHARE: &str = "finance_lock_performance_compensation_share";
+pub const FINANCE_LOCK_PERFORMANCE_COMPENSATION_SHARE: &str =
+    "finance_lock_performance_compensation_share";
 pub const FINANCE_LOCK_POSTING_SETUP_READ_SHARE: &str = "finance_lock_posting_setup_read_share";
-pub const FINANCE_LOCK_PAYROLL_FINAL_PAY_JOURNALS_SHARE: &str = "finance_lock_payroll_final_pay_journals_share";
-pub const FINANCE_LOCK_MARKETING_EXPENSE_JOURNALS_SHARE: &str = "finance_lock_marketing_expense_journals_share";
+pub const FINANCE_LOCK_PAYROLL_FINAL_PAY_JOURNALS_SHARE: &str =
+    "finance_lock_payroll_final_pay_journals_share";
+pub const FINANCE_LOCK_MARKETING_EXPENSE_JOURNALS_SHARE: &str =
+    "finance_lock_marketing_expense_journals_share";
 pub const FINANCE_LOCK_REFUND_INSTRUCTIONS_SHARE: &str = "finance_lock_refund_instructions_share";
-pub const FINANCE_LOCK_LEGAL_INVOICE_ATTACHMENT_SRE: &str = "finance_lock_legal_invoice_attachment_sre";
+pub const FINANCE_LOCK_LEGAL_INVOICE_ATTACHMENT_SRE: &str =
+    "finance_lock_legal_invoice_attachment_sre";
 pub const FINANCE_LOCK_INVENTORY_ATTACHMENT_SRE: &str = "finance_lock_inventory_attachment_sre";
 pub const FINANCE_LOCK_COMMERCE_ATTACHMENT_SRE: &str = "finance_lock_commerce_attachment_sre";
 
 pub const FINANCE_LOCK_SOURCE_PAYMENT_WRITER_SRE: &str = "finance_lock_source_payment_writer_sre";
-pub const FINANCE_LOCK_SOURCE_SUPPLIER_CORRECTION_JOURNALS_SRE: &str = "finance_lock_source_supplier_correction_journals_sre";
-pub const FINANCE_LOCK_SOURCE_SUPPLIER_CORRECTION_CHARTS_SHARE: &str = "finance_lock_source_supplier_correction_charts_share";
+pub const FINANCE_LOCK_SOURCE_SUPPLIER_CORRECTION_JOURNALS_SRE: &str =
+    "finance_lock_source_supplier_correction_journals_sre";
+pub const FINANCE_LOCK_SOURCE_SUPPLIER_CORRECTION_CHARTS_SHARE: &str =
+    "finance_lock_source_supplier_correction_charts_share";
 
 pub const FINANCE_LOCK_COMMERCE_OWNER_REFS_SHARE: &str = "finance_lock_commerce_owner_refs_share";
 pub const FINANCE_LOCK_COMMERCE_OWNER_DOCS_SRE: &str = "finance_lock_commerce_owner_docs_sre";
-pub const FINANCE_LOCK_COMMERCE_OWNER_INSTRUCTIONS_SHARE: &str = "finance_lock_commerce_owner_instructions_share";
-pub const FINANCE_LOCK_SALES_GOODS_POSTING_SOURCES_SHARE: &str = "finance_lock_sales_goods_posting_sources_share";
-pub const FINANCE_LOCK_PRODUCT_SALES_DEFAULTS_SHARE: &str = "finance_lock_product_sales_defaults_share";
-pub const FINANCE_LOCK_PRODUCT_MONEY_SNAPSHOTS_SRE: &str = "finance_lock_product_money_snapshots_sre";
+pub const FINANCE_LOCK_COMMERCE_OWNER_INSTRUCTIONS_SHARE: &str =
+    "finance_lock_commerce_owner_instructions_share";
+pub const FINANCE_LOCK_SALES_GOODS_POSTING_SOURCES_SHARE: &str =
+    "finance_lock_sales_goods_posting_sources_share";
+pub const FINANCE_LOCK_PRODUCT_SALES_DEFAULTS_SHARE: &str =
+    "finance_lock_product_sales_defaults_share";
+pub const FINANCE_LOCK_PRODUCT_MONEY_SNAPSHOTS_SRE: &str =
+    "finance_lock_product_money_snapshots_sre";
 pub const FINANCE_LOCK_PAYROLL_OTHER_CHARTS_SHARE: &str = "finance_lock_payroll_other_charts_share";
-pub const FINANCE_LOCK_PAYROLL_OTHER_EVIDENCE_SHARE: &str = "finance_lock_payroll_other_evidence_share";
+pub const FINANCE_LOCK_PAYROLL_OTHER_EVIDENCE_SHARE: &str =
+    "finance_lock_payroll_other_evidence_share";
 pub const FINANCE_LOCK_PAYROLL_OTHER_EVIDENCE_SRE: &str = "finance_lock_payroll_other_evidence_sre";
-pub const FINANCE_LOCK_PAYROLL_OTHER_SETTINGS_SHARE: &str = "finance_lock_payroll_other_settings_share";
-pub const FINANCE_LOCK_INVENTORY_JOURNALS_EFFECTS_SRE: &str = "finance_lock_inventory_journals_effects_sre";
-
+pub const FINANCE_LOCK_PAYROLL_OTHER_SETTINGS_SHARE: &str =
+    "finance_lock_payroll_other_settings_share";
+pub const FINANCE_LOCK_INVENTORY_JOURNALS_EFFECTS_SRE: &str =
+    "finance_lock_inventory_journals_effects_sre";
 
 /// Native successor of the deferred book-boundary statement `SET CONSTRAINTS finance_book_projection IMMEDIATE`.
 pub const FINANCE_LOCK_BOOK_PROJECTION_IMMEDIATE: &str = "finance_lock_book_projection_immediate";
-const SQL_READ_LCK_BOOK_PROJECTION_IMMEDIATE: &str = "SET CONSTRAINTS finance_book_projection IMMEDIATE";
-const READ_LCK_BOOK_PROJECTION_IMMEDIATE: NativeLockStatement = NativeLockStatement { kind: FINANCE_LOCK_BOOK_PROJECTION_IMMEDIATE, sql: SQL_READ_LCK_BOOK_PROJECTION_IMMEDIATE, bind_count: 0 };
+const SQL_READ_LCK_BOOK_PROJECTION_IMMEDIATE: &str =
+    "SET CONSTRAINTS finance_book_projection IMMEDIATE";
+const READ_LCK_BOOK_PROJECTION_IMMEDIATE: NativeLockStatement = NativeLockStatement {
+    kind: FINANCE_LOCK_BOOK_PROJECTION_IMMEDIATE,
+    sql: SQL_READ_LCK_BOOK_PROJECTION_IMMEDIATE,
+    bind_count: 0,
+};
 
 /// Native successor of the deferred book-boundary statement `SET CONSTRAINTS finance_book_projection DEFERRED`.
 pub const FINANCE_LOCK_BOOK_PROJECTION_DEFERRED: &str = "finance_lock_book_projection_deferred";
-const SQL_READ_LCK_BOOK_PROJECTION_DEFERRED: &str = "SET CONSTRAINTS finance_book_projection DEFERRED";
-const READ_LCK_BOOK_PROJECTION_DEFERRED: NativeLockStatement = NativeLockStatement { kind: FINANCE_LOCK_BOOK_PROJECTION_DEFERRED, sql: SQL_READ_LCK_BOOK_PROJECTION_DEFERRED, bind_count: 0 };
+const SQL_READ_LCK_BOOK_PROJECTION_DEFERRED: &str =
+    "SET CONSTRAINTS finance_book_projection DEFERRED";
+const READ_LCK_BOOK_PROJECTION_DEFERRED: NativeLockStatement = NativeLockStatement {
+    kind: FINANCE_LOCK_BOOK_PROJECTION_DEFERRED,
+    sql: SQL_READ_LCK_BOOK_PROJECTION_DEFERRED,
+    bind_count: 0,
+};
 
 /// Native successor of the deferred book-boundary statement `SET CONSTRAINTS ALL IMMEDIATE`.
 pub const FINANCE_LOCK_ALL_CONSTRAINTS_IMMEDIATE: &str = "finance_lock_all_constraints_immediate";
 const SQL_READ_LCK_ALL_CONSTRAINTS_IMMEDIATE: &str = "SET CONSTRAINTS ALL IMMEDIATE";
-const READ_LCK_ALL_CONSTRAINTS_IMMEDIATE: NativeLockStatement = NativeLockStatement { kind: FINANCE_LOCK_ALL_CONSTRAINTS_IMMEDIATE, sql: SQL_READ_LCK_ALL_CONSTRAINTS_IMMEDIATE, bind_count: 0 };
+const READ_LCK_ALL_CONSTRAINTS_IMMEDIATE: NativeLockStatement = NativeLockStatement {
+    kind: FINANCE_LOCK_ALL_CONSTRAINTS_IMMEDIATE,
+    sql: SQL_READ_LCK_ALL_CONSTRAINTS_IMMEDIATE,
+    bind_count: 0,
+};
 
 /// Native successor of the retired `attachment-read-sources` closed Finance
 /// File owner LOCK TABLE. The table list is the fixed deduped union of the
 /// 29 `financeAttachmentReadTables` values and the 18 related tables in that
 /// exact order; no binds.
-pub const FINANCE_LOCK_ATTACHMENT_READ_SOURCES_SRE: &str = "finance_lock_attachment_read_sources_sre";
+pub const FINANCE_LOCK_ATTACHMENT_READ_SOURCES_SRE: &str =
+    "finance_lock_attachment_read_sources_sre";
 const LOCKS: &[NativeLockStatement] = &[
     NativeLockStatement {
         kind: FINANCE_LOCK_CHARTS_DIMENSIONS_SHARE,
@@ -626,7 +658,8 @@ const LOCKS: &[NativeLockStatement] = &[
         kind: FINANCE_LOCK_POS_BANK_ACCOUNTS_ROWU,
         sql: r#"SELECT id FROM finance_accounts WHERE company_id=? AND chart_id=? AND category='asset' AND control_kind='bank' AND status='active' AND (currency IS NULL OR currency=?) ORDER BY code,id FOR UPDATE"#,
         bind_count: 3,
-    },    NativeLockStatement {
+    },
+    NativeLockStatement {
         kind: FINANCE_LOCK_ASSETS_ONLY_SHARE,
         sql: r#"LOCK TABLE finance_assets IN SHARE MODE"#,
         bind_count: 0,
@@ -736,8 +769,20 @@ mod tests {
         for lock in LOCKS {
             assert!(lock.kind.starts_with("finance_lock_"), "{}", lock.kind);
             assert!(kinds.insert(lock.kind), "duplicate {}", lock.kind);
-            assert_eq!(lock.sql.matches('?').count(), lock.bind_count, "{}", lock.kind);
-            assert!(lock.sql.contains("FOR ") || lock.sql.starts_with("LOCK TABLE ") || lock.sql.starts_with("SELECT pg_advisory_xact_lock(") || lock.sql.starts_with("SET CONSTRAINTS "), "{}", lock.kind);
+            assert_eq!(
+                lock.sql.matches('?').count(),
+                lock.bind_count,
+                "{}",
+                lock.kind
+            );
+            assert!(
+                lock.sql.contains("FOR ")
+                    || lock.sql.starts_with("LOCK TABLE ")
+                    || lock.sql.starts_with("SELECT pg_advisory_xact_lock(")
+                    || lock.sql.starts_with("SET CONSTRAINTS "),
+                "{}",
+                lock.kind
+            );
             assert!(lock_statement(lock.kind).is_some());
         }
         assert_eq!(lock_statement("finance_lock_missing"), None);

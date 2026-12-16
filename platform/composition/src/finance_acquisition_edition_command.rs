@@ -42,7 +42,9 @@ use erpx_identity_access_server::public::{
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::{PgConnection, Row};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -74,10 +76,7 @@ fn acquisition_edition(error: PgTransactionError<BusinessError>) -> BusinessErro
 struct AcquisitionEditionCommandSources;
 
 impl HoldingWorkSourcePreparation for AcquisitionEditionCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_acquisition_edition_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -108,8 +107,14 @@ fn acquisition_edition_actor(
         iam: None,
         holding_id: current.holding_id().as_str().to_owned(),
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -118,7 +123,6 @@ fn acquisition_edition_actor(
             .collect(),
     }
 }
-
 
 fn acquisition_unavailable() -> BusinessError {
     BusinessError::new(
@@ -146,25 +150,19 @@ async fn inspect_acquisition_scopes(
 ) -> Result<(bool, Vec<(CompanyId, PurchaseWitness)>), BusinessError> {
     let mut purchased = true;
     let mut witnesses = Vec::new();
-    let actor_inspection = PgCompanyPurchaseReader::new(
-        holding.clone(),
-        actor_company.clone(),
-        &mut *c,
-        &catalogue,
-    )
-    .inspect(
-        &PurchaseRequest {
-            capabilities: vec!["finance.advanced".into()],
-            purpose: actor_purpose,
-            mode,
-        },
-        clock.now(),
-    )
-    .await
-    .map_err(acquisition_edition)?;
-    actor_inspection
-        .require_allowed()
-        ?;
+    let actor_inspection =
+        PgCompanyPurchaseReader::new(holding.clone(), actor_company.clone(), &mut *c, &catalogue)
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["finance.advanced".into()],
+                    purpose: actor_purpose,
+                    mode,
+                },
+                clock.now(),
+            )
+            .await
+            .map_err(acquisition_edition)?;
+    actor_inspection.require_allowed()?;
     purchased &= actor_inspection
         .access
         .iter()
@@ -191,8 +189,11 @@ async fn inspect_acquisition_scopes(
         )
         .await
         .map_err(acquisition_edition)?;
-        inspection.require_allowed()?;
-        purchased &= inspection.access.iter().all(|access| access.allowed_by_mode);
+        let witness = inspection.require_allowed()?.clone();
+        purchased &= inspection
+            .access
+            .iter()
+            .all(|access| access.allowed_by_mode);
         witnesses.push((source_company, inspection.witness));
     }
     Ok((purchased, witnesses))

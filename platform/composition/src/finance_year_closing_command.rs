@@ -17,21 +17,21 @@
 //! a custom impl like `FinanceBillingCorrectionCommandBackend`.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    lock_commercial_authority_sources, CapabilityPurpose, CommercialCatalogue,
-    PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_year_closing_command::{
-    decide_year_closing, lock_finance_year_closing_command_sources, prepare_year_closing,
-    FinanceYearClosingCommandActor, FinanceYearClosingCommandFacts,
+    FinanceYearClosingCommandActor, FinanceYearClosingCommandFacts, decide_year_closing,
+    lock_finance_year_closing_command_sources, prepare_year_closing,
 };
 use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
-    AccountPolicy, RequestAudience,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -215,7 +215,7 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceYearClosingCommandFacts {
@@ -226,7 +226,7 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_year_closing_command_sources(c).await?;
                             let actor = year_closing_actor(&current);
@@ -363,7 +363,7 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceYearClosingCommandFacts {
@@ -374,7 +374,7 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_year_closing_command_sources(c).await?;
                             let actor = year_closing_actor(&current);

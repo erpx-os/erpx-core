@@ -30,7 +30,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -61,10 +63,7 @@ fn business_set(error: PgTransactionError<BusinessError>) -> BusinessError {
 struct CompanyToolSetSources;
 
 impl HoldingWorkSourcePreparation for CompanyToolSetSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_company_tool_set_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -89,8 +88,14 @@ fn company_tool_set_actor(current: &AuthorizedWorkContext) -> FinanceCompanyTool
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
     }
 }
 
@@ -179,9 +184,7 @@ impl erpx_finance_server::public::company_tool_set_http::FinanceCompanyToolSetHt
                             } else {
                                 CapabilityPurpose::SettleExisting
                             };
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinanceCompanyToolSetFacts {
                                         has_write_permission: current
@@ -207,16 +210,14 @@ impl erpx_finance_server::public::company_tool_set_http::FinanceCompanyToolSetHt
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceCompanyToolSetFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_company_tool_set_sources(c).await?;
                             let actor = company_tool_set_actor(&current);

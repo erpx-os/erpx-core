@@ -31,7 +31,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -62,10 +64,7 @@ fn business_recognition(error: PgTransactionError<BusinessError>) -> BusinessErr
 struct RecognitionCommandSources;
 
 impl HoldingWorkSourcePreparation for RecognitionCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_recognition_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -86,8 +85,14 @@ fn recognition_actor(current: &AuthorizedWorkContext) -> FinanceRecognitionComma
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -206,7 +211,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceRecognitionCommandFacts {
@@ -217,7 +222,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
                             let actor = recognition_actor(&current);
@@ -349,7 +354,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceRecognitionCommandFacts {
@@ -360,7 +365,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
                             let actor = recognition_actor(&current);
@@ -493,7 +498,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceRecognitionCommandFacts {
@@ -504,7 +509,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
                             let actor = recognition_actor(&current);

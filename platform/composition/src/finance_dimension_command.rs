@@ -30,7 +30,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -79,10 +81,7 @@ fn finance_reference_capabilities(catalogue: &CommercialCatalogue) -> Vec<String
 struct DimensionCreateSources;
 
 impl HoldingWorkSourcePreparation for DimensionCreateSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_dimension_create_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -107,8 +106,14 @@ fn dimension_actor(current: &AuthorizedWorkContext) -> FinanceDimensionCreateAct
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
     }
 }
 
@@ -199,9 +204,7 @@ impl erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateH
                             // the first GRANTED for history, else
                             // accounting; its new-work denial
                             // surfaces with the commercial code.
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinanceDimensionCreateFacts {
                                         has_write_permission: current
@@ -224,10 +227,9 @@ impl erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateH
                             } else {
                                 let candidates = finance_reference_capabilities(&catalogue);
                                 let mut selected: Option<String> = None;
-                                for check_purpose in [
-                                    CapabilityPurpose::NewWork,
-                                    CapabilityPurpose::History,
-                                ] {
+                                for check_purpose in
+                                    [CapabilityPurpose::NewWork, CapabilityPurpose::History]
+                                {
                                     for capability in &candidates {
                                         let inspection = PgCompanyPurchaseReader::new(
                                             holding.clone(),
@@ -259,8 +261,8 @@ impl erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateH
                                         break;
                                     }
                                 }
-                                let capability = selected
-                                    .unwrap_or_else(|| "finance.accounting".to_owned());
+                                let capability =
+                                    selected.unwrap_or_else(|| "finance.accounting".to_owned());
                                 let inspection = PgCompanyPurchaseReader::new(
                                     holding.clone(),
                                     company.clone(),
@@ -276,18 +278,14 @@ impl erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateH
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased = inspection
-                                    .access
-                                    .iter()
-                                    .all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceDimensionCreateFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_dimension_create_sources(c).await?;
                             let actor = dimension_actor(&current);

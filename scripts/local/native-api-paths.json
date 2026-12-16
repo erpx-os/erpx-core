@@ -3440,6 +3440,394 @@
       "path": "finance/business-bills/{id}/revisions"
     },
     {
+      "method": "GET",
+      "path": "finance/group-editions"
+    },
+    {
+      "method": "GET",
+      "path": "finance/group-editions/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/report-snapshots/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/thai-documents/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-packages/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/bank-match-groups"
+    },
+    {
+      "method": "GET",
+      "path": "finance/collection-cases"
+    },
+    {
+      "method": "GET",
+      "path": "finance/cash-forecast"
+    },
+    {
+      "method": "GET",
+      "path": "finance/planning"
+    },
+    {
+      "method": "GET",
+      "path": "finance/budget-revisions/{id}/actuals"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages"
+    },
+    {
+      "method": "GET",
+      "path": "finance/year-closings"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/assets"
+    },
+    {
+      "method": "GET",
+      "path": "finance/assets/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-identities"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding-months"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding-months/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding"
+    },
+    {
+      "method": "GET",
+      "path": "finance/thai-documents/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-register"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-entries/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-corrections/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-packages/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/charts"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refund-instructions/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refunds"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refunds/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/periods"
+    },
+    {
+      "method": "GET",
+      "path": "finance/intercompany"
+    },
+    {
+      "method": "GET",
+      "path": "finance/group-entities"
+    },
+    {
+      "method": "GET",
+      "path": "finance/consolidation-runs"
+    },
+    {
+      "method": "GET",
+      "path": "finance/accrual-schedules"
+    },
+    {
+      "method": "GET",
+      "path": "finance/calculation-runs/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/aging"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-csv-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-csv-imports"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/revise"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/test-deliver"
+    },
+    {
+      "method": "POST",
+      "path": "finance/group-entities"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/match"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/settle"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/eliminate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/activate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/depreciate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/disposals"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-disposals/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-disposals/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/prepare"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/eliminations"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/publish"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-eliminations/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-eliminations/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/parties"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-codes"
+    },
+    {
+      "method": "POST",
+      "path": "finance/budgets"
+    },
+    {
+      "method": "POST",
+      "path": "finance/leases"
+    },
+    {
+      "method": "POST",
+      "path": "finance/loans"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-contracts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-obligations"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refunds/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refunds/{id}/instructions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/bank-evidence"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/exception"
+    },
+    {
+      "method": "POST",
+      "path": "finance/setup/starter"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/export"
+    },
+    {
       "method": "POST",
       "path": "legal"
     },

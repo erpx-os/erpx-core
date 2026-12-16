@@ -15410,6 +15410,33 @@
       ]
     },
     {
+      "id": "finance.native-finance-route-gone.unit",
+      "lane": "unit",
+      "owner": "finance",
+      "modules": [
+        "finance"
+      ],
+      "files": [
+        "tests/unit/finance/native-catchall-finance-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Finance catch-all TS handler deleted; native finance_surface admission/family mounts and gateway pins must stay exact."
+      },
+      "framework": "vitest",
+      "apps": [
+        "finance"
+      ],
+      "packages": [
+        "@erpx/finance-server"
+      ]
+    },
+    {
       "lane": "unit",
       "owner": "commerce",
       "modules": [

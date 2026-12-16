@@ -20317,3 +20317,16 @@ mod tests {
         }
     }
 }
+
+/// Finance-owned copy of the Organization active-Company read
+/// (`org_read_active_company_by_id` in the organization crate), executed
+/// verbatim by the intercompany group-entity command.
+pub const RD_INTERCOMPANY_ACTIVE_COMPANY: &str = "finance_rd_intercompany_active_company";
+const SQL_RD_INTERCOMPANY_ACTIVE_COMPANY: &str =
+    "SELECT id FROM organization_nodes WHERE id=? AND kind='company' AND status='active'";
+const READ_INTERCOMPANY_ACTIVE_COMPANY: NativeReadStatement = NativeReadStatement {
+    kind: RD_INTERCOMPANY_ACTIVE_COMPANY,
+    sql: SQL_RD_INTERCOMPANY_ACTIVE_COMPANY,
+    bind_count: 1,
+    scope: "holding",
+};

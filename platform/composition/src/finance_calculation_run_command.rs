@@ -21,9 +21,8 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_calculation_run_command::{
     DecidedCalculationRunResult, FinanceCalculationRunCommandActor,
-    FinanceCalculationRunCommandFacts, PreparedCalculationRunResult,
-    create_calculation_run, decide_calculation_run,
-    lock_finance_calculation_run_command_sources,
+    FinanceCalculationRunCommandFacts, PreparedCalculationRunResult, create_calculation_run,
+    decide_calculation_run, lock_finance_calculation_run_command_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -35,7 +34,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -66,10 +67,7 @@ fn business_calculation_run(error: PgTransactionError<BusinessError>) -> Busines
 struct CalculationRunCommandSources;
 
 impl HoldingWorkSourcePreparation for CalculationRunCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_calculation_run_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -80,9 +78,7 @@ impl HoldingWorkSourcePreparation for CalculationRunCommandSources {
 /// Organization-id actor for the owner fingerprint and the
 /// independent-approver rule. The TS authority/iam facts stay
 /// unset (landed C2/C3 shape); linked person user ids are carried (the TS decide rule is direct-only).
-fn calculation_run_actor(
-    current: &AuthorizedWorkContext,
-) -> FinanceCalculationRunCommandActor {
+fn calculation_run_actor(current: &AuthorizedWorkContext) -> FinanceCalculationRunCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -94,8 +90,14 @@ fn calculation_run_actor(
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
         holding_id: current.holding_id().as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -214,7 +216,7 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceCalculationRunCommandFacts {
@@ -225,7 +227,7 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_calculation_run_command_sources(c).await?;
                             let actor = calculation_run_actor(&current);
@@ -363,7 +365,7 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
+                                let witness = inspection.require_allowed()?.clone();
                                 let purchased =
                                     inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceCalculationRunCommandFacts {
@@ -374,7 +376,7 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_calculation_run_command_sources(c).await?;
                             let actor = calculation_run_actor(&current);

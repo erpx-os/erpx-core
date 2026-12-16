@@ -32,7 +32,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -63,10 +65,7 @@ fn business_book_rule(error: PgTransactionError<BusinessError>) -> BusinessError
 struct BookRuleCommandSources;
 
 impl HoldingWorkSourcePreparation for BookRuleCommandSources {
-    fn prepare<'c>(
-        &'c self,
-        c: &'c mut PgConnection,
-    ) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_finance_book_rule_command_sources(c).await?;
             lock_commercial_authority_sources(c).await
@@ -94,8 +93,14 @@ fn book_rule_actor(current: &AuthorizedWorkContext) -> FinanceBookRuleCommandAct
         authority: None,
         iam: None,
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         person_user_ids: current
             .command_iam_metadata()
             .person_user_ids
@@ -124,7 +129,7 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
     ) -> erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRuleCommandHttpFuture<
         'a,
         erpx_finance_server::public::finance_book_rule_command::PreparedBookRuleResult,
-    > {
+    >{
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -184,9 +189,7 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.write")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinanceBookRuleCommandFacts {
                                         has_write_permission: current
@@ -214,18 +217,16 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBookRuleCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
+                                    has_write_permission: current.has_permission("finance.write"),
                                     has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_book_rule_command_sources(c).await?;
                             let actor = book_rule_actor(&current);
@@ -264,7 +265,7 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
     ) -> erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRuleCommandHttpFuture<
         'a,
         erpx_finance_server::public::finance_book_rule_command::DecidedBookRuleResult,
-    > {
+    >{
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -327,9 +328,7 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.approve")?;
-                            let (facts, witness) = if mode
-                                == PackageEnforcementMode::Disabled
-                            {
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (
                                     FinanceBookRuleCommandFacts {
                                         has_write_permission: current
@@ -357,18 +356,16 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                     clock.now(),
                                 )
                                 .await?;
-                                inspection.require_allowed()?;
-                                let purchased =
-                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let witness = inspection.require_allowed()?.clone();
+                                let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
                                 let facts = FinanceBookRuleCommandFacts {
-                                    has_write_permission: current
-                                        .has_permission("finance.write"),
-                                        has_approve_permission: current
+                                    has_write_permission: current.has_permission("finance.write"),
+                                    has_approve_permission: current
                                         .has_permission("finance.approve"),
                                     purchased,
                                     enforcement_disabled: false,
                                 };
-                                (facts, Some(inspection.witness))
+                                (facts, Some(witness))
                             };
                             lock_finance_book_rule_command_sources(c).await?;
                             let actor = book_rule_actor(&current);
