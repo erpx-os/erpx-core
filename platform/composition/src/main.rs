@@ -176,6 +176,7 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
         [command, option, path] if command == "local-api" && option == "--local-config" => {
             erpx_platform_composition::private_development_api::run_local_api_file(
                 std::path::Path::new(path),
+                shutdown(),
             )
             .await
             .map_err(str::to_owned)

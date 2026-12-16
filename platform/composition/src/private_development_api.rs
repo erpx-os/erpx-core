@@ -130,7 +130,8 @@ use erpx_platform_runtime_server::public::{
     postgres::{
         DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, MigrationTrack, PgRequestLease,
         PgTransactionError, PgUnitOfWork, PoolLimits, TransactionOptions, WorkerAttestationRequest,
-        attest_worker_database, load_migrations, verify_current_migration_inventory,
+        attest_worker_database, load_migrations, migrate_database,
+        verify_current_migration_inventory,
     },
     validate_foundation_address,
 };
@@ -3022,6 +3023,7 @@ struct LocalConfigurationDocument {
     listen: String,
     data_home: String,
     database: LocalDatabaseDocument,
+    holding_database: LocalDatabaseDocument,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3032,6 +3034,7 @@ pub struct LocalApiConfiguration {
     listen: SocketAddr,
     data_home: std::path::PathBuf,
     database: RuntimeDatabase,
+    holding_database: RuntimeDatabase,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3103,10 +3106,21 @@ impl LocalApiConfiguration {
             .map_err(|_| "LOCAL_LOOPBACK_PORT_REQUIRED")?;
         let data_home = local_data_home(&doc.data_home)?;
         let database = local_database(&doc.database.url)?;
+        let holding_database = local_database(&doc.holding_database.url)?;
+        let control_name = url::Url::parse(&doc.database.url)
+            .map(|url| url.path().trim_matches('/').to_owned())
+            .unwrap_or_default();
+        let holding_name = url::Url::parse(&doc.holding_database.url)
+            .map(|url| url.path().trim_matches('/').to_owned())
+            .unwrap_or_default();
+        if !control_name.is_empty() && control_name == holding_name {
+            return Err("LOCAL_DATABASES_MUST_BE_DISTINCT");
+        }
         Ok(Self {
             listen,
             data_home,
             database,
+            holding_database,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3160,32 +3174,189 @@ fn check_local_data_home(path: &Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
-pub async fn run_local_api_file(path: &Path) -> Result<(), &'static str> {
-    let configuration = LocalApiConfiguration::from_file(path)?;
-    check_local_data_home(&configuration.data_home)?;
+const LOCAL_HOLDING_ID: &str = "h001";
+const LOCAL_HOLDING_SLUG: &str = "local";
+const LOCAL_HOLDING_HOST: &str = "local.erpx.local";
+const LOCAL_ACCOUNT_HOST: &str = "account.erpx.local";
+
+impl LocalApiConfiguration {
+    fn into_development_configuration(
+        self,
+    ) -> Result<DevelopmentApiConfiguration, &'static str> {
+        let holding_id =
+            HoldingId::new(LOCAL_HOLDING_ID).map_err(|_| "PRIVATE_API_HOLDING_INVALID")?;
+        let registration = ConfiguredAccountHolding {
+            holding_id: holding_id.clone(),
+            slug: LOCAL_HOLDING_SLUG.to_owned(),
+            write_binding: "HOLDING_H001_DB".to_owned(),
+            read_binding: "HOLDING_H001_READ_DB".to_owned(),
+            files_binding: "HOLDING_H001_FILES".to_owned(),
+        };
+        let policy = Arc::new(AccountPolicy {
+            account_origin: format!("https://{LOCAL_ACCOUNT_HOST}"),
+            account_host: LOCAL_ACCOUNT_HOST.to_owned(),
+            environment: "development".to_owned(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: format!("https://{LOCAL_HOLDING_HOST}"),
+                host: LOCAL_HOLDING_HOST.to_owned(),
+                audience: format!(
+                    "holding:development:{LOCAL_HOLDING_ID}:{LOCAL_HOLDING_HOST}"
+                ),
+            }],
+            products: Vec::new(),
+        });
+        let holdings_registry = Arc::new(
+            ConfiguredHoldingRegistry::new(&policy, vec![registration.clone()])
+                .map_err(|_| "PRIVATE_API_BINDINGS_INVALID")?,
+        );
+        Ok(DevelopmentApiConfiguration {
+            profile: Profile::Development,
+            environment: "development".to_owned(),
+            #[cfg(feature = "files-scan-worker")]
+            field_files_providers: None,
+            #[cfg(feature = "files-scan-worker")]
+            field_files_policy: crate::field_attachment_intake_http::FieldIntakePolicy {
+                mode: crate::field_attachment_intake_http::FieldIntakeMode::Disabled,
+                uploads_frozen: true,
+            },
+            field_files_companies: BTreeMap::new(),
+            listen: self.listen,
+            policy,
+            password_workers: 1,
+            maximum_requests: 8,
+            request_timeout: Duration::from_millis(5000),
+            holdings_registry,
+            control: self.database,
+            control_read: None,
+            holdings: vec![HoldingConfiguration {
+                host: LOCAL_HOLDING_HOST.to_owned(),
+                registration,
+                database: self.holding_database,
+                read_database: None,
+                projection_database: None,
+            }],
+            products: Vec::new(),
+            finance_journal_reads: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
+            pos_companies: BTreeMap::new(),
+            crm_companies: BTreeMap::new(),
+            operations_companies: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
+            commerce_companies: BTreeMap::new(),
+            assets_companies: BTreeMap::new(),
+            platform_administration_companies: BTreeMap::new(),
+            platform_billing_forecast_holdings: None,
+            maintenance_companies: BTreeMap::new(),
+            finance_field_service_invoice_reads: BTreeSet::new(),
+            finance_field_service_invoice_posts: BTreeSet::new(),
+            finance_field_service_receipt_writes: BTreeSet::new(),
+            finance_journal_posts: BTreeSet::new(),
+            finance_field_service_journal_posts: BTreeSet::new(),
+            finance_journal_creates: BTreeSet::new(),
+            finance_journal_edits: BTreeSet::new(),
+            finance_journal_reversals: BTreeSet::new(),
+            support_ticket_writes: Vec::new(),
+            support_incident_writes: Vec::new(),
+            support_session_writes: Vec::new(),
+            support_sla_writes: Vec::new(),
+            support_evidence_writes: Vec::new(),
+            field_service_reads: BTreeMap::new(),
+            inventory_availability_reads: BTreeMap::new(),
+            field_service_workspace_reads: BTreeSet::new(),
+            field_service_parts_posting_setups: BTreeSet::new(),
+            field_service_parts_prerequisites: BTreeSet::new(),
+            field_service_stock_setups: BTreeSet::new(),
+            field_service_initial_counts: BTreeMap::new(),
+            field_service_source_record_reads: BTreeMap::new(),
+            field_attachment_links: BTreeMap::new(),
+            field_attachment_binds: BTreeMap::new(),
+            field_service_work_reads: BTreeSet::new(),
+            field_service_detail_reads: BTreeSet::new(),
+            field_service_reservations: BTreeSet::new(),
+            field_service_issues: BTreeSet::new(),
+            field_service_requests: BTreeSet::new(),
+            field_service_order_creates: BTreeSet::new(),
+            field_service_visits: BTreeSet::new(),
+            field_service_visit_completions: BTreeSet::new(),
+            field_service_visit_recoveries: BTreeSet::new(),
+            field_service_order_cancellations: BTreeSet::new(),
+            field_service_billing_releases: BTreeSet::new(),
+            field_service_agreement_reviews: BTreeSet::new(),
+            field_service_agreement_creates: BTreeSet::new(),
+            account_bootstrap: true,
+            service_package_lifecycle: None,
+            commercial_package_grants: None,
+            account_security_keys: None,
+            directory: None,
+        })
+    }
+}
+
+async fn apply_local_migrations(
+    configuration: &LocalApiConfiguration,
+) -> Result<(), &'static str> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let limits = PoolLimits {
         max_connections: 1,
-        acquire_timeout: Duration::from_secs(2),
+        acquire_timeout: Duration::from_secs(5),
     };
-    let pool = configuration
-        .database
-        .connect(limits)
-        .await
-        .map_err(|_| "LOCAL_DATABASE_UNAVAILABLE")?;
-    let probe = tokio::time::timeout(Duration::from_secs(2), pool.raw().acquire()).await;
-    let available = match probe {
-        Ok(Ok(connection)) => {
-            drop(connection);
-            true
-        }
-        _ => false,
-    };
-    pool.close().await;
-    if available {
-        Err("LOCAL_API_NOT_READY")
-    } else {
-        Err("LOCAL_DATABASE_UNAVAILABLE")
+    for (database, track) in [
+        (&configuration.database, MigrationTrack::Control),
+        (&configuration.holding_database, MigrationTrack::HoldingWrite),
+    ] {
+        let pool = database
+            .connect(limits)
+            .await
+            .map_err(|_| "LOCAL_DATABASE_UNAVAILABLE")?;
+        let files = load_migrations(&root, track)
+            .await
+            .map_err(|_| "LOCAL_MIGRATION_FAILED")?;
+        let result = migrate_database(&pool, track, &files)
+            .await
+            .map_err(|_| "LOCAL_MIGRATION_FAILED");
+        pool.close().await;
+        result?;
     }
+    Ok(())
+}
+
+pub async fn run_local_api_file(
+    path: &Path,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), &'static str> {
+    let configuration = LocalApiConfiguration::from_file(path)?;
+    check_local_data_home(&configuration.data_home)?;
+    apply_local_migrations(&configuration).await?;
+    let configuration = configuration.into_development_configuration()?;
+    let runtime = assemble_development_api(
+        configuration,
+        Arc::new(SystemAccountClock),
+        Arc::new(SystemAuthenticationSecrets),
+    )
+    .await?;
+    let listener = match tokio::net::TcpListener::bind(runtime.listen_address()).await {
+        Ok(listener) => listener,
+        Err(_) => {
+            runtime.close().await;
+            return Err("PRIVATE_API_LISTEN_FAILED");
+        }
+    };
+    eprintln!(
+        "Local API listening on {}; readiness remains unavailable.",
+        runtime.listen_address()
+    );
+    let result = axum::serve(listener, runtime.router())
+        .with_graceful_shutdown(shutdown)
+        .await;
+    runtime.close().await;
+    result.map_err(|_| "PRIVATE_API_HTTP_FAILED")
 }
 
 struct CheckedAssembly {
@@ -27683,7 +27854,8 @@ mod local_configuration_tests {
             "transport": "direct-loopback",
             "listen": "127.0.0.1:3320",
             "dataHome": "/Users/tester/Library/Application Support/ERPX Local",
-            "database": {"url": "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main"}
+            "database": {"url": "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main"},
+            "holdingDatabase": {"url": "postgres://erpx_local_holding_app:synthetic@127.0.0.1:5432/erpx_local_holding"}
         })
     }
 
@@ -27703,7 +27875,7 @@ mod local_configuration_tests {
 
     #[test]
     fn missing_and_unknown_fields_are_rejected() {
-        for field in ["version", "mode", "transport", "listen", "dataHome", "database"] {
+        for field in ["version", "mode", "transport", "listen", "dataHome", "database", "holdingDatabase"] {
             let mut document = document();
             document
                 .as_object_mut()
@@ -27762,6 +27934,40 @@ mod local_configuration_tests {
                 "{home}"
             );
         }
+    }
+
+    #[test]
+    fn identical_control_and_holding_databases_are_rejected() {
+        let mut document = document();
+        document["holdingDatabase"] = document["database"].clone();
+        assert_eq!(
+            LocalApiConfiguration::parse(&document.to_string()).err(),
+            Some("LOCAL_DATABASES_MUST_BE_DISTINCT")
+        );
+    }
+
+    #[test]
+    fn local_configuration_converts_to_single_holding_development() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        assert_eq!(
+            converted.listen,
+            "127.0.0.1:3320".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(converted.holdings.len(), 1);
+        let holding = &converted.holdings[0];
+        assert_eq!(holding.registration.holding_id.as_str(), "h001");
+        assert_eq!(holding.registration.slug, "local");
+        assert_eq!(holding.host, "local.erpx.local");
+        assert!(converted.account_bootstrap);
+        assert_eq!(
+            converted.operations_companies.get(&converted.holdings[0].registration.holding_id).map(|companies| companies.len()),
+            Some(1)
+        );
+        assert_eq!(converted.policy.account_host, "account.erpx.local");
     }
 
     #[test]
