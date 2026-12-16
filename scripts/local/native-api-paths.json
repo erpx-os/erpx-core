@@ -1780,6 +1780,22 @@
       "path": "finance/book-adjustments"
     },
     {
+      "method": "POST",
+      "path": "finance/book-adjustments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reverse"
+    },
+    {
       "method": "GET",
       "path": "finance/business-contracts"
     },
