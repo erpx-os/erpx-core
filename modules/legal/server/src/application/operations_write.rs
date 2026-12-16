@@ -58,6 +58,16 @@ fn invalid(message: impl Into<String>) -> BusinessError {
     BusinessError::new(FailureKind::InvalidInput, "LEGAL_INVALID", message)
 }
 
+pub struct CommitRevision<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub key: &'a CommandKey,
+    pub request_hash: &'a str,
+    pub aggregate: &'a str,
+    pub version: i64,
+    pub result: Value,
+    pub now: i64,
+}
+
 /// One serializable Legal write-composing unit. Every method borrows the
 /// caller's connection; none opens an independent transaction.
 pub trait LegalWriteOperationsPorts {
@@ -123,13 +133,7 @@ pub trait LegalWriteOperationsPorts {
     /// The retained outer `legal.revision` commit with no staged writes.
     fn commit_revision<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        key: &'a CommandKey,
-        request_hash: &'a str,
-        aggregate: &'a str,
-        version: i64,
-        result: Value,
-        now: i64,
+        req: CommitRevision<'a>,
     ) -> OperationsFuture<'a, Value>;
 }
 
@@ -358,15 +362,15 @@ pub async fn execute_revision_create_command<P: LegalWriteOperationsPorts>(
         )
         .await?;
     ports
-        .commit_revision(
+        .commit_revision(CommitRevision {
             actor,
             key,
             request_hash,
-            &original.id,
-            original.version + 1,
-            created,
+            aggregate: &original.id,
+            version: original.version + 1,
+            result: created,
             now,
-        )
+        })
         .await
 }
 
@@ -514,16 +518,10 @@ mod tests {
         }
         fn commit_revision<'a>(
             &'a mut self,
-            _: &'a LegalAuxiliaryActor,
-            _: &'a CommandKey,
-            _: &'a str,
-            _: &'a str,
-            version: i64,
-            result: Value,
-            _: i64,
+            req: CommitRevision<'a>,
         ) -> OperationsFuture<'a, Value> {
-            self.calls.push(format!("commit_revision:{version}"));
-            Box::pin(async move { Ok(result) })
+            self.calls.push(format!("commit_revision:{}", req.version));
+            Box::pin(async move { Ok(req.result) })
         }
     }
 

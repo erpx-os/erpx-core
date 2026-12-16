@@ -488,11 +488,10 @@ pub fn front_parts(workspace: &SwitcherWorkspace) -> Result<FrontRoleScope, Busi
 }
 
 fn json_int(value: &Value) -> Option<i64> {
-    if let Some(int) = value.as_i64() {
-        if value.is_i64() || value.is_u64() {
+    if let Some(int) = value.as_i64()
+        && (value.is_i64() || value.is_u64()) {
             return Some(int);
         }
-    }
     let float = value.as_f64()?;
     if float.fract() == 0.0 && float.abs() < 9_223_372_036_854_775_808.0 {
         Some(float as i64)

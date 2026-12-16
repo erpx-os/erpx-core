@@ -112,10 +112,10 @@ fn ok(value: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -268,7 +268,7 @@ pub fn admit(command: &NativeLegalCommand) -> Result<(), BusinessError> {
 }
 
 /// Read one required, unambiguous caller context header.
-pub(crate) fn context_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+pub(crate) fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
@@ -320,9 +320,7 @@ async fn native_command(
 ) -> Response {
     let result = async {
         let target = selected_target(&state.targets, request.headers(), &slug)?;
-        if let Err(error) = no_query(request.uri().query()) {
-            return Err(error);
-        }
+        no_query(request.uri().query())?;
         let parsed = parse_command(request, &target.origin, BODY_LIMIT).await?;
         require_context(&parsed.headers)?;
         let command: NativeLegalCommand =

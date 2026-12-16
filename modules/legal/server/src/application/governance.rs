@@ -356,11 +356,10 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
     let action = GovernanceAction::parse(&wire.action)
         .ok_or_else(|| invalid("Use a current Legal governance action."))?;
     let reason = validate_reason(wire.reason.as_deref().unwrap_or_default())?;
-    if let Some(expected) = wire.expected_version {
-        if expected <= 0 {
+    if let Some(expected) = wire.expected_version
+        && expected <= 0 {
             return Err(invalid("Use a current Legal governance version."));
         }
-    }
     let mut command = GovernanceCommand {
         action,
         id: wire.id.clone(),
@@ -451,8 +450,8 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
             positive(wire.authority_version)?;
         }
     }
-    if !action.is_form() {
-        if wire
+    if !action.is_form()
+        && wire
             .id
             .as_deref()
             .map(str::trim)
@@ -461,7 +460,6 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
         {
             return Err(invalid("Choose the current Legal record."));
         }
-    }
     Ok(command)
 }
 
@@ -622,11 +620,10 @@ pub async fn execute_governance_command<P: LegalGovernancePorts>(
                     return Err(legal_invalid("Use a valid number for the intake field.").into());
                 }
             }
-            if let Some(owner) = &command.escalation_owner {
-                if !ports.escalation_member(&item_id, owner).await? {
+            if let Some(owner) = &command.escalation_owner
+                && !ports.escalation_member(&item_id, owner).await? {
                     return Err(legal_invalid("Escalation owner needs explicit access.").into());
                 }
-            }
             let answers_json = serde_json::to_string(answers)
                 .map_err(|_| invalid("Supply the intake answers."))?;
             ports

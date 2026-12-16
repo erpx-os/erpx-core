@@ -163,10 +163,10 @@ pub fn validate_request(request: &UsageReadRequest) -> Result<UsageReadKind, Bus
         UsageReadKind::StoredOriginals => {
             valid_timestamp(request.start)
                 && valid_timestamp(request.end)
-                && request.branch_id.as_deref().is_none_or(|v| valid_id(v))
+                && request.branch_id.as_deref().is_none_or(valid_id)
         }
         UsageReadKind::UnreconciledOriginals => {
-            valid_timestamp(request.end) && request.branch_id.as_deref().is_none_or(|v| valid_id(v))
+            valid_timestamp(request.end) && request.branch_id.as_deref().is_none_or(valid_id)
         }
         UsageReadKind::Reconciliation | UsageReadKind::EarliestOriginal => no_params,
     };

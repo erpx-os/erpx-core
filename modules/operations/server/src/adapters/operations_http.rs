@@ -71,9 +71,7 @@ impl OperationsHttpCommand {
                 input.source.kind == SourceKind::FieldServiceOrder
             }
             OperationsHttpCommand::DraftPolicy(input) => input
-                .source_kinds
-                .iter()
-                .any(|kind| *kind == SourceKind::FieldServiceOrder),
+                .source_kinds.contains(&SourceKind::FieldServiceOrder),
             OperationsHttpCommand::ChangeException(_)
             | OperationsHttpCommand::ReviewPolicy(_) => false,
         }

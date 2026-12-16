@@ -3,7 +3,7 @@
 //! serializable unit on the owning pool, executes the admitted owner statement
 //! and commits the receipt/audit/outbox ledger in that same unit.
 use erpx_crm_server::public::native_command::{
-    NativeCommand, PgNativeCommandRepository, admit, execute_native_command,
+    PgNativeCommandRepository, admit, execute_native_command,
 };
 use erpx_crm_server::public::native_command_http::{
     NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
@@ -184,12 +184,12 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for CrmNativeBac
                     let caller = caller.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
-                        let mut repository = PgNativeCommandRepository::new(connection);
-                        let outcome =
+                        let outcome = {
+                            let mut repository = PgNativeCommandRepository::new(connection);
                             execute_native_command(&write_command, &write_key, &mut repository)
                                 .await
-                                .map_err(PgTransactionError::Business)?;
-                        drop(repository);
+                                .map_err(PgTransactionError::Business)?
+                        };
                         ledger(connection, &caller, &kind, &write_key, now, outcome.rows).await?;
                         Ok((outcome.rows, json!({"kind": kind, "rows": outcome.rows})))
                     })

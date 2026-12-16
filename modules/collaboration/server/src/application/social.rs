@@ -997,14 +997,13 @@ pub async fn execute<P: SocialUnit>(
                     return Err(invalid().into());
                 }
                 validate_post_sources(&sources_json)?;
-                if let Some(kind) = audience_kind.as_deref() {
-                    if !matches!(
+                if let Some(kind) = audience_kind.as_deref()
+                    && !matches!(
                         kind,
                         "company" | "branch" | "department" | "participants" | "team" | "project"
                     ) {
                         return Err(invalid().into());
                     }
-                }
                 let content_facts = match &content_json {
                     Some(json) => Some(parse_post_content(json)?),
                     None => None,

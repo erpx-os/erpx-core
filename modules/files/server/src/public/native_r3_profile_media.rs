@@ -5,7 +5,8 @@
 pub use crate::adapters::native_r3_profile_media::{
     ACTIVE_MEMBER_SQL, AVATAR_SQL, COVER_SQL, MediaBytes, MediaKind, MediaRow,
     PgProfileMediaRowStore, ProfileMediaAuthority, ProfileMediaContext, ProfileMediaFileStore,
-    ProfileMediaRowStore, ProfileMediaTarget, ProfileMediaWriteActor, handle, removal_request_hash,
+    ProfileMediaRowStore, ProfileMediaStores, ProfileMediaTarget, ProfileMediaTargetEntry,
+    ProfileMediaWriteActor, handle, removal_request_hash,
     router, router_per_target, upload_request_hash,
 };
 pub use crate::adapters::native_r3_profile_media_stores::{

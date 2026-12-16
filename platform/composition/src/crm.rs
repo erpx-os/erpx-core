@@ -1403,7 +1403,7 @@ impl<W: Clock + Sync> Effects<'_, W> {
         let locks = self
             .recipient_locks
             .as_ref()
-            .ok_or_else(|| command_changed())?;
+            .ok_or_else(command_changed)?;
         let recipient = inspect_sales_recipient(
             c,
             locks,

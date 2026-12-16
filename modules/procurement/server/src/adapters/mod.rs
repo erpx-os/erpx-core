@@ -22,7 +22,6 @@ pub(crate) mod finance_supplier_bill_match;
 pub(crate) mod portal_commerce_locks;
 
 pub(crate) mod supplier_promise_staged;
-pub(crate) mod rfq_transition_stage;
 pub(crate) mod rfq_notification_source;
 pub(crate) mod rfq_target_source;
 pub(crate) mod rfq_request_allocations;
@@ -35,3 +34,9 @@ pub(crate) mod native_r3_rfq_write;
 pub(crate) mod rfq_write_staging;
 pub(crate) mod procurement_work;
 pub(crate) mod owner_projection_head;
+
+/// Static owner predicate for the Workflow assertion, with $1/$2 reserved
+/// for command key and step. Scope placeholders follow the TS guard order.
+pub fn rfq_version_assertion_predicate() -> &'static str {
+    "EXISTS(SELECT 1 FROM procurement_rfqs r WHERE r.id=$3 AND r.version=$4 AND r.status=$5 AND r.company_id=$6 AND ($7::text IS NULL OR r.branch_id=$7) AND ($8::text IS NULL OR r.department_id=$8))"
+}

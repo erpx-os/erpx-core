@@ -27,7 +27,8 @@ use crate::adapters::attachment_create_set_postgres::{
     AttachmentCreateSetAuthority, PostgresAttachmentCreateSet,
 };
 use crate::adapters::attachment_create_set_use_cases::{
-    AttachmentCreateSetEnvironment, AttachmentIntakeReadiness, create_attachment_set,
+    AttachmentCreateSetEnvironment, AttachmentIntakeReadiness, CreateSetCall,
+    create_attachment_set,
 };
 use crate::adapters::attachment_read_postgres::PostgresAttachmentRead;
 use crate::adapters::attachment_read_use_cases::{
@@ -586,10 +587,12 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             &ports,
             &reader,
             &input,
-            key,
-            &self.environment,
-            false,
-            now,
+            CreateSetCall {
+                idempotency_key: key,
+                environment: &self.environment,
+                compatibility_adapter: false,
+                now,
+            },
         )
         .await
         .map_err(business)?;
@@ -709,7 +712,7 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             .as_deref()
             .map(js_trim)
             .filter(|value| !value.is_empty());
-        let recorded: Option<(
+        type RecordedRow = (
             String,
             String,
             String,
@@ -718,7 +721,8 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             Option<String>,
             Option<String>,
             i64,
-        )> = sqlx::query_as(
+        );
+        let recorded: Option<RecordedRow> = sqlx::query_as(
             "SELECT u.attachment_set_id,u.attachment_link_id,u.original_name,u.media_type,\
              u.declared_bytes,l.caption,l.supersedes_link_id,u.expires_at \
              FROM upload_intents u JOIN attachment_links l ON l.id=u.attachment_link_id \

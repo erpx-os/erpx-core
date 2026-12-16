@@ -119,7 +119,7 @@ pub fn company_money_reads_with_search(
 mod tests {
     use super::*;
     use erpx_finance_server::public::ManualRate;
-    use erpx_platform_runtime_server::public::http_support::{body, Body, Request, StatusCode};
+    use erpx_platform_runtime_server::public::http_support::{Body, Request, StatusCode};
     use tower::ServiceExt;
 
     struct Fake;

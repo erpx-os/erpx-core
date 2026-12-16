@@ -20,7 +20,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -244,11 +244,9 @@ pub fn parse_daily_plan_save(raw: &Value) -> Result<DailyPlanSave, BusinessError
         }
         if let (Some(start), Some(planned)) =
             (item.reference.start_minute, item.reference.planned_minutes)
-        {
-            if start + planned > 1440 {
+            && start + planned > 1440 {
                 return Err(validation("Finish the time block within the selected day."));
             }
-        }
     }
     Ok(DailyPlanSave {
         date,
@@ -528,6 +526,16 @@ pub trait DailyPlanSnapshotPort: Send + Sync {
     ) -> DailyPlanFuture<'a, DailyPlanSnapshot>;
 }
 
+pub struct DailyPlanWrite<'a> {
+    pub actor: &'a DailyPlanActor,
+    pub date: &'a str,
+    pub items_json: &'a str,
+    pub version: i64,
+    pub key: &'a str,
+    pub now_ms: i64,
+    pub expected_version: i64,
+}
+
 /// Stored-plan persistence (TS `DailyPlanUnit.read/write`).
 pub trait DailyPlanStore: Send + Sync {
     fn read<'a>(
@@ -536,16 +544,7 @@ pub trait DailyPlanStore: Send + Sync {
         date: &'a str,
     ) -> DailyPlanFuture<'a, Option<PlanRow>>;
     /// Version-guarded upsert. `Err(Conflict)` is the stale-plan answer.
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()>;
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()>;
 }
 
 /// Idempotent replay lookup (TS `replayCommand(..., "daily.plan.save", ...)`).
@@ -683,15 +682,15 @@ pub async fn save_daily_plan(
         version: input.expected_version + 1,
     };
     store
-        .write(
+        .write(&DailyPlanWrite {
             actor,
-            &input.date,
-            &items_json,
-            result.version,
-            command_key,
+            date: &input.date,
+            items_json: &items_json,
+            version: result.version,
+            key: command_key,
             now_ms,
-            input.expected_version,
-        )
+            expected_version: input.expected_version,
+        })
         .await?;
     Ok(result)
 }
@@ -1001,21 +1000,20 @@ mod tests {
             let row = self.row.clone();
             Box::pin(async move { Ok(row) })
         }
-        fn write<'a>(
-            &'a self,
-            _: &'a DailyPlanActor,
-            date: &'a str,
-            items_json: &'a str,
-            version: i64,
-            key: &'a str,
-            now_ms: i64,
-            expected: i64,
-        ) -> DailyPlanFuture<'a, ()> {
+        fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+            let DailyPlanWrite {
+                date,
+                items_json: _,
+                version,
+                key,
+                now_ms,
+                expected_version: expected,
+                ..
+            } = write;
             self.writes
                 .lock()
                 .unwrap()
-                .push((format!("{date}:{key}:{now_ms}"), version, expected));
-            let _ = items_json;
+                .push((format!("{date}:{key}:{now_ms}"), *version, *expected));
             Box::pin(async move { Ok(()) })
         }
     }

@@ -103,17 +103,20 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
     fn finance_bank_match_workspace<'a>(
         &'a self,
         request: erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpRequest<'a>,
-        bank_cursor: Option<String>,
-        cash_cursor: Option<String>,
-        group_cursor: Option<String>,
-        chart: String,
-        q: String,
-        cash_query: String,
+        query: erpx_finance_server::public::finance_ops_workspace_http::BankMatchWorkspaceQuery,
     ) -> erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspaceHttpFuture<
         'a,
         Value,
     > {
         Box::pin(async move {
+            let erpx_finance_server::public::finance_ops_workspace_http::BankMatchWorkspaceQuery {
+                bank_cursor,
+                cash_cursor,
+                group_cursor,
+                chart,
+                q,
+                cash_query,
+            } = query;
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
                 return Err(not_found());
@@ -214,7 +217,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                             };
                             let facts = FinanceOpsReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 can_write: current.has_permission("finance.write"),
                                 can_approve: current.has_permission("finance.approve"),
                                 enforced: mode == PackageEnforcementMode::Enforced,
@@ -363,7 +366,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                             };
                             let facts = FinanceOpsReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 can_write: current.has_permission("finance.write"),
                                 can_approve: current.has_permission("finance.approve"),
                                 enforced: mode == PackageEnforcementMode::Enforced,
@@ -507,7 +510,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                             };
                             let facts = FinanceOpsReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 can_write: current.has_permission("finance.write"),
                                 can_approve: current.has_permission("finance.approve"),
                                 enforced: mode == PackageEnforcementMode::Enforced,
@@ -643,7 +646,7 @@ impl erpx_finance_server::public::finance_ops_workspace_http::FinanceOpsWorkspac
                             };
                             let facts = FinanceOpsReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 can_write: current.has_permission("finance.write"),
                                 can_approve: current.has_permission("finance.approve"),
                                 enforced: mode == PackageEnforcementMode::Enforced,

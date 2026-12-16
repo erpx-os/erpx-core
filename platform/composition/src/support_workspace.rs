@@ -55,7 +55,7 @@ use erpx_support_server::public::ticket_portal_http::{
     TicketPortalResponseHttpRequest, TicketPortalWorkspaceHttpRequest,
 };
 use serde_json::Value;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -116,17 +116,29 @@ pub struct SupportWorkspaceService<C> {
     clock: Arc<C>,
 }
 
+pub struct SupportWorkspaceServiceInput<C> {
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub configuration: SupportWorkspaceConfiguration,
+    pub control: DatabasePool,
+    pub holding_pool: DatabasePool,
+    pub holdings: Arc<ConfiguredHoldingRegistry>,
+    pub clock: Arc<C>,
+}
+
 impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
-    pub fn new(
-        policy: Arc<AccountPolicy>,
-        scopes: Arc<dyn BusinessScopeSlugs>,
-        authorizer: Arc<HoldingWorkAuthorizer>,
-        configuration: SupportWorkspaceConfiguration,
-        control: DatabasePool,
-        holding_pool: DatabasePool,
-        holdings: Arc<ConfiguredHoldingRegistry>,
-        clock: Arc<C>,
-    ) -> Self {
+    pub fn new(input: SupportWorkspaceServiceInput<C>) -> Self {
+        let SupportWorkspaceServiceInput {
+            policy,
+            scopes,
+            authorizer,
+            configuration,
+            control,
+            holding_pool,
+            holdings,
+            clock,
+        } = input;
         Self {
             policy,
             scopes,
@@ -170,7 +182,7 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
         action: Action,
     ) -> Result<Output, Error>
     where
-        Action: for<'a, 'c> Fn(
+        Action: for<'a> Fn(
                 &'a mut PgConnection,
                 &'a AuthorizedWorkContext,
                 &'a (dyn Clock + Sync),
@@ -616,7 +628,7 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
         action: Action,
     ) -> Result<Output, Error>
     where
-        Action: for<'a, 'c> Fn(
+        Action: for<'a> Fn(
                 &'a mut PgConnection,
                 &'a AuthorizedWorkContext,
                 &'a (dyn Clock + Sync),

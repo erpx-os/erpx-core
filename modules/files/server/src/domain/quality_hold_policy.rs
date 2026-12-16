@@ -168,7 +168,7 @@ pub fn quality_hold_scope(
             "Quality hold not found or unavailable.",
         ));
     };
-    if !actor.has_permission(&quality_hold_required_permission(
+    if !actor.has_permission(quality_hold_required_permission(
         purpose_key,
         operation.is_read(),
     )) {

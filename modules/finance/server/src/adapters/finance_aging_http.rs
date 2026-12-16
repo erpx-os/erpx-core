@@ -14,7 +14,7 @@
 use crate::adapters::native_lane_2::domain::valid_calendar_date;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -182,16 +182,14 @@ fn parse_query(raw: Option<&str>) -> Result<ParsedAgingQuery, BusinessError> {
     if !matches!(kind.as_str(), "payable" | "receivable") {
         return Err(query_invalid());
     }
-    if let Some(value) = &as_of {
-        if !valid_calendar_date(value) {
+    if let Some(value) = &as_of
+        && !valid_calendar_date(value) {
             return Err(query_invalid());
         }
-    }
-    if let Some(value) = &chart_id {
-        if value.is_empty() || value.len() > 200 {
+    if let Some(value) = &chart_id
+        && (value.is_empty() || value.len() > 200) {
             return Err(query_invalid());
         }
-    }
     Ok(ParsedAgingQuery {
         kind,
         as_of,

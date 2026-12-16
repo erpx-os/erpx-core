@@ -396,30 +396,16 @@ pub mod supplier_bill_workspace_bind;
 pub mod cust360_bind;
 #[cfg(feature = "existing-business")]
 pub mod posting_prereq_bind;
-#[cfg(feature = "existing-business")]
+#[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
 pub mod manufacturing_posting_prereq;
-#[cfg(feature = "existing-business")]
+#[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
 pub mod manufacturing_posting_setup;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_access;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_approval;
-mod procurement_rfq_assertions;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_decision;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_detail;
-mod procurement_rfq_materialization;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_notice;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_quantity;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_receipt;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_request;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_target;
 #[cfg(feature = "existing-business")]
 pub mod project_catchall_tasks;
 pub mod project_members;
@@ -641,6 +627,10 @@ mod messaging_attachment_content;
 pub mod messaging_attachment_history;
 #[cfg(feature = "existing-business")]
 pub mod messaging_attachment_leases;
+#[cfg(feature = "existing-business")]
+pub mod talent_attachment_content;
+#[cfg(feature = "existing-business")]
+pub mod talent_attachment_leases;
 #[cfg(feature = "existing-business")]
 pub mod incident_attachment_sources;
 #[cfg(feature = "existing-business")]

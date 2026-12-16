@@ -268,18 +268,33 @@ pub(crate) async fn create(
     Ok(result)
 }
 
-pub(crate) async fn decide(
+pub(crate) struct DecideArgs<'a, C: Clock> {
+    pub(crate) actor: &'a SalesInvoiceCommandActor,
+    pub(crate) configuration: &'a FinanceJournalReadConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) command: &'a CommandKey,
+    pub(crate) id: &'a str,
+    pub(crate) input: &'a SupplierBatchDecisionInput,
+    pub(crate) decision: &'a str,
+    pub(crate) can_approve: bool,
+    pub(crate) now: i64,
+}
+
+pub(crate) async fn decide<C: Clock>(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    configuration: &FinanceJournalReadConfiguration,
-    clock: &impl Clock,
-    command: &CommandKey,
-    id: &str,
-    input: &SupplierBatchDecisionInput,
-    decision: &str,
-    can_approve: bool,
-    now: i64,
+    args: DecideArgs<'_, C>,
 ) -> Result<SupplierBatchResult, Error> {
+    let DecideArgs {
+        actor,
+        configuration,
+        clock,
+        command,
+        id,
+        input,
+        decision,
+        can_approve,
+        now,
+    } = args;
     let mode = supplier_batch_purchase_mode()?;
     let (capability, _) = purchase_facts(c, configuration, mode, clock.now()).await?;
     let operation = format!("finance.supplier_batch.{decision}");
@@ -319,16 +334,29 @@ pub(crate) async fn decide(
     Ok(result)
 }
 
-pub(crate) async fn export(
+pub(crate) struct ExportArgs<'a, C: Clock> {
+    pub(crate) actor: &'a SalesInvoiceCommandActor,
+    pub(crate) configuration: &'a FinanceJournalReadConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) command: &'a CommandKey,
+    pub(crate) id: &'a str,
+    pub(crate) input: &'a SupplierBatchExportInput,
+    pub(crate) now: i64,
+}
+
+pub(crate) async fn export<C: Clock>(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    configuration: &FinanceJournalReadConfiguration,
-    clock: &impl Clock,
-    command: &CommandKey,
-    id: &str,
-    input: &SupplierBatchExportInput,
-    now: i64,
+    args: ExportArgs<'_, C>,
 ) -> Result<SupplierBatchExportResult, Error> {
+    let ExportArgs {
+        actor,
+        configuration,
+        clock,
+        command,
+        id,
+        input,
+        now,
+    } = args;
     let mode = supplier_batch_purchase_mode()?;
     let (capability, _) = purchase_facts(c, configuration, mode, clock.now()).await?;
     let purpose = command_purpose(
@@ -366,17 +394,31 @@ pub(crate) async fn recover_export(
     recover_supplier_export(c, configuration.company_id().as_str(), id).await
 }
 
-pub(crate) async fn record_result(
+pub(crate) struct RecordArgs<'a, C: Clock> {
+    pub(crate) actor: &'a SalesInvoiceCommandActor,
+    pub(crate) configuration: &'a FinanceJournalReadConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) command: &'a CommandKey,
+    pub(crate) id: &'a str,
+    pub(crate) input: &'a SupplierInstructionResultInput,
+    pub(crate) can_approve: bool,
+    pub(crate) now: i64,
+}
+
+pub(crate) async fn record_result<C: Clock>(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    configuration: &FinanceJournalReadConfiguration,
-    clock: &impl Clock,
-    command: &CommandKey,
-    id: &str,
-    input: &SupplierInstructionResultInput,
-    can_approve: bool,
-    now: i64,
+    args: RecordArgs<'_, C>,
 ) -> Result<SupplierInstructionResult, Error> {
+    let RecordArgs {
+        actor,
+        configuration,
+        clock,
+        command,
+        id,
+        input,
+        can_approve,
+        now,
+    } = args;
     let mode = supplier_batch_purchase_mode()?;
     let (capability, _) = purchase_facts(c, configuration, mode, clock.now()).await?;
     let purpose = command_purpose(
@@ -414,16 +456,29 @@ pub(crate) async fn record_result(
     Ok(result)
 }
 
-pub(crate) async fn confirm(
+pub(crate) struct ConfirmArgs<'a, C: Clock> {
+    pub(crate) actor: &'a SalesInvoiceCommandActor,
+    pub(crate) configuration: &'a FinanceJournalReadConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) command: &'a CommandKey,
+    pub(crate) id: &'a str,
+    pub(crate) input: &'a SupplierInstructionConfirmInput,
+    pub(crate) now: i64,
+}
+
+pub(crate) async fn confirm<C: Clock>(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    configuration: &FinanceJournalReadConfiguration,
-    clock: &impl Clock,
-    command: &CommandKey,
-    id: &str,
-    input: &SupplierInstructionConfirmInput,
-    now: i64,
+    args: ConfirmArgs<'_, C>,
 ) -> Result<SupplierInstructionConfirmResult, Error> {
+    let ConfirmArgs {
+        actor,
+        configuration,
+        clock,
+        command,
+        id,
+        input,
+        now,
+    } = args;
     let mode = supplier_batch_purchase_mode()?;
     let (capability, _) = purchase_facts(c, configuration, mode, clock.now()).await?;
     let purpose = command_purpose(

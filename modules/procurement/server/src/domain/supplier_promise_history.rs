@@ -231,7 +231,7 @@ impl SupplierPromiseOrderRow {
             || !self
                 .source_id
                 .as_deref()
-                .is_none_or(|value| valid_identifier(value))
+                .is_none_or(valid_identifier)
             || !bounded_text(&self.number, 1, TEXT_LIMIT)
             || !bounded_text(&self.supplier_name, 1, NAME_LIMIT)
             || !bounded_text(&self.note, 0, NOTE_LIMIT)

@@ -95,7 +95,7 @@ use erpx_people_payroll_server::public::retirement_work::{
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock as _, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
 };
 use erpx_pms_server::public::pms_work::{PgPmsWork, PmsFrontDeskPurchase, PmsWorkActor, pms_work};
 use erpx_pos_server::public::native_room_charges::{
@@ -118,15 +118,13 @@ use erpx_sales_server::public::customer_followup_work::{
     FollowupActor, PgCustomerFollowupWork, customer_followup_work,
 };
 use erpx_support_server::public::incident::{IncidentActor, IncidentPermissions, IncidentWorkItem};
-use erpx_support_server::public::session::SessionWorkItem;
-use erpx_support_server::public::session::{SessionActor, SessionPermissions, SessionStatus};
+use erpx_support_server::public::session::{SessionActor, SessionPermissions};
 use erpx_support_server::public::sla_alert_work::{SlaAlertWorkScope, load_sla_alert_work};
-use erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem;
 use erpx_support_server::public::sla_policy_read::{
     PgSlaPolicyRead, SlaPolicyReadScope, read_policy_work,
 };
 use erpx_support_server::public::support_work_ports::{
-    PgIncidentPorts, PgSessionPorts, PgTicketPorts,
+    PgIncidentPorts, PgTicketPorts,
 };
 use erpx_support_server::public::ticket::{TicketActor, TicketPermissions, TicketWorkItem};
 use erpx_talent_server::public::talent_work::{
@@ -832,6 +830,7 @@ impl erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort
 }
 
 /// RFQ write-staging purchase port over the same Commerce owner read.
+#[cfg(feature = "private-field-api")]
 pub(crate) fn commerce_purchased_access_port(
     holding: HoldingId,
 ) -> Arc<dyn erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort> {
@@ -3876,7 +3875,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         &'a self,
         connection: &'a mut PgConnection,
         current: &'a AuthorizedWorkContext,
-        now: TimestampMillis,
+        _now: TimestampMillis,
     ) -> PgWorkFuture<'a, Vec<AssignmentRow>, BusinessError> {
         Box::pin(async move {
             let actor = crate::learning::learning_actor(current)?;
@@ -4678,7 +4677,6 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 crate::operations::StaffWorkFactDelegates {
                     now: now.get(),
                     actor_user_id: actor.user_id.clone(),
-                    actor_assignment_id: actor.assignment_id.clone(),
                     actor_company_id: actor.company_id.clone(),
                 },
             );
@@ -5114,7 +5112,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             binds.extend(extra_binds);
             let planned =
                 erpx_legal_server::public::legal_read_plan::plan_legal_read(&kind, &binds)
-                    .map_err(|error| PgTransactionError::Business(error))?;
+                    .map_err(PgTransactionError::Business)?;
             let mut query = sqlx::query(sqlx::AssertSqlSafe(renumber(&planned.sql)));
             for value in &planned.values {
                 query = match value {

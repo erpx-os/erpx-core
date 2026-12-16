@@ -4,8 +4,8 @@ pub mod native_handover_ack;
 use crate::business_http::BusinessScopeSlugs;
 use erpx_assets_server::public::record_source as asset_source;
 use erpx_collaboration_server::public::social_source_policy::{
-    SourceItem, into_business as social_source_error, read_published_post, source_guard,
-    source_hash,
+    PostRead, SourceGuard, SourceItem, into_business as social_source_error, read_published_post,
+    source_guard, source_hash,
 };
 use erpx_collaboration_server::public::staff_facts::readable_post;
 use erpx_collaboration_server::public::task_source_origin::{
@@ -46,13 +46,13 @@ use erpx_operations_server::public::operations_http::{
     OperationsHttpResponse, OperationsHttpTarget,
 };
 use erpx_operations_server::public::queue_read::{
-    OperationsPeopleDirectory, OperationsReadActor, OperationsSourceVisibility, PersonOption,
-    QueueException, SourceView, operations_detail, operations_workspace,
+    OperationsPeopleDirectory, OperationsReadActor, PersonOption, operations_detail, operations_workspace,
 };
 use erpx_operations_server::public::staff_tasks::{
     ApprovalView, AttachmentRow, DecisionFact, PgStaffTaskSources, PgStaffTasks, PostFact,
     ProjectFact, RouteFact, StaffFact, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
-    TaskRow, TaskScope, delegate_task, list_tasks, lock_staff_task_sources,
+    NotifyStaffTaskApproval, TaskRow, TaskScope, delegate_task, list_tasks,
+    lock_staff_task_sources,
     notify_staff_task_approval, revoke_task_delegation, save_task, task_detail, transition_task,
 };
 use erpx_operations_server::public::staff_work_http::{
@@ -92,6 +92,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
+type ReceiptRow = (String, String, String, Option<String>, String, Option<String>);
 
 fn scope() -> BusinessError {
     BusinessError::new(
@@ -110,14 +111,6 @@ fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "OPERATIONS_UNAVAILABLE",
         "The Operations workspace is unavailable.",
-    )
-}
-
-fn command_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "OPERATIONS_COMMAND_UNAVAILABLE",
-        "Native Operations commands are not enabled yet.",
     )
 }
 
@@ -252,7 +245,7 @@ impl erpx_operations_server::public::queue_read::OperationsAssignmentGrant
                         "Operations source visibility requires the current assignment-grant port, which composition has not mounted.",
                     )
                 })?;
-            let row = sqlx::query(sqlx::AssertSqlSafe(operations_renumber(&statement.sql)))
+            let row = sqlx::query(sqlx::AssertSqlSafe(operations_renumber(statement.sql)))
                 .bind(assignment_id)
                 .bind(company_id)
                 .bind(user_id)
@@ -1275,7 +1268,7 @@ impl<'a> OperationsCommandRepository for PgOperationsCommandRepository<'a> {
             erpx_operations_server::public::queue_read::lock_operations_read_sources(connection)
                 .await
                 .map_err(|_| unavailable())?;
-            let row: Option<(String, String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
+            let row: Option<ReceiptRow> = sqlx::query_as(
                 "SELECT operation, record_id, request_hash, result_json, actor_id, authority_json FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
@@ -1728,7 +1721,6 @@ fn staff_source_required(code: &'static str, message: &'static str) -> BusinessE
 pub(crate) struct StaffWorkFactDelegates {
     pub(crate) now: i64,
     pub(crate) actor_user_id: String,
-    pub(crate) actor_assignment_id: String,
     pub(crate) actor_company_id: String,
 }
 
@@ -1927,13 +1919,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             let post = read_published_post(
                 connection,
-                &actor.company_id,
-                &actor.user_id,
-                actor.branch_id.as_deref(),
-                actor.department_id.as_deref(),
-                Some(&actor.assignment_id),
-                &witness.post_id,
-                self.now,
+                PostRead {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    branch_id: actor.branch_id.as_deref(),
+                    department_id: actor.department_id.as_deref(),
+                    assignment_id: Some(&actor.assignment_id),
+                    post_id: &witness.post_id,
+                    now: self.now,
+                },
             )
             .await
             .map_err(social_source_error)?;
@@ -1959,14 +1953,16 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             }
             source_guard(
                 connection,
-                key,
-                "source-participant-0",
-                &post.id,
-                &actor.company_id,
-                post.version,
-                &actor.user_id,
-                Some(&actor.assignment_id),
-                self.now,
+                SourceGuard {
+                    key,
+                    step: "source-participant-0",
+                    post_id: &post.id,
+                    company_id: &actor.company_id,
+                    version: post.version,
+                    user_id: &actor.user_id,
+                    assignment_id: Some(&actor.assignment_id),
+                    now: self.now,
+                },
             )
             .await
             .map_err(social_source_error)?;
@@ -2186,13 +2182,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                 for user in users {
                     notify_staff_task_approval(
                         connection,
-                        key,
-                        &task.company_id,
-                        &user,
-                        &task.id,
-                        version,
-                        phase,
-                        self.now,
+                        NotifyStaffTaskApproval {
+                            key,
+                            company_id: &task.company_id,
+                            user_id: &user,
+                            task_id: &task.id,
+                            version,
+                            phase,
+                            now: self.now,
+                        },
                     )
                     .await?;
                 }
@@ -2545,7 +2543,6 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                         let mut sources = PgStaffTaskSources::new(StaffWorkFactDelegates {
                             now,
                             actor_user_id: actor.user_id.clone(),
-                            actor_assignment_id: actor.assignment_id.clone(),
                             actor_company_id: actor.company_id.clone(),
                         });
                         let data = match kind {
@@ -2618,7 +2615,6 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                         let mut sources = PgStaffTaskSources::new(StaffWorkFactDelegates {
                             now,
                             actor_user_id: actor.user_id.clone(),
-                            actor_assignment_id: actor.assignment_id.clone(),
                             actor_company_id: actor.company_id.clone(),
                         });
                         let receipt: serde_json::Value = match command {
@@ -2867,7 +2863,6 @@ mod staff_work_tests {
         let mut delegates = StaffWorkFactDelegates {
             now: 9_999_999_999_999,
             actor_user_id: "user".into(),
-            actor_assignment_id: "assignment".into(),
             actor_company_id: "company".into(),
         };
         let actor = staff_work_actor(

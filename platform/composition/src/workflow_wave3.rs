@@ -8,7 +8,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_workflow_server::public::workflow_wave3::{
     WorkflowWave3Backend, WorkflowWave3Command, WorkflowWave3ExecuteBackend,
     WorkflowWave3ExecuteFuture, WorkflowWave3Future, WorkflowWave3Request, WorkflowWave3Target,
-    plan_workflow_wave3, workflow_wave3_browser_router, workflow_wave3_company_router,
+    plan_workflow_wave3, workflow_wave3_browser_router,
     workflow_wave3_company_router_with_default,
     workflow_wave3_execute_router, workflow_wave3_holding_router,
 };

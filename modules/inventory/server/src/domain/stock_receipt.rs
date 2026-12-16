@@ -823,18 +823,31 @@ pub fn prepare_stock_receipt(
     Ok(plan)
 }
 
+pub struct QualityRequestInput<'a> {
+    pub allocation_id: String,
+    pub fulfillment_id: &'a str,
+    pub command_key: &'a str,
+    pub line_index: usize,
+    pub actor_id: &'a str,
+    pub now: i64,
+    pub lot_id: String,
+}
+
 pub fn quality_request(
     plan: &StockReceiptPlan,
     line: &StockReceiptLinePlan,
     allocation: &StockReceiptAllocationPlan,
-    allocation_id: String,
-    fulfillment_id: &str,
-    command_key: &str,
-    line_index: usize,
-    actor_id: &str,
-    now: i64,
-    lot_id: String,
+    input: QualityRequestInput<'_>,
 ) -> Option<StockReceiptQualityRequest> {
+    let QualityRequestInput {
+        allocation_id,
+        fulfillment_id,
+        command_key,
+        line_index,
+        actor_id,
+        now,
+        lot_id,
+    } = input;
     if allocation.disposition != ReceiptDisposition::Quarantine {
         return None;
     }

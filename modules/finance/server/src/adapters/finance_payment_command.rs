@@ -318,22 +318,33 @@ where
         .ok_or_else(unavailable)
 }
 
+struct ReceiptCommit<'a, T> {
+    actor: &'a PaymentCommandActor,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &PaymentCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+async fn commit_receipt<T>(c: &mut PgConnection, p: &ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = *p;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -851,14 +862,16 @@ pub async fn create_payment(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        command.as_str(),
-        1,
-        &request_hash,
-        &result,
+        &ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: command.as_str(),
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

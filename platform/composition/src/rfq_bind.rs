@@ -50,7 +50,7 @@ fn request_invalid() -> BusinessError {
     )
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

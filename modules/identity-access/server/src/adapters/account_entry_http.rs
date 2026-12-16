@@ -79,10 +79,10 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -242,8 +242,8 @@ fn required_string(
             "String must contain at least 1 character(s)",
         ));
     }
-    if let Some(maximum) = maximum {
-        if length > maximum {
+    if let Some(maximum) = maximum
+        && length > maximum {
             return Err(validation_failed(match maximum {
                 50 => "String must contain at most 50 character(s)",
                 128 => "String must contain at most 128 character(s)",
@@ -252,7 +252,6 @@ fn required_string(
                 _ => "String must contain at most 2000 character(s)",
             }));
         }
-    }
     Ok(text.clone())
 }
 

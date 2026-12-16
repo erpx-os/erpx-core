@@ -1063,10 +1063,7 @@ fn approval_actor(current: &AuthorizedWorkContext) -> ApprovalOversightActor {
         .to_owned(),
         permissions: current
             .command_iam_metadata()
-            .permissions
-            .iter()
-            .cloned()
-            .collect(),
+            .permissions.to_vec(),
     }
 }
 

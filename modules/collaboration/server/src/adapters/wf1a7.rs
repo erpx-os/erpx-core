@@ -351,8 +351,7 @@ pub fn statement_for(
             if values_count < 1 {
                 return None;
             }
-            let placeholders = std::iter::repeat("?")
-                .take(values_count - 1)
+            let placeholders = std::iter::repeat_n("?", values_count - 1)
                 .collect::<Vec<_>>()
                 .join(",");
             Some(base.replacen("NOT IN", &format!("NOT IN ({placeholders})"), 1))

@@ -29,7 +29,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -447,11 +447,10 @@ async fn handle(
         .await;
     }
     // TS order after authority: Origin, then key, then JSON body.
-    if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-        if origin != target.origin {
+    if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+        && origin != target.origin {
             return Err(origin_forbidden());
         }
-    }
     let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;

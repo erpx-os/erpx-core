@@ -194,8 +194,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             // The planning reader takes the Company Money
@@ -331,8 +331,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_budget_actuals(
@@ -463,8 +463,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_reporting_workspace(
@@ -595,8 +595,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_statement_package_detail(
@@ -733,7 +733,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             };
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                                 asset_purchased: any_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
@@ -871,7 +871,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             };
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                                 asset_purchased: any_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;

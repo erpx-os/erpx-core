@@ -44,7 +44,7 @@ pub enum StaffWorkHttpCommand {
     Save {
         id: Option<String>,
         revision: bool,
-        command: SaveTaskCommand,
+        command: Box<SaveTaskCommand>,
     },
     Transition {
         id: String,
@@ -361,12 +361,12 @@ fn decode_command(
         None => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: false,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("revise") => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: true,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("transition") => Ok(StaffWorkHttpCommand::Transition {
             id: id.ok_or_else(malformed)?,

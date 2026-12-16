@@ -8,34 +8,39 @@ use erpx_commercial_server::public::purchase_command_boundary::{
 };
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
-    PurchaseWitness, current_package_catalogue, lock_purchase_read_sources,
+    PurchaseWitness, current_package_catalogue,
 };
+#[cfg(feature = "private-field-api")]
+use erpx_commercial_server::public::purchases::lock_purchase_read_sources;
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalStatus,
     PgJournalPreparation, PgJournalStore, embedded_currency_rules, prepare_journal,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_companies::read_account_companies,
-    account_inbound_http::{
-        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
-    },
-    account_work_presentation::{
-        lock_account_work_presentation_sources, read_account_work_presentation,
-    },
-    account_work_roles::{lock_account_work_roles, read_account_work_roles},
+    account_inbound_http::parse_inbound_account_request,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
     },
-    work_context::{
-        HoldingAccountScope, HoldingWorkContextInspector, HoldingWorkspaceRequest, WorkScopeKind,
-    },
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
+#[cfg(feature = "private-field-api")]
+use erpx_identity_access_server::public::{
+    account_companies::read_account_companies,
+    account_inbound_http::{CapturedHoldingMutation, unique_request_header},
+    account_work_presentation::{
+        lock_account_work_presentation_sources, read_account_work_presentation,
+    },
+    account_work_roles::{lock_account_work_roles, read_account_work_roles},
+    work_context::{HoldingAccountScope, HoldingWorkContextInspector},
+};
+#[cfg(feature = "private-field-api")]
 use erpx_people_payroll_server::public::holding_directory::{
     HoldingDirectoryBackend, HoldingDirectoryFuture, HoldingDirectoryScope, HoldingPeopleDirectory,
     read_directory_on_connection,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_people_payroll_server::public::native_leave_calendar::{
     CalendarFuture, LeaveCalendarAuthorityContext, LeaveCalendarHttpBackend,
     LeaveCalendarHttpRequest, LeaveCalendarMonth, PgLeaveCalendarAuthority,
@@ -52,7 +57,7 @@ use erpx_people_payroll_server::public::payroll_schedule::{
 };
 use erpx_people_payroll_server::public::payroll_run_http::{
     PayrollCommandHttpBackend, PayrollCommandHttpFuture, PayrollCommandHttpKind,
-    PayrollCommandHttpRequest, PayrollCommandHttpResponse, PayrollCommandHttpTarget,
+    PayrollCommandHttpRequest, PayrollCommandHttpResponse,
 };
 use erpx_people_payroll_server::public::payroll_summary::{
     PayrollReadActor, PayrollWorkRow, PgPayrollRead, payroll_history, payroll_runs, payroll_summary,
@@ -1225,6 +1230,7 @@ fn _router(targets: Vec<PayrollReadHttpTarget>) -> Result<axum::Router, Business
 
 /// Configured Holding binding shared by employee calendar and directory reads.
 /// Each read retains its own authority and source locks.
+#[cfg(feature = "private-field-api")]
 pub(crate) struct HoldingPeopleReadBackend<C> {
     pub inspector: Arc<HoldingWorkContextInspector>,
     pub preferences: crate::native_account_preferences::NativeAccountPreferenceService<C>,
@@ -1234,9 +1240,11 @@ pub(crate) struct HoldingPeopleReadBackend<C> {
     pub holding_id: String,
 }
 
+#[cfg(feature = "private-field-api")]
 #[derive(Clone, Copy)]
 struct LeaveCalendarSources(PackageEnforcementMode);
 
+#[cfg(feature = "private-field-api")]
 impl HoldingWorkSourcePreparation for LeaveCalendarSources {
     fn prepare<'c>(
         &'c self,
@@ -1252,12 +1260,14 @@ impl HoldingWorkSourcePreparation for LeaveCalendarSources {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 struct WorkforceHistory<'a> {
     holding: &'a HoldingId,
     company: &'a CompanyId,
     mode: PackageEnforcementMode,
     now: TimestampMillis,
 }
+#[cfg(feature = "private-field-api")]
 impl PgLeaveCalendarAuthority for WorkforceHistory<'_> {
     fn authorize<'a>(
         &'a self,
@@ -1290,6 +1300,7 @@ impl PgLeaveCalendarAuthority for WorkforceHistory<'_> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 fn calendar_context_changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -1298,6 +1309,7 @@ fn calendar_context_changed() -> BusinessError {
     )
 }
 
+#[cfg(feature = "private-field-api")]
 #[derive(Clone)]
 struct CalendarReadSelection {
     company: Option<CompanyId>,
@@ -1306,6 +1318,7 @@ struct CalendarReadSelection {
     user: Option<UserId>,
 }
 
+#[cfg(feature = "private-field-api")]
 fn calendar_header<'a>(
     headers: &'a HeaderMap,
     name: &str,
@@ -1321,6 +1334,7 @@ fn calendar_header<'a>(
     Ok(first)
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C> HoldingPeopleReadBackend<C> {
     fn read_selection(&self, headers: &HeaderMap) -> Result<CalendarReadSelection, BusinessError> {
         let (branch, department) = self.scopes.slugs(headers)?;
@@ -1352,8 +1366,10 @@ impl<C> HoldingPeopleReadBackend<C> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 type CompanyPreference = (String, Option<String>);
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> HoldingPeopleReadBackend<C> {
     async fn company_preference(
         &self,
@@ -1383,6 +1399,7 @@ impl<C: Clock + Send + Sync + 'static> HoldingPeopleReadBackend<C> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 async fn initial_company(
     connection: &mut PgConnection,
     account: &HoldingAccountScope,
@@ -1408,6 +1425,7 @@ async fn initial_company(
     Ok(CompanyId::new(company.id.clone())?)
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> LeaveCalendarHttpBackend for HoldingPeopleReadBackend<C> {
     fn read<'a>(
         &'a self,
@@ -1551,9 +1569,11 @@ impl<C: Clock + Send + Sync + 'static> LeaveCalendarHttpBackend for HoldingPeopl
     }
 }
 
+#[cfg(feature = "private-field-api")]
 #[derive(Clone, Copy)]
 struct DirectorySources;
 
+#[cfg(feature = "private-field-api")]
 impl HoldingWorkSourcePreparation for DirectorySources {
     fn prepare<'c>(
         &'c self,
@@ -1566,6 +1586,7 @@ impl HoldingWorkSourcePreparation for DirectorySources {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> HoldingDirectoryBackend for HoldingPeopleReadBackend<C> {
     fn read<'a>(
         &'a self,

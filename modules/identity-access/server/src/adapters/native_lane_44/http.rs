@@ -179,10 +179,10 @@ fn valid_origin(origin: &str) -> bool {
         .is_some_and(|host| !host.is_empty() && !host.contains('/') && !host.contains('@'))
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: header::HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

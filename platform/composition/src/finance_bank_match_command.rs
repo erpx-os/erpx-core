@@ -27,9 +27,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_bank_match_command::{
-    FinanceBankMatchCommandActor, FinanceBankMatchCommandFacts, create_bank_csv_mapping,
-    decide_bank_match_group, import_mapped_bank_csv, lock_finance_bank_match_command_sources,
-    propose_bank_match_group,
+    DecideBankMatchGroupParams, FinanceBankMatchCommandActor, FinanceBankMatchCommandFacts,
+    create_bank_csv_mapping, decide_bank_match_group, import_mapped_bank_csv,
+    lock_finance_bank_match_command_sources, propose_bank_match_group,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -39,7 +39,7 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -123,16 +123,29 @@ fn bank_match_actor(current: &AuthorizedWorkContext) -> FinanceBankMatchCommandA
     }
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectAllowed<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    inspect: InspectAllowed<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
+    let InspectAllowed {
+        holding,
+        company,
+        catalogue,
+        mode,
+        capability,
+        purpose,
+        now,
+    } = inspect;
     if mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
@@ -164,19 +177,6 @@ async fn revalidate_allowed(
         .revalidate(witness, now)
         .await?
         .require_allowed()?;
-    Ok(())
-}
-
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
     Ok(())
 }
 
@@ -270,21 +270,23 @@ impl
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::NewWork,
-                                clock.now(),
+                                InspectAllowed {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::NewWork,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_bank_match_command_sources(c).await?;
-                            let actor = bank_match_actor(&current);
+                            let actor = bank_match_actor(current);
                             let facts = FinanceBankMatchCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -374,21 +376,23 @@ impl
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                InspectAllowed {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_bank_match_command_sources(c).await?;
-                            let actor = bank_match_actor(&current);
+                            let actor = bank_match_actor(current);
                             let facts = FinanceBankMatchCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -478,21 +482,23 @@ impl
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                InspectAllowed {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_bank_match_command_sources(c).await?;
-                            let actor = bank_match_actor(&current);
+                            let actor = bank_match_actor(current);
                             let facts = FinanceBankMatchCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -585,37 +591,39 @@ impl
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                InspectAllowed {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_bank_match_command_sources(c).await?;
-                            let actor = bank_match_actor(&current);
+                            let actor = bank_match_actor(current);
                             let facts = FinanceBankMatchCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
-                            let result = decide_bank_match_group(
+                            let result = decide_bank_match_group(DecideBankMatchGroupParams {
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &group_id,
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                group_id: &group_id,
                                 action,
-                                &input,
-                                clock.now().get(),
-                            )
+                                input: &input,
+                                now: clock.now().get(),
+                            })
                             .await?;
                             if let Some(witness) = &witness {
                                 revalidate_allowed(

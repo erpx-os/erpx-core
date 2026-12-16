@@ -395,6 +395,7 @@ impl WorkflowExpenseFlowAdapter {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_pool(pool: DatabasePool) -> Self {
         Self {
             pool: Some(pool),
@@ -402,6 +403,7 @@ impl WorkflowExpenseFlowAdapter {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_authority(mut self, authority: ExpenseFlowAuthority) -> Self {
         self.authority = authority;
         self

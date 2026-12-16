@@ -1,6 +1,6 @@
 //! Native Finance expense posting prerequisites.
 pub use crate::adapters::finance_expense_setup_command::{
-    ExpenseSetupAccountChoice, ExpenseSetupActor, ExpenseSetupChartChoice,
+    ExpenseConfirm, ExpenseCreate, ExpenseSetupAccountChoice, ExpenseSetupActor, ExpenseSetupChartChoice,
     ExpenseSetupConfirmationResult, ExpenseSetupCreateInput, ExpenseSetupFacts, ExpenseSetupKind,
     ExpenseSetupPeriodChoice, ExpenseSetupRateChoice, ExpenseSetupView, ExpenseSourcePort,
     ExpenseSourceState, ManualRateInput, confirm_expense_prerequisite, create_expense_prerequisite,

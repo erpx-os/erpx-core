@@ -309,6 +309,14 @@ async fn marked_proof(
     proof.ok_or_else(|| Error::from(kind_witness_missing(kind)))
 }
 
+#[derive(Clone, Copy)]
+pub struct CountAttachmentCtx<'a> {
+    pub mode: InventoryEnforcementMode,
+    pub now: TimestampMillis,
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+    pub authority: &'a (dyn MarkedCountAuthorityPort + 'a),
+}
+
 /// Retained `countAttachmentPurchaseScope`: `Ok(None)` outside the
 /// count target family, or unmarked in disabled enforcement;
 /// otherwise the marked/quality/standard scope above. The generic
@@ -320,11 +328,14 @@ pub async fn count_attachment_purchase_scope_pg(
     target_type: &str,
     id: &str,
     purpose: CountAttachmentPurpose,
-    mode: InventoryEnforcementMode,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
+    ctx: CountAttachmentCtx<'_>,
 ) -> TxResult<Option<CountAttachmentPurchaseScope>> {
+    let CountAttachmentCtx {
+        mode,
+        now,
+        facts,
+        authority,
+    } = ctx;
     if !is_count_attachment_target(target_type) {
         return Ok(None);
     }
@@ -369,8 +380,7 @@ pub async fn count_attachment_purchase_scope_pg(
                 mode,
                 now,
             )
-            .await
-            .map_err(Error::from)?;
+            .await?;
         let denied = InventoryPurchasedAccess {
             new_work: false,
             settle_existing: false,
@@ -455,11 +465,14 @@ pub async fn authorize_count_attachment_purchase_pg(
     target_type: &str,
     id: &str,
     operation: CountAttachmentOperation,
-    mode: InventoryEnforcementMode,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
+    ctx: CountAttachmentCtx<'_>,
 ) -> TxResult<Option<CountAttachmentPurchaseScope>> {
+    let CountAttachmentCtx {
+        mode,
+        now,
+        facts,
+        authority,
+    } = ctx;
     if !is_count_attachment_target(target_type) {
         return Ok(None);
     }
@@ -471,17 +484,7 @@ pub async fn authorize_count_attachment_purchase_pg(
     // Retained service pre-check: the service scope resolves (and
     // can 404) before the purchased read.
     if kind == Some(MarkedCountKind::Service) {
-        count_attachment_purchase_scope_pg(
-            connection,
-            actor,
-            target_type,
-            id,
-            purpose,
-            mode,
-            now,
-            facts,
-            authority,
-        )
+        count_attachment_purchase_scope_pg(connection, actor, target_type, id, purpose, ctx)
         .await?;
     }
     // Purchased read over composition-prepared axes: marked kinds
@@ -496,16 +499,14 @@ pub async fn authorize_count_attachment_purchase_pg(
                 InventoryEnforcementMode::Enforced,
                 now,
             )
-            .await
-            .map_err(Error::from)?;
+            .await?;
         marked_axes = to_axes(&accesses, kind.capabilities());
     }
     let mut standard_caps: Vec<&str> = vec![COUNT_ATTACHMENT_CAPABILITY];
     standard_caps.extend(QUALITY_DISPOSAL_CAPABILITIES.iter().copied());
     let standard_accesses = facts
         .purchased_accesses(connection, &actor.company_id, &standard_caps, mode, now)
-        .await
-        .map_err(Error::from)?;
+        .await?;
     let standard_axes = to_axes(&standard_accesses, &standard_caps);
     let prepared = PreparedCountPurchaseAxes::new(marked_axes, standard_axes);
     let resolver: &dyn CountPurchaseAxesResolver = &prepared;
@@ -532,17 +533,8 @@ pub async fn authorize_count_attachment_purchase_pg(
             .into());
         }
     }
-    let Some(scope) = count_attachment_purchase_scope_pg(
-        connection,
-        actor,
-        target_type,
-        id,
-        purpose,
-        mode,
-        now,
-        facts,
-        authority,
-    )
+    let Some(scope) =
+        count_attachment_purchase_scope_pg(connection, actor, target_type, id, purpose, ctx)
     .await?
     else {
         return Ok(None);
@@ -561,8 +553,7 @@ pub async fn authorize_count_attachment_purchase_pg(
                 check_mode,
                 now,
             )
-            .await
-            .map_err(Error::from)?;
+            .await?;
         let denied = InventoryPurchasedAccess {
             new_work: false,
             settle_existing: false,
@@ -830,10 +821,12 @@ mod tests {
                     "inventory_transfer",
                     "count-plain",
                     write,
-                    enforced,
-                    now,
-                    &FakeFacts::granted(),
-                    &allow,
+                    CountAttachmentCtx {
+                        mode: enforced,
+                        now,
+                        facts: &FakeFacts::granted(),
+                        authority: &allow,
+                    },
                 )
                 .await
                 .unwrap(),
@@ -848,10 +841,12 @@ mod tests {
                     "stock_count",
                     "count-plain",
                     write,
-                    InventoryEnforcementMode::Disabled,
-                    now,
-                    &FakeFacts::granted(),
-                    &allow,
+                    CountAttachmentCtx {
+                        mode: InventoryEnforcementMode::Disabled,
+                        now,
+                        facts: &FakeFacts::granted(),
+                        authority: &allow,
+                    },
                 )
                 .await
                 .unwrap(),
@@ -866,10 +861,12 @@ mod tests {
                 "stock_count",
                 "count-plain",
                 write,
-                enforced,
-                now,
-                &FakeFacts::granted(),
-                &allow,
+                CountAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &FakeFacts::granted(),
+                    authority: &allow,
+                },
             )
             .await
             .unwrap()
@@ -891,10 +888,12 @@ mod tests {
                         "stock_count",
                         "count-plain",
                         write,
-                        enforced,
-                        now,
-                        &no_history,
-                        &allow,
+                        CountAttachmentCtx {
+                            mode: enforced,
+                            now,
+                            facts: &no_history,
+                            authority: &allow,
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -917,10 +916,12 @@ mod tests {
                         "inventory_stock_count",
                         "count-plain",
                         write,
-                        enforced,
-                        now,
-                        &no_settle,
-                        &allow,
+                        CountAttachmentCtx {
+                            mode: enforced,
+                            now,
+                            facts: &no_settle,
+                            authority: &allow,
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -942,10 +943,12 @@ mod tests {
                         "stock_count",
                         "count-missing",
                         write,
-                        enforced,
-                        now,
-                        &FakeFacts::granted(),
-                        &allow,
+                        CountAttachmentCtx {
+                            mode: enforced,
+                            now,
+                            facts: &FakeFacts::granted(),
+                            authority: &allow,
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -965,10 +968,12 @@ mod tests {
                 "stock_count",
                 "count-cmd-init",
                 write,
-                enforced,
-                now,
-                &FakeFacts::granted(),
-                &allow,
+                CountAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &FakeFacts::granted(),
+                    authority: &allow,
+                },
             )
             .await
             .unwrap()
@@ -990,10 +995,12 @@ mod tests {
                         "stock_count",
                         "count-cmd-init",
                         write,
-                        enforced,
-                        now,
-                        &FakeFacts::granted(),
-                        &deny,
+                        CountAttachmentCtx {
+                            mode: enforced,
+                            now,
+                            facts: &FakeFacts::granted(),
+                            authority: &deny,
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -1016,10 +1023,12 @@ mod tests {
                         "stock_count",
                         "count-svc",
                         write,
-                        enforced,
-                        now,
-                        &FakeFacts::granted(),
-                        &allow,
+                        CountAttachmentCtx {
+                            mode: enforced,
+                            now,
+                            facts: &FakeFacts::granted(),
+                            authority: &allow,
+                        },
                     )
                     .await
                     .unwrap_err()
@@ -1045,10 +1054,12 @@ mod tests {
                 "stock_count",
                 "quality-scrap-plain",
                 write,
-                enforced,
-                now,
-                &quality_facts,
-                &allow,
+                CountAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &quality_facts,
+                    authority: &allow,
+                },
             )
             .await
             .unwrap()

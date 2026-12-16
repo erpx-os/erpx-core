@@ -247,18 +247,31 @@ fn found_lot_id(company_id: &str, product_id: &str, identity: &str) -> String {
     format!("lot-{suffix}")
 }
 
-fn plan_lot(
-    company_id: &str,
-    product: &CountProduct,
-    warehouse_id: &str,
-    record_id: &str,
+struct LotCtx<'a> {
+    company_id: &'a str,
+    product: &'a CountProduct,
+    warehouse_id: &'a str,
+    record_id: &'a str,
     line_index: usize,
     lot_index: usize,
-    current: &[CountLot],
+    current: &'a [CountLot],
+}
+
+fn plan_lot(
+    ctx: LotCtx<'_>,
     seen: &mut BTreeSet<String>,
     identities: &mut BTreeSet<String>,
     allocation: &CountAllocationInput,
 ) -> Result<CountSaveLotPlan, BusinessError> {
+    let LotCtx {
+        company_id,
+        product,
+        warehouse_id,
+        record_id,
+        line_index,
+        lot_index,
+        current,
+    } = ctx;
     let counted = decimal(&allocation.counted_quantity, 3, "INVALID_COUNT_QUANTITY")?;
     let source = match allocation.lot_id.as_deref() {
         Some(id) => Some(current.iter().find(|lot| lot.id == id).ok_or_else(|| {
@@ -533,13 +546,15 @@ pub fn plan_count_save(
                 let mut lots = Vec::with_capacity(item.allocations.len());
                 for (lot_index, allocation) in item.allocations.iter().enumerate() {
                     lots.push(plan_lot(
-                        company_id,
-                        product,
-                        &warehouse.id,
-                        record_id,
-                        index,
-                        lot_index,
-                        &current,
+                        LotCtx {
+                            company_id,
+                            product,
+                            warehouse_id: &warehouse.id,
+                            record_id,
+                            line_index: index,
+                            lot_index,
+                            current: &current,
+                        },
                         &mut seen,
                         &mut identities,
                         allocation,

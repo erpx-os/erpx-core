@@ -43,16 +43,20 @@ pub struct FinanceOpsWorkspaceHttpRequest<'a> {
 /// Holding scope for consolidation), locks the workspace sources
 /// and runs the matching reader on that unit. The returned object
 /// is the route's `data` payload.
+pub struct BankMatchWorkspaceQuery {
+    pub bank_cursor: Option<String>,
+    pub cash_cursor: Option<String>,
+    pub group_cursor: Option<String>,
+    pub chart: String,
+    pub q: String,
+    pub cash_query: String,
+}
+
 pub trait FinanceOpsWorkspaceHttpBackend: Send + Sync {
     fn finance_bank_match_workspace<'a>(
         &'a self,
         request: FinanceOpsWorkspaceHttpRequest<'a>,
-        bank_cursor: Option<String>,
-        cash_cursor: Option<String>,
-        group_cursor: Option<String>,
-        chart: String,
-        q: String,
-        cash_query: String,
+        query: BankMatchWorkspaceQuery,
     ) -> FinanceOpsWorkspaceHttpFuture<'a, Value>;
     fn finance_collection_workspace<'a>(
         &'a self,
@@ -406,12 +410,14 @@ impl FinanceOpsWorkspaceHttpState {
                     holding_slug: &parsed.target.holding_slug,
                     headers,
                 },
-                query.bank_cursor,
-                query.cash_cursor,
-                query.group_cursor,
-                query.chart,
-                query.q,
-                query.cash_query,
+                BankMatchWorkspaceQuery {
+                    bank_cursor: query.bank_cursor,
+                    cash_cursor: query.cash_cursor,
+                    group_cursor: query.group_cursor,
+                    chart: query.chart,
+                    q: query.q,
+                    cash_query: query.cash_query,
+                },
             )
             .await
     }
@@ -622,13 +628,16 @@ mod tests {
         fn finance_bank_match_workspace<'a>(
             &'a self,
             _request: FinanceOpsWorkspaceHttpRequest<'a>,
-            bank_cursor: Option<String>,
-            cash_cursor: Option<String>,
-            group_cursor: Option<String>,
-            chart: String,
-            q: String,
-            cash_query: String,
+            query: BankMatchWorkspaceQuery,
         ) -> FinanceOpsWorkspaceHttpFuture<'a, Value> {
+            let BankMatchWorkspaceQuery {
+                bank_cursor,
+                cash_cursor,
+                group_cursor,
+                chart,
+                q,
+                cash_query,
+            } = query;
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })

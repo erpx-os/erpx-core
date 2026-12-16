@@ -571,16 +571,28 @@ async fn exec_built(
     Ok(result.rows_affected())
 }
 
+struct ReceiptCommit<'a> {
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a FinanceStarterResult,
+}
+
 async fn commit_receipt(
     c: &mut PgConnection,
     actor: &StarterCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &FinanceStarterResult,
+    input: ReceiptCommit<'_>,
 ) -> Result<FinanceStarterResult, Error> {
+    let ReceiptCommit {
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -888,12 +900,14 @@ pub async fn create_finance_starter(
     commit_receipt(
         c,
         actor,
-        command,
-        now,
-        "finance.starter.create",
-        &chart_id,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            key: command,
+            now,
+            operation: "finance.starter.create",
+            record_id: &chart_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

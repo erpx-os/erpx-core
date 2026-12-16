@@ -21,7 +21,9 @@ async fn crm_sales_recipient_join_matches_real_ts_predicate_for_owner_sources() 
         identity_facts::inspect_people_sales_authority_boundary,
         workforce_reference::inspect_sales_workforce_join,
     };
-    use erpx_platform_composition::crm_recipient_eligibility::inspect_crm_sales_recipient_eligibility;
+    use erpx_platform_composition::crm_recipient_eligibility::{
+        Sources, inspect_crm_sales_recipient_eligibility,
+    };
     use erpx_platform_runtime_server::public::postgres::{
         MigrationTrack, load_migrations, migrate_database,
     };
@@ -51,13 +53,13 @@ async fn crm_sales_recipient_join_matches_real_ts_predicate_for_owner_sources() 
             let row=crm.bind_source(sqlx::query(sqlx::AssertSqlSafe(sql))).fetch_one(tx).await.unwrap();
             sqlx::Row::try_get::<bool,_>(&row,"eligible").unwrap()
         }
-        let initial=inspect_crm_sales_recipient_eligibility(&mut tx,&crm,&identity,&iam,&people,&people_authority,&organization,&management).await.unwrap();
+        let initial=inspect_crm_sales_recipient_eligibility(&mut tx,&Sources::new(&crm,&identity,&iam,&people,&people_authority,&organization,&management)).await.unwrap();
         assert!(legacy(&mut tx,&crm,&oracle_sql).await);assert!(initial.is_eligible());initial.require_current(&mut tx).await.unwrap();
         for change in ["UPDATE assignments SET revoked_at=1 WHERE id='recipient-grant'", "UPDATE hr_people SET status='inactive' WHERE id='recipient-person'", "UPDATE hr_engagements SET start_date='9999-01-01' WHERE id='recipient-engagement'", "UPDATE assignments SET scope_kind='branch',scope_node_id='wrong-branch' WHERE id='recipient-grant'", "UPDATE assignments SET scope_kind='department',scope_node_id=NULL WHERE id='recipient-grant'"] {
             sqlx::query("SAVEPOINT recipient_negative").execute(&mut *tx).await.unwrap();
             sqlx::query(sqlx::AssertSqlSafe(change)).execute(&mut *tx).await.unwrap();
             assert!(!legacy(&mut tx,&crm,&oracle_sql).await);
-            assert!(!inspect_crm_sales_recipient_eligibility(&mut tx,&crm,&identity,&iam,&people,&people_authority,&organization,&management).await.unwrap().is_eligible());
+            assert!(!inspect_crm_sales_recipient_eligibility(&mut tx,&Sources::new(&crm,&identity,&iam,&people,&people_authority,&organization,&management)).await.unwrap().is_eligible());
             assert!(initial.require_current(&mut tx).await.is_err());
             sqlx::query("ROLLBACK TO SAVEPOINT recipient_negative").execute(&mut *tx).await.unwrap();
             initial.require_current(&mut tx).await.unwrap();

@@ -426,8 +426,8 @@ pub(crate) async fn employee_request_rows(
                 continue;
             }
         };
-        if access.team_name.is_none() {
-            if let Some(team_id) = facts.team_id.as_deref() {
+        if access.team_name.is_none()
+            && let Some(team_id) = facts.team_id.as_deref() {
                 access.team_name =
                     erpx_support_server::public::native_support_read_sql::service_team_name(
                         &mut *ports.connection,
@@ -436,7 +436,6 @@ pub(crate) async fn employee_request_rows(
                     )
                     .await?;
             }
-        }
         let Some(item) = employee_request_work_item(facts, &access) else {
             continue;
         };

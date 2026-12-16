@@ -244,7 +244,8 @@ use erpx_identity_access_server::public::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
     effective_authority::{
-        HoldingWorkAuthorizer, SelectedIngressFuture, SelectedWorkIngress, WorkAuthorizationRequest,
+        HoldingWorkAuthorizer, SelectedIngressFuture, SelectedTypedRequest, SelectedWorkIngress,
+        WorkAuthorizationRequest,
     },
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -584,7 +585,7 @@ async fn http_list<C: Clock + Send + Sync + 'static>(
     let result=async {
         let (target,host,proof,selection)=ingress(&state,&headers,slug,false)?;
         let action_target=target.clone();
-        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(&host,proof,selection,access(),crate::field_attachment::FieldAttachmentReadSources,move|_:&SelectedWorkIngress<'_>|->SelectedIngressFuture<ListIngress,BusinessError>{let raw=raw.clone();Box::pin(async move{query(raw.as_deref())})},|_,e|Err(e),move|c,actor,input:ListIngress,_fence|{let target=action_target.clone();Box::pin(async move{
+        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host:&host,proof,input:selection,access:access(),preparation:crate::field_attachment::FieldAttachmentReadSources},move|_:&SelectedWorkIngress<'_>|->SelectedIngressFuture<ListIngress,BusinessError>{let raw=raw.clone();Box::pin(async move{query(raw.as_deref())})},|_,e|Err(e),move|c,actor,input:ListIngress,_fence|{let target=action_target.clone();Box::pin(async move{
             target.require_company(actor)?;let company=actor.selection().workspace().company_id.clone();
             let read_only=target.policy.require_read()?;
             if input.never_matches {return Err(erpx_platform_runtime_server::public::postgres::PersistenceError::new("FILES_VERSION_BIND_INVALID").into());}
@@ -609,7 +610,7 @@ async fn http_create<C: Clock + Send + Sync + 'static>(
         let key=unique_request_header(&parts.headers,"idempotency-key").map_err(|_|BusinessError::invalid("COMMAND_KEY_REQUIRED","A valid Idempotency-Key is required.")).and_then(|v|v.map(str::to_owned).ok_or_else(||BusinessError::invalid("COMMAND_KEY_REQUIRED","A valid Idempotency-Key is required.")));
         let body=Arc::new(tokio::sync::Mutex::new(Some(body)));let cache=Arc::new(tokio::sync::OnceCell::<Option<Vec<u8>>>::new());
         let action_target=target.clone();let ingress_target=target.clone();
-        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(&host,proof,selection,access(),FieldAttachmentIntakeCommandSources,move|selected:&SelectedWorkIngress<'_>|->SelectedIngressFuture<(FieldSetRequest,String),BusinessError>{let valid=selected.holding_id()==&ingress_target.holding&&match &ingress_target.company { crate::service_company_ownership::ServiceCompanyOwnership::Fixed(company)=>selected.company_id()==company, crate::service_company_ownership::ServiceCompanyOwnership::RegisteredHolding=>true };let body=body.clone();let cache=cache.clone();let key=key.clone();let policy=ingress_target.policy;Box::pin(async move{
+        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host:&host,proof,input:selection,access:access(),preparation:FieldAttachmentIntakeCommandSources},move|selected:&SelectedWorkIngress<'_>|->SelectedIngressFuture<(FieldSetRequest,String),BusinessError>{let valid=selected.holding_id()==&ingress_target.holding&&match &ingress_target.company { crate::service_company_ownership::ServiceCompanyOwnership::Fixed(company)=>selected.company_id()==company, crate::service_company_ownership::ServiceCompanyOwnership::RegisteredHolding=>true };let body=body.clone();let cache=cache.clone();let key=key.clone();let policy=ingress_target.policy;Box::pin(async move{
             if !valid{return Err(missing());}
             let bytes=cache.get_or_init(||async{let body=body.lock().await.take()?;axum::body::to_bytes(body,2*1024*1024).await.ok().map(|v|v.to_vec())}).await.as_ref().ok_or_else(invalid)?;
             let input=parse_create(bytes)?;let key=key?;erpx_workflow_server::public::commands::validate_key(&key)?;policy.require_create()?;Ok((input,key))

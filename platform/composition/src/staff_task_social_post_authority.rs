@@ -413,11 +413,10 @@ mod tests {
 
             pool.close().await;
         };
-        let outcome = run.await;
+        run.await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
             .execute(&mut admin)
             .await
             .unwrap();
-        outcome;
     }
 }

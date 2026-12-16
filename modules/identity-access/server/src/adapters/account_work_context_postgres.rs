@@ -245,8 +245,7 @@ impl PgWorkContextPorts {
             .iter()
             .find(|target| {
                 target
-                    .audience
-                    .splitn(4, ':')
+                    .audience.split(':')
                     .nth(2)
                     .is_some_and(|id| id == holding_id.as_str())
             })

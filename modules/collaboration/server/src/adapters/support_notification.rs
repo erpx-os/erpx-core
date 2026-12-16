@@ -90,7 +90,7 @@ impl SupportNotificationEffect {
         }
     }
 
-    pub fn from_str(value: &str) -> Result<Self, BusinessError> {
+    pub fn parse(value: &str) -> Result<Self, BusinessError> {
         Ok(match value {
             "incident_updated" => Self::IncidentUpdated,
             "ticket_reopened" => Self::TicketReopened,
@@ -342,7 +342,7 @@ mod tests {
             assert!(!effect.as_str().is_empty());
             assert!(!effect.record_type().is_empty());
             assert!(!effect.message().is_empty());
-            assert_eq!(SupportNotificationEffect::from_str(effect.as_str()), Ok(effect));
+            assert_eq!(SupportNotificationEffect::parse(effect.as_str()), Ok(effect));
             assert_eq!(effect.source().contains(effect.message()), true);
             assert_eq!(effect.source().contains(&format!("'{}'", effect.record_type())), true);
         }
@@ -421,7 +421,7 @@ mod tests {
         assert!(SupportNotificationEffect::TicketCreated.derive(&facts, "u").is_err());
         let facts = SupportNotificationFacts { command_key: "k".into(), ..facts };
         assert!(SupportNotificationEffect::TicketCreated.derive(&facts, "").is_err());
-        assert!(SupportNotificationEffect::from_str("unknown").is_err());
+        assert!(SupportNotificationEffect::parse("unknown").is_err());
     }
 
     #[test]

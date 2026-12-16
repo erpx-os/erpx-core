@@ -32,7 +32,7 @@ use erpx_identity_access_server::public::{
 use erpx_operations_server::public::guided_intake::{
     ai_config_missing, ai_transport_failed, GuidedIntakeAction, GuidedIntakeAi,
     GuidedIntakeAiFuture, GuidedIntakeAiRequest, GuidedIntakeAiResponse, GuidedIntakeBackend,
-    GuidedIntakeHttpRequest, GuidedIntakeOptions, GuidedIntakeRequest,
+    CompleteGuidedIntake, GuidedIntakeHttpRequest, GuidedIntakeOptions, GuidedIntakeRequest,
     GuidedIntakeResult, GuidedIntakeRuntime, IntakeGovernance, IntakeIntent, IntakeProvider,
     IntakeSource, InvocationOutcome, PrepareInput, PreviousIntake, ai_http_client,
     fail_turn, guided_intake_options, prepare_guided_intake, read_previous, read_sources,
@@ -403,15 +403,18 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
 
     async fn complete(
         &self,
-        request: &GuidedIntakeRequest,
-        path: &str,
-        governance: &IntakeGovernance,
-        provider: &IntakeProvider,
-        result: &GuidedIntakeResult,
-        sources_json: &str,
-        input_tokens: i64,
-        output_tokens: i64,
+        completion: CompleteGuidedIntake<'_>,
     ) -> Result<(), BusinessError> {
+        let CompleteGuidedIntake {
+            request,
+            path,
+            governance,
+            provider,
+            result,
+            sources_json,
+            input_tokens,
+            output_tokens,
+        } = completion;
         let mut connection = self.connection.lock().await;
         let guard_key = format!("{}:complete", request.key);
         let agent_governance = governance_to_agent(governance);
@@ -690,14 +693,16 @@ impl GuidedIntakeAuthority {
                 move |connection: &mut PgConnection, current: &AuthorizedWorkContext| {
                     let facts = IntakeFacts::from_context(
                         current,
-                        &company,
-                        &holding,
-                        key.clone().unwrap_or_else(|| format!("intake:{now}")),
-                        input.clone(),
-                        ai.clone(),
-                        production,
-                        simulation,
-                        now,
+                        IntakeContext {
+                            company: &company,
+                            holding: &holding,
+                            key: key.clone().unwrap_or_else(|| format!("intake:{now}")),
+                            input: input.clone(),
+                            ai: ai.clone(),
+                            production,
+                            simulation,
+                            now,
+                        },
                     );
                     let _ = &origin;
                     Box::pin(async move {
@@ -841,18 +846,29 @@ struct IntakeFacts {
     simulation: bool,
 }
 
+struct IntakeContext<'a> {
+    company: &'a CompanyId,
+    holding: &'a HoldingId,
+    key: String,
+    input: Option<PrepareInput>,
+    ai: Arc<dyn GuidedIntakeAi>,
+    production: bool,
+    simulation: bool,
+    now: i64,
+}
+
 impl IntakeFacts {
-    fn from_context(
-        current: &AuthorizedWorkContext,
-        company: &CompanyId,
-        holding: &HoldingId,
-        key: String,
-        input: Option<PrepareInput>,
-        ai: Arc<dyn GuidedIntakeAi>,
-        production: bool,
-        simulation: bool,
-        now: i64,
-    ) -> Self {
+    fn from_context(current: &AuthorizedWorkContext, ctx: IntakeContext<'_>) -> Self {
+        let IntakeContext {
+            company,
+            holding,
+            key,
+            input,
+            ai,
+            production,
+            simulation,
+            now,
+        } = ctx;
         let selected = current.selection();
         let assignment = selected.assignment();
         let workspace = selected.workspace();

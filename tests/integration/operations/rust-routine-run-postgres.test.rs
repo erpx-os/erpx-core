@@ -8,8 +8,8 @@ use erpx_operations_server::public::routine_commands::{
     PgRoutineCommands, RoutineCommandRepository, RunRoutineTemplateCommand, run_template,
 };
 use erpx_operations_server::public::staff_tasks::{
-    PgStaffTaskSources, PgStaffTasks, ProjectFact, RouteFact, StaffFact, StaffTaskFactDelegates,
-    StaffTaskFuture, TaskScope, notify_staff_task_approval,
+    NotifyStaffTaskApproval, PgStaffTaskSources, PgStaffTasks, ProjectFact, RouteFact, StaffFact,
+    StaffTaskFactDelegates, StaffTaskFuture, TaskScope, notify_staff_task_approval,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
@@ -218,13 +218,15 @@ impl StaffTaskFactDelegates for Sources {
             if let Some(first) = approvers.first() {
                 notify_staff_task_approval(
                     connection,
-                    key,
-                    &task.company_id,
-                    first,
-                    &task.id,
-                    version,
-                    phase,
-                    self.now,
+                    NotifyStaffTaskApproval {
+                        key,
+                        company_id: &task.company_id,
+                        user_id: first,
+                        task_id: &task.id,
+                        version,
+                        phase,
+                        now: self.now,
+                    },
                 )
                 .await?;
             }

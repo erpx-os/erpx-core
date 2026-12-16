@@ -48,7 +48,7 @@ use crate::adapters::web_push_preferences::{
     CurrentPushPreferenceAuthority, lock_push_preference_sources, save_push_preferences,
 };
 use crate::application::push_session::{
-    PushActor, PushSessionPorts, RegisterPushReceipt, RemovePushReceipt,
+    PushActor, PushSessionPorts, RegisterPush, RegisterPushReceipt, RemovePushReceipt,
     SavePushPreferencesReceipt, register_push, remove_current_push_session, remove_push_device,
 };
 use crate::domain::push_session::{
@@ -65,7 +65,6 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, TimestampMillis};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -467,6 +466,7 @@ impl PushFrontCompanyPort for UnavailablePushFrontCompanyPort {}
 /// - Front host: `frontCompanySlug` gate, brand resolution and company
 ///   match, then `frontPushLandingPath`; when the host is also a Holding
 ///   host the path additionally maps through `holdingFrontUiUrl`.
+///
 /// Composition supplies the exact host registrations from its origin
 /// profile; unregistered hosts always take the plain form.
 pub struct RoutePushLandingPort {
@@ -913,11 +913,11 @@ impl CurrentPushPreferenceAuthority for ActorPreferenceAuthority {
     fn user_id(&self) -> &str {
         &self.actor.user_id
     }
-    fn require_current(
+    async fn require_current(
         &self,
         connection: &mut PgConnection,
-    ) -> impl Future<Output = Result<(), PgTransactionError<BusinessError>>> + Send {
-        async move { self.witness.require_current(connection, &self.actor).await }
+    ) -> Result<(), PgTransactionError<BusinessError>> {
+        self.witness.require_current(connection, &self.actor).await
     }
 }
 
@@ -1047,7 +1047,18 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
                     let id = id.clone();
                     Box::pin(async move {
                         let mut unit = PgPushSessionUnit::new(connection);
-                        register_push(&mut unit, &ports, &actor, &origin, &landing, &raw, now, &id)
+                        register_push(
+                            &mut unit,
+                            &ports,
+                            RegisterPush {
+                                actor: &actor,
+                                origin: &origin,
+                                inbox_path: &landing,
+                                raw: &raw,
+                                now,
+                                new_id: &id,
+                            },
+                        )
                             .await
                     })
                 })
@@ -1548,12 +1559,14 @@ mod tests {
         let receipt = register_push(
             &mut unit,
             &ports,
-            &actor("company-1"),
-            "https://acme.example.test",
-            "/holdings/acme/inbox?tab=updates",
-            &valid_subscription(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor("company-1"),
+                origin: "https://acme.example.test",
+                inbox_path: "/holdings/acme/inbox?tab=updates",
+                raw: &valid_subscription(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -1897,7 +1910,7 @@ mod tests {
         assert!(seal.configured());
         let sealed = seal
             .seal(&PushSubscriptionInput {
-                endpoint: JsString::from_str("https://fcm.googleapis.com/fcm/send/test-token"),
+                endpoint: JsString::from_text("https://fcm.googleapis.com/fcm/send/test-token"),
                 p256dh: format!("{}AQE", "AQEB".repeat(21)),
                 auth: format!("{}Ag", "AgIC".repeat(5)),
             })

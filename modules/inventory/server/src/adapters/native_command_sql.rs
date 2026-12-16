@@ -106,10 +106,6 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // commerce-stock-owner-effects.ts
 ];
 
-/// Ledger-only command: business writes already executed as their own native
-/// kinds; the commit backend writes the caller receipt under this kind.
-pub const COMMAND_RECEIPT_KIND: &str = "inventory_command_receipt";
-
 pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
     STATEMENTS.iter().find(|s| s.kind == kind)
 }
@@ -4179,11 +4175,6 @@ pub fn write_statement(kind: &str) -> Option<&'static NativeStatement> {
         })
 }
 
-/// Whether a kind is an allow-listed owner write (never a read).
-pub fn is_write(kind: &str) -> bool {
-    write_statement(kind).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5895,7 +5886,7 @@ mod tests {
         ] {
             let write = write_statement(kind).expect("stock write kind");
             assert_eq!(write.bind_count, binds, "{kind}");
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
         }
         assert!(write_statement("inventory_stmt_16").is_none());
     }
@@ -5940,7 +5931,7 @@ mod tests {
                 hash,
                 "{kind}"
             );
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
             assert!(read_statement(kind).is_none(), "{kind}");
         }
         assert!(write_statement(RD_ATTACHMENT_OPERATIONAL_TRANSFER).is_none());

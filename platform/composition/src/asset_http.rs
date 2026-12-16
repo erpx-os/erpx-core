@@ -821,7 +821,7 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                             None
                         };
                         #[cfg(feature = "existing-business")]
-                        let mut retirement_effect = None;
+                        let retirement_effect;
                         let mut ledger = NoCommandLedger::<AssetError>::default();
                         let outcome = {
                             let mut register = PgAssetRegister::new(connection, actor.clone())

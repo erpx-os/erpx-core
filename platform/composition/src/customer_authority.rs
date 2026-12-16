@@ -29,7 +29,7 @@ use erpx_customer_authority_server::public::duplicates::{
 };
 use erpx_customer_authority_server::public::duplicates_http::{
     CustomerDuplicateHttpBackend, CustomerDuplicateHttpCommand, CustomerDuplicateHttpFuture,
-    CustomerDuplicateHttpRequest, CustomerDuplicateHttpResponse, CustomerDuplicateHttpTarget,
+    CustomerDuplicateHttpRequest, CustomerDuplicateHttpResponse,
 };
 use erpx_customer_authority_server::public::identity::{
     IdentityChange, IdentityRequest, PgCustomerIdentity, change_customer_identity, identity_detail,
@@ -37,7 +37,7 @@ use erpx_customer_authority_server::public::identity::{
 };
 use erpx_customer_authority_server::public::identity_http::{
     CustomerIdentityHttpBackend, CustomerIdentityHttpCommand, CustomerIdentityHttpFuture,
-    CustomerIdentityHttpRequest, CustomerIdentityHttpResponse, CustomerIdentityHttpTarget,
+    CustomerIdentityHttpRequest, CustomerIdentityHttpResponse,
 };
 use erpx_customer_authority_server::public::portal_invitations::{
     InvitationAction, InvitationCommand, PgPortalInvitation, invitation_history, issue_invitation,
@@ -1401,6 +1401,13 @@ async fn require_invitation_entitlement(
         })
 }
 
+pub struct InvitationArgs {
+    binding_id: String,
+    holding_slug: String,
+    command_input: InvitationCommand,
+    idempotency_key: String,
+}
+
 impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     /// Portal invitation issue/resend for one approved binding.
     pub async fn invitation<Input>(
@@ -1408,14 +1415,17 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        binding_id: String,
-        holding_slug: String,
-        command_input: InvitationCommand,
-        idempotency_key: String,
+        args: InvitationArgs,
     ) -> Result<CustomerAccessHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let InvitationArgs {
+            binding_id,
+            holding_slug,
+            command_input,
+            idempotency_key,
+        } = args;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -1629,10 +1639,12 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
                             request.host,
                             proof,
                             move || Ok(selection),
-                            binding_id,
-                            holding_slug,
-                            command_input,
-                            idempotency_key,
+                            InvitationArgs {
+                                binding_id,
+                                holding_slug,
+                                command_input,
+                                idempotency_key,
+                            },
                         )
                         .await
                         .map_err(business)
@@ -1713,11 +1725,10 @@ async fn require_browser_purchase(
     }
     require_public_detail_release(connection, &actor.company_id).await?;
     let (id, purpose) = command.purchase();
-    if let Some(id) = id {
-        if !PgCustomerAccess::new(connection).purchase_source_visible(actor, id).await? {
+    if let Some(id) = id
+        && !PgCustomerAccess::new(connection).purchase_source_visible(actor, id).await? {
             return Err(binding_not_found().into());
         }
-    }
     let catalogue = current_package_catalogue()?;
     let access = PgCapabilityDecisionReader::new(actor.company_id.clone(), connection, &catalogue)
         .access("sales.portal", mode, now)

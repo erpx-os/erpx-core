@@ -126,18 +126,17 @@ fn key(kind: &str, ids: &[&str]) -> String {
 }
 
 /// TS `descendants`: fixpoint closure including the root itself.
-fn descendants<'a>(nodes: &'a [Value], root: &str) -> HashSet<String> {
+fn descendants(nodes: &[Value], root: &str) -> HashSet<String> {
     let mut found: HashSet<String> = [root.to_owned()].into_iter().collect();
     loop {
         let mut changed = false;
         for n in nodes {
             let id = text_field(n, "id").unwrap_or_default();
-            if let Some(parent) = text_field(n, "parentId") {
-                if found.contains(&parent) && !found.contains(&id) {
+            if let Some(parent) = text_field(n, "parentId")
+                && found.contains(&parent) && !found.contains(&id) {
                     found.insert(id);
                     changed = true;
                 }
-            }
         }
         if !changed {
             return found;
@@ -252,11 +251,10 @@ impl PeopleAccessDataPort for PeopleAccessData {
                 let person_id = text_field(p, "id").unwrap_or_default();
                 let mut nodes: Vec<String> = Vec::new();
                 for scope_key in ["department_id", "branch_id"] {
-                    if let Some(v) = text_field(p, scope_key) {
-                        if visible.contains(&v) && !nodes.contains(&v) {
+                    if let Some(v) = text_field(p, scope_key)
+                        && visible.contains(&v) && !nodes.contains(&v) {
                             nodes.push(v);
                         }
-                    }
                 }
                 if let Some(old) = entries
                     .iter_mut()

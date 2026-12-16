@@ -141,6 +141,18 @@ fn company_log(holding_id: &str, company_id: &str, stage: &str, code: &str) {
     );
 }
 
+pub struct RunOncePoolsInput<'a, C, F, P> {
+    pub holding_pool: &'a DatabasePool,
+    pub holding_id: HoldingId,
+    pub holding_slug: &'a str,
+    pub queued: &'a PgQueuedWorkAuthorizer,
+    pub clock: Arc<C>,
+    pub policy: Arc<FeaturePredicateConfig>,
+    pub provider_env: Arc<AiProviderEnv>,
+    pub read_metrics: F,
+    pub provider: P,
+}
+
 /// One bounded drain pass over every Company with native-lane work in this
 /// Holding. Company enumeration reads the jobs table itself (never Control
 /// or request data), so terminal rows drop out of the set on their own and
@@ -148,15 +160,7 @@ fn company_log(holding_id: &str, company_id: &str, stage: &str, code: &str) {
 /// that Company; `Err` is returned only when the enumeration itself fails
 /// (pool/configuration), matching the worker report contract.
 pub async fn run_once_pools<C, F, P, T>(
-    holding_pool: &DatabasePool,
-    holding_id: HoldingId,
-    holding_slug: &str,
-    queued: &PgQueuedWorkAuthorizer,
-    clock: Arc<C>,
-    policy: Arc<FeaturePredicateConfig>,
-    provider_env: Arc<AiProviderEnv>,
-    read_metrics: F,
-    provider: P,
+    input: RunOncePoolsInput<'_, C, F, P>,
 ) -> Result<ExecutiveGenerationWorkerOutcome, String>
 where
     C: Clock + Send + Sync + 'static,
@@ -177,6 +181,17 @@ where
         + 'static,
     T: Send + 'static,
 {
+    let RunOncePoolsInput {
+        holding_pool,
+        holding_id,
+        holding_slug,
+        queued,
+        clock,
+        policy,
+        provider_env,
+        read_metrics,
+        provider,
+    } = input;
     let mut outcome = ExecutiveGenerationWorkerOutcome::default();
     let companies: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT company_id FROM executive_generation_jobs \
@@ -357,7 +372,7 @@ fn outcome_from_envelope(value: &Value) -> ExecutiveProviderOutcome {
     }
     match ExecutiveGenerationProposal::parse(content.as_bytes()) {
         Ok(proposal) => ExecutiveProviderOutcome::Ready {
-            proposal,
+            proposal: Box::new(proposal),
             input_tokens,
             output_tokens,
         },
@@ -2265,17 +2280,17 @@ pub async fn run_once_with_slug_file(
         // Validate the deployment transport now so a TLS/configuration
         // failure is reported at configuration time, not mid-pass.
         let provider = deployment_provider(env.clone())?;
-        let outcome = run_once_pools(
-            &holding_pool,
-            holding,
+        let outcome = run_once_pools(RunOncePoolsInput {
+            holding_pool: &holding_pool,
+            holding_id: holding,
             holding_slug,
-            &queued,
+            queued: &queued,
             clock,
             policy,
-            env,
-            production_read_metrics(),
+            provider_env: env,
+            read_metrics: production_read_metrics(),
             provider,
-        )
+        })
         .await?;
         Ok(report(holding_id, &outcome))
     }

@@ -836,14 +836,13 @@ fn simulate(
     }
     let mut targets = BTreeSet::new();
     for action in &actions {
-        if let Some(id) = action.object_id() {
-            if !targets.insert(id) {
+        if let Some(id) = action.object_id()
+            && !targets.insert(id) {
                 return Err(conflict(
                     "DIRECTORY_BATCH_DEPENDENCY",
                     "Apply one change per object, then refresh before dependent changes.",
                 ));
             }
-        }
     }
     Ok(())
 }
@@ -982,8 +981,7 @@ async fn prepare_preview(
             member_ids,
             action,
         } = action
-        {
-            if action == "remove" {
+            && action == "remove" {
                 for (member, source) in
                     preview_membership_claims(connection, &conn, object_id, member_ids).await?
                 {
@@ -992,7 +990,6 @@ async fn prepare_preview(
                     ));
                 }
             }
-        }
     }
     let evidence = PreviewEvidence {
         connection_version: conn.version,
@@ -1489,16 +1486,29 @@ pub async fn prepare_preview_evidence(
     Ok((preview.evidence.value(), preview.state_version))
 }
 
+pub struct SubmitChangeInput<'a> {
+    pub actor: &'a DirectoryOperationActor,
+    pub input: DirectoryChangeInput,
+    pub token: &'a str,
+    pub key: &'a str,
+    pub direct: bool,
+    pub fresh: bool,
+    pub now: i64,
+}
+
 pub async fn submit_change(
     connection: &mut PgConnection,
-    actor: &DirectoryOperationActor,
-    input: DirectoryChangeInput,
-    token: &str,
-    key: &str,
-    direct: bool,
-    fresh: bool,
-    now: i64,
+    request: SubmitChangeInput<'_>,
 ) -> Result<Value, Error> {
+    let SubmitChangeInput {
+        actor,
+        input,
+        token,
+        key,
+        direct,
+        fresh,
+        now,
+    } = request;
     ready(connection).await?;
     allowed(
         connection,
@@ -1687,11 +1697,10 @@ pub async fn apply_operation_review(
             DirectoryAction::AccountEnable { .. } | DirectoryAction::GroupMembers { .. }
         ) {
             for (_, user_id, company_id) in &current.evidence.identity_links {
-                if let Some(user_id) = user_id {
-                    if same_person(connection, user_id, &actor.user_id, company_id).await? {
+                if let Some(user_id) = user_id
+                    && same_person(connection, user_id, &actor.user_id, company_id).await? {
                         return Err(beneficiary_review().into());
                     }
-                }
             }
         }
         for company_id in &current.evidence.companies {
@@ -2086,7 +2095,7 @@ async fn drain_one(
             }
         }
     } else {
-        let reviewed_by: Option<String> = job.review_id.as_deref().map(|_| ()).and_then(|_| None);
+        let reviewed_by: Option<String> = job.review_id.as_deref().map(|_| ()).and(None);
         let _ = reviewed_by;
         let review =
             sqlx::query("SELECT reviewed_by FROM iam_reviews WHERE id=$1 AND status='approved'")
@@ -2150,8 +2159,7 @@ async fn drain_one(
             member_ids,
             action: membership,
         } = action
-        {
-            if membership == "remove" {
+            && membership == "remove" {
                 let sources = membership_sources(connection, &conn, object_id, member_ids).await?;
                 if let Some(provision_id) = &job.provision_id {
                     let provision =
@@ -2191,7 +2199,6 @@ async fn drain_one(
                     return Err(membership_source_retained().into());
                 }
             }
-        }
         let result = match &executable {
             DirectoryAction::GroupMembers {
                 member_ids,
@@ -2225,8 +2232,8 @@ async fn drain_one(
                     ..
                 } if action == "remove"
             );
-        if withdraws {
-            if let DirectoryAction::GroupMembers {
+        if withdraws
+            && let DirectoryAction::GroupMembers {
                 object_id,
                 member_ids,
                 ..
@@ -2243,7 +2250,6 @@ async fn drain_one(
                 .execute(&mut *connection)
                 .await?;
             }
-        }
         sqlx::query("UPDATE people_directory_operations SET steps=$2 WHERE id=$1")
             .bind(&job.id)
             .bind(json!(steps))

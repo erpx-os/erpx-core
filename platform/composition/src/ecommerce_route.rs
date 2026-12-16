@@ -347,16 +347,21 @@ async fn require_ecommerce_purchase(
 /// `PgUnitOfWork`): the exact payload + ledger path the cart backend uses
 /// for `checkout.create` / `checkout.confirm` / `checkout.fulfillment` /
 /// `checkout.return` (`ecommerce_cart_postgres.rs:433-467`).
-async fn run_owner_write(
-    connection: &mut PgConnection,
-    company: &str,
-    actor: &str,
-    key: &CommandKey,
-    kind: &str,
-    record_id: &str,
+struct OwnerWrite<'a> {
+    company: &'a str,
+    actor: &'a str,
+    key: &'a CommandKey,
+    kind: &'a str,
+    record_id: &'a str,
     values: Vec<Value>,
     now: erpx_platform_shared_server::public::TimestampMillis,
+}
+
+async fn run_owner_write(
+    connection: &mut PgConnection,
+    write: OwnerWrite<'_>,
 ) -> Result<(), Error> {
+    let OwnerWrite { company, actor, key, kind, record_id, values, now } = write;
     let raw = json!({"kind": kind, "recordId": record_id, "values": values});
     let mut repository = PgOwnerWrite::new(&mut *connection, company);
     #[cfg(feature = "existing-business")]
@@ -595,13 +600,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                         let command_key = CommandKey::new(&key)?;
                         run_owner_write(
                             connection,
-                            company.as_str(),
-                            actor.user_id.as_str(),
-                            &command_key,
-                            "checkout.create",
-                            &checkout.id,
-                            values,
-                            now,
+                            OwnerWrite {
+                                company: company.as_str(),
+                                actor: actor.user_id.as_str(),
+                                key: &command_key,
+                                kind: "checkout.create",
+                                record_id: &checkout.id,
+                                values,
+                                now,
+                            },
                         )
                         .await?;
                         Ok(EcommerceHttpResponse {
@@ -802,13 +809,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.confirm",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.confirm",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -859,13 +868,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.fulfillment",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.fulfillment",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -956,13 +967,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.return",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.return",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 // TS `commitReturn` receipt carries

@@ -146,15 +146,14 @@ pub async fn create_customer_followup<R: FollowupCommandRepository>(
         return Err(readback_invalid().into());
     }
     let prior = repository.receipt(key).await?;
-    if let Some(snapshot) = prior.as_ref() {
-        if snapshot.request_hash != request_hash
+    if let Some(snapshot) = prior.as_ref()
+        && (snapshot.request_hash != request_hash
             || snapshot.operation != input.operation()
             || snapshot.record_id != id
-            || snapshot.actor_id != actor.user_id
+            || snapshot.actor_id != actor.user_id)
         {
             return Err(idempotency_conflict().into());
         }
-    }
     let order = repository
         .order(&input.order_id)
         .await?
@@ -241,15 +240,14 @@ pub async fn change_customer_followup<R: FollowupCommandRepository>(
         return Err(readback_invalid().into());
     }
     let prior = repository.receipt(key).await?;
-    if let Some(snapshot) = prior.as_ref() {
-        if snapshot.request_hash != request_hash
+    if let Some(snapshot) = prior.as_ref()
+        && (snapshot.request_hash != request_hash
             || snapshot.operation != input.action.operation()
             || snapshot.record_id != id
-            || snapshot.actor_id != actor.user_id
+            || snapshot.actor_id != actor.user_id)
         {
             return Err(idempotency_conflict().into());
         }
-    }
     let source = repository
         .followup(id)
         .await?

@@ -28,7 +28,9 @@
 //! this bind fails closed exactly like today's stub — never a grant.
 
 #[cfg(feature = "existing-business")]
-use crate::support_ticket_staff_task_origin::support_ticket_staff_task_purchase_access;
+use crate::support_ticket_staff_task_origin::{
+    SupportTicketStaffTaskInput, support_ticket_staff_task_purchase_access,
+};
 #[cfg(feature = "existing-business")]
 use erpx_commercial_server::public::purchases::{
     CommercialCatalogue, PackageEnforcementMode,
@@ -113,12 +115,14 @@ impl StaffTaskOwnerDelegates for TicketOwnerDelegates<'_> {
             support_ticket_staff_task_purchase_access(
                 connection,
                 &self.resolved.current,
-                &self.resolved.catalogue,
-                self.resolved.project_mode,
-                self.resolved.work_mode,
-                self.resolved.scheduled_release,
-                &task,
-                self.resolved.now,
+                SupportTicketStaffTaskInput {
+                    catalogue: &self.resolved.catalogue,
+                    project_mode: self.resolved.project_mode,
+                    work_mode: self.resolved.work_mode,
+                    scheduled_release: self.resolved.scheduled_release,
+                    task: &task,
+                    now: self.resolved.now,
+                },
             )
             .await
             .map_err(|error| match error {

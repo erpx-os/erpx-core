@@ -148,7 +148,7 @@ pub fn incomplete_receipt() -> BusinessError {
 /// Exact decimal-to-minor conversion, literal mirror of the retained
 /// `decimalToMinor(value, scale)`: optional sign, digits with an optional
 /// fraction, truncation rejected past scale, safe-integer range enforced.
-pub fn decimal_to_minor(value: &str, scale: u32) -> Result<i64, ()> {
+pub fn decimal_to_minor(value: &str, scale: u32) -> Option<i64> {
     let trimmed = value.trim();
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -156,14 +156,14 @@ pub fn decimal_to_minor(value: &str, scale: u32) -> Result<i64, ()> {
     };
     let mut parts = digits.split('.');
     let (Some(head), tail) = (parts.next(), parts.next()) else {
-        return Err(());
+        return None;
     };
     if parts.next().is_some() || head.is_empty() || !head.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(());
+        return None;
     }
     let fraction = tail.unwrap_or("");
     if !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(());
+        return None;
     }
     if fraction.len() > scale as usize && fraction.as_bytes()[scale as usize..].iter().any(|b| *b != b'0') {
         // Truncation past scale is rejected, but only when the dropped tail
@@ -171,7 +171,7 @@ pub fn decimal_to_minor(value: &str, scale: u32) -> Result<i64, ()> {
         // dropped tail for non-zero digits (trailing zeros compare clean).
         // NOTE: the retained check slices at `scale` and tests the REMAINDER
         // for [1-9]; zeros are kept. Mirror exactly.
-        return Err(());
+        return None;
     }
     let mut padded = String::from(head);
     let keep = fraction.get(..scale as usize).unwrap_or(fraction);
@@ -179,40 +179,40 @@ pub fn decimal_to_minor(value: &str, scale: u32) -> Result<i64, ()> {
     for _ in keep.len()..scale as usize {
         padded.push('0');
     }
-    let magnitude: i128 = padded.parse().map_err(|_| ())?;
+    let magnitude: i128 = padded.parse().ok()?;
     let signed = if negative { -magnitude } else { magnitude };
     if signed > MAX_SAFE as i128 || signed < -(MAX_SAFE as i128) {
-        return Err(());
+        return None;
     }
-    Ok(signed as i64)
+    Some(signed as i64)
 }
 
-pub fn quantity_milli(value: &str) -> Result<i64, ()> {
+pub fn quantity_milli(value: &str) -> Option<i64> {
     let milli = decimal_to_minor(value, 3)?;
     if milli <= 0 {
-        return Err(());
+        return None;
     }
-    Ok(milli)
+    Some(milli)
 }
 
 /// Exact retained `scaledAmount`: round-half-up integer division with a
 /// safe-integer range check.
-pub fn scaled_amount(amount: i64, numerator: i64, denominator: i64) -> Result<i64, ()> {
+pub fn scaled_amount(amount: i64, numerator: i64, denominator: i64) -> Option<i64> {
     if denominator <= 0 {
-        return Err(());
+        return None;
     }
     let scaled = amount as i128 * numerator as i128 + (denominator as i128 / 2);
     let out = scaled / denominator as i128;
     if out > MAX_SAFE as i128 || out < -(MAX_SAFE as i128) {
-        return Err(());
+        return None;
     }
-    Ok(out as i64)
+    Some(out as i64)
 }
 
-pub fn line_amounts(quantity: i64, price: i64, tax_bps: i64) -> Result<(i64, i64), ()> {
+pub fn line_amounts(quantity: i64, price: i64, tax_bps: i64) -> Option<(i64, i64)> {
     let subtotal = scaled_amount(price, quantity, 1000)?;
     let tax = scaled_amount(subtotal, tax_bps, 10_000)?;
-    Ok((subtotal, tax))
+    Some((subtotal, tax))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -445,14 +445,13 @@ impl DecideSupplierBillCommand {
                 "The supplier invoice decision is invalid. Review the action and version.",
             ));
         }
-        if let Some(account) = self.variance_account_id.as_deref() {
-            if account.is_empty() {
+        if let Some(account) = self.variance_account_id.as_deref()
+            && account.is_empty() {
                 return Err(invalid(
                     "SUPPLIER_BILL_INPUT_INVALID",
                     "The supplier invoice decision is invalid. Review the action and version.",
                 ));
             }
-        }
         Ok(())
     }
 }
@@ -600,16 +599,16 @@ mod tests {
 
     #[test]
     fn decimal_conversion_matches_the_retained_math() {
-        assert_eq!(decimal_to_minor("10.00", 2), Ok(1000));
-        assert_eq!(decimal_to_minor("10.5", 2), Ok(1050));
-        assert_eq!(decimal_to_minor("0.01", 2), Ok(1));
-        assert_eq!(decimal_to_minor("7.256", 2), Err(()));
-        assert_eq!(decimal_to_minor("7.250", 2), Ok(725));
-        assert_eq!(decimal_to_minor("abc", 2), Err(()));
-        assert_eq!(quantity_milli("2.5"), Ok(2500));
-        assert_eq!(quantity_milli("0"), Err(()));
-        assert_eq!(quantity_milli("-1"), Err(()));
-        assert_eq!(line_amounts(2500, 1000, 700), Ok((2500, 175)));
+        assert_eq!(decimal_to_minor("10.00", 2), Some(1000));
+        assert_eq!(decimal_to_minor("10.5", 2), Some(1050));
+        assert_eq!(decimal_to_minor("0.01", 2), Some(1));
+        assert_eq!(decimal_to_minor("7.256", 2), None);
+        assert_eq!(decimal_to_minor("7.250", 2), Some(725));
+        assert_eq!(decimal_to_minor("abc", 2), None);
+        assert_eq!(quantity_milli("2.5"), Some(2500));
+        assert_eq!(quantity_milli("0"), None);
+        assert_eq!(quantity_milli("-1"), None);
+        assert_eq!(line_amounts(2500, 1000, 700), Some((2500, 175)));
     }
 
     #[test]

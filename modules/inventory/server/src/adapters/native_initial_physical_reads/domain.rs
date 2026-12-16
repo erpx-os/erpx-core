@@ -836,7 +836,7 @@ pub struct PosSeedProof {
 }
 
 impl PosSeedProof {
-    pub fn into_value(&self) -> Value {
+    pub fn into_value(self) -> Value {
         serde_json::json!({
             "kind": "pos-initial-physical-stock-count",
             "countId": self.count_id,

@@ -189,7 +189,7 @@ async fn read(
         if !valid_token(&body.company_id) || !valid_id(&body.id) {
             return Err(invalid());
         }
-        Ok::<_, BusinessError>(execute(reader.as_ref(), &body.company_id, &body.id).await?)
+        execute(reader.as_ref(), &body.company_id, &body.id).await
     }
     .await;
     match result {

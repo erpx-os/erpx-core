@@ -180,11 +180,10 @@ fn canonicalize(value: &mut Value) -> Result<(), BusinessError> {
                     .find(|(from, _)| *from == key.as_str())
                     .map(|(_, to)| (*to).to_owned())
                     .unwrap_or(key);
-                if let Some(existing) = out.get(&name) {
-                    if *existing != next {
+                if let Some(existing) = out.get(&name)
+                    && *existing != next {
                         return Err(conflict());
                     }
-                }
                 out.insert(name, next);
             }
             *map = out;

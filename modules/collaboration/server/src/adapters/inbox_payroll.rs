@@ -232,16 +232,29 @@ fn frame_matches(
 /// reader over the given scope. `permission` selects the `assignmentReadSql`
 /// shape — `Some` checks the retained permission via `iam_role_allows`, `None`
 /// checks bare assignment currency exactly like the permission-free arm.
+struct SelectedAssignment<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    permission: Option<&'a str>,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn selected_assignment(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    permission: Option<&str>,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    selected: SelectedAssignment<'_>,
 ) -> Result<bool, BusinessError> {
+    let SelectedAssignment {
+        company_id,
+        user_id,
+        assignment_id,
+        permission,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = selected;
     let permission_check = match permission {
         Some(permission) => format!(
             "AND iam_role_allows(g.role,g.company_id,{permission})",
@@ -311,16 +324,29 @@ async fn payroll_history(
 
 /// Layer-1 correction proof: the correction row joins its run, the frame is
 /// holding, a current `payroll.read` assignment exists, and history grants.
-async fn layer1_correction(
-    c: &mut PgConnection,
-    company: &CompanyId,
-    user_id: &str,
-    assignment_id: Option<&str>,
+struct Layer1Correction<'a> {
+    company: &'a CompanyId,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
     holding_frame: bool,
     mode: PackageEnforcementMode,
     now: i64,
-    source_id: &str,
+    source_id: &'a str,
+}
+
+async fn layer1_correction(
+    c: &mut PgConnection,
+    correction: Layer1Correction<'_>,
 ) -> Result<Option<String>, BusinessError> {
+    let Layer1Correction {
+        company,
+        user_id,
+        assignment_id,
+        holding_frame,
+        mode,
+        now,
+        source_id,
+    } = correction;
     let run_id: Option<String> = sqlx::query_scalar(
         "SELECT s.run_id FROM hr_payroll_corrections s \
           JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id \
@@ -339,13 +365,15 @@ async fn layer1_correction(
     }
     if !selected_assignment(
         c,
-        company.as_str(),
-        user_id,
-        assignment_id,
-        Some("payroll.read"),
-        None,
-        None,
-        now,
+        SelectedAssignment {
+            company_id: company.as_str(),
+            user_id,
+            assignment_id,
+            permission: Some("payroll.read"),
+            scope_branch_id: None,
+            scope_department_id: None,
+            now,
+        },
     )
     .await?
     {
@@ -358,17 +386,31 @@ async fn layer1_correction(
 }
 
 /// Layer-1 advance proof: the person-or-privileged policy plus history.
-async fn layer1_advance(
-    c: &mut PgConnection,
-    company: &CompanyId,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
+struct Layer1Advance<'a> {
+    company: &'a CompanyId,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
     mode: PackageEnforcementMode,
     now: i64,
-    source_id: &str,
+    source_id: &'a str,
+}
+
+async fn layer1_advance(
+    c: &mut PgConnection,
+    advance: Layer1Advance<'_>,
 ) -> Result<Option<String>, BusinessError> {
+    let Layer1Advance {
+        company,
+        user_id,
+        assignment_id,
+        branch_id,
+        department_id,
+        mode,
+        now,
+        source_id,
+    } = advance;
     let row = sqlx::query(
         "SELECT s.id,payroll_engagement.branch_id,payroll_engagement.department_id,p.user_id \
           FROM hr_payroll_advances s \
@@ -406,26 +448,30 @@ async fn layer1_advance(
         && frame_matches
         && selected_assignment(
             c,
-            company.as_str(),
-            user_id,
-            assignment_id,
-            None,
-            engagement_branch.as_deref(),
-            engagement_department.as_deref(),
-            now,
+            SelectedAssignment {
+                company_id: company.as_str(),
+                user_id,
+                assignment_id,
+                permission: None,
+                scope_branch_id: engagement_branch.as_deref(),
+                scope_department_id: engagement_department.as_deref(),
+                now,
+            },
         )
         .await?;
     // Privileged arm: holding frame plus a current payroll.read assignment.
     let privileged_visible = holding_frame(branch_id, department_id)
         && selected_assignment(
             c,
-            company.as_str(),
-            user_id,
-            assignment_id,
-            Some("payroll.read"),
-            None,
-            None,
-            now,
+            SelectedAssignment {
+                company_id: company.as_str(),
+                user_id,
+                assignment_id,
+                permission: Some("payroll.read"),
+                scope_branch_id: None,
+                scope_department_id: None,
+                now,
+            },
         )
         .await?;
     if !(self_visible || privileged_visible) {
@@ -526,13 +572,15 @@ impl InboxTargetPort for PayrollInboxTargets {
                     let run_id = if uses_enforced_layer(mode) {
                         layer1_correction(
                             connection,
-                            &company,
-                            user_id,
-                            assignment_id,
-                            holding_frame(branch_id, department_id),
-                            mode,
-                            now,
-                            source_id,
+                            Layer1Correction {
+                                company: &company,
+                                user_id,
+                                assignment_id,
+                                holding_frame: holding_frame(branch_id, department_id),
+                                mode,
+                                now,
+                                source_id,
+                            },
                         )
                         .await?
                     } else {
@@ -553,14 +601,16 @@ impl InboxTargetPort for PayrollInboxTargets {
                     let advance_id = if uses_enforced_layer(mode) {
                         layer1_advance(
                             connection,
-                            &company,
-                            user_id,
-                            assignment_id,
-                            branch_id,
-                            department_id,
-                            mode,
-                            now,
-                            source_id,
+                            Layer1Advance {
+                                company: &company,
+                                user_id,
+                                assignment_id,
+                                branch_id,
+                                department_id,
+                                mode,
+                                now,
+                                source_id,
+                            },
                         )
                         .await?
                     } else {

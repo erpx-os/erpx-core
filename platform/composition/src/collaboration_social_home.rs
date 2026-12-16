@@ -1014,6 +1014,9 @@ pub(super) async fn replay_legacy_draft_publish(
     Ok(Some(Receipt { id: post_id, version: 1, status: "published" }))
 }
 
+type StoredSocialDraft =
+    (String, Option<String>, Option<String>, Option<String>);
+
 pub(super) async fn require_draft_purchase(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -1084,7 +1087,7 @@ pub(super) async fn require_draft_purchase(
         return Ok(());
     }
 
-    let stored: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let stored: Option<StoredSocialDraft> = sqlx::query_as(
         "SELECT sources_json, audience_kind, audience_id, published_post_id
          FROM social_post_drafts WHERE id=$1 AND company_id=$2 AND author_id=$3",
     )

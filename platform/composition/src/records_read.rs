@@ -15,7 +15,7 @@ use erpx_files_server::public::rfq_request_attachments::read_rfq_request_attachm
 use erpx_identity_access_server::public::{
     DeviceProof,
     effective_authority::{
-        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        AuthorizedWorkContext, HoldingWorkAuthorizer,
         WorkAuthorizationRequest,
     },
 };
@@ -430,7 +430,7 @@ fn project_upload_policy(
     actions: &[&str],
     relationship: &Value,
 ) -> Result<Value, BusinessError> {
-    let has = |name: &str| actions.iter().any(|value| *value == name);
+    let has = |name: &str| actions.contains(&name);
     let can_edit = has("edit");
     let can_work = relationship.get("assigned").and_then(Value::as_bool).unwrap_or(false)
         && ["queued", "in_progress", "waiting_requester"].contains(&state);

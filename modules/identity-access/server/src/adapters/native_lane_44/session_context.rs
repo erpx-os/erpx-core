@@ -340,15 +340,13 @@ async fn context(State(state): State<Arc<StateData>>, request: Request) -> Respo
         if let Some(origin) = headers
             .get(header::ORIGIN)
             .and_then(|value| value.to_str().ok())
-        {
-            if !loopback_origin(origin) {
+            && !loopback_origin(origin) {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "The context bridge is loopback only.",
                 ));
             }
-        }
         let bytes = to_bytes(request.into_body(), 16)
             .await
             .map_err(|_| invalid())?;
@@ -382,12 +380,11 @@ async fn context(State(state): State<Arc<StateData>>, request: Request) -> Respo
 
 fn loopback_origin(origin: &str) -> bool {
     for prefix in ["http://127.0.0.1:", "http://[::1]:", "http://localhost:"] {
-        if let Some(rest) = origin.strip_prefix(prefix) {
-            if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) && rest.len() <= 5
+        if let Some(rest) = origin.strip_prefix(prefix)
+            && !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) && rest.len() <= 5
             {
                 return true;
             }
-        }
     }
     false
 }

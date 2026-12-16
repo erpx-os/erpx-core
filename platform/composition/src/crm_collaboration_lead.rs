@@ -218,7 +218,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCollaborationLeadService<C> {
                         let data = serde_json::to_value(row).map_err(|_| unavailable())?;
                         Ok(CollaborationLeadHttpResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },

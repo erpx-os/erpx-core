@@ -279,10 +279,11 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             Vec::new()
                         };
                         let history_events = read_ticket_history(c, &id).await?;
-                        let notes = if support_manage && order_id.is_some() {
-                            read_customer_contact_notes(c, &company, order_id.unwrap()).await?
-                        } else {
-                            Vec::new()
+                        let notes = match (support_manage, order_id) {
+                            (true, Some(order_id)) => {
+                                read_customer_contact_notes(c, &company, order_id).await?
+                            }
+                            _ => Vec::new(),
                         };
                         let policies = if support_manage
                             && status == "open"
@@ -386,9 +387,7 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                         )
                         .await?;
                         read_order_recipients(c, &scope, &order_id)
-                            .await
-                            .map_err(Into::into)
-                    })
+                            .await})
                 },
             )
             .await

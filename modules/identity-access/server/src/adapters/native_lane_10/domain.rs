@@ -126,7 +126,7 @@ impl InvitationFields {
 pub enum AccountAccessReadResult {
     Boolean(bool),
     Status(Option<String>),
-    Invitation(Option<Invitation>),
+    Invitation(Option<Box<Invitation>>),
     Text(Option<String>),
 }
 

@@ -4,14 +4,14 @@
 //! Idempotency-Key shape, the 4096-byte body bound and error mapping — the
 //! exact TS route facts (`holdings/[holdingSlug]/hospitality-tax-documents`
 //! + `taxDocumentRequest`). Account session resolution (`requireWorkContext`),
-//! the selected Company scope, rollout assertion and the serializable owner
-//! unit are supplied by the composition backend through
-//! `HospitalityTaxDocumentsHttpBackend`; the router never mints an actor.
+//!   the selected Company scope, rollout assertion and the serializable owner
+//!   unit are supplied by the composition backend through
+//!   `HospitalityTaxDocumentsHttpBackend`; the router never mints an actor.
 use crate::domain::hospitality_tax_documents::{
     TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, get, header, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};

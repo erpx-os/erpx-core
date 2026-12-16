@@ -31,7 +31,7 @@ use crate::adapters::attachment_purchase_scopes::{
     FinanceAttachmentPurchaseActor, FinanceAttachmentPurchasePorts, FinanceAttachmentPurchaseScope,
 };
 use crate::adapters::document_history::{
-    CommerceProof, FinanceCapabilityPurpose, FinanceDocumentHistoryActor, FinanceDocumentKind,
+    CommerceProof, FinanceDocumentHistoryActor, FinanceDocumentKind,
     FinanceEnforcementMode,
 };
 use crate::adapters::finance_deferred_effects::flush_finance_deferred_effects;
@@ -352,14 +352,13 @@ fn scope_mode(
 fn dedupe_actors(scopes: &[FinanceAttachmentPurchaseScope]) -> Vec<FinanceAttachmentPurchaseActor> {
     let mut actors: Vec<FinanceAttachmentPurchaseActor> = Vec::new();
     for scope in scopes {
-        if let Some(actor) = &scope.actor {
-            if !actors
+        if let Some(actor) = &scope.actor
+            && !actors
                 .iter()
                 .any(|existing| existing.history.assignment_id == actor.history.assignment_id)
             {
                 actors.push(actor.clone());
             }
-        }
     }
     actors
 }

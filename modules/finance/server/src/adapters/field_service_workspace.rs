@@ -222,7 +222,7 @@ impl CurrentServiceSettlementCustomers {
 }
 fn settlement_data(payload: Option<String>) -> Result<Vec<ServiceSettlementCustomer>, Error> {
     let payload = payload.ok_or_else(limited)?;
-    Ok(serde_json::from_str(&payload).map_err(|_| limited())?)
+    serde_json::from_str(&payload).map_err(|_| limited())
 }
 async fn capture_service_settlement_customers(
     c: &mut PgConnection,

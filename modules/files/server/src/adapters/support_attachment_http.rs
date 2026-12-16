@@ -276,9 +276,9 @@ fn command_facts<'a>(
     Ok(key)
 }
 
-fn key_only<'a>(
+fn key_only(
     target: &SupportAttachmentHttpTarget,
-    headers: &'a HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<(), BusinessError> {
     let key = unique_header(headers, "idempotency-key")?.ok_or_else(|| {
         BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")

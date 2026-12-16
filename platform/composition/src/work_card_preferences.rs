@@ -3,6 +3,7 @@
 //! The composition supplies the current Account/Holding proof, selected work
 //! role, card availability and one serializable PostgreSQL unit. The owner
 //! adapter still validates every fact and owns the Workflow receipt.
+#![cfg(feature = "private-field-api")]
 use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -259,7 +260,6 @@ impl<C: Clock + Send + Sync + 'static> WorkCardPreferencesService<C> {
         let clock = self.clock.clone();
         let key = key.to_owned();
         let pins = pins.clone();
-        let expected_version = expected_version;
         self.authorizer
             .execute_with_sources_deferred(
                 host,

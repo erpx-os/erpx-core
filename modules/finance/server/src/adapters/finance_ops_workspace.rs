@@ -724,11 +724,10 @@ fn suggestions(rows: &[Value], candidates: &[Value]) -> Result<(Vec<Value>, Vec<
         };
         if let Some(ids) = suggestion.get("journalLineIds").and_then(Value::as_array) {
             for target in ids {
-                if let Some(target) = target.as_str() {
-                    if !suggested_ids.iter().any(|seen| seen == target) {
+                if let Some(target) = target.as_str()
+                    && !suggested_ids.iter().any(|seen| seen == target) {
                         suggested_ids.push(target.to_owned());
                     }
-                }
             }
         }
         out.push(suggestion);

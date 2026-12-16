@@ -26,8 +26,10 @@ pub struct LaneTarget {
     pub holding_slug: String,
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>;
+
 struct Lane19State {
-    targets: BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -98,7 +100,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// duplicate rejection cannot drift between them.
 fn configured_targets(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn GuestAccountEvidenceRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -117,7 +119,7 @@ fn configured_targets(
 }
 
 fn read_router_from(
-    configured: BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>,
+    configured: Targets,
 ) -> Router {
     Router::new()
         .route(

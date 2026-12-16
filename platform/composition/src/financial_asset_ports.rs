@@ -26,7 +26,8 @@ use erpx_assets_server::public::asset_accounting_http::{
     ASSETS_ACCOUNTING_UNAVAILABLE_CODE, ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
 };
 use erpx_finance_server::public::asset_accounting::{
-    AssetAccountingActor, AssetAuthorizationPort, AssetDecisionPort, AssetJournalPort,
+    AssetAccountingActor, AssetAuthorizationPort, AssetDecisionPort, AssetDecisionRecord,
+    AssetJournalPort,
     AssetMoneyPort, AssetPermission, AssetPolicyDisposal, AssetPolicyDisposalInput,
     AssetPolicyDisposalPort, AssetPortFuture, AssetPostingPrerequisitePort, AssetPostingSetupKind,
     AssetPostingSetupRequest, JournalPreparationInput, MoneySnapshotInput as AssetMoneyInput,
@@ -406,14 +407,17 @@ impl AssetDecisionPort for FinancialAssetPorts {
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a AssetAccountingActor,
-        decision_id: &'a str,
-        key: &'a str,
-        record_id: &'a str,
-        action: &'a str,
-        reviewed_version: i64,
-        decision_hash: &'a str,
-        now: i64,
+        record: AssetDecisionRecord<'a>,
     ) -> AssetPortFuture<'a, ()> {
+        let AssetDecisionRecord {
+            decision_id,
+            key,
+            record_id,
+            action,
+            reviewed_version,
+            decision_hash,
+            now,
+        } = record;
         Box::pin(async move {
             let assignment = resolve_assignment(
                 connection,
@@ -1023,16 +1027,29 @@ async fn setup_replay(
     }
 }
 
+struct Receipt<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor: &'a AssetAccountingActor,
+    hash: &'a str,
+    record_id: &'a str,
+    result: &'a Value,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor: &AssetAccountingActor,
-    hash: &str,
-    record_id: &str,
-    result: &Value,
-    now: i64,
+    receipt: Receipt<'_>,
 ) -> Result<(), BusinessError> {
+    let Receipt {
+        key,
+        operation,
+        actor,
+        hash,
+        record_id,
+        result,
+        now,
+    } = receipt;
     let authority = json!({
         "companyId": actor.company_id,
         "userId": actor.user_id,
@@ -1328,7 +1345,16 @@ impl FinancialAssetPorts {
         };
         let hash = receipt_hash(key, operation, &record_id, wrapper);
         write_receipt(
-            connection, key, operation, actor, &hash, &record_id, &result, now,
+            connection,
+            Receipt {
+                key,
+                operation,
+                actor,
+                hash: &hash,
+                record_id: &record_id,
+                result: &result,
+                now,
+            },
         )
         .await?;
         Ok(result)

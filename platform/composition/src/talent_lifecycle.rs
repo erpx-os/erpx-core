@@ -282,7 +282,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_authority(actor, write, now)
                 .await
         })
@@ -295,7 +295,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_privacy_authority(actor, now)
                 .await
         })
@@ -308,7 +308,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<CandidateRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .candidate(actor, id)
                 .await
         })
@@ -321,7 +321,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Vec<PrivacyEventRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .privacy_events(actor, id)
                 .await
         })
@@ -333,7 +333,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<i64>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .assignment_version(actor)
                 .await
         })
@@ -355,7 +355,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, ()> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .check_history(company_id, capability, mode, now_ms)
                 .await
         })
@@ -370,7 +370,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, Vec<TalentPurchaseControl>> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .accesses(company_id, capabilities, mode, now_ms)
                 .await
         })

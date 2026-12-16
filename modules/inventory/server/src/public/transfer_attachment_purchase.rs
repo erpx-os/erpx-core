@@ -17,7 +17,8 @@ pub use crate::adapters::flow_purchase_guard::{
 };
 pub use crate::adapters::transfer_attachment_purchase::{
     CONTRACT_VERSION, TRANSFER_ATTACHMENT_CAPABILITY, TransferAttachmentOperation,
-    TransferAttachmentPurchaseScope, TransferAttachmentPurpose, TransferPurchaseTargetKind,
+    TransferAttachmentCtx, TransferAttachmentPurchaseScope, TransferAttachmentPurpose,
+    TransferPurchaseTargetKind,
     UnavailableTransferPurchaseAccessPort, authorize_transfer_attachment_purchase_pg, target_kind,
     transfer_attachment_purchase_scope_pg,
 };

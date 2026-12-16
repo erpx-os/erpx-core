@@ -326,7 +326,7 @@ impl<C: Clock + Send + Sync + 'static> CrmWorkService<C> {
                         }
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
-                        let actor = scope_actor(&current);
+                        let actor = scope_actor(current);
                         if !actor.has_read {
                             return Ok(Vec::new());
                         }

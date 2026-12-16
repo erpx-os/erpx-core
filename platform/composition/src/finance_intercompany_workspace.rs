@@ -202,7 +202,7 @@ impl erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIn
                             let facts =
                                 erpx_finance_server::public::finance_intercompany_workspace::IntercompanyReadFacts {
                                     read: read_facts,
-                                    holding_scoped: holding_scope(&current),
+                                    holding_scoped: holding_scope(current),
                                     history_enforced,
                                     can_write: current.has_permission("finance.write"),
                                     can_approve: current.has_permission("finance.approve"),

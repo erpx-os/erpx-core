@@ -21,8 +21,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_statement_package::{
-    DecidedStatementResult, FinanceStatementPackageActor, FinanceStatementPackageFacts,
-    PreparedStatementResult, decide_statement_package,
+    DecideStatementPackageParams, DecidedStatementResult, FinanceStatementPackageActor,
+    FinanceStatementPackageFacts, PreparedStatementResult, decide_statement_package,
     lock_finance_statement_package_command_sources, prepare_statement_package,
 };
 use erpx_identity_access_server::public::{
@@ -227,7 +227,7 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                                 (facts, Some(witness))
                             };
                             lock_finance_statement_package_command_sources(c).await?;
-                            let actor = statement_actor(&current);
+                            let actor = statement_actor(current);
                             let result = prepare_statement_package(
                                 c,
                                 &actor,
@@ -369,17 +369,17 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                                 (facts, Some(witness))
                             };
                             lock_finance_statement_package_command_sources(c).await?;
-                            let actor = statement_actor(&current);
-                            let result = decide_statement_package(
+                            let actor = statement_actor(current);
+                            let result = decide_statement_package(DecideStatementPackageParams {
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &package_id,
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                package_id: &package_id,
                                 action,
-                                &input,
-                                clock.now().get(),
-                            )
+                                input: &input,
+                                now: clock.now().get(),
+                            })
                             .await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(

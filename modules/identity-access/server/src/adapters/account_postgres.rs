@@ -838,7 +838,7 @@ impl AccountRepository for PostgresAccountRepository {
                                 .bind(update.name.is_some())
                                 .bind(&update.name)
                                 .bind(update.image.is_some())
-                                .bind(&update.image.clone().flatten())
+                                .bind(update.image.clone().flatten())
                                 .bind(now)
                                 .execute(&mut *connection)
                                 .await?

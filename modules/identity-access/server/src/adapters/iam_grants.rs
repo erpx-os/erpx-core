@@ -377,15 +377,14 @@ pub async fn validate_iam_grant(
         )
         .into());
     }
-    if let Some((status, _)) = &member {
-        if status != "active" {
+    if let Some((status, _)) = &member
+        && status != "active" {
             return Err(forbidden(
                 "IDENTITY_INACTIVE",
                 "Suspended or superseded identities cannot receive new access.",
             )
             .into());
         }
-    }
 
     let role_row = sqlx::query(SQL_PUBLISHED_ROLE_GRANT)
         .bind(&actor.company_id)
@@ -416,15 +415,14 @@ pub async fn validate_iam_grant(
         )
         .into());
     }
-    if let Some(expected) = input.expected_role_revision {
-        if expected != role.published_revision {
+    if let Some(expected) = input.expected_role_revision
+        && expected != role.published_revision {
             return Err(conflict(
                 "ROLE_CHANGED",
                 "The role changed. Review its current permissions before granting access.",
             )
             .into());
         }
-    }
     input.expected_role_revision = Some(role.published_revision);
 
     let delegated = role
@@ -505,6 +503,14 @@ fn dedup_preserving(values: Vec<String>) -> Vec<String> {
     out
 }
 
+pub struct IamGrantInsert<'a> {
+    pub parent_id: &'a str,
+    pub source: &'a str,
+    pub source_id: Option<&'a str>,
+    pub now: TimestampMillis,
+    pub new_id: &'a str,
+}
+
 /// Retained `insertIamGrant(tx, actor, input, parentId, source,
 /// sourceId)`: derives modules (holding_owner catalog modules,
 /// else the role's `module.*` permissions) and writes the
@@ -516,12 +522,15 @@ pub async fn insert_iam_grant(
     connection: &mut PgConnection,
     actor: &IamGrantActor,
     input: &IamGrantInput,
-    parent_id: &str,
-    source: &str,
-    source_id: Option<&str>,
-    now: TimestampMillis,
-    new_id: &str,
+    insert: IamGrantInsert<'_>,
 ) -> TxResult<String> {
+    let IamGrantInsert {
+        parent_id,
+        source,
+        source_id,
+        now,
+        new_id,
+    } = insert;
     let id = format!("iam-{new_id}");
     let modules: Vec<String> = if input.role_id == "holding_owner" {
         let catalog = permission_catalog()?;
@@ -752,11 +761,13 @@ mod tests {
                 &mut transaction,
                 &actor,
                 &input,
-                "a-actor",
-                "lifecycle",
-                Some("g-1"),
-                now(),
-                "fixed-uuid-1",
+                IamGrantInsert {
+                    parent_id: "a-actor",
+                    source: "lifecycle",
+                    source_id: Some("g-1"),
+                    now: now(),
+                    new_id: "fixed-uuid-1",
+                },
             )
             .await
             .unwrap();

@@ -154,6 +154,13 @@ fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+pub struct SalesDocumentsRequest {
+    pub kind: String,
+    pub search: String,
+    pub status: Option<String>,
+    pub cursor: Option<String>,
+}
+
 pub struct SalesService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: SalesConfiguration,
@@ -236,14 +243,17 @@ impl<C: Clock + Send + Sync + 'static> SalesService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        kind: String,
-        search: String,
-        status: Option<String>,
-        cursor: Option<String>,
+        request: SalesDocumentsRequest,
     ) -> Result<SalesDocumentsHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let SalesDocumentsRequest {
+            kind,
+            search,
+            status,
+            cursor,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -446,10 +456,12 @@ impl<C: Clock + Send + Sync + 'static> SalesDocumentsHttpBackend for SalesBacken
                     request.host,
                     proof,
                     move || Ok(selection),
-                    kind,
-                    search,
-                    status,
-                    cursor,
+                    SalesDocumentsRequest {
+                        kind,
+                        search,
+                        status,
+                        cursor,
+                    },
                 )
                 .await
                 .map_err(business)

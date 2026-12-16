@@ -414,8 +414,8 @@ impl FinanceAiCommandHttpState {
                         input,
                     })
                     .await?;
-                return Ok(serde_json::to_value(dismissed)
-                    .map_err(|_| invalid("Invalid Finance AI decision."))?);
+                return serde_json::to_value(dismissed)
+                    .map_err(|_| invalid("Invalid Finance AI decision."));
             }
             let input: AiApplyInput = serde_json::from_value(value)
                 .map_err(|_| invalid("Invalid Finance AI draft application."))?;

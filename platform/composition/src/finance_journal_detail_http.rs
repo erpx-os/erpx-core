@@ -1,7 +1,7 @@
 //! Unmounted detail HTTP; one retained read returns owner data + render context.
 use crate::{
     finance_journal_detail::{
-        FinanceChartAccountsResponse, FinanceJournalDetailService,
+        DecideSupplierBatchArgs, FinanceChartAccountsResponse, FinanceJournalDetailService,
         FinanceSalesDefaultsResultResponse, FinanceSalesDefaultsWorkspaceResponse,
         FinanceSetupWorkspaceResponse,
     },
@@ -2060,7 +2060,17 @@ async fn decide_supplier_batch<C: Clock + Send + Sync + 'static>(
         let (proof, command, run) = supplier_batch_parts(ingress);
         target
             .service
-            .decide_supplier_batch(&host, proof, run, command, id, decision, input)
+            .decide_supplier_batch(
+                &host,
+                proof,
+                run,
+                DecideSupplierBatchArgs {
+                    command,
+                    id,
+                    decision,
+                    body: input,
+                },
+            )
             .await
     }
     .await;

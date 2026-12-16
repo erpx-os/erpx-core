@@ -189,20 +189,24 @@ impl<O: GenericBindOwner> PgOwnerCommandEffects for Effects<'_, O> {
     }
 }
 
+pub struct BindInUnit<'a, A, C, I, O> {
+    pub connection: &'a mut PgConnection,
+    pub authority: &'a mut A,
+    pub clock: &'a C,
+    pub identifiers: &'a mut I,
+    pub owner: &'a mut O,
+    pub company: &'a CompanyId,
+    pub actor_id: &'a str,
+    pub set_id: &'a str,
+    pub key: &'a str,
+    pub expected: i64,
+}
+
 /// The caller supplies live Workflow authority for execute and replay, a
 /// scoped owner port, the enabled Files mode and a pre-snapshot source fence.
 /// Propagate every error to the enclosing serializable transaction.
 pub async fn bind_in_unit<A, C, I, O>(
-    connection: &mut PgConnection,
-    authority: &mut A,
-    clock: &C,
-    identifiers: &mut I,
-    owner: &mut O,
-    company: &CompanyId,
-    actor_id: &str,
-    set_id: &str,
-    key: &str,
-    expected: i64,
+    args: BindInUnit<'_, A, C, I, O>,
 ) -> Result<GenericBindResult, Error>
 where
     A: PgCommandAuthority,
@@ -210,6 +214,18 @@ where
     I: IdentifierSource,
     O: GenericBindOwner,
 {
+    let BindInUnit {
+        connection,
+        authority,
+        clock,
+        identifiers,
+        owner,
+        company,
+        actor_id,
+        set_id,
+        key,
+        expected,
+    } = args;
     validate_key(key)?;
     owner.require_sources(connection).await?;
     let source = read_generic_bind_set(connection, company, set_id).await?;
@@ -518,18 +534,18 @@ mod brand_publication {
             actor: crate::brand_identity::brand_actor(current)?,
             clock,
         };
-        bind_in_unit(
-            c,
-            &mut authority,
+        bind_in_unit(BindInUnit {
+            connection: c,
+            authority: &mut authority,
             clock,
             identifiers,
-            &mut owner,
-            &current.selection().workspace().company_id,
-            current.user_id().as_str(),
+            owner: &mut owner,
+            company: &current.selection().workspace().company_id,
+            actor_id: current.user_id().as_str(),
             set_id,
             key,
             expected,
-        )
+        })
         .await
     }
 }
@@ -693,18 +709,32 @@ mod pms_record {
         }
     }
 
+    pub struct BindPmsRecord<'a, C, I> {
+        pub connection: &'a mut PgConnection,
+        pub current: &'a AuthorizedWorkContext,
+        pub clock: &'a C,
+        pub identifiers: &'a mut I,
+        pub purchases: PmsAttachmentPurchases<'a>,
+        pub set_id: &'a str,
+        pub key: &'a str,
+        pub expected: i64,
+    }
+
     /// Call on the selected serializable write unit with Commercial's
     /// authority sources locked before selecting the actor.
     pub async fn bind_pms_record_in_unit<C: Clock + Sync, I: IdentifierSource>(
-        c: &mut PgConnection,
-        current: &AuthorizedWorkContext,
-        clock: &C,
-        identifiers: &mut I,
-        purchases: PmsAttachmentPurchases<'_>,
-        set_id: &str,
-        key: &str,
-        expected: i64,
+        args: BindPmsRecord<'_, C, I>,
     ) -> Result<GenericBindResult, Error> {
+        let BindPmsRecord {
+            connection: c,
+            current,
+            clock,
+            identifiers,
+            purchases,
+            set_id,
+            key,
+            expected,
+        } = args;
         let company = &current.selection().workspace().company_id;
         let mut authority = Selected {
             context: current,
@@ -720,24 +750,24 @@ mod pms_record {
             clock,
             purchases,
         };
-        bind_in_unit(
-            c,
-            &mut authority,
+        bind_in_unit(BindInUnit {
+            connection: c,
+            authority: &mut authority,
             clock,
             identifiers,
-            &mut owner,
+            owner: &mut owner,
             company,
-            current.user_id().as_str(),
+            actor_id: current.user_id().as_str(),
             set_id,
             key,
             expected,
-        )
+        })
         .await
     }
 }
 
 #[cfg(feature = "existing-business")]
-pub use pms_record::{PmsAttachmentPurchases, bind_pms_record_in_unit};
+pub use pms_record::{BindPmsRecord, PmsAttachmentPurchases, bind_pms_record_in_unit};
 
 /// The result of routing a generic bind on the selected Holding transaction.
 /// A retained owner is a routing outcome, never a failed native command.
@@ -751,20 +781,35 @@ pub enum SharedGenericBindOutcome {
     },
 }
 
+#[cfg(feature = "existing-business")]
+pub struct BindReadyShared<'a, C, I> {
+    pub connection: &'a mut PgConnection,
+    pub current: &'a AuthorizedWorkContext,
+    pub clock: &'a C,
+    pub identifiers: &'a mut I,
+    pub purchases: PmsAttachmentPurchases<'a>,
+    pub set_id: &'a str,
+    pub key: &'a str,
+    pub expected: i64,
+}
+
 /// Execute the proven generic owner handlers on the same connection that
 /// decides the owner. The caller must prepare Commercial and bind routing
 /// fences before selecting Identity, and enforce Files feature admission.
 #[cfg(feature = "existing-business")]
 pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSource + Send>(
-    c: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    clock: &C,
-    identifiers: &mut I,
-    purchases: PmsAttachmentPurchases<'_>,
-    set_id: &str,
-    key: &str,
-    expected: i64,
+    args: BindReadyShared<'_, C, I>,
 ) -> Result<SharedGenericBindOutcome, Error> {
+    let BindReadyShared {
+        connection: c,
+        current,
+        clock,
+        identifiers,
+        purchases,
+        set_id,
+        key,
+        expected,
+    } = args;
     use crate::field_attachment_link_routing::{
         NativeGenericBindOwner, inspect_bind_set_routing,
     };
@@ -778,8 +823,17 @@ pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSou
         }
         Some(NativeGenericBindOwner::PmsRecord) => {
             current.require_permission("pms.read")?;
-            bind_pms_record_in_unit(c, current, clock, identifiers, purchases, set_id, key, expected)
-                .await?
+            bind_pms_record_in_unit(BindPmsRecord {
+                connection: c,
+                current,
+                clock,
+                identifiers,
+                purchases,
+                set_id,
+                key,
+                expected,
+            })
+            .await?
         }
         Some(NativeGenericBindOwner::GenericRecord) => {
             let ports = crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new();

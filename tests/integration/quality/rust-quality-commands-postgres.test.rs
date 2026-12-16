@@ -1136,6 +1136,16 @@ async fn quality_cancellation_commands_use_the_workflow_ledger_and_after_image_n
     .await;
 }
 
+type ScrapHoldRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    i64,
+);
+
 #[tokio::test]
 async fn quality_release_and_scrap_dispositions_are_native_and_replayable() {
     use sha2::{Digest, Sha256};
@@ -1396,7 +1406,7 @@ async fn quality_release_and_scrap_dispositions_are_native_and_replayable() {
         assert_eq!(scrapped["data"]["version"], 2);
         assert_eq!(scrapped["data"]["countId"], count_id);
 
-        let hold_row: (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, i64) =
+        let hold_row: ScrapHoldRow =
             sqlx::query_as(
                 "SELECT status,disposition_kind,disposition_reason,disposition_requested_by,disposition_count_id,disposition_quantity_milli,version FROM inventory_quality_holds WHERE id='scrap-hold'",
             )

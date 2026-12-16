@@ -388,8 +388,8 @@ pub fn parse_item_input(raw: &Value) -> Result<Value, String> {
         if *required && blank {
             return Err(format!("{label} is required."));
         }
-        if let Some(value) = value {
-            if !matches!(value, Value::String(text) if text.is_empty()) {
+        if let Some(value) = value
+            && !matches!(value, Value::String(text) if text.is_empty()) {
                 let type_ok = match ty {
                     1 => safe_nonnegative(value),
                     _ => value.is_string(),
@@ -401,16 +401,13 @@ pub fn parse_item_input(raw: &Value) -> Result<Value, String> {
                     return Err("Use a valid calendar date.".to_owned());
                 }
             }
-        }
     }
     let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_owned);
-    if kind == "contract" {
-        if let (Some(start), Some(end)) = (text("effectiveDate"), text("endDate")) {
-            if end < start {
+    if kind == "contract"
+        && let (Some(start), Some(end)) = (text("effectiveDate"), text("endDate"))
+            && end < start {
                 return Err("Expiry must follow the effective date.".to_owned());
             }
-        }
-    }
     if matches!(kind, "rule" | "compliance") {
         let source = text("source").unwrap_or_default();
         let https = url::Url::parse(&source).is_ok_and(|url| url.scheme() == "https");

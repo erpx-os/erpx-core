@@ -577,16 +577,14 @@ pub fn map_rfq_demand(
     let mut ordinals: Vec<Option<i64>> =
         input.lines.iter().map(|line| line.request_item_ordinal).collect();
     let mut seen: Vec<i64> = Vec::new();
-    for ordinal in ordinals.drain(..) {
-        if let Some(ordinal) = ordinal {
-            if seen.contains(&ordinal) {
-                return Err(invalid(
-                    "RFQ_REQUEST_MAPPING_REQUIRED",
-                    "Map each selected requisition item at most once in this quotation request.",
-                ));
-            }
-            seen.push(ordinal);
+    for ordinal in ordinals.drain(..).flatten() {
+        if seen.contains(&ordinal) {
+            return Err(invalid(
+                "RFQ_REQUEST_MAPPING_REQUIRED",
+                "Map each selected requisition item at most once in this quotation request.",
+            ));
         }
+        seen.push(ordinal);
     }
     let mut mappings = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
@@ -599,12 +597,12 @@ pub fn map_rfq_demand(
         let request_milli = quantity_milli(
             line.request_quantity.as_deref().unwrap_or(&line.quantity),
         )
-        .map_err(|_| mapping_required())?;
-        let product_milli = quantity_milli(&line.quantity).map_err(|_| mapping_required())?;
+        .ok_or_else(mapping_required)?;
+        let product_milli = quantity_milli(&line.quantity).ok_or_else(mapping_required)?;
         let factor_milli = quantity_milli(
             line.request_units_per_product_unit.as_deref().unwrap_or("1"),
         )
-        .map_err(|_| mapping_required())?;
+        .ok_or_else(mapping_required)?;
         // Retained TS compares against `item.unit || "each"`.
         let effective_unit = if item.unit.is_empty() { "each" } else { item.unit.as_str() };
         if item.quantity.is_empty()
@@ -653,17 +651,16 @@ pub fn assert_rfq_setup(
     if config.is_none() {
         return Err(setup_required());
     }
-    if let Some(source) = source {
-        if warehouse.branch_id != source.request.branch_id
+    if let Some(source) = source
+        && (warehouse.branch_id != source.request.branch_id
             || source
                 .request
                 .needed_date
                 .as_deref()
-                .is_some_and(|needed| needed != input.needed_date)
+                .is_some_and(|needed| needed != input.needed_date))
         {
             return Err(setup_required());
         }
-    }
     let mut products: Vec<&str> = input.lines.iter().map(|line| line.product_id.as_str()).collect();
     products.sort_unstable();
     if products.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -773,7 +770,7 @@ pub fn prepare_rfq_offer(
         else {
             return Err(invalid("RFQ_FOREIGN_LINE", "Use this RFQ demand only."));
         };
-        let price = decimal_to_minor(&line.price, 2).map_err(|_| {
+        let price = decimal_to_minor(&line.price, 2).ok_or_else(|| {
             invalid(
                 "RFQ_OFFER_INVALID",
                 "Choose an active supplier in the RFQ currency and an unexpired quote.",
@@ -781,7 +778,7 @@ pub fn prepare_rfq_offer(
         })?;
         let (line_subtotal, line_tax) =
             line_amounts(row_number(demand, "quantity_milli") as i64, price, line.tax_bps)
-                .map_err(|_| {
+                .ok_or_else(|| {
                     invalid(
                         "RFQ_AMOUNT_RANGE",
                         "The combined amount exceeds supported precision.",

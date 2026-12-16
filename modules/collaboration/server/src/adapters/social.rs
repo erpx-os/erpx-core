@@ -518,20 +518,35 @@ pub struct CommentPageRow {
     pub rich_content: Option<Value>,
 }
 
+struct CommentRowInput {
+    id: String,
+    post_id: String,
+    body: String,
+    author_id: String,
+    author_name: String,
+    created_at: i64,
+    mentions_json: String,
+    rich_content_json: Option<String>,
+    author_kind: Option<String>,
+    parent_comment_id: Option<String>,
+    parent_author_name: Option<String>,
+}
+
 impl CommentPageRow {
-    fn new(
-        id: String,
-        post_id: String,
-        body: String,
-        author_id: String,
-        author_name: String,
-        created_at: i64,
-        mentions_json: String,
-        rich_content_json: Option<String>,
-        author_kind: Option<String>,
-        parent_comment_id: Option<String>,
-        parent_author_name: Option<String>,
-    ) -> Result<Self, Error> {
+    fn new(input: CommentRowInput) -> Result<Self, Error> {
+        let CommentRowInput {
+            id,
+            post_id,
+            body,
+            author_id,
+            author_name,
+            created_at,
+            mentions_json,
+            rich_content_json,
+            author_kind,
+            parent_comment_id,
+            parent_author_name,
+        } = input;
         let mentions: Value = serde_json::from_str(&mentions_json).map_err(|_| changed())?;
         let rich_content = match rich_content_json.as_deref() {
             Some(raw) => Some(serde_json::from_str(raw).map_err(|_| changed())?),
@@ -556,19 +571,19 @@ impl CommentPageRow {
 }
 
 pub(super) fn comment_page_row(row: sqlx::postgres::PgRow) -> Result<CommentPageRow, Error> {
-    Ok(CommentPageRow::new(
-        row.try_get(0)?,
-        row.try_get(1)?,
-        row.try_get(2)?,
-        row.try_get(3)?,
-        row.try_get(4)?,
-        row.try_get(5)?,
-        row.try_get(6)?,
-        row.try_get(7)?,
-        row.try_get(8)?,
-        row.try_get(9)?,
-        row.try_get(10)?,
-    )?)
+    CommentPageRow::new(CommentRowInput {
+        id: row.try_get(0)?,
+        post_id: row.try_get(1)?,
+        body: row.try_get(2)?,
+        author_id: row.try_get(3)?,
+        author_name: row.try_get(4)?,
+        created_at: row.try_get(5)?,
+        mentions_json: row.try_get(6)?,
+        rich_content_json: row.try_get(7)?,
+        author_kind: row.try_get(8)?,
+        parent_comment_id: row.try_get(9)?,
+        parent_author_name: row.try_get(10)?,
+    })
 }
 
 /// The retained revision history of one team post. The original reader only

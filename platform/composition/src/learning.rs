@@ -63,14 +63,6 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn command_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "LEARNING_COMMAND_UNAVAILABLE",
-        "Native Learning commands are not enabled yet.",
-    )
-}
-
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -911,7 +903,6 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
                     )
                     .await
                     .map_err(business),
-                _ => Err(command_unavailable()),
             }
         })
     }

@@ -110,8 +110,10 @@ impl PmsWorkspaceChoicesKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PmsWorkspaceView {
     /// No `view` parameter: the retained complete workspace payload.
+    #[default]
     Complete,
     Dashboard,
     Setup,
@@ -142,11 +144,6 @@ pub enum PmsWorkspaceView {
     },
 }
 
-impl Default for PmsWorkspaceView {
-    fn default() -> Self {
-        Self::Complete
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PmsWorkspaceSelection {
@@ -504,29 +501,25 @@ pub fn visible_workspace_records(
         if !pricing && record.kind == "rate" {
             continue;
         }
-        if !pricing && record.kind == "item" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !pricing && record.kind == "item"
+            && let Some(data) = record.data.as_object_mut() {
                 data.insert("price".into(), serde_json::Value::from(0));
             }
-        }
-        if !guest && record.kind == "stay" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !guest && record.kind == "stay"
+            && let Some(data) = record.data.as_object_mut() {
                 data.remove("upgrades");
                 data.remove("bookingPolicy");
             }
-        }
-        if !financial && record.kind == "stay" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !financial && record.kind == "stay"
+            && let Some(data) = record.data.as_object_mut() {
                 data.insert("prices".into(), serde_json::Value::Array(Vec::new()));
             }
-        }
-        if !financial && record.kind == "guest_account" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !financial && record.kind == "guest_account"
+            && let Some(data) = record.data.as_object_mut() {
                 for key in ["due", "advance", "advanceTax", "deposit"] {
                     data.insert(key.into(), serde_json::Value::from(0));
                 }
             }
-        }
         visible.push(record);
     }
     if visible.len() > MAX_RECORDS {

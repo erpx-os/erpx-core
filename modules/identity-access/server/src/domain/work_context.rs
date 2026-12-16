@@ -18,7 +18,7 @@ impl WorkScopeKind {
             Self::Department => "department",
         }
     }
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "holding" => Some(Self::Holding),
             "branch" => Some(Self::Branch),
@@ -193,10 +193,10 @@ mod tests {
             (WorkScopeKind::Department, "department"),
         ] {
             assert_eq!(kind.as_str(), wire);
-            assert_eq!(WorkScopeKind::from_str(wire), Some(kind));
+            assert_eq!(WorkScopeKind::parse(wire), Some(kind));
         }
-        assert_eq!(WorkScopeKind::from_str("platform"), None);
-        assert_eq!(WorkScopeKind::from_str(""), None);
+        assert_eq!(WorkScopeKind::parse("platform"), None);
+        assert_eq!(WorkScopeKind::parse(""), None);
     }
 
     #[test]

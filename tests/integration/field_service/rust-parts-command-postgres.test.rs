@@ -189,7 +189,7 @@ async fn assert_actual_field_journal_history(
 async fn field_parts_consumption_source_matches_actual_typescript_parts_journal_and_rolls_back_without_effects()
  {
     use erpx_field_service_server::public::finance_lineage::{
-        field_finance_source, inspect_field_history_join, lock_field_history_join_sources,
+        inspect_field_history_join, lock_field_history_join_sources,
     };
     use erpx_inventory_server::public::field_history_consumption::{
         inspect_field_history_consumption_join, lock_field_history_consumption_join_sources,

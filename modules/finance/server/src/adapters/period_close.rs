@@ -554,7 +554,7 @@ async fn control_accounts(c: &mut PgConnection, company: &str) -> Result<Vec<Val
     .await?;
     rows.into_iter()
         .map(|row| {
-            let (account, chart) = row.split_once('|').ok_or_else(|| unavailable())?;
+            let (account, chart) = row.split_once('|').ok_or_else(unavailable)?;
             let mut account = json_row(account.to_owned())?;
             let chart = json_row(chart.to_owned())?;
             if let Some(object) = account.as_object_mut() {
@@ -1199,16 +1199,30 @@ pub async fn cancel_period_close(
     Ok(result)
 }
 
+pub struct ClosePeriodWithEvidenceParams<'a, E> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a SalesInvoiceCommandActor,
+    pub command: &'a CommandKey,
+    pub period_id: &'a str,
+    pub input: &'a PeriodCloseProofInput,
+    pub can_approve: bool,
+    pub now: i64,
+    pub evidence: &'a mut E,
+}
+
 pub async fn close_period_with_evidence<E: PgPeriodCloseEvidence>(
-    c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    command: &CommandKey,
-    period_id: &str,
-    input: &PeriodCloseProofInput,
-    can_approve: bool,
-    now: i64,
-    evidence: &mut E,
+    params: ClosePeriodWithEvidenceParams<'_, E>,
 ) -> Result<PeriodCloseResult, Error> {
+    let ClosePeriodWithEvidenceParams {
+        c,
+        actor,
+        command,
+        period_id,
+        input,
+        can_approve,
+        now,
+        evidence,
+    } = params;
     serializable(c).await?;
     require_company(actor)?;
     if !can_approve {
@@ -1384,7 +1398,7 @@ pub async fn close_period(
     can_approve: bool,
     now: i64,
 ) -> Result<PeriodCloseResult, Error> {
-    close_period_with_evidence(
+    close_period_with_evidence(ClosePeriodWithEvidenceParams {
         c,
         actor,
         command,
@@ -1392,8 +1406,8 @@ pub async fn close_period(
         input,
         can_approve,
         now,
-        &mut UnmountedPeriodCloseEvidence,
-    )
+        evidence: &mut UnmountedPeriodCloseEvidence,
+    })
     .await
 }
 

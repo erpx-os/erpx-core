@@ -458,7 +458,7 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::finance_attachment_command::FinanceVersionStep;
+    use crate::application::finance_attachment_command::{BumpVersion, FinanceVersionStep};
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgUnitOfWork, PgWorkFuture, TransactionOptions,
         load_migrations, migrate_database,
@@ -584,16 +584,12 @@ mod tests {
             })
         }
 
-        #[allow(clippy::too_many_arguments)]
         fn bump_version<'a>(
             &'a self,
             _: &'a mut PgConnection,
             _: &'a FinanceAttachmentActor,
             command: &'a CommandKey,
-            target_type: &'a str,
-            target_id: &'a str,
-            expected_version: i64,
-            _: i64,
+            _call: BumpVersion<'a>,
         ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
             let _ = command;
             Box::pin(async move {

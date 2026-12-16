@@ -519,10 +519,10 @@ fn req_positive_int(
     Ok(value)
 }
 
-fn req_pms_target<'a>(
-    map: &'a serde_json::Map<String, Value>,
+fn req_pms_target(
+    map: &serde_json::Map<String, Value>,
     post: bool,
-) -> Result<&'a str, BusinessError> {
+) -> Result<&str, BusinessError> {
     let value = req_str(map, "targetType", 1, 180, post)?;
     if is_pms_target_type(value) {
         Ok(value)

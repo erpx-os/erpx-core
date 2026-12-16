@@ -31,7 +31,8 @@ use super::control_read_plan::{
 use super::iam_grants::{IamGrantActor, parse_iam_grant_input, validate_iam_grant};
 use super::identity_write_generated::generated_sql;
 use crate::application::iam_console::{
-    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts,
+    EvidencePrepare, IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts,
+    IamEvidencePorts,
     IamMyAccessPorts,
 };
 use crate::domain::iam_console::{
@@ -939,16 +940,10 @@ impl IamEvidencePorts for PgIamConsole<'_> {
     }
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a IamConsoleActor,
-        target: EvidenceTarget,
-        id: &'a str,
-        input: &'a crate::domain::iam_console::EvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
+        request: &'a EvidencePrepare<'a>,
     ) -> IamConsoleFuture<'a, Value> {
         Box::pin(async move {
-            let _ = (actor, target, id, input, version, purpose, binding_id);
+            let _ = request;
             Err(unavailable(
                 "ATTACHMENT_BINDING_COMPOSITION_REQUIRED",
                 "Sanitized attachment binding is owned by the files composition layer.",

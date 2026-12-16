@@ -1654,7 +1654,7 @@ async fn native_gratuity_policy_posts_real_invoice_receipt_partial_refund_and_pr
     let app=router(&p);
     let old=policy_command(&p,&app,"sale.create",json!({"shiftId":"shift","guests":6,"serviceMode":"retail"}),"policy-old-bill",false).await;
     let old=old["id"].as_str().unwrap().to_owned();
-    let mut policy=PosServicePolicy::default();policy.enabled=true;policy.dine_in_only=false;policy.revenue_account_id=Some("gratuity".into());
+    let policy=PosServicePolicy{enabled:true,dine_in_only:false,revenue_account_id:Some("gratuity".into()),..PosServicePolicy::default()};
     let input=json!({"expectedVersion":1,"policy":policy});
     let saved=policy_command(&p,&app,"settings.service_policy",input.clone(),"policy-prepare",false).await;assert_eq!(saved,json!({"id":"company","version":2,"state":"prepared"}));
     let again=policy_command(&p,&app,"settings.service_policy",input,"policy-prepare",false).await;assert_eq!(again,saved);
@@ -1745,8 +1745,8 @@ async fn finance_pos_invoice_port_refuses_overflow_before_creating_any_document(
 }
 
 async fn seed_kitchen(p: &review::Prepared) {
-    grant_pos(&p).await;
-    seed_pos(&p).await;
+    grant_pos(p).await;
+    seed_pos(p).await;
     sqlx::raw_sql(r#"
         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)
           VALUES('wip','company','chart','135','Kitchen work in progress','asset',0,0),('waste','company','chart','510','Kitchen waste','expense',0,0);

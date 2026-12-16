@@ -38,7 +38,7 @@ use erpx_people_payroll_server::public::assistant_quota_sql::{
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, IdentifierSource,
     RecordId, TimestampMillis,
 };
 use erpx_workflow_server::public::commands::{
@@ -292,12 +292,22 @@ impl<C: Clock + Sync> PgCommandAuthority for RequestAuthority<'_, C> {
     }
 }
 
+type RecordRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+);
+
 struct Effects<'a, C> {
     current: &'a AuthorizedWorkContext,
-    request: &'a WorkflowRequest,
     clock: &'a C,
     module_id: &'a str,
-    input: &'a CreateRecordInput,
     validated: &'a ValidatedRecord,
 }
 
@@ -369,15 +379,14 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         current: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
-        let row: Option<(String, Option<String>, Option<String>, String, String, String, String, i64, String)> =
-            sqlx::query_as(
-                "SELECT company_id,branch_id,department_id,section_id,title,description,\
-                 fields_json,version,created_by FROM workspace_records WHERE module_id=$1 AND id=$2",
-            )
-            .bind(self.module_id)
-            .bind(&self.validated.id)
-            .fetch_optional(&mut *connection)
-            .await?;
+        let row: Option<RecordRow> = sqlx::query_as(
+            "SELECT company_id,branch_id,department_id,section_id,title,description,\
+             fields_json,version,created_by FROM workspace_records WHERE module_id=$1 AND id=$2",
+        )
+        .bind(self.module_id)
+        .bind(&self.validated.id)
+        .fetch_optional(&mut *connection)
+        .await?;
         let selected = self.current.selection().workspace();
         let Some((
             company,
@@ -1338,6 +1347,49 @@ impl IdentifierSource for Ids {
     }
 }
 
+pub struct UpdateRecordCommand {
+    pub module_id: String,
+    pub record_id: String,
+    pub update: UpdateRecordInput,
+    pub key: CommandKey,
+}
+
+pub struct ArchiveRecordCommand {
+    pub module_id: String,
+    pub record_id: String,
+    pub archive: ArchiveRecordInput,
+    pub key: CommandKey,
+}
+
+pub struct ReferenceRecordCommand {
+    pub module_id: String,
+    pub record_id: String,
+    pub reference: ReferenceRecordInput,
+    pub key: CommandKey,
+}
+
+pub struct TransitionRecordCommand {
+    pub module_id: String,
+    pub record_id: String,
+    pub transition: TransitionRecordInput,
+    pub key: CommandKey,
+}
+
+pub struct MentionRecordCommand {
+    pub control: DatabasePool,
+    pub module_id: String,
+    pub record_id: String,
+    pub mention: AddPrincipalMentionInput,
+    pub key: Option<CommandKey>,
+}
+
+pub(crate) struct SuggestionRecordCommand {
+    pub module_id: String,
+    pub record_id: String,
+    pub operation: SuggestionOperation,
+    pub key: Option<CommandKey>,
+}
+
 pub struct RecordsCommandService<C> {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
     pub configuration: RecordsConfiguration,
@@ -1472,10 +1524,8 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         };
                         let mut effects = Effects {
                             current,
-                            request: &request,
                             clock: clock_ref,
                             module_id: &module_id,
-                            input: &create,
                             validated: &validated,
                         };
                         let mut ids = Ids;
@@ -1528,18 +1578,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        update: UpdateRecordInput,
-        key: CommandKey,
+        command: UpdateRecordCommand,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        Ok(self
-            .update_with_context(host, proof, input, module_id, record_id, update, key)
-            .await?
-            .0)
+        Ok(self.update_with_context(host, proof, input, command).await?.0)
     }
 
     pub async fn update_with_context<Input>(
@@ -1547,14 +1591,17 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        update: UpdateRecordInput,
-        key: CommandKey,
+        command: UpdateRecordCommand,
     ) -> Result<(CommandJson, serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let UpdateRecordCommand {
+            module_id,
+            record_id,
+            update,
+            key,
+        } = command;
         if !valid_record_id(&record_id) {
             return Err(record_not_found().into());
         }
@@ -1667,18 +1714,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        archive: ArchiveRecordInput,
-        key: CommandKey,
+        command: ArchiveRecordCommand,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        Ok(self
-            .archive_with_context(host, proof, input, module_id, record_id, archive, key)
-            .await?
-            .0)
+        Ok(self.archive_with_context(host, proof, input, command).await?.0)
     }
 
     pub async fn archive_with_context<Input>(
@@ -1686,14 +1727,17 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        archive: ArchiveRecordInput,
-        key: CommandKey,
+        command: ArchiveRecordCommand,
     ) -> Result<(CommandJson, serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let ArchiveRecordCommand {
+            module_id,
+            record_id,
+            archive,
+            key,
+        } = command;
         if !valid_record_id(&record_id) {
             return Err(record_not_found().into());
         }
@@ -1784,18 +1828,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        reference: ReferenceRecordInput,
-        key: CommandKey,
+        command: ReferenceRecordCommand,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        Ok(self
-            .reference_with_context(host, proof, input, module_id, record_id, reference, key)
-            .await?
-            .0)
+        Ok(self.reference_with_context(host, proof, input, command).await?.0)
     }
 
     pub async fn reference_with_context<Input>(
@@ -1803,14 +1841,17 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        reference: ReferenceRecordInput,
-        key: CommandKey,
+        command: ReferenceRecordCommand,
     ) -> Result<(CommandJson, serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let ReferenceRecordCommand {
+            module_id,
+            record_id,
+            reference,
+            key,
+        } = command;
         validate_reference(&module_id, &record_id, &reference)?;
         let holding = self.configuration.holding_id().clone();
         let company = self.configuration.company().clone();
@@ -1893,15 +1934,18 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        control: DatabasePool,
-        module_id: String,
-        record_id: String,
-        mention: AddPrincipalMentionInput,
-        key: Option<CommandKey>,
+        command: MentionRecordCommand,
     ) -> Result<(serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let MentionRecordCommand {
+            control,
+            module_id,
+            record_id,
+            mention,
+            key,
+        } = command;
         erpx_records_server::public::record_context::validate_request(&module_id, &record_id)?;
         validate_mention_input(&mention)?;
         let holding = self.configuration.holding_id().clone();
@@ -2003,14 +2047,17 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        operation: SuggestionOperation,
-        key: Option<CommandKey>,
+        command: SuggestionRecordCommand,
     ) -> Result<(serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let SuggestionRecordCommand {
+            module_id,
+            record_id,
+            operation,
+            key,
+        } = command;
         erpx_records_server::public::record_context::validate_request(&module_id, &record_id)?;
         let holding = self.configuration.holding_id().clone();
         let company = self.configuration.company().clone();
@@ -2098,18 +2145,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        transition: TransitionRecordInput,
-        key: CommandKey,
+        command: TransitionRecordCommand,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        Ok(self
-            .transition_with_context(host, proof, input, module_id, record_id, transition, key)
-            .await?
-            .0)
+        Ok(self.transition_with_context(host, proof, input, command).await?.0)
     }
 
     pub async fn transition_with_context<Input>(
@@ -2117,14 +2158,17 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        module_id: String,
-        record_id: String,
-        transition: TransitionRecordInput,
-        key: CommandKey,
+        command: TransitionRecordCommand,
     ) -> Result<(CommandJson, serde_json::Value, serde_json::Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let TransitionRecordCommand {
+            module_id,
+            record_id,
+            transition,
+            key,
+        } = command;
         if !valid_record_id(&record_id)
             || !(1..=MAX_SAFE).contains(&transition.expected_version)
             || !TRANSITION_ACTIONS.contains(&transition.action.as_str())
@@ -2349,6 +2393,17 @@ pub(crate) async fn lock_employee_request_sources(
     .await
 }
 
+type CurrentRequestRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 struct CurrentRequest {
     id: String,
     kind: String,
@@ -2358,7 +2413,6 @@ struct CurrentRequest {
     created_by: String,
     parent_request_id: Option<String>,
     engagement_id: Option<String>,
-    team_id: Option<String>,
 }
 
 async fn current_request(
@@ -2366,16 +2420,15 @@ async fn current_request(
     id: &str,
     company: &str,
 ) -> Result<Option<CurrentRequest>, Error> {
-    let row: Option<(String, String, String, i64, String, String, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as(
-            "SELECT id,kind,state,version,requester_user_id,created_by,\
-             parent_request_id,engagement_id,team_id \
-             FROM employee_requests WHERE id=$1 AND company_id=$2",
-        )
-        .bind(id)
-        .bind(company)
-        .fetch_optional(&mut *connection)
-        .await?;
+    let row: Option<CurrentRequestRow> = sqlx::query_as(
+        "SELECT id,kind,state,version,requester_user_id,created_by,\
+         parent_request_id,engagement_id \
+         FROM employee_requests WHERE id=$1 AND company_id=$2",
+    )
+    .bind(id)
+    .bind(company)
+    .fetch_optional(&mut *connection)
+    .await?;
     Ok(row.map(
         |(
             id,
@@ -2386,7 +2439,6 @@ async fn current_request(
             created_by,
             parent_request_id,
             engagement_id,
-            team_id,
         )| CurrentRequest {
             id,
             kind,
@@ -2396,7 +2448,6 @@ async fn current_request(
             created_by,
             parent_request_id,
             engagement_id,
-            team_id,
         },
     ))
 }
@@ -2473,8 +2524,8 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SaveEffects<'_, C> {
             None
         };
         let mut requester = actor.user_id.as_str().to_owned();
-        if let Some(parent_id) = self.input.parent_request_id.as_deref() {
-            if existing.is_none() {
+        if let Some(parent_id) = self.input.parent_request_id.as_deref()
+            && existing.is_none() {
                 let parent: Option<(String, String, String, String, Option<String>)> =
                     sqlx::query_as(
                         "SELECT kind,state,requester_user_id,created_by,team_id \
@@ -2504,7 +2555,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SaveEffects<'_, C> {
                 }
                 requester = requester_id;
             }
-        }
         let branch_id = self
             .input
             .branch_id
@@ -2567,13 +2617,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SaveEffects<'_, C> {
         } else {
             None
         };
-        if let Some(row) = existing.as_ref() {
-            if let (Some(current), Some(next)) = (row.engagement_id.as_deref(), engagement_id.as_deref())
+        if let Some(row) = existing.as_ref()
+            && let (Some(current), Some(next)) = (row.engagement_id.as_deref(), engagement_id.as_deref())
                 && current != next
             {
                 return Err(engagement_changed().into());
             }
-        }
         let version = existing
             .as_ref()
             .map(|row| row.version + 1)
@@ -2911,7 +2960,6 @@ struct ActPlan {
     title: String,
     requester: String,
     created_by: String,
-    team_id: Option<String>,
     assignee: Option<String>,
     previous_assignee: Option<String>,
     resolution: String,
@@ -2969,6 +3017,8 @@ fn placeholders(sql: &str) -> String {
         })
         .collect()
 }
+
+type OrderRow = (String, Option<String>, Option<String>, String, i64);
 
 struct ActEffects<'a, C> {
     current: &'a AuthorizedWorkContext,
@@ -3271,14 +3321,13 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ActEffects<'_, C> {
                 )
                 .into());
             }
-            let order: Option<(String, Option<String>, Option<String>, String, i64)> =
-                sqlx::query_as(
-                    "SELECT kind,branch_id,department_id,state,version FROM commerce_orders WHERE id=$1 AND company_id=$2",
-                )
-                .bind(order_id)
-                .bind(company)
-                .fetch_optional(&mut *connection)
-                .await?;
+            let order: Option<OrderRow> = sqlx::query_as(
+                "SELECT kind,branch_id,department_id,state,version FROM commerce_orders WHERE id=$1 AND company_id=$2",
+            )
+            .bind(order_id)
+            .bind(company)
+            .fetch_optional(&mut *connection)
+            .await?;
             let Some((kind, branch, department, state, _)) = order else {
                 return Err(BusinessError::new(
                     FailureKind::NotFound,
@@ -3414,7 +3463,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ActEffects<'_, C> {
             title: row.title,
             requester: row.requester_user_id,
             created_by: row.created_by,
-            team_id: row.team_id,
             assignee: assign_target.clone().or(row.assignee_user_id.clone()),
             previous_assignee: row.assignee_user_id.clone(),
             resolution: if action == "reopen" {
@@ -3855,7 +3903,6 @@ struct SubmitPlan {
     from: String,
     to: String,
     title: String,
-    category: String,
     requester: String,
     created_by: String,
     team_id: Option<String>,
@@ -4344,21 +4391,33 @@ async fn purchase_expense_plan(
     ))
 }
 
+type PositionRow = (String, Option<String>, Option<String>, bool, bool);
+
 #[derive(Clone)]
 struct PositionFact {
     id: String,
-    company_id: String,
     branch_id: Option<String>,
     department_id: Option<String>,
     is_ceo: bool,
     active: bool,
 }
 
+type ExpensePersonRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<String>,
+    String,
+    i64,
+);
+
 #[derive(Clone)]
 struct ExpensePerson {
     user_id: String,
     person_id: String,
-    legal_name: String,
     branch_id: Option<String>,
     department_id: Option<String>,
     position_id: Option<String>,
@@ -4372,30 +4431,28 @@ async fn expense_people(
     connection: &mut PgConnection,
     company: &str,
 ) -> Result<Vec<ExpensePerson>, Error> {
-    let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<String>, Option<i32>, Option<String>, String, i64)> =
-        sqlx::query_as(
-            "SELECT p.user_id,p.id,p.legal_name,e.branch_id,e.department_id,e.position_id,\
-             l.level_number,e.manager_person_id,e.id,e.version \
-             FROM hr_people p \
-             JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id \
-             LEFT JOIN staff_levels l ON l.id=e.level_id AND l.company_id=e.company_id \
-             LEFT JOIN organization_positions pos ON pos.id=e.position_id AND pos.company_id=e.company_id AND pos.active=1 \
-             WHERE p.company_id=$1 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL \
-               AND e.status='active' \
-               AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') \
-               AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) \
-             ORDER BY p.legal_name,e.start_date DESC,e.id",
-        )
-        .bind(company)
-        .fetch_all(&mut *connection)
-        .await?;
+    let rows: Vec<ExpensePersonRow> = sqlx::query_as(
+        "SELECT p.user_id,p.id,e.branch_id,e.department_id,e.position_id,\
+         l.level_number,e.manager_person_id,e.id,e.version \
+         FROM hr_people p \
+         JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id \
+         LEFT JOIN staff_levels l ON l.id=e.level_id AND l.company_id=e.company_id \
+         LEFT JOIN organization_positions pos ON pos.id=e.position_id AND pos.company_id=e.company_id AND pos.active=1 \
+         WHERE p.company_id=$1 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL \
+           AND e.status='active' \
+           AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') \
+           AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) \
+         ORDER BY p.legal_name,e.start_date DESC,e.id",
+    )
+    .bind(company)
+    .fetch_all(&mut *connection)
+    .await?;
     Ok(rows
         .into_iter()
         .map(
             |(
                 user_id,
                 person_id,
-                legal_name,
                 branch_id,
                 department_id,
                 position_id,
@@ -4406,7 +4463,6 @@ async fn expense_people(
             )| ExpensePerson {
                 user_id,
                 person_id,
-                legal_name,
                 branch_id,
                 department_id,
                 position_id,
@@ -4423,8 +4479,8 @@ async fn expense_positions(
     connection: &mut PgConnection,
     company: &str,
 ) -> Result<Vec<PositionFact>, Error> {
-    let rows: Vec<(String, String, Option<String>, Option<String>, bool, bool)> = sqlx::query_as(
-        "SELECT id,company_id,branch_id,department_id,is_ceo=1,active=1 \
+    let rows: Vec<PositionRow> = sqlx::query_as(
+        "SELECT id,branch_id,department_id,is_ceo=1,active=1 \
          FROM organization_positions WHERE company_id=$1",
     )
     .bind(company)
@@ -4432,9 +4488,8 @@ async fn expense_positions(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, company_id, branch_id, department_id, is_ceo, active)| PositionFact {
+        .map(|(id, branch_id, department_id, is_ceo, active)| PositionFact {
             id,
-            company_id,
             branch_id,
             department_id,
             is_ceo,
@@ -4542,7 +4597,6 @@ async fn role_users(
 }
 
 struct SubmitEffects<'a, C> {
-    current: &'a AuthorizedWorkContext,
     clock: &'a C,
     id: &'a str,
     key: &'a str,
@@ -4630,7 +4684,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SubmitEffects<'_, C> {
             from: row.state,
             to: state,
             title: row.title,
-            category: row.category,
             requester: row.requester_user_id,
             created_by: row.created_by,
             team_id,
@@ -4884,7 +4937,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         };
                         let mut ids = Ids;
                         let mut effects = SubmitEffects {
-                            current,
                             clock: clock.as_ref(),
                             id: &request_id,
                             key: request.key.as_str(),
@@ -4988,8 +5040,6 @@ fn authority_guard(key: &str, authority: &ExpenseAuthoritySnapshot) -> Result<Wo
 pub(crate) struct DepartmentOverrideActor {
     pub(crate) user_id: String,
     pub(crate) assignment_id: String,
-    pub(crate) branch_id: Option<String>,
-    pub(crate) department_id: Option<String>,
 }
 
 impl DepartmentOverrideActor {
@@ -4997,8 +5047,6 @@ impl DepartmentOverrideActor {
         Self {
             user_id: current.user_id().as_str().to_owned(),
             assignment_id: current.selection().assignment().id.as_str().to_owned(),
-            branch_id: current.selection().workspace().branch_slug.as_deref().map(str::to_owned),
-            department_id: current.selection().workspace().department_slug.as_deref().map(str::to_owned),
         }
     }
 }
@@ -5616,7 +5664,6 @@ struct RepairPlan {
     team_id: Option<String>,
     routing_json: String,
     approval_json: Option<String>,
-    engagement_id: Option<String>,
     blocked_reason: Option<String>,
     scope: RecordScope,
     leads: Vec<String>,
@@ -5681,15 +5728,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for RepairEffects<'_, C> {
         let saved = approval_value(&row.approval_json)?;
         let approved = saved.get("decision").and_then(|value| value.as_str()) == Some("approved");
         let mut approval_json = None;
-        let mut engagement_id = None;
         let (state, team_id, routing_json, blocked_reason, leads) =
             if row.kind != "service" && !approved {
                 let (state, approval, blocked, mut recipients) = if row.kind == "purchase" {
-                    let (state, approval, blocked, recipients, purchase_engagement) =
+                    let (state, approval, blocked, recipients, _purchase_engagement) =
                         purchase_expense_plan(connection, company, &row, version).await?;
-                    if !purchase_engagement.is_empty() {
-                        engagement_id = Some(purchase_engagement);
-                    }
                     (state, approval, blocked, recipients)
                 } else {
                     let (state, approval, blocked, recipients) =
@@ -5765,7 +5808,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for RepairEffects<'_, C> {
             team_id,
             routing_json,
             approval_json,
-            engagement_id,
             blocked_reason,
             scope: RecordScope {
                 company_id: company.to_owned(),

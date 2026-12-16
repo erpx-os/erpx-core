@@ -14,7 +14,7 @@ pub use application::{
     InventoryTransferDetailRead, TransferDetailFuture, not_found, read_transfer_detail,
 };
 pub use domain::{
-    READ_PATH, TransferDetailRequest, TransferDetailResponse, VALUE_COUNT, valid_id, valid_slug,
+    READ_PATH, TransferDetailRequest, TransferDetailResponse, VALUE_COUNT,
 };
 pub use http::{TransferDetailTarget, router, router_for_holdings};
 pub use postgres::{OWNER_SQL, PgInventoryTransferDetailRead, statement};

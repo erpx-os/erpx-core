@@ -508,11 +508,10 @@ impl PmsPropertyCommand {
                     return Err(invalid());
                 }
             }
-            PmsPropertyInput::OnlineAccountingPrepare(input) => {
-                if !valid_id(&input.refund_payable) || !valid_id(&input.unallocated) {
+            PmsPropertyInput::OnlineAccountingPrepare(input)
+                if (!valid_id(&input.refund_payable) || !valid_id(&input.unallocated)) => {
                     return Err(invalid());
                 }
-            }
             _ => {}
         }
         Ok(())

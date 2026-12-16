@@ -1262,11 +1262,10 @@ pub async fn portal_command<
     let envelope_id = optional_text("envelopeId")?;
     let body = optional_text("body")?;
     let _consent = optional_text("consent")?;
-    if let Some(text) = &body {
-        if text.is_empty() || units(text) > MAX_COMMAND_BODY_UNITS {
+    if let Some(text) = &body
+        && (text.is_empty() || units(text) > MAX_COMMAND_BODY_UNITS) {
             return Err(legal_invalid("Invalid portal command."));
         }
-    }
     if !valid_uuid(request.key) {
         return Err(legal_invalid("Invalid portal command."));
     }

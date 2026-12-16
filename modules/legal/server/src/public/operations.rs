@@ -26,7 +26,7 @@ pub use crate::application::operations::{
     execute_view_save_command, preview_import_command,
 };
 pub use crate::application::operations_write::{
-    LegalWriteAction, LegalWriteOperationsPorts, execute_import_commit_command,
+    CommitRevision, LegalWriteAction, LegalWriteOperationsPorts, execute_import_commit_command,
     execute_request_convert_command, execute_revision_create_command,
     execute_template_apply_command,
 };

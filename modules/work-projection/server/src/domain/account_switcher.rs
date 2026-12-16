@@ -215,8 +215,8 @@ fn has_forbidden_encoded_separator(pathname: &str) -> bool {
     let bytes = pathname.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
+        if bytes[index] == b'%' && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
             {
                 let decoded = high * 16 + low;
@@ -226,7 +226,6 @@ fn has_forbidden_encoded_separator(pathname: &str) -> bool {
                 index += 3;
                 continue;
             }
-        }
         index += 1;
     }
     false
@@ -350,12 +349,12 @@ pub fn parse_holding_workspace(
     holding_slug: &str,
     segments: &[String],
 ) -> (HoldingWorkspaceScope, Vec<String>) {
-    if segments.first().map(String::as_str) == Some("branches") {
-        if let Some(branch) = segments.get(1) {
-            if !branch.is_empty() {
-                if segments.get(2).map(String::as_str) == Some("departments") {
-                    if let Some(department) = segments.get(3) {
-                        if !department.is_empty() {
+    if segments.first().map(String::as_str) == Some("branches")
+        && let Some(branch) = segments.get(1)
+            && !branch.is_empty() {
+                if segments.get(2).map(String::as_str) == Some("departments")
+                    && let Some(department) = segments.get(3)
+                        && !department.is_empty() {
                             return (
                                 HoldingWorkspaceScope::Department {
                                     holding_slug: holding_slug.to_owned(),
@@ -365,8 +364,6 @@ pub fn parse_holding_workspace(
                                 segments[4..].to_vec(),
                             );
                         }
-                    }
-                }
                 return (
                     HoldingWorkspaceScope::Branch {
                         holding_slug: holding_slug.to_owned(),
@@ -375,11 +372,9 @@ pub fn parse_holding_workspace(
                     segments[2..].to_vec(),
                 );
             }
-        }
-    }
-    if segments.first().map(String::as_str) == Some("departments") {
-        if let Some(department) = segments.get(1) {
-            if !department.is_empty() {
+    if segments.first().map(String::as_str) == Some("departments")
+        && let Some(department) = segments.get(1)
+            && !department.is_empty() {
                 return (
                     HoldingWorkspaceScope::Department {
                         holding_slug: holding_slug.to_owned(),
@@ -389,8 +384,6 @@ pub fn parse_holding_workspace(
                     segments[2..].to_vec(),
                 );
             }
-        }
-    }
     (
         HoldingWorkspaceScope::Holding {
             holding_slug: holding_slug.to_owned(),

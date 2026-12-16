@@ -365,16 +365,29 @@ async fn role_allows(
 /// assignment is current with the caller and covers the given scope. This
 /// stands in for the workforce/expense authority session pin (documented
 /// gap).
+struct AssignmentCurrent<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
+    role: &'a str,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn assignment_current(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    current: AssignmentCurrent<'_>,
 ) -> Result<bool, BusinessError> {
+    let AssignmentCurrent {
+        company_id,
+        user_id,
+        assignment_id,
+        role,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = current;
     let hit: Option<String> = sqlx::query_scalar(
         "SELECT g.id FROM assignments g \
           WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=$4 \
@@ -470,13 +483,15 @@ async fn leave_target(
             Some((id, role)) => {
                 assignment_current(
                     c,
-                    gate.company.as_str(),
-                    &gate.user_id,
-                    id,
-                    role,
-                    gate.branch_id.as_deref(),
-                    gate.department_id.as_deref(),
-                    gate.now,
+                    AssignmentCurrent {
+                        company_id: gate.company.as_str(),
+                        user_id: &gate.user_id,
+                        assignment_id: id,
+                        role,
+                        scope_branch_id: gate.branch_id.as_deref(),
+                        scope_department_id: gate.department_id.as_deref(),
+                        now: gate.now,
+                    },
                 )
                 .await?
             }
@@ -545,13 +560,15 @@ async fn expense_target(
             Some((id, role)) => {
                 assignment_current(
                     c,
-                    gate.company.as_str(),
-                    &gate.user_id,
-                    id,
-                    role,
-                    gate.branch_id.as_deref(),
-                    gate.department_id.as_deref(),
-                    gate.now,
+                    AssignmentCurrent {
+                        company_id: gate.company.as_str(),
+                        user_id: &gate.user_id,
+                        assignment_id: id,
+                        role,
+                        scope_branch_id: gate.branch_id.as_deref(),
+                        scope_department_id: gate.department_id.as_deref(),
+                        now: gate.now,
+                    },
                 )
                 .await?
             }
@@ -689,6 +706,19 @@ struct RequestRow {
     department_id: Option<String>,
 }
 
+type RequestRowTuple = (
+    String,
+    String,
+    i64,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 async fn same_person(
     c: &mut PgConnection,
     left: &str,
@@ -721,18 +751,7 @@ async fn request_target(
     .await
     .map_err(|_| storage())?
     .map(
-        |(id, kind, version, requester_user_id, created_by, team_id, approval_json, company_id, branch_id, department_id): (
-            String,
-            String,
-            i64,
-            String,
-            String,
-            Option<String>,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-        )| RequestRow {
+        |(id, kind, version, requester_user_id, created_by, team_id, approval_json, company_id, branch_id, department_id): RequestRowTuple| RequestRow {
             id,
             kind,
             version,

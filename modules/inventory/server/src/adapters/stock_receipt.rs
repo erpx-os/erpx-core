@@ -5,8 +5,8 @@
 use crate::domain::stock_receipt::{
     MAX_LINES, MAX_LOTS_PER_LINE, MAX_SAFE, ReceiptDisposition, StockReceiptAppliedAllocation,
     StockReceiptAppliedLine, StockReceiptAppliedReceipt, StockReceiptLine, StockReceiptLot,
-    StockReceiptPlan, StockReceiptQualityRequest, StockReceiptSource, StockReceiptStock,
-    quality_request, validate_stock_receipt_plan,
+    QualityRequestInput, StockReceiptPlan, StockReceiptQualityRequest, StockReceiptSource,
+    StockReceiptStock, quality_request, validate_stock_receipt_plan,
 };
 use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, PgTransactionError, PgWorkFuture,
@@ -822,13 +822,15 @@ pub async fn apply_stock_receipt<Q: StockReceiptQualityPort>(
                     plan,
                     line,
                     allocation,
-                    allocation_id.clone(),
-                    fulfillment_id,
-                    command_key,
-                    index,
-                    actor,
-                    now,
-                    lot_id.clone(),
+                    QualityRequestInput {
+                        allocation_id: allocation_id.clone(),
+                        fulfillment_id,
+                        command_key,
+                        line_index: index,
+                        actor_id: actor,
+                        now,
+                        lot_id: lot_id.clone(),
+                    },
                 )
                 .expect("quarantine allocation has a quality request");
                 Some(quality.create_quality_hold(&mut *c, request).await?)

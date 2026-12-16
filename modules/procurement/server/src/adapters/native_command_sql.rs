@@ -198,6 +198,7 @@ const PLANNED_WRITES: &[NativePlannedWrite] = &[
 ];
 
 /// Whether a kind is an allow-listed caller-unit planned write (never a read).
+#[cfg(test)]
 pub fn is_planned_write(kind: &str) -> bool {
     planned_write_statement(kind).is_some()
 }

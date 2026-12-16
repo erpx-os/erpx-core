@@ -39,7 +39,7 @@ pub fn assemble_money_context(
 ) -> MoneyContext {
     let default_currency = settings.clone().unwrap_or_else(|| "USD".to_owned());
     let display_currency = preference
-        .or_else(|| settings)
+        .or(settings)
         .unwrap_or_else(|| "USD".to_owned());
     MoneyContext {
         company_id: actor.company_id.clone(),

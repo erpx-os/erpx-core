@@ -172,16 +172,21 @@ impl PortalSessionVerifier for SessionVerifier<'_> {
     }
 }
 
-async fn prove_customer(
-    control: &DatabasePool,
-    holding: &DatabasePool,
-    audience: Option<&str>,
-    token: &str,
-    environment: &str,
-    holding_id: &str,
-    holding_slug: &str,
+struct ProveCustomer<'a> {
+    control: &'a DatabasePool,
+    holding: &'a DatabasePool,
+    audience: Option<&'a str>,
+    token: &'a str,
+    environment: &'a str,
+    holding_id: &'a str,
+    holding_slug: &'a str,
     now: i64,
+}
+
+async fn prove_customer(
+    input: ProveCustomer<'_>,
 ) -> Result<(PortalCustomerProof, PortalSessionProof, String), UnitError> {
+    let ProveCustomer { control, holding, audience, token, environment, holding_id, holding_slug, now } = input;
     let mut control_conn = control.raw().acquire().await.map_err(|_| UnitError::from(unavailable()))?;
     let mut holding_conn = holding.raw().acquire().await.map_err(|_| UnitError::from(unavailable()))?;
     let request = PortalCustomerRequest { token, audience, environment, holding_id, holding_slug };
@@ -275,10 +280,20 @@ impl<'a, C: Clock + Send + Sync> Unit<'a, C> {
     }
 }
 
+struct PurchaseScope<'a> {
+    actor: &'a PortalCustomerActor,
+    mode: PackageEnforcementMode,
+    prod: bool,
+    fence: Option<&'a PortalPurchaseFence>,
+    clock: &'a (dyn Clock + Sync),
+    catalogue: &'a CommercialCatalogue,
+    now: i64,
+}
+
 async fn purchase_scope(
-    c: &mut PgConnection, actor: &PortalCustomerActor, mode: PackageEnforcementMode, prod: bool,
-    fence: Option<&PortalPurchaseFence>, clock: &(dyn Clock + Sync), catalogue: &CommercialCatalogue, now: i64,
+    c: &mut PgConnection, input: PurchaseScope<'_>,
 ) -> Result<PortalPurchaseScope, UnitError> {
+    let PurchaseScope { actor, mode, prod, fence, clock, catalogue, now } = input;
     if mode == PackageEnforcementMode::Disabled { return Ok(PortalPurchaseScope::disabled()); }
     let rows = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT b.company_id FROM customer_access_bindings b \
@@ -535,17 +550,23 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalBackend<C> {
         let token = cookie_token(headers)?;
         let audience = self.audience(host);
         let environment = self.policy.environment.clone();
-        let (proof, session, name) = prove_customer(
-            &self.control, &self.holding, audience.as_deref(), &token,
-            &environment, self.holding_id.as_str(), &self.holding_slug, now,
-        ).await?;
+        let (proof, session, name) = prove_customer(ProveCustomer {
+            control: &self.control,
+            holding: &self.holding,
+            audience: audience.as_deref(),
+            token: &token,
+            environment: &environment,
+            holding_id: self.holding_id.as_str(),
+            holding_slug: &self.holding_slug,
+            now,
+        }).await?;
         let actor = PortalCustomerActor::new(proof.user_id.clone(), proof.email.clone(), Some(PortalHolding {
             id: self.holding_id.as_str().to_owned(), slug: self.holding_slug.clone(), name,
         }))?;
         Ok((actor, session, token, audience))
     }
     fn catalogue() -> Result<CommercialCatalogue, UnitError> {
-        Ok(current_package_catalogue().map_err(|_| UnitError::from(unavailable()))?)
+        current_package_catalogue().map_err(|_| UnitError::from(unavailable()))
     }
     #[allow(clippy::too_many_arguments)]
     async fn run_command_once(
@@ -623,7 +644,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalHttpBackend for CustomerPor
                       let result: Result<CustomerPortalProjection, UnitError> = async move {
                         lock_portal_enabled_sources(&mut *connection, mode).await?;
                         let fence = if mode == PackageEnforcementMode::Disabled { None } else { Some(PortalPurchaseFence::bind(&mut *connection).await?) };
-                        let scope = purchase_scope(&mut *connection, &actor, mode, prod, fence.as_ref(), &*clock, &catalogue, now).await?;
+                        let scope = purchase_scope(&mut *connection, PurchaseScope { actor: &actor, mode, prod, fence: fence.as_ref(), clock: &*clock, catalogue: &catalogue, now }).await?;
                         let mut unit = Unit::new(connection, clock.clone(), catalogue, mode, prod, fence, holding_id.clone());
                         let mut projection = customer_portal_projection(&actor, &scope, &mut unit, now, &read_id).await?;
                         if mode != PackageEnforcementMode::Disabled {
@@ -702,9 +723,12 @@ pub struct PortalQuickAccessBackends<C: Clock + Send + Sync + 'static> {
     by_context_key: BTreeMap<String, Arc<CustomerPortalBackend<C>>>,
 }
 
+type QuickAccessEntry<C> =
+    ((String, String), String, Arc<CustomerPortalBackend<C>>);
+
 impl<C: Clock + Send + Sync + 'static> PortalQuickAccessBackends<C> {
     pub fn new(
-        entries: Vec<((String, String), String, Arc<CustomerPortalBackend<C>>)>,
+        entries: Vec<QuickAccessEntry<C>>,
     ) -> Self {
         let mut by_target = BTreeMap::new();
         let mut by_context_key = BTreeMap::new();
@@ -807,8 +831,16 @@ impl<C: Clock + Send + Sync + 'static> PortalQuickAccessSource
                                 Some(PortalPurchaseFence::bind(&mut *connection).await?)
                             };
                             let scope = purchase_scope(
-                                &mut *connection, &customer, mode, prod,
-                                fence.as_ref(), &*clock, &catalogue, now,
+                                &mut *connection,
+                                PurchaseScope {
+                                    actor: &customer,
+                                    mode,
+                                    prod,
+                                    fence: fence.as_ref(),
+                                    clock: &*clock,
+                                    catalogue: &catalogue,
+                                    now,
+                                },
                             )
                             .await?;
                             let mut unit = Unit::new(

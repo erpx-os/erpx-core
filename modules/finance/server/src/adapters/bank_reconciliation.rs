@@ -235,16 +235,26 @@ async fn receipt(c: &mut PgConnection, key: &str, hash: &str) -> Result<Option<V
             )
         })
 }
-async fn save_receipt(
-    c: &mut PgConnection,
-    actor: &FinanceActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
-    hash: &str,
-    result: &Value,
+struct ReceiptSave<'a> {
+    actor: &'a FinanceActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn save_receipt(c: &mut PgConnection, p: &ReceiptSave<'_>) -> Result<(), Error> {
+    let ReceiptSave {
+        actor,
+        key,
+        operation,
+        record_id,
+        hash,
+        result,
+        now,
+    } = *p;
     let inserted = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json)\
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (command_id) DO NOTHING",
@@ -363,13 +373,15 @@ impl PreparedBankImport {
         }
         save_receipt(
             c,
-            &self.actor,
-            &self.key,
-            "finance.bank.import",
-            &id,
-            &self.hash,
-            &result,
-            self.at,
+            &ReceiptSave {
+                actor: &self.actor,
+                key: &self.key,
+                operation: "finance.bank.import",
+                record_id: &id,
+                hash: &self.hash,
+                result: &result,
+                now: self.at,
+            },
         )
         .await?;
         Ok(result)
@@ -598,13 +610,15 @@ async fn reconcile_bank_transaction_inner(
     if record_effects {
         save_receipt(
             c,
-            actor,
-            key,
-            "finance.bank.reconcile",
-            transaction_id,
-            &hash,
-            &result,
-            at,
+            &ReceiptSave {
+                actor,
+                key,
+                operation: "finance.bank.reconcile",
+                record_id: transaction_id,
+                hash: &hash,
+                result: &result,
+                now: at,
+            },
         )
         .await?;
     }

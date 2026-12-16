@@ -10,7 +10,8 @@ pub use crate::adapters::push_session_pg::{
     SQL_PUSH_SUBSCRIPTION_STORE, SQL_PUSH_SUBSCRIPTION_TABLE,
 };
 pub use crate::application::push_session::{
-    EndpointOwner, PushActor, PushSessionPorts, PushSessionUnit, RegisterPushReceipt,
+    EndpointOwner, PushActor, PushSessionPorts, PushSessionUnit, RegisterPush,
+    RegisterPushReceipt,
     RemovePushReceipt, SavePushPreferencesReceipt, StoredSubscription, register_push,
     remove_current_push_session, remove_push_device, remove_push_session,
 };

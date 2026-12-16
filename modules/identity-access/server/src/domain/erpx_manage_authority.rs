@@ -236,11 +236,10 @@ pub fn require_platform_agreement(
     if platform.user_id != work.user_id {
         return Err(manage_identity_mismatch());
     }
-    if let Some(stale) = &headers.platform_assignment {
-        if *stale != platform.assignment_id {
+    if let Some(stale) = &headers.platform_assignment
+        && *stale != platform.assignment_id {
             return Err(platform_context_changed());
         }
-    }
     Ok(())
 }
 

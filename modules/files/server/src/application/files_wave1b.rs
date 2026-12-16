@@ -120,17 +120,21 @@ pub struct CommandResult {
     pub batch: Option<Value>,
 }
 
+pub struct ExecuteCall<'a> {
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub now: i64,
+}
+
 /// Owner adapter port. Composition supplies the caller-owned serializable unit.
 pub trait FilesCommandPort: Send {
     fn execute<'a>(
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
         company: &'a CompanyId,
-        key: &'a str,
-        operation: &'a str,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
+        call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult>;
 }
 
@@ -141,11 +145,7 @@ impl FilesCommandPort for NoFilesCommandPort {
         &'a mut self,
         _unit: Option<&'a mut PgConnection>,
         _company: &'a CompanyId,
-        _key: &'a str,
-        _operation: &'a str,
-        _kind: &'a str,
-        _values: &'a [Value],
-        _now: i64,
+        _call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult> {
         Box::pin(async {
             Err(BusinessError::new(
@@ -171,11 +171,10 @@ pub fn validate(input: &FilesCommandInput) -> Result<&'static str, BusinessError
     let mut seen = [false; 65];
     for fragment in statement.split('$').skip(1) {
         let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(index) = digits.parse::<usize>() {
-            if (1..seen.len()).contains(&index) {
+        if let Ok(index) = digits.parse::<usize>()
+            && (1..seen.len()).contains(&index) {
                 seen[index] = true;
             }
-        }
     }
     let placeholders = seen.iter().filter(|used| **used).count();
     if placeholders != input.values.len() {
@@ -196,11 +195,13 @@ pub async fn execute<P: FilesCommandPort>(
     port.execute(
         unit,
         company,
-        key,
-        &format!("files.command.{}", input.kind),
-        &input.kind,
-        &input.values,
-        input.now,
+        ExecuteCall {
+            key,
+            operation: &format!("files.command.{}", input.kind),
+            kind: &input.kind,
+            values: &input.values,
+            now: input.now,
+        },
     )
     .await
 }

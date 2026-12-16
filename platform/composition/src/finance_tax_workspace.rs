@@ -233,7 +233,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let signature_request =
@@ -384,7 +384,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_withholding_workspace(
@@ -517,7 +517,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_thai_document_detail(
@@ -654,7 +654,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_tax_register_workspace(
@@ -789,7 +789,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_tax_entry_detail(
@@ -922,7 +922,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_vat_correction_detail(
@@ -1055,7 +1055,7 @@ impl erpx_finance_server::public::finance_tax_workspace_http::FinanceTaxWorkspac
                             };
                             let facts = FinanceTaxReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_tax_workspace::lock_finance_tax_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_tax_workspace::read_finance_vat_package_detail(

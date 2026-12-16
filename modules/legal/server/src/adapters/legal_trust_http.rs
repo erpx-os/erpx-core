@@ -444,7 +444,7 @@ async fn command(
     };
     state
         .service
-        .command(&host, &holding_slug, &headers, &body)
+        .command(host, &holding_slug, &headers, &body)
         .await
 }
 

@@ -287,16 +287,29 @@ async fn purchase_history(
 /// shape: the exact (or highest active) assignment is current with the
 /// caller, allows the retained permission, and covers the selected Work
 /// frame.
+struct CurrentAuthority<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    permission: &'a str,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn current_authority(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    permission: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    now: i64,
+    authority: CurrentAuthority<'_>,
 ) -> Result<(), BusinessError> {
+    let CurrentAuthority {
+        company_id,
+        user_id,
+        assignment_id,
+        permission,
+        branch_id,
+        department_id,
+        now,
+    } = authority;
     let permission_check = match permission {
         "finance.read" => "AND iam_role_allows(g.role,g.company_id,'finance.read')",
         "commerce.read" => "AND iam_role_allows(g.role,g.company_id,'commerce.read')",
@@ -406,13 +419,15 @@ async fn bill_target(
     .await?;
     current_authority(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        gate.assignment_id.as_deref(),
-        "finance.read",
-        gate.branch_id.as_deref(),
-        gate.department_id.as_deref(),
-        gate.now,
+        CurrentAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: gate.assignment_id.as_deref(),
+            permission: "finance.read",
+            branch_id: gate.branch_id.as_deref(),
+            department_id: gate.department_id.as_deref(),
+            now: gate.now,
+        },
     )
     .await?;
     if gate.enforced() {
@@ -457,13 +472,15 @@ async fn rfq_target(
     .await?;
     current_authority(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        gate.assignment_id.as_deref(),
-        "commerce.read",
-        gate.branch_id.as_deref(),
-        gate.department_id.as_deref(),
-        gate.now,
+        CurrentAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: gate.assignment_id.as_deref(),
+            permission: "commerce.read",
+            branch_id: gate.branch_id.as_deref(),
+            department_id: gate.department_id.as_deref(),
+            now: gate.now,
+        },
     )
     .await?;
     let visible: Option<String> = sqlx::query_scalar(
@@ -505,13 +522,15 @@ async fn promise_target(
     .await?;
     current_authority(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        gate.assignment_id.as_deref(),
-        "commerce.read",
-        gate.branch_id.as_deref(),
-        gate.department_id.as_deref(),
-        gate.now,
+        CurrentAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: gate.assignment_id.as_deref(),
+            permission: "commerce.read",
+            branch_id: gate.branch_id.as_deref(),
+            department_id: gate.department_id.as_deref(),
+            now: gate.now,
+        },
     )
     .await?;
     let visible: Option<String> = sqlx::query_scalar(

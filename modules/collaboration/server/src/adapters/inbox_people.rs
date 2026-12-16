@@ -460,13 +460,15 @@ async fn workforce_assignment_current(
 ) -> Result<bool, BusinessError> {
     selected_assignment(
         c,
-        company_id,
-        user_id,
-        assignment_id,
-        None,
-        branch_id,
-        department_id,
-        now,
+        SelectedAssignment {
+            company_id,
+            user_id,
+            assignment_id,
+            permission: None,
+            scope_branch_id: branch_id,
+            scope_department_id: department_id,
+            now,
+        },
     )
     .await
 }
@@ -475,16 +477,29 @@ async fn workforce_assignment_current(
 /// `assignmentReadSql` shape: current, principal-active, role-allowing, and
 /// scoped. `None` permission checks bare assignment existence exactly like
 /// the retained no-permission branch.
+struct SelectedAssignment<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    permission: Option<&'a str>,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn selected_assignment(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    permission: Option<&str>,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    selected: SelectedAssignment<'_>,
 ) -> Result<bool, BusinessError> {
+    let SelectedAssignment {
+        company_id,
+        user_id,
+        assignment_id,
+        permission,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = selected;
     let permission_check = match permission {
         Some(permission) => format!(
             "AND iam_role_allows(g.role,g.company_id,{})",
@@ -1241,13 +1256,15 @@ async fn expense_target(
     // The audit arm rechecks the row scope, exactly like the oracle.
     let can_read = selected_assignment(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        assignment_key.as_deref(),
-        Some("expense.audit.read"),
-        branch_id.as_deref(),
-        department_id.as_deref(),
-        gate.now,
+        SelectedAssignment {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: assignment_key.as_deref(),
+            permission: Some("expense.audit.read"),
+            scope_branch_id: branch_id.as_deref(),
+            scope_department_id: department_id.as_deref(),
+            now: gate.now,
+        },
     )
     .await?
         || sqlx::query_scalar(
@@ -1381,20 +1398,20 @@ async fn retirement_target(
     if uses_enforced_layer(gate.mode) {
         let frame_set = gate.branch_id.is_some() || gate.department_id.is_some();
         let frame_blocks_kind = ["payroll", "finance", "directory"].contains(&task.clearance_type.as_str()) && frame_set;
-        let kind_access = if !clearance_kind_known(&task.clearance_type) {
-            false
-        } else if frame_blocks_kind {
+        let kind_access = if !clearance_kind_known(&task.clearance_type) || frame_blocks_kind {
             false
         } else {
             selected_assignment(
                 c,
-                gate.company.as_str(),
-                &gate.user_id,
-                gate.assignment_id.as_deref(),
-                kind_permission,
-                task.branch_id.as_deref(),
-                task.department_id.as_deref(),
-                gate.now,
+                SelectedAssignment {
+                    company_id: gate.company.as_str(),
+                    user_id: &gate.user_id,
+                    assignment_id: gate.assignment_id.as_deref(),
+                    permission: kind_permission,
+                    scope_branch_id: task.branch_id.as_deref(),
+                    scope_department_id: task.department_id.as_deref(),
+                    now: gate.now,
+                },
             )
             .await?
         };

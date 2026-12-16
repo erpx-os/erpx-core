@@ -270,7 +270,7 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
         _: &JournalReviewCommand,
         now: i64,
     ) -> Result<CommandActor, PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        Ok(self.actor(actor, now)?)
+        self.actor(actor, now)
     }
     async fn reviewer(
         &mut self,
@@ -317,19 +317,19 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.witness.apply_before(c).await
+        self.flow.as_ref().ok_or_else(denied)?.witness.apply_before(c).await
     }
     async fn apply_post_flow_after(
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.witness.apply_after(c).await
+        self.flow.as_ref().ok_or_else(denied)?.witness.apply_after(c).await
     }
     async fn retain_post_flow(
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.retain(c).await
+        self.flow.as_ref().ok_or_else(denied)?.retain(c).await
     }
     async fn require_source_access(
         &mut self,
@@ -347,7 +347,7 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
                 inspect_journal_review_source(c, &finance_actor(self.current), command).await?,
             );
         }
-        let source = self.sources.get(key).ok_or_else(|| denied())?;
+        let source = self.sources.get(key).ok_or_else(denied)?;
         if source.journal_id() != source.root_journal_id()
             || !matches!(
                 source.root_kind(),

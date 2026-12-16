@@ -3797,14 +3797,17 @@ struct Wf1a7Executor {
 impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
     fn execute<'a>(
         &'a self,
-        company_id: &'a str,
-        kind: &'a str,
-        values: &'a [serde_json::Value],
-        now: i64,
-        key: &'a str,
-        predicate: Option<&'a str>,
-        target: Option<&'a str>,
+        input: crate::collaboration_wf1a7::OwnerWriteInput<'a>,
     ) -> erpx_collaboration_server::public::wf1a7_http::OwnerWriteFuture<'a> {
+        let crate::collaboration_wf1a7::OwnerWriteInput {
+            company_id,
+            kind,
+            values,
+            now,
+            key,
+            predicate,
+            target,
+        } = input;
         use erpx_platform_runtime_server::public::postgres::{
             PgTransactionError, PgUnitOfWork, TransactionOptions,
         };
@@ -3838,13 +3841,15 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
                     Box::pin(async move {
                         crate::collaboration_wf1a7::execute_on_unit(
                             connection,
-                            &company_id,
-                            &kind,
-                            values,
-                            now,
-                            &key,
-                            predicate.as_deref(),
-                            target.as_deref(),
+                            crate::collaboration_wf1a7::OwnerWriteInput {
+                                company_id: &company_id,
+                                kind: &kind,
+                                values: &values,
+                                now,
+                                key: &key,
+                                predicate: predicate.as_deref(),
+                                target: target.as_deref(),
+                            },
                         )
                         .await
                         .map_err(PgTransactionError::Business)
@@ -5784,14 +5789,16 @@ async fn assemble_checked(
                     Arc::new(crate::platform_administration::PlatformAdministrationService::new(
                         authorizer,
                         crate::platform_administration::PlatformAdministrationConfiguration::new(
-                            holding.registration.holding_id.clone(),
-                            holding.registration.slug.clone(),
-                            company.clone(),
-                            platform_administration_store.clone(),
-                            platform_administration_slots.clone(),
-                            platform_administration_holdings.clone(),
-                            pools[0].clone(),
-                            executive.clone(),
+                            crate::platform_administration::PlatformAdministrationConfigurationInput {
+                                holding: holding.registration.holding_id.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                company: company.clone(),
+                                store: platform_administration_store.clone(),
+                                slots: platform_administration_slots.clone(),
+                                holdings: platform_administration_holdings.clone(),
+                                control: pools[0].clone(),
+                                executive: executive.clone(),
+                            },
                         )
                         .with_billing_forecast_holdings(
                             config.platform_billing_forecast_holdings.clone(),
@@ -9824,18 +9831,21 @@ async fn assemble_checked(
                     let support_workspace_backend =
                         Arc::new(crate::support_workspace::SupportWorkspaceBackend::new(
                             Arc::new(crate::support_workspace::SupportWorkspaceService::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                authorizer.clone(),
-                                crate::support_workspace::SupportWorkspaceConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    holding.registration.slug.clone(),
-                                    company.clone(),
-                                ),
-                                pools[0].clone(),
-                                pools[i + 1].clone(),
-                                config.configured_holdings(),
-                                Arc::new(SharedClock(clock.clone())),
+                                crate::support_workspace::SupportWorkspaceServiceInput {
+                                    policy: config.policy.clone(),
+                                    scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer: authorizer.clone(),
+                                    configuration:
+                                        crate::support_workspace::SupportWorkspaceConfiguration::new(
+                                            holding.registration.holding_id.clone(),
+                                            holding.registration.slug.clone(),
+                                            company.clone(),
+                                        ),
+                                    control: pools[0].clone(),
+                                    holding_pool: pools[i + 1].clone(),
+                                    holdings: config.configured_holdings(),
+                                    clock: Arc::new(SharedClock(clock.clone())),
+                                },
                             )),
                         ));
                     support_ticket_portal_targets.push(

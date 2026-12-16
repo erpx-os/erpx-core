@@ -11,7 +11,7 @@ use erpx_inventory_server::public::native_command::{
     PgNativeCommandRepository, admit, execute_native_command,
 };
 use erpx_inventory_server::public::native_command_http::{
-    NativeCommand, NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+    NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, NativeEnvelope, envelope, native_command_router,
     native_company_command_router,
 };
@@ -265,12 +265,12 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for InventoryNat
                     let caller = caller.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
-                        let mut repository = PgNativeCommandRepository::new(connection);
-                        let outcome =
+                        let outcome = {
+                            let mut repository = PgNativeCommandRepository::new(connection);
                             execute_native_command(&write_command, &write_key, &mut repository)
                                 .await
-                                .map_err(PgTransactionError::Business)?;
-                        drop(repository);
+                                .map_err(PgTransactionError::Business)?
+                        };
                         match &caller_envelope {
                             Some(receipt) => {
                                 ledger_envelope(connection, &caller, receipt, &write_key, now, outcome.rows).await?;

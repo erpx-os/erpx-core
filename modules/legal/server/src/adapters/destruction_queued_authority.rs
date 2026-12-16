@@ -37,7 +37,7 @@ async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
 /// must never be promoted into native bindings by guessing missing versions.
 pub enum LegalQueuedIdentity {
     LegacyWorkContext(Value),
-    Native(QueuedWorkBinding),
+    Native(Box<QueuedWorkBinding>),
 }
 
 fn parse_identity(
@@ -65,7 +65,7 @@ fn parse_identity(
         if binding.version != 1 {
             return Err(changed());
         }
-        Ok(LegalQueuedIdentity::Native(binding))
+        Ok(LegalQueuedIdentity::Native(Box::new(binding)))
     } else {
         // Preserve the full original snapshot. Legacy IAM must independently
         // validate its shape and authority instead of trusting this parser.

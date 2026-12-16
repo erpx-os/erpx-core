@@ -133,6 +133,8 @@ pub struct TaxSignatureMetadata {
     pub bytes: i64,
 }
 
+pub type TaxSignatureContent = (String, String);
+
 /// Files-owner signature port: metadata read, content hash, and the
 /// retained `files_guard_tax_signature` condition. Composition
 /// implements it with the Files attachment reads; absent ports fail
@@ -152,7 +154,7 @@ pub trait TaxSignaturePort: Send + Sync {
         connection: &'a mut PgConnection,
         actor: &'a TaxIdentityCommandActor,
         link_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<(String, String), Error>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<TaxSignatureContent, Error>> + Send + 'a>>;
 
     fn guard_ok<'a>(
         &'a self,
@@ -643,21 +645,35 @@ fn num(row: &Value, column: &str) -> Result<i64, Error> {
     }
 }
 
+struct Commit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit<T>(
     c: &mut PgConnection,
     actor: &TaxIdentityCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    input: Commit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Commit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -862,14 +878,16 @@ pub async fn prepare_tax_identity(
     commit(
         c,
         actor,
-        kind,
-        values,
-        command,
-        now,
-        "finance.taxIdentity.prepare",
-        &id,
-        &request_hash,
-        &result,
+        Commit {
+            kind,
+            values,
+            key: command,
+            now,
+            operation: "finance.taxIdentity.prepare",
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -879,16 +897,29 @@ pub async fn prepare_tax_identity(
 /// validation, replay, row + version + independent approver, signature
 /// capture for company payers, taxpayer advisory lock, retained
 /// guards, commit (approve supersedes the previous approved identity).
+pub struct DecideTaxIdentity<'a> {
+    pub actor: &'a TaxIdentityCommandActor,
+    pub facts: &'a TaxIdentityCommandFacts,
+    pub signature: Option<&'a dyn TaxSignaturePort>,
+    pub command: &'a CommandKey,
+    pub identity_id: &'a str,
+    pub input: &'a TaxIdentityDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_tax_identity(
     c: &mut PgConnection,
-    actor: &TaxIdentityCommandActor,
-    facts: &TaxIdentityCommandFacts,
-    signature: Option<&dyn TaxSignaturePort>,
-    command: &CommandKey,
-    identity_id: &str,
-    input: &TaxIdentityDecisionInput,
-    now: i64,
+    params: DecideTaxIdentity<'_>,
 ) -> Result<TaxIdentityDecisionResult, Error> {
+    let DecideTaxIdentity {
+        actor,
+        facts,
+        signature,
+        command,
+        identity_id,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1020,8 +1051,8 @@ pub async fn decide_tax_identity(
         }
     }
     let previous_id = opt_text(&row, "previous_identity_id");
-    if approve && previous_id.is_some() {
-        if !guard_ok(
+    if approve && previous_id.is_some()
+        && !guard_ok(
             c,
             FINANCE_GUARD_TAX_IDENTITY_PREVIOUS,
             &[
@@ -1034,7 +1065,6 @@ pub async fn decide_tax_identity(
         {
             return Err(unavailable());
         }
-    }
     if approve
         && !guard_ok(
             c,
@@ -1073,14 +1103,16 @@ pub async fn decide_tax_identity(
     commit(
         c,
         actor,
-        kind,
-        values,
-        command,
-        now,
-        "finance.taxIdentity.decide",
-        identity_id,
-        &request_hash,
-        &result,
+        Commit {
+            kind,
+            values,
+            key: command,
+            now,
+            operation: "finance.taxIdentity.decide",
+            record_id: identity_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

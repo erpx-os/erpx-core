@@ -32,7 +32,7 @@ use crate::domain::operations_commands::{
 use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response,
     Router, State, StatusCode,
 };
@@ -270,14 +270,6 @@ fn malformed() -> BusinessError {
     )
 }
 
-fn unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "NATIVE_OPERATIONS_UNAVAILABLE",
-        "The native Operations service is unavailable.",
-    )
-}
-
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
         FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -311,10 +303,10 @@ fn bounded(body: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -350,7 +342,7 @@ fn target<'a>(
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(|| missing())
+        .ok_or_else(missing)
 }
 
 /// Company scope for routing/field calls: the gateway context header must
@@ -578,7 +570,7 @@ async fn read_operations(
                 // before calling); `None` restores the mapped 404 bytes.
                 let mapped = BusinessError::new(
                     FailureKind::NotFound,
-                    error.code.clone(),
+                    error.code,
                     "Operations exception not found in this scope.",
                 );
                 let Ok(company) = scoped_company(target, &headers) else {

@@ -2444,11 +2444,14 @@ fn exact_list_board_selection(
     kind: ExactListKind,
 ) -> Result<PmsBoardSelection, BusinessError> {
     let pairs = exact_query_pairs(query, malformed)?;
-    let mut parsed = PmsBoardSelection::default();
-    parsed.section = match kind {
+    let section = match kind {
         ExactListKind::Rooms => PmsBoardSection::Rooms,
         ExactListKind::Housekeeping => PmsBoardSection::Housekeeping,
         ExactListKind::FrontDesk => return Err(malformed()),
+    };
+    let mut parsed = PmsBoardSelection {
+        section,
+        ..Default::default()
     };
     for (name, value) in &pairs {
         match name.as_str() {

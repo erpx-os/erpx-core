@@ -184,15 +184,14 @@ pub async fn reconcile_customer_notification<R: NotificationReconciliationReposi
         return Err(readback_invalid().into());
     }
     let prior = repository.receipt(key).await?;
-    if let Some(snapshot) = prior.as_ref() {
-        if snapshot.request_hash != request_hash
+    if let Some(snapshot) = prior.as_ref()
+        && (snapshot.request_hash != request_hash
             || snapshot.operation != OPERATION
             || snapshot.record_id != notification_id
-            || snapshot.actor_id != actor.user_id
+            || snapshot.actor_id != actor.user_id)
         {
             return Err(idempotency_conflict().into());
         }
-    }
     let source = repository
         .source(notification_id)
         .await?

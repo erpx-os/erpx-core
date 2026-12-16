@@ -101,6 +101,15 @@ pub async fn lock_sales_reservations(
     })
 }
 
+pub struct ReserveInput<'a> {
+    pub reservation_id: &'a str,
+    pub actor_id: &'a str,
+    pub quantity_milli: i64,
+    pub expires_at: i64,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 impl LockedSalesReservations {
     /// Insert one reservation after rechecking the current Commerce line and
     /// active warehouse/product source. Actor, purchase, receipt and order CAS
@@ -109,13 +118,16 @@ impl LockedSalesReservations {
         self,
         c: &mut PgConnection,
         source: &SalesReservationSource,
-        reservation_id: &str,
-        actor_id: &str,
-        quantity_milli: i64,
-        expires_at: i64,
-        reason: &str,
-        now: i64,
+        input: ReserveInput<'_>,
     ) -> Result<(), Error> {
+        let ReserveInput {
+            reservation_id,
+            actor_id,
+            quantity_milli,
+            expires_at,
+            reason,
+            now,
+        } = input;
         if transaction(c).await? != self.unit
             || source.line_id() != self.line_id
             || source.order_id() != self.order_id

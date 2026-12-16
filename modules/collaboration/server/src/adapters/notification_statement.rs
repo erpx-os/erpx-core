@@ -311,7 +311,7 @@ pub fn plan_notification_statement(
         || input.record_version <= 0
         || input.now <= 0
     {
-        return Err(invalid().into());
+        return Err(invalid());
     }
     let value = |v: &str| serde_json::Value::String(v.to_owned());
     Ok(NotificationStatement {
@@ -353,8 +353,7 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) => {
                 let ids = values.len().saturating_sub(2);
-                let placeholders = std::iter::repeat("?")
-                    .take(ids)
+                let placeholders = std::iter::repeat_n("?", ids)
                     .collect::<Vec<_>>()
                     .join(",");
                 Some(Ok(NotificationStatement {
@@ -372,8 +371,7 @@ pub fn plan_values_statement(
     if kind == "inbox_unresolved_metrics" {
         return match values_from_json(input) {
             Ok(values) => {
-                let placeholders = std::iter::repeat("?")
-                    .take(values.len())
+                let placeholders = std::iter::repeat_n("?", values.len())
                     .collect::<Vec<_>>()
                     .join(",");
                 Some(Ok(NotificationStatement {
@@ -392,8 +390,7 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) if values.len() >= 2 => {
                 let ids = values.len() - 1;
-                let placeholders = std::iter::repeat("?")
-                    .take(ids)
+                let placeholders = std::iter::repeat_n("?", ids)
                     .collect::<Vec<_>>()
                     .join(",");
                 Some(Ok(NotificationStatement {
@@ -413,8 +410,7 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) if values.len() >= 8 => {
                 let ids = values.len() - 7;
-                let placeholders = std::iter::repeat("?")
-                    .take(ids)
+                let placeholders = std::iter::repeat_n("?", ids)
                     .collect::<Vec<_>>()
                     .join(",");
                 Some(Ok(NotificationStatement {
@@ -692,8 +688,7 @@ pub fn plan_values_statement(
                         if values.len() < prefix_binds + 5 {
                             return Some(Err(invalid()));
                         }
-                        let placeholders = std::iter::repeat("?")
-                            .take(values.len() - prefix_binds - 5)
+                        let placeholders = std::iter::repeat_n("?", values.len() - prefix_binds - 5)
                             .collect::<Vec<_>>()
                             .join(",");
                         format!(

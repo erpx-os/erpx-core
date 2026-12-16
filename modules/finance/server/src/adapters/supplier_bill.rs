@@ -1692,19 +1692,17 @@ pub trait PgSupplierBillSource: Send {
 
 struct UnmountedSupplierBillSource;
 impl PgSupplierBillSource for UnmountedSupplierBillSource {
-    fn load(
+    async fn load(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
         _source_type: &str,
         _source_id: &str,
-    ) -> impl Future<Output = Result<Option<SupplierBillSourceFacts>, Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_SOURCE_UNSUPPORTED",
-                "This supplier-bill source is unavailable in this assembly.",
-            ))
-        }
+    ) -> Result<Option<SupplierBillSourceFacts>, Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_SOURCE_UNSUPPORTED",
+            "This supplier-bill source is unavailable in this assembly.",
+        ))
     }
 }
 
@@ -1741,6 +1739,29 @@ pub struct SupplierBillMatchFacts {
     pub receipts: Vec<SupplierBillMatchReceiptFacts>,
 }
 
+pub struct SupplierBillMatchStagePost<'a> {
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+    pub branch_id: &'a str,
+    pub department_id: Option<&'a str>,
+}
+
+pub struct SupplierBillMatchStageReturn<'a> {
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+    pub reason: &'a str,
+    pub branch_id: &'a str,
+    pub department_id: Option<&'a str>,
+}
+
 /// Procurement-owned matched-bill witness and lifecycle port. Finance consumes
 /// the reviewed match facts and asks Procurement to advance/return the match in
 /// the same serializable unit.
@@ -1755,115 +1776,87 @@ pub trait PgSupplierBillMatch: Send {
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        branch_id: &str,
-        department_id: Option<&str>,
+        post: SupplierBillMatchStagePost<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
     fn stage_return(
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        reason: &str,
-        branch_id: &str,
-        department_id: Option<&str>,
+        ret: SupplierBillMatchStageReturn<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 struct UnmountedSupplierBillMatch;
 impl PgSupplierBillMatch for UnmountedSupplierBillMatch {
-    fn load(
+    async fn load(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
         _invoice_id: &str,
-    ) -> impl Future<Output = Result<Option<SupplierBillMatchFacts>, Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+    ) -> Result<Option<SupplierBillMatchFacts>, Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
-    fn stage_post(
+    async fn stage_post(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
-        _match_id: &str,
-        _expected_version: i64,
-        _invoice_id: &str,
-        _actor_id: &str,
-        _command_id: &str,
-        _now: i64,
-        _branch_id: &str,
-        _department_id: Option<&str>,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+        _post: SupplierBillMatchStagePost<'_>,
+    ) -> Result<(), Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
-    fn stage_return(
+    async fn stage_return(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
-        _match_id: &str,
-        _expected_version: i64,
-        _invoice_id: &str,
-        _actor_id: &str,
-        _command_id: &str,
-        _now: i64,
-        _reason: &str,
-        _branch_id: &str,
-        _department_id: Option<&str>,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+        _ret: SupplierBillMatchStageReturn<'_>,
+    ) -> Result<(), Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
 }
 
 struct UnmountedSupplierBillEvidence;
 impl PgSupplierBillEvidence for UnmountedSupplierBillEvidence {
     type Prepared = ();
-    fn prepare(
+    async fn prepare(
         &mut self,
         _c: &mut PgConnection,
         request: SupplierBillEvidenceRequest,
-    ) -> impl Future<Output = Result<Self::Prepared, Error>> + Send {
-        async move {
-            if request.set_ids.is_empty() {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "SUPPLIER_BILL_EVIDENCE_UNSUPPORTED",
-                    "Supplier-bill review evidence is unavailable in this assembly.",
-                ))
-            }
+    ) -> Result<Self::Prepared, Error> {
+        if request.set_ids.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                "SUPPLIER_BILL_EVIDENCE_UNSUPPORTED",
+                "Supplier-bill review evidence is unavailable in this assembly.",
+            ))
         }
     }
-    fn require_current(
+    async fn require_current(
         &mut self,
         _c: &mut PgConnection,
         _prepared: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
+}
+
+pub struct VoidPostedSupplierBill<'a> {
+    pub actor: &'a SalesInvoiceCommandActor,
+    pub journal_actor: &'a FinanceActor,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub same_person_as_creator: bool,
+    pub input: &'a SupplierBillVoidInput,
+    pub now: i64,
 }
 
 /// Void a posted standalone supplier bill by posting its exact reversing
@@ -1873,14 +1866,17 @@ impl PgSupplierBillEvidence for UnmountedSupplierBillEvidence {
 /// sign the correction; a draft keeps the plain draft-void path.
 pub async fn void_posted_supplier_bill(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    journal_actor: &FinanceActor,
-    command: &CommandKey,
-    id: &str,
-    same_person_as_creator: bool,
-    input: &SupplierBillVoidInput,
-    now: i64,
+    args: VoidPostedSupplierBill<'_>,
 ) -> Result<SupplierBillResult, Error> {
+    let VoidPostedSupplierBill {
+        actor,
+        journal_actor,
+        command,
+        id,
+        same_person_as_creator,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     company_actor(
         actor,
@@ -2828,14 +2824,16 @@ where
             .stage_post(
                 c,
                 &actor.company_id,
-                &matched.match_id,
-                matched.match_version,
-                id,
-                actor.user_id.as_str(),
-                command.as_str(),
-                plan.now().get(),
-                &matched.branch_id,
-                matched.department_id.as_deref(),
+                SupplierBillMatchStagePost {
+                    match_id: &matched.match_id,
+                    expected_version: matched.match_version,
+                    invoice_id: id,
+                    actor_id: actor.user_id.as_str(),
+                    command_id: command.as_str(),
+                    now: plan.now().get(),
+                    branch_id: &matched.branch_id,
+                    department_id: matched.department_id.as_deref(),
+                },
             )
             .await?;
     }

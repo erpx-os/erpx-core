@@ -12,7 +12,7 @@ use erpx_procurement_server::public::native_command::{
     execute_native_ledger_command,
 };
 use erpx_procurement_server::public::native_command_http::{
-    NativeCommand, NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+    NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, native_command_router, native_company_command_router,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -281,17 +281,19 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for ProcurementN
                     let kind = kind.clone();
                     let ledger_command = ledger_command.clone();
                     Box::pin(async move {
-                        let mut repository = PgNativeCommandRepository::new(connection);
                         let rows = match &ledger_command {
                             Some(ledger) => {
-                                let outcome = execute_native_ledger_command(
-                                    ledger,
-                                    &write_key,
-                                    &mut repository,
-                                )
-                                .await
-                                .map_err(PgTransactionError::Business)?;
-                                drop(repository);
+                                let outcome = {
+                                    let mut repository =
+                                        PgNativeCommandRepository::new(connection);
+                                    execute_native_ledger_command(
+                                        ledger,
+                                        &write_key,
+                                        &mut repository,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)?
+                                };
                                 ledger_envelope(
                                     connection, &caller, ledger, &write_key, now, outcome.rows,
                                 )
@@ -299,14 +301,17 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for ProcurementN
                                 outcome.rows
                             }
                             None => {
-                                let outcome = execute_native_command(
-                                    &write_command,
-                                    &write_key,
-                                    &mut repository,
-                                )
-                                .await
-                                .map_err(PgTransactionError::Business)?;
-                                drop(repository);
+                                let outcome = {
+                                    let mut repository =
+                                        PgNativeCommandRepository::new(connection);
+                                    execute_native_command(
+                                        &write_command,
+                                        &write_key,
+                                        &mut repository,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)?
+                                };
                                 ledger(
                                     connection, &caller, &kind, &write_key, now, outcome.rows,
                                 )

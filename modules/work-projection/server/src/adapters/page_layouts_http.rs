@@ -358,11 +358,10 @@ impl PageLayoutsHttpState {
         // Retained `serviceCommandBody`: a present Origin must be the
         // application origin for this Holding; an absent Origin is admitted.
         // No Content-Type is required, exactly as in the retained reader.
-        if let Some(origin) = unique_header(headers, "origin")? {
-            if origin != target.target.origin.as_str() {
+        if let Some(origin) = unique_header(headers, "origin")?
+            && origin != target.target.origin.as_str() {
                 return Err(origin_forbidden());
             }
-        }
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;

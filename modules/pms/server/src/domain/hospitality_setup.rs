@@ -346,11 +346,10 @@ fn canonical_value(value: &Value) -> Result<Value, BusinessError> {
                     }
                     _ => canonical_value(item)?,
                 };
-                if let Some(existing) = out.get(name) {
-                    if existing != &next {
+                if let Some(existing) = out.get(name)
+                    && existing != &next {
                         return Err(configuration_unavailable());
                     }
-                }
                 out.insert(name.to_owned(), next);
             }
             Ok(Value::Object(out))

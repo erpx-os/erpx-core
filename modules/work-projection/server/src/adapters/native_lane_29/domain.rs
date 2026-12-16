@@ -40,16 +40,13 @@ pub enum ReadKind {
 /// carries a table or column name; only these two closed variants are accepted.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ConflictScope {
+    #[default]
     Participant,
     Attendee,
 }
 
-impl Default for ConflictScope {
-    fn default() -> Self {
-        Self::Participant
-    }
-}
 
 impl ReadKind {
     pub fn as_str(self) -> &'static str {

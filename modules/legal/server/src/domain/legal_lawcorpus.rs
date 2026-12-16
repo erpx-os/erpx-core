@@ -159,7 +159,7 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("HTTPS://"))
         .ok_or_else(malformed)?;
-    let authority_end = rest.find(|c| c == '/' || c == '?').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
     if authority.is_empty() {
@@ -177,14 +177,13 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
         }
         None => (authority, None),
     };
-    if let Some(port) = port {
-        if !port.is_empty() {
+    if let Some(port) = port
+        && !port.is_empty() {
             let parsed: u16 = port.parse().map_err(|_| rejected())?;
             if parsed != 443 {
                 return Err(rejected());
             }
         }
-    }
     let host = host.to_ascii_lowercase();
     if host.is_empty()
         || host.ends_with('.')

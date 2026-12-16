@@ -9,7 +9,7 @@
 //! the current actor and the Commerce source through the owner port.
 use crate::application::supplier_promise_command::{
     StoredSupplierPromiseReceipt, SupplierPromiseCommandFuture, SupplierPromiseCommandRepository,
-    SupplierPromiseCommitPlan,
+    SupplierPromiseCommitPlan, SupplierPromiseInsertReceipt,
 };
 use crate::domain::supplier_promise_command::{
     PreparedPromiseLine, PromiseOrderLineSource, PromiseOrderSource, PromiseSource,
@@ -333,17 +333,9 @@ impl SupplierPromiseCommandRepository for PgSupplierPromiseCommand<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierPromiseCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierPromiseInsertReceipt<'a>,
     ) -> SupplierPromiseCommandFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
@@ -353,14 +345,14 @@ impl SupplierPromiseCommandRepository for PgSupplierPromiseCommand<'_> {
                   authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
-            .bind(key)
-            .bind(operation)
-            .bind(&actor.user_id)
-            .bind(request_fingerprint)
-            .bind(record_id)
-            .bind(result_json)
-            .bind(now.get())
-            .bind(authority_json)
+            .bind(receipt.key)
+            .bind(receipt.operation)
+            .bind(&receipt.actor.user_id)
+            .bind(receipt.request_fingerprint)
+            .bind(receipt.record_id)
+            .bind(receipt.result_json)
+            .bind(receipt.now.get())
+            .bind(receipt.authority_json)
             .execute(&mut *self.connection)
             .await?
             .rows_affected();
@@ -384,7 +376,7 @@ impl SupplierPromiseCommandRepository for PgSupplierPromiseCommand<'_> {
             )
             .bind(plan.key.as_str())
             .bind(&plan.actor_id)
-            .bind(&actor_assignment(plan))
+            .bind(actor_assignment(plan))
             .bind(&plan.operation)
             .bind("procurement_promise")
             .bind(&plan.order_id)

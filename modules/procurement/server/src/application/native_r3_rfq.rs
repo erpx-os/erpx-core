@@ -133,6 +133,27 @@ pub struct RfqOfferInsertPlan {
     pub tax: i64,
 }
 
+pub struct RfqOfferLineInsert<'a> {
+    pub offer_id: &'a str,
+    pub index: usize,
+    pub line_id: &'a str,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub subtotal: i64,
+    pub tax: i64,
+}
+
+pub struct RfqEventInsert<'a> {
+    pub actor: &'a RfqActor,
+    pub key: &'a str,
+    pub id: &'a str,
+    pub version: i64,
+    pub action: &'a str,
+    pub evidence: &'a str,
+    pub offer_id: Option<&'a str>,
+    pub now: TimestampMillis,
+}
+
 /// Owner persistence for the RFQ writes. Every method runs on the caller's
 /// serializable Holding transaction; `verify_*` methods are the retained
 /// assertion guards and return `false` on a miss (the application maps the
@@ -235,13 +256,7 @@ pub trait RfqWriteRepository: Send {
 
     fn insert_offer_line<'a>(
         &'a mut self,
-        offer_id: &'a str,
-        index: usize,
-        line_id: &'a str,
-        price_minor: i64,
-        tax_bps: i64,
-        subtotal: i64,
-        tax: i64,
+        line: &'a RfqOfferLineInsert<'a>,
     ) -> RfqFuture<'a, (), Self::Error>;
 
     fn apply_submit<'a>(
@@ -269,14 +284,7 @@ pub trait RfqWriteRepository: Send {
 
     fn insert_event<'a>(
         &'a mut self,
-        actor: &'a RfqActor,
-        key: &'a str,
-        id: &'a str,
-        version: i64,
-        action: &'a str,
-        evidence: &'a str,
-        offer_id: Option<&'a str>,
-        now: TimestampMillis,
+        event: &'a RfqEventInsert<'a>,
     ) -> RfqFuture<'a, (), Self::Error>;
 
     fn insert_receipt<'a>(
@@ -845,7 +853,16 @@ pub async fn rfq_create<R: RfqWriteRepository, S: RfqWriteStaging<Error = R::Err
         repository.insert_line(&id, demand).await?;
     }
     repository
-        .insert_event(actor, key, &id, 1, "create", &input.demand_evidence, None, now)
+        .insert_event(&RfqEventInsert {
+            actor,
+            key,
+            id: &id,
+            version: 1,
+            action: "create",
+            evidence: &input.demand_evidence,
+            offer_id: None,
+            now,
+        })
         .await?;
     notify_on_unit(repository, staging, actor, &id, key).await?;
     let receipt = RfqRecordReceipt { id: id.clone(), version: 1, status: None };
@@ -1089,15 +1106,15 @@ async fn act_offer<R: RfqWriteRepository, S: RfqWriteStaging<Error = R::Error>>(
         .await?;
     for line in &prepared.lines {
         repository
-            .insert_offer_line(
-                &offer_id,
-                line.index,
-                &line.line_id,
-                line.price_minor,
-                line.tax_bps,
-                line.subtotal,
-                line.tax,
-            )
+            .insert_offer_line(&RfqOfferLineInsert {
+                offer_id: &offer_id,
+                index: line.index,
+                line_id: &line.line_id,
+                price_minor: line.price_minor,
+                tax_bps: line.tax_bps,
+                subtotal: line.subtotal,
+                tax: line.tax,
+            })
             .await?;
     }
     if let Some(binding) = &binding {
@@ -1105,16 +1122,16 @@ async fn act_offer<R: RfqWriteRepository, S: RfqWriteStaging<Error = R::Error>>(
     }
     repository.apply_status(id, status, now).await?;
     repository
-        .insert_event(
+        .insert_event(&RfqEventInsert {
             actor,
             key,
             id,
-            offer.expected_version + 1,
-            "offer",
-            &offer.evidence,
-            initial_offer,
+            version: offer.expected_version + 1,
+            action: "offer",
+            evidence: &offer.evidence,
+            offer_id: initial_offer,
             now,
-        )
+        })
         .await?;
     notify_on_unit(repository, staging, actor, id, key).await?;
     let receipt = RfqRecordReceipt {
@@ -1255,16 +1272,16 @@ async fn act_transition<R: RfqWriteRepository, S: RfqWriteStaging<Error = R::Err
     }
     repository.apply_status(id, new_status, now).await?;
     repository
-        .insert_event(
+        .insert_event(&RfqEventInsert {
             actor,
-            plan.key.as_str(),
+            key: plan.key.as_str(),
             id,
-            transition.expected_version + 1,
-            &transition.action,
-            &transition.reason,
-            event_offer.as_deref(),
+            version: transition.expected_version + 1,
+            action: &transition.action,
+            evidence: &transition.reason,
+            offer_id: event_offer.as_deref(),
             now,
-        )
+        })
         .await?;
     notify_on_unit(repository, staging, actor, id, plan.key.as_str()).await?;
     let receipt = RfqRecordReceipt {
@@ -1456,7 +1473,7 @@ mod tests {
             self.note("insert_offer");
             Box::pin(async move { Ok(()) })
         }
-        fn insert_offer_line<'a>(&'a mut self, _: &'a str, _: usize, _: &'a str, _: i64, _: i64, _: i64, _: i64) -> RfqFuture<'a, (), Self::Error> {
+        fn insert_offer_line<'a>(&'a mut self, _: &'a RfqOfferLineInsert<'a>) -> RfqFuture<'a, (), Self::Error> {
             self.note("insert_offer_line");
             Box::pin(async move { Ok(()) })
         }
@@ -1476,7 +1493,7 @@ mod tests {
             self.note("apply_status");
             Box::pin(async move { Ok(()) })
         }
-        fn insert_event<'a>(&'a mut self, _: &'a RfqActor, _: &'a str, _: &'a str, _: i64, _: &'a str, _: &'a str, _: Option<&'a str>, _: TimestampMillis) -> RfqFuture<'a, (), Self::Error> {
+        fn insert_event<'a>(&'a mut self, _: &'a RfqEventInsert<'a>) -> RfqFuture<'a, (), Self::Error> {
             self.note("insert_event");
             Box::pin(async move { Ok(()) })
         }

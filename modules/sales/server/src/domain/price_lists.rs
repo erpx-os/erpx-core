@@ -123,7 +123,7 @@ impl PriceListInput {
         self.name = js_trim(&self.name).to_owned();
         self.currency = self.currency.trim().to_ascii_uppercase();
         let name_len = cp_len(&self.name);
-        if name_len < NAME_MIN || name_len > NAME_MAX || self.name.chars().any(char::is_control) {
+        if !(NAME_MIN..=NAME_MAX).contains(&name_len) || self.name.chars().any(char::is_control) {
             return Err(request_invalid());
         }
         if self.currency.len() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -222,8 +222,7 @@ impl PriceListDecision {
         self.reason = js_trim(&self.reason).to_owned();
         let reason_len = cp_len(&self.reason);
         if self.expected_version < 1
-            || reason_len < REASON_MIN
-            || reason_len > REASON_MAX
+            || !(REASON_MIN..=REASON_MAX).contains(&reason_len)
             || !valid_note(&self.reason, REASON_MAX)
         {
             return Err(request_invalid());

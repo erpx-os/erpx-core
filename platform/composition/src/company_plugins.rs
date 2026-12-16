@@ -1,3 +1,4 @@
+#![cfg(feature = "private-field-api")]
 use crate::business_http::BusinessScopeSlugs;
 use axum::{
     Json, Router,

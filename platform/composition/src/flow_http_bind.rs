@@ -23,7 +23,7 @@ use erpx_people_payroll_server::public::assistant_quota_sql::expense_authority_s
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
 use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, UserId,
+    AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
 };
 use erpx_pms_server::public::feature_availability::{
     assert_production_module_enabled_pg, execute_production_feature_guard,
@@ -31,6 +31,7 @@ use erpx_pms_server::public::feature_availability::{
 use erpx_workflow_server::public::command_guards::work_context_guards;
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, WorkAuthority};
 use erpx_workflow_server::public::flow_assign::{FlowAssignPorts, FlowAssignScope};
+#[cfg(feature = "private-field-api")]
 use erpx_workflow_server::public::flow_http_impl::{FlowGuards, FlowHttpPortImpl};
 use erpx_workflow_server::public::flow_http_postgres::{FlowHttpActorOf, FlowHttpContext};
 use erpx_workflow_server::public::flow_resolution::FlowResolutionActor;
@@ -285,7 +286,7 @@ fn unauthenticated() -> BusinessError {
     )
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -356,8 +357,9 @@ pub fn flow_actor_of() -> FlowHttpActorOf {
 /// Owner-local generic flow port over the work-probe guard instances
 /// plus [`FlowAssignPortsImpl`]. `production` is the composition
 /// environment verdict (`environment == "production"`).
-pub fn flow_port_impl(
-    holding: HoldingId,
+#[cfg(feature = "private-field-api")]
+pub(crate) fn flow_port_impl(
+    holding: erpx_platform_shared_server::public::HoldingId,
     production: bool,
 ) -> FlowHttpPortImpl<
     crate::work_probe::OtherFlowInventoryGuard,

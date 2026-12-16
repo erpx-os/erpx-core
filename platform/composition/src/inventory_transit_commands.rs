@@ -100,146 +100,87 @@ pub struct InventoryTransitCommand<C> {
     pub clock: Arc<C>,
 }
 
+pub struct TransitArgs<'a, Input> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub workspace: Input,
+    pub id: String,
+    pub wire: CommandJson,
+    pub key: CommandKey,
+}
+
 impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
     pub async fn dispatch<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitDispatchInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Dispatch(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Dispatch(input)).await
     }
 
     pub async fn receive<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitReceiveInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Receive(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Receive(input)).await
     }
 
     pub async fn loss<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitLossInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Loss(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Loss(input)).await
     }
 
     pub async fn decide_loss<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitLossDecisionInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Decide(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Decide(input)).await
     }
 
     pub async fn cancel<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitCancelInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
+        self.run(args, TransitWrite::Cancel(input)).await
+    }
+
+    async fn run<Input>(
+        &self,
+        args: TransitArgs<'_, Input>,
+        write: TransitWrite,
+    ) -> Result<CommandJson, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let TransitArgs {
             host,
             proof,
             workspace,
             id,
-            TransitWrite::Cancel(input),
             wire,
             key,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn run<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
-        write: TransitWrite,
-        wire: CommandJson,
-        key: CommandKey,
-    ) -> Result<CommandJson, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
+        } = args;
         if id.is_empty() || id.len() > 200 {
             return Err(BusinessError::new(
                 FailureKind::NotFound,

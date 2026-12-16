@@ -4,7 +4,8 @@ use erpx_pms_server::public::pms_http::{
 };
 use erpx_pms_server::public::pms_workspace::{
     EmptyPmsWorkspaceCrossOwner, OPERATIONS, PmsOperationsPage, PmsWorkspaceCommandDisposition,
-    PmsWorkspaceCommandLoader, PmsWorkspaceRepository, choices_gate, classify, gates,
+    PmsWorkspaceCommandLoader, PmsWorkspaceOps, PmsWorkspaceRepository, PmsWorkspaceSection,
+    choices_gate, classify, gates,
     ledger_totals, permission, plus_days, pms_workspace, redact_workspace_meta, resolve_list_range,
     section_kind, visible_workspace_records,
 };
@@ -718,38 +719,18 @@ impl PmsWorkspaceRepository for Repo {
     }
     fn operations<'a>(
         &'a mut self,
-        _p: &'a str,
-        _bd: &'a str,
-        _k: &'a str,
-        _s: &'a str,
-        q: &'a str,
-        from: &'a str,
-        to: &'a str,
-        _page: u32,
-        _sel: Option<&'a str>,
+        ops: &'a PmsWorkspaceOps<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
-        self.calls.push(format!("operations:{q}"));
-        let page = self.page(from, to);
+        self.calls.push(format!("operations:{}", ops.q));
+        let page = self.page(ops.from, ops.to);
         Box::pin(async move { Ok(page) })
     }
     fn section<'a>(
         &'a mut self,
-        _p: &'a str,
-        _bd: &'a str,
-        _sec: PmsWorkspaceListSection,
-        _k: &'a str,
-        _s: &'a str,
-        q: &'a str,
-        _b: &'a str,
-        _f: &'a str,
-        _t: &'a str,
-        from: &'a str,
-        to: &'a str,
-        _page: u32,
-        _sel: Option<&'a str>,
+        query: &'a PmsWorkspaceSection<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
-        self.calls.push(format!("section:{q}"));
-        let page = self.page(from, to);
+        self.calls.push(format!("section:{}", query.q));
+        let page = self.page(query.from, query.to);
         Box::pin(async move { Ok(page) })
     }
     fn choices<'a>(

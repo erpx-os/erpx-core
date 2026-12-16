@@ -309,15 +309,14 @@ pub fn portal_binding_scope(
 ) -> Result<PortalCollaborationScope, BusinessError> {
     let external = portal_binding_precheck(actor, target_id, operation)?;
     let row = row.ok_or_else(portal_not_found)?;
-    if !external {
-        if selected(actor.branch_id.as_deref())
+    if !external
+        && (selected(actor.branch_id.as_deref())
             .is_some_and(|branch| Some(branch) != row.branch_id.as_deref())
             || selected(actor.department_id.as_deref())
-                .is_some_and(|department| Some(department) != row.department_id.as_deref())
+                .is_some_and(|department| Some(department) != row.department_id.as_deref()))
         {
             return Err(portal_scope_not_found());
         }
-    }
     Ok(PortalCollaborationScope {
         company_id: row.company_id.clone(),
         branch_id: row.branch_id.clone(),

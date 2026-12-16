@@ -10,7 +10,7 @@ use crate::adapters::document_derivative_authority_sql::{
     CLAIM_GUARD_CONDITION, EVIDENCE_V1_GUARD_CONDITION, EVIDENCE_V2_BOUND_GUARD_CONDITION,
     EVIDENCE_V2_DRAFT_GUARD_CONDITION, PAYMENT_GUARD_CONDITION,
 };
-use crate::application::document_derivative::{DocumentDerivativePorts, SaveDocumentPage};
+use crate::application::document_derivative::{CommitDerivative, DocumentDerivativePorts};
 use crate::domain::document_derivative::{
     DERIVATIVE_OPERATION, DerivativeAuthority, DocumentDerivativeResult, DocumentPageSource,
     EvidenceVariant,
@@ -328,12 +328,15 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         c: &'a mut PgConnection,
         actor: &'a CommandActor,
         authority: &'a DerivativeAuthority,
-        fingerprint: &'a str,
-        result: &'a DocumentDerivativeResult,
-        object_key: &'a str,
-        command: &'a SaveDocumentPage<'b>,
-        now: i64,
+        call: CommitDerivative<'a, 'b>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
+        let CommitDerivative {
+            fingerprint,
+            result,
+            object_key,
+            command,
+            now,
+        } = call;
         Box::pin(async move {
             require_serializable(c).await?;
             let company = actor.company_id.as_str();

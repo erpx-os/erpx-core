@@ -320,8 +320,7 @@ async fn command(
     let target_ok = state
         .service
         .targets
-        .get(&(host.to_owned(), holding_slug.clone()))
-        .is_some();
+        .contains_key(&(host.to_owned(), holding_slug.clone()));
     if !target_ok {
         return error_response(BusinessError::new(
             FailureKind::NotFound,
@@ -341,7 +340,7 @@ async fn command(
     };
     state
         .service
-        .command(&host, &holding_slug, &headers, &body)
+        .command(host, &holding_slug, &headers, &body)
         .await
 }
 

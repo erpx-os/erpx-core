@@ -163,7 +163,7 @@ impl<'c> PgPeopleGrants<'c> {
              WHERE company_id=$1 AND revoked_at IS NULL ORDER BY user_id,id",
         )
         .bind(company)
-        .bind(actor.expires_at.min(i64::MAX))
+        .bind(actor.expires_at)
         .fetch_all(&mut *self.connection)
         .await?
         .into_iter()
@@ -523,7 +523,7 @@ impl<'c> PgPeopleGrants<'c> {
                 return Err(directory_identity_review_required().into());
             }
         }
-        let assignment_id = format!("iam-assignment-{}", &digest_binding(key, &plan.id));
+        let assignment_id = format!("iam-assignment-{}", digest_binding(key, &plan.id));
         sqlx::query(
             "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,\
              valid_until,scope_kind,scope_node_id,parent_id,source,version) \

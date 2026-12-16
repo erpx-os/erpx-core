@@ -202,7 +202,7 @@ impl<'a> PgPmsCounterPaymentRepository<'a> {
         self.connection
     }
     async fn one(&mut self, sql: &str, id: &str) -> Result<Option<CounterPaymentRow>, Error> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.replace("$1", "$1")))
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .bind(id)
             .fetch_optional(&mut *self.connection)
             .await?;

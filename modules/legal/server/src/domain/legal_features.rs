@@ -121,9 +121,9 @@ pub fn iso8601_millis(value: &str) -> Option<i64> {
     } else {
         return None;
     };
-    let day = i64::from_str_radix(&value[8..10], 10).ok()?;
-    let month = i64::from_str_radix(&value[5..7], 10).ok()?;
-    let year = i64::from_str_radix(&value[..4], 10).ok()?;
+    let day = value[8..10].parse::<i64>().ok()?;
+    let month = value[5..7].parse::<i64>().ok()?;
+    let year = value[..4].parse::<i64>().ok()?;
     Some(
         days_from_civil(year, month, day) * 86_400_000
             + hour * 3_600_000

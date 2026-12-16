@@ -988,8 +988,22 @@ pub fn attachment_read_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, true, true, false, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: true,
+            withdraw: true,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -997,8 +1011,22 @@ pub fn attachment_read_router_without_withdraw(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, true, false, false, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: true,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1011,8 +1039,22 @@ pub fn attachment_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, true, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: true,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1024,8 +1066,22 @@ pub fn attachment_list_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, true, false, false, false, false,
-        true,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: true,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: true,
+        },
     )
 }
 
@@ -1033,8 +1089,22 @@ pub fn attachment_withdraw_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, true, true, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: true,
+            public_withdrawal: true,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1045,8 +1115,22 @@ pub fn attachment_create_set_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, true, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: true,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1056,8 +1140,22 @@ pub fn attachment_link_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, true, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: true,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1071,8 +1169,22 @@ pub fn attachment_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, true, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: true,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1085,8 +1197,22 @@ pub fn attachment_bare_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, true, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: true,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1097,8 +1223,22 @@ pub fn attachment_reserve_file_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, true, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: true,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1110,8 +1250,22 @@ pub fn attachment_generic_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, false, true, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: true,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1122,8 +1276,22 @@ pub fn attachment_set_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, false, false, true,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: true,
+            include_list: false,
+        },
     )
 }
 
@@ -1131,13 +1299,26 @@ pub fn pms_record_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, true, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: true,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
-fn routes(
-    targets: Vec<AttachmentReadHttpTarget>,
+struct RouteFlags {
     reads: bool,
     withdraw: bool,
     public_withdrawal: bool,
@@ -1151,7 +1332,27 @@ fn routes(
     generic_bind: bool,
     set_upload: bool,
     include_list: bool,
+}
+
+fn routes(
+    targets: Vec<AttachmentReadHttpTarget>,
+    flags: RouteFlags,
 ) -> Result<Router, BusinessError> {
+    let RouteFlags {
+        reads,
+        withdraw,
+        public_withdrawal,
+        pms_record_bind,
+        create_set,
+        link_existing,
+        upload,
+        content,
+        bare_upload,
+        reserve_file,
+        generic_bind,
+        set_upload,
+        include_list,
+    } = flags;
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()

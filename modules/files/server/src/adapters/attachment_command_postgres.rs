@@ -616,9 +616,7 @@ where
         role_modules,
         compatibility_adapter,
     )
-    .await
-    .map_err(PgTransactionError::from)
-}
+    .await}
 
 #[cfg(test)]
 mod tests {

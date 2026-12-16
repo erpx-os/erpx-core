@@ -78,16 +78,20 @@ pub struct SalesWorkspace {
 pub type SalesWorkspaceCommerceFuture<'a> =
     Pin<Box<dyn Future<Output = Result<SalesWorkspacePage, Error>> + Send + 'a>>;
 
+pub struct SalesDocumentsPageRequest<'a> {
+    pub view: &'a str,
+    pub q: &'a str,
+    pub status: &'a str,
+    pub start_date: Option<&'a str>,
+    pub end_date: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
 pub trait SalesWorkspaceCommercePort: Send + Sync {
     fn sales_documents_page<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        view: &'a str,
-        q: &'a str,
-        status: &'a str,
-        start_date: Option<&'a str>,
-        end_date: Option<&'a str>,
-        cursor: Option<&'a str>,
+        request: SalesDocumentsPageRequest<'a>,
     ) -> SalesWorkspaceCommerceFuture<'a>;
 }
 
@@ -522,12 +526,14 @@ pub async fn read_sales_workspace(
         let page = port
             .sales_documents_page(
                 c,
-                view,
-                &query.q,
-                &query.status,
-                query.start_date.as_deref(),
-                query.end_date.as_deref(),
-                query.cursor.as_deref(),
+                SalesDocumentsPageRequest {
+                    view,
+                    q: &query.q,
+                    status: &query.status,
+                    start_date: query.start_date.as_deref(),
+                    end_date: query.end_date.as_deref(),
+                    cursor: query.cursor.as_deref(),
+                },
             )
             .await?;
         return Ok(SalesWorkspace {

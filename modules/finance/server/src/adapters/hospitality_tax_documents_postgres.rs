@@ -101,6 +101,18 @@ pub struct PgTaxDocumentRepository<'a> {
     connection: &'a mut PgConnection,
 }
 
+struct TaxDocumentCommitParams<'a> {
+    facts_actor_company: &'a str,
+    kind: &'static str,
+    values: Vec<Value>,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    command: &'a TaxDocumentCommand,
+    now: i64,
+    result: &'a TaxDocumentResult,
+}
+
 impl<'a> PgTaxDocumentRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
         Self { connection }
@@ -149,16 +161,19 @@ impl<'a> PgTaxDocumentRepository<'a> {
 
     async fn commit(
         &mut self,
-        facts_actor_company: &str,
-        kind: &'static str,
-        values: Vec<Value>,
-        key: &str,
-        operation: &str,
-        record_id: &str,
-        command: &TaxDocumentCommand,
-        now: i64,
-        result: &TaxDocumentResult,
+        params: TaxDocumentCommitParams<'_>,
     ) -> Result<TaxDocumentResult, BusinessError> {
+        let TaxDocumentCommitParams {
+            facts_actor_company,
+            kind,
+            values,
+            key,
+            operation,
+            record_id,
+            command,
+            now,
+            result,
+        } = params;
         let company = CompanyId::new(facts_actor_company.to_owned()).map_err(|_| unavailable())?;
         let mut repository = PgFinanceOwnerWriteRepository::new(&mut *self.connection, company);
         let envelope = repository.envelope_mut();
@@ -354,17 +369,17 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
                 json!(now),
                 json!(now),
             ];
-            self.commit(
-                &actor.company_id.clone(),
-                "collab_hospitality_tax_doc_record",
+            self.commit(TaxDocumentCommitParams {
+                facts_actor_company: &actor.company_id.clone(),
+                kind: "collab_hospitality_tax_doc_record",
                 values,
-                &key,
-                &operation,
-                &record_id,
-                &command,
+                key: &key,
+                operation: &operation,
+                record_id: &record_id,
+                command: &command,
                 now,
-                &result,
-            )
+                result: &result,
+            })
             .await
         })
     }
@@ -441,17 +456,17 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
                 json!(actor.company_id.clone()),
                 json!(doc.version),
             ];
-            self.commit(
-                &actor.company_id.clone(),
+            self.commit(TaxDocumentCommitParams {
+                facts_actor_company: &actor.company_id.clone(),
                 kind,
                 values,
-                &key,
-                &operation,
-                &record_id,
-                &command,
+                key: &key,
+                operation: &operation,
+                record_id: &record_id,
+                command: &command,
                 now,
-                &result,
-            )
+                result: &result,
+            })
             .await
         })
     }
@@ -509,7 +524,7 @@ impl TaxDocumentPorts for PgTaxDocumentPorts<'_> {
         Box::pin(async move {
             match &self.enabled {
                 Some(port) => {
-                    port.assert_enabled(&actor.company_id.clone(), &source.to_owned())
+                    port.assert_enabled(&actor.company_id.clone(), source)
                         .await
                 }
                 None => Err(unavailable()),
@@ -659,11 +674,10 @@ fn capability_section_ids() -> &'static [String] {
             for module in modules {
                 if let Some(sections) = module.get("sections").and_then(Value::as_array) {
                     for section in sections {
-                        if section.get("capability").and_then(Value::as_bool) == Some(true) {
-                            if let Some(id) = section.get("id").and_then(Value::as_str) {
+                        if section.get("capability").and_then(Value::as_bool) == Some(true)
+                            && let Some(id) = section.get("id").and_then(Value::as_str) {
                                 ids.push(id.to_owned());
                             }
-                        }
                     }
                 }
             }

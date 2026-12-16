@@ -27,8 +27,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_consolidation_command::{
-    ConsolidationCommandActor, ConsolidationCommandFacts, create_consolidation_elimination,
-    create_consolidation_run, decide_consolidation_elimination, decide_consolidation_run,
+    ConsolidationCommandActor, ConsolidationCommandFacts, ConsolidationEliminationDecisionRequest,
+    ConsolidationRunDecisionRequest, create_consolidation_elimination, create_consolidation_run,
+    decide_consolidation_elimination, decide_consolidation_run,
     lock_finance_consolidation_command_sources,
 };
 use erpx_identity_access_server::public::{
@@ -127,30 +128,38 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
+struct PurchaseScope<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+}
+
 async fn inspect_allowed(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
+    scope: &PurchaseScope<'_>,
     capability: &str,
     purpose: CapabilityPurpose,
-    now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if scope.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        scope.holding.clone(),
+        scope.company.clone(),
+        &mut *c,
+        scope.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![capability.to_owned()],
+            purpose,
+            mode: scope.mode,
+        },
+        scope.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -244,13 +253,15 @@ async fn inspect_group_scopes(
 ) -> Result<(bool, bool, Vec<(CompanyId, PurchaseWitness)>), Error> {
     let (advanced_purchased, advanced_witness) = inspect_allowed(
         c,
-        holding,
-        actor_company,
-        catalogue,
-        mode,
+        &PurchaseScope {
+            holding,
+            company: actor_company,
+            catalogue,
+            mode,
+            now,
+        },
         "finance.advanced",
         purpose,
-        now,
     )
     .await?;
     let mut witnesses = Vec::new();
@@ -262,13 +273,15 @@ async fn inspect_group_scopes(
         let company_id = CompanyId::new(company.clone())?;
         let (source_purchased, witness) = inspect_allowed(
             c,
-            holding,
-            &company_id,
-            catalogue,
-            mode,
+            &PurchaseScope {
+                holding,
+                company: &company_id,
+                catalogue,
+                mode,
+                now,
+            },
             "finance.accounting",
             CapabilityPurpose::History,
-            now,
         )
         .await?;
         history_purchased = history_purchased && source_purchased;
@@ -350,7 +363,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -359,11 +372,11 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -441,7 +454,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -450,17 +463,17 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
                             };
-                            let result = decide_consolidation_run(c, &actor, &facts, &command_key, &run_id, action, &input, clock.now().get()).await?;
+                            let result = decide_consolidation_run(c, ConsolidationRunDecisionRequest { actor: &actor, facts: &facts, command: &command_key, run_id: &run_id, action, input: &input, now: clock.now().get() }).await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now()).await?;
                             Ok(result)
                         })
@@ -526,7 +539,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -535,11 +548,11 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -612,7 +625,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -621,17 +634,17 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
                             };
-                            let result = decide_consolidation_elimination(c, &actor, &facts, &command_key, &elimination_id, action, &input, clock.now().get()).await?;
+                            let result = decide_consolidation_elimination(c, ConsolidationEliminationDecisionRequest { actor: &actor, facts: &facts, command: &command_key, elimination_id: &elimination_id, action, input: &input, now: clock.now().get() }).await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now()).await?;
                             Ok(result)
                         })

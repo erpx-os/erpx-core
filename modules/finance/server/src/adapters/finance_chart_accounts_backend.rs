@@ -169,10 +169,10 @@ fn session_mismatch() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -213,16 +213,16 @@ fn context_revision(value: Option<&str>) -> Result<Option<i64>, BusinessError> {
         .map_err(|_| session_required())
 }
 
-fn required_id<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn required_id(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     unique_header(headers, name)?
         .filter(|value| valid_id(value))
         .ok_or_else(session_required)
 }
 
-fn optional_slug<'a>(
-    headers: &'a HeaderMap,
+fn optional_slug(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let value = unique_header(headers, name)?;
     match value {
         None => Ok(None),

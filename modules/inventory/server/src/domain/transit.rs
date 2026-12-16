@@ -398,9 +398,9 @@ fn require_version(expected: i64, current: i64) -> Result<(), BusinessError> {
     Ok(())
 }
 
-fn select_lots<'a>(
+fn select_lots(
     line: &TransitLine,
-    lots: Vec<&'a TransitLot>,
+    lots: Vec<&TransitLot>,
     quantity_milli: i64,
     allocations: &[TransitLotAllocationInput],
     kind: &'static str,

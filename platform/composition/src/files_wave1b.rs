@@ -4,8 +4,8 @@
 //! `mod files_wave1b;` and mounts `files_command_router` with exact registered
 //! Holding targets. The owner crate owns all SQL and executes writes in Rust.
 use erpx_files_server::public::files_wave1b::{
-    CommandEnvelope, CommandResult, FilesCommandInput, PostgresFilesCommandPort, envelope, plan,
-    validate,
+    CommandEnvelope, CommandResult, ExecuteCall, FilesCommandInput, PostgresFilesCommandPort,
+    envelope, plan, validate,
 };
 use erpx_files_server::public::files_wave1b_http::{
     FilesCommandBackend, FilesCommandFuture, FilesCommandRequest, FilesCommandTarget,
@@ -229,11 +229,13 @@ pub async fn execute_on_unit(
     port.execute(
         Some(connection),
         &company,
-        key,
-        &format!("files.command.{}", input.kind),
-        &input.kind,
-        &input.values,
-        input.now,
+        ExecuteCall {
+            key,
+            operation: &format!("files.command.{}", input.kind),
+            kind: &input.kind,
+            values: &input.values,
+            now: input.now,
+        },
     )
     .await
 }

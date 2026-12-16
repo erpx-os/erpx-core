@@ -113,17 +113,29 @@ pub enum CompleteGenericUploadOutcome {
     },
 }
 
+struct FinishUpload<'a, 'b> {
+    upload_id: &'a str,
+    link: &'a str,
+    set: &'a str,
+    source: &'a str,
+    state: &'a str,
+    reservation: &'a GenericUploadReservation<'b>,
+}
+
 async fn finish(
     connection: &mut PgConnection,
     scanner: &dyn GenericUploadScanner,
     plan: GenericUploadPlan,
-    upload_id: &str,
-    link: &str,
-    set: &str,
-    source: &str,
-    state: &str,
-    reservation: &GenericUploadReservation<'_>,
+    call: FinishUpload<'_, '_>,
 ) -> Result<CompleteGenericUploadOutcome, Error> {
+    let FinishUpload {
+        upload_id,
+        link,
+        set,
+        source,
+        state,
+        reservation,
+    } = call;
     Ok(match plan {
         GenericUploadPlan::NonCompatibility => CompleteGenericUploadOutcome::NonCompatibility(
             generic_upload_reply(upload_id, link, source, state),
@@ -265,12 +277,14 @@ pub async fn complete_generic_upload_in_unit(
             connection,
             scanner,
             plan,
-            upload_id,
-            &link,
-            &set,
-            &source,
-            &stored_state,
-            reservation,
+            FinishUpload {
+                upload_id,
+                link: &link,
+                set: &set,
+                source: &source,
+                state: &stored_state,
+                reservation,
+            },
         )
         .await;
     }
@@ -465,12 +479,14 @@ pub async fn complete_generic_upload_in_unit(
         connection,
         scanner,
         plan,
-        upload_id,
-        &link,
-        &set,
-        &source,
-        "quarantined",
-        reservation,
+        FinishUpload {
+            upload_id,
+            link: &link,
+            set: &set,
+            source: &source,
+            state: "quarantined",
+            reservation,
+        },
     )
     .await
 }

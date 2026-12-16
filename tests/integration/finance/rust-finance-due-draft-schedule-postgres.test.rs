@@ -9,7 +9,8 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_finance_server::public::due_draft_schedule::{
-    DueDraftCommandActor, DueDraftScheduleResult, decide_due_draft, schedule_due_draft,
+    Decide, DueDraftCommandActor, DueDraftScheduleResult, Schedule, decide_due_draft,
+    schedule_due_draft,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -77,13 +78,15 @@ async fn schedule(
                 schedule_due_draft(
                     connection,
                     &actor(),
-                    &command,
-                    "billing",
-                    &source_id,
-                    "2026-11-30",
-                    &payload,
-                    "Quarter close draft",
-                    1_000,
+                    Schedule {
+                        key: &command,
+                        kind: "billing",
+                        source_id: &source_id,
+                        run_on: "2026-11-30",
+                        payload_json: &payload,
+                        reason: "Quarter close draft",
+                        now: 1_000,
+                    },
                 )
                 .await
             })
@@ -120,12 +123,14 @@ async fn decide(
                 decide_due_draft(
                     connection,
                     &actor(),
-                    &command,
-                    &id,
-                    &action,
-                    expected_version,
-                    "Collector recovered",
-                    2_000,
+                    Decide {
+                        key: &command,
+                        id: &id,
+                        action: &action,
+                        expected_version,
+                        reason: "Collector recovered",
+                        now: 2_000,
+                    },
                 )
                 .await
             })
@@ -372,12 +377,14 @@ async fn branch_scope_cannot_decide_a_company_wide_draft() {
                     decide_due_draft(
                         connection,
                         &scoped,
-                        &command,
-                        &id,
-                        "cancel",
-                        1,
-                        "Collector recovered",
-                        2_000,
+                        Decide {
+                            key: &command,
+                            id: &id,
+                            action: "cancel",
+                            expected_version: 1,
+                            reason: "Collector recovered",
+                            now: 2_000,
+                        },
                     )
                     .await
                 })
@@ -410,13 +417,15 @@ async fn port_writes_nothing_outside_the_caller_transaction() {
                         schedule_due_draft(
                             connection,
                             &actor(),
-                            &command,
-                            "billing",
-                            "contract-active",
-                            "2026-11-30",
-                            "{}",
-                            "Quarter close draft",
-                            1_000,
+                            Schedule {
+                                key: &command,
+                                kind: "billing",
+                                source_id: "contract-active",
+                                run_on: "2026-11-30",
+                                payload_json: "{}",
+                                reason: "Quarter close draft",
+                                now: 1_000,
+                            },
                         )
                         .await?;
                         Err(BusinessError::new(

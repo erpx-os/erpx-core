@@ -221,13 +221,11 @@ pub fn has_queued_permission(
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scope) = scope.filter(|value| !value.is_empty()) {
-        if let Some(permitted) = &definition.permitted_scopes {
-            if !permitted.iter().any(|allowed| allowed == scope) {
+    if let Some(scope) = scope.filter(|value| !value.is_empty())
+        && let Some(permitted) = &definition.permitted_scopes
+            && !permitted.iter().any(|allowed| allowed == scope) {
                 return false;
             }
-        }
-    }
     if definition.identity_based {
         return identity_present;
     }

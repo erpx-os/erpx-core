@@ -172,6 +172,7 @@ pub use crate::application::runtime_preservation_authority::{
 
 pub use crate::adapters::postgres_destruction::{
     LEGAL_RD_DESTRUCTION_MANIFEST, LegalDestructionJournal, PgLegalDestructionBridge,
+    RetirementRecord,
     PgLegalDestructionManifestBridge, PgLegalDestructionValidate, PreparedLegalDestructionManifest,
     execute_legal_destruction, journal_legal_destruction, legal_destruction_candidate,
     legal_destruction_require_review, prepare_legal_destruction_manifest,

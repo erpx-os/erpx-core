@@ -40,6 +40,12 @@ pub struct ViewTarget {
     pub company_id: String,
 }
 
+pub type ViewConfiguredTarget = (
+    ViewTarget,
+    Arc<dyn HandoverViewFacts>,
+    Arc<dyn HandoverVersionsRead>,
+);
+
 struct ViewState {
     company_id: String,
     handler: HandoverViewHandler,
@@ -142,11 +148,7 @@ fn now_ms() -> i64 {
 /// port (snapshot/plan/directory/PMS) and the versions port (owner-local
 /// Postgres reader or a test probe).
 pub fn configured(
-    targets: Vec<(
-        ViewTarget,
-        Arc<dyn HandoverViewFacts>,
-        Arc<dyn HandoverVersionsRead>,
-    )>,
+    targets: Vec<ViewConfiguredTarget>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, facts, versions) in targets {

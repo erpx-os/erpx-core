@@ -405,16 +405,28 @@ async fn insert_record(
     Ok(())
 }
 
+struct PropertyUpdate<'a> {
+    property_id: &'a str,
+    expected_version: i64,
+    state: &'a str,
+    business_date: &'a str,
+    version: i64,
+    now: i64,
+}
+
 async fn update_property(
     c: &mut PgConnection,
     actor: &PmsNightAuditActor,
-    property_id: &str,
-    expected_version: i64,
-    state: &str,
-    business_date: &str,
-    version: i64,
-    now: i64,
+    update: &PropertyUpdate<'_>,
 ) -> Result<(), Error> {
+    let PropertyUpdate {
+        property_id,
+        expected_version,
+        state,
+        business_date,
+        version,
+        now,
+    } = *update;
     if version != expected_version + 1 {
         return Err(Error::from(version_conflict()));
     }
@@ -805,12 +817,14 @@ impl PmsNightAuditRepository for PgPmsNightAuditRepository<'_> {
             update_property(
                 self.connection,
                 actor,
-                &property_id,
-                loaded.expected_version,
-                &plan.property_state,
-                &plan.property_business_date,
-                plan.property_version,
-                now,
+                &PropertyUpdate {
+                    property_id: &property_id,
+                    expected_version: loaded.expected_version,
+                    state: &plan.property_state,
+                    business_date: &plan.property_business_date,
+                    version: plan.property_version,
+                    now,
+                },
             )
             .await?;
             match plan.job {

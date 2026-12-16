@@ -38,15 +38,17 @@ pub struct LaneTarget {
     pub holding_slug: String,
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>,
+    targets: Targets,
 }
 
 /// Validate and map each `(host, holding_slug)` to its own reader. This is the
 /// single state construction shared by every constructor below.
 fn configured_targets(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn PersonIdentityQuery>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -64,7 +66,7 @@ fn configured_targets(
     Ok(configured)
 }
 
-fn routes(configured: BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>) -> Router {
+fn routes(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/identity-access/person/identity-ids",

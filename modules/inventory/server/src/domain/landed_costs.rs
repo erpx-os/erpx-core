@@ -358,7 +358,7 @@ pub fn plan_create(
         .trim_matches(char::is_whitespace)
         .to_owned();
     let length = description.chars().count();
-    if length < 5 || length > 500 {
+    if !(5..=500).contains(&length) {
         return Err(invalid(
             "LANDED_COST_DESCRIPTION_REQUIRED",
             "Describe the landed cost between five and five hundred characters.",

@@ -28,8 +28,8 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_ownership_edition_command::{
     FinanceOwnershipEditionCommandActor, FinanceOwnershipEditionCommandFacts,
-    decide_ownership_edition, lock_finance_ownership_edition_command_sources,
-    prepare_ownership_edition,
+    OwnershipEditionDecisionRequest, decide_ownership_edition,
+    lock_finance_ownership_edition_command_sources, prepare_ownership_edition,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -135,16 +135,30 @@ fn ownership_unavailable() -> BusinessError {
 /// at history purpose. Returns the combined purchased fact
 /// (owner rechecks it) and one witness per inspected Company,
 /// each minted by that Company's reader.
-async fn inspect_ownership_scopes(
-    c: &mut PgConnection,
+struct OwnershipScopesArgs<'a> {
+    c: &'a mut PgConnection,
     holding: HoldingId,
     catalogue: Arc<CommercialCatalogue>,
     mode: PackageEnforcementMode,
-    clock: &Arc<dyn Clock + Send + Sync>,
+    clock: &'a Arc<dyn Clock + Send + Sync>,
     actor_company: CompanyId,
     source_companies: Vec<CompanyId>,
     actor_purpose: CapabilityPurpose,
+}
+
+async fn inspect_ownership_scopes(
+    args: OwnershipScopesArgs<'_>,
 ) -> Result<(bool, Vec<(CompanyId, PurchaseWitness)>), BusinessError> {
+    let OwnershipScopesArgs {
+        c,
+        holding,
+        catalogue,
+        mode,
+        clock,
+        actor_company,
+        source_companies,
+        actor_purpose,
+    } = args;
     let mut purchased = true;
     let mut witnesses = Vec::new();
     let actor_inspection =
@@ -186,7 +200,7 @@ async fn inspect_ownership_scopes(
         )
         .await
         .map_err(ownership_edition)?;
-        let witness = inspection.require_allowed()?.clone();
+        let _witness = inspection.require_allowed()?.clone();
         purchased &= inspection
             .access
             .iter()
@@ -341,17 +355,19 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             } else {
                                 let (purchased, witnesses) = inspect_ownership_scopes(
-                                    c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    vec![
-                                        CompanyId::new(input.investor_company_id.clone())?,
-                                        CompanyId::new(input.investee_company_id.clone())?,
-                                    ],
-                                    CapabilityPurpose::NewWork,
+                                    OwnershipScopesArgs {
+                                        c: &mut *c,
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: vec![
+                                            CompanyId::new(input.investor_company_id.clone())?,
+                                            CompanyId::new(input.investee_company_id.clone())?,
+                                        ],
+                                        actor_purpose: CapabilityPurpose::NewWork,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -372,7 +388,7 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             };
                             lock_finance_ownership_edition_command_sources(c).await?;
-                            let actor = ownership_edition_actor(&current);
+                            let actor = ownership_edition_actor(current);
                             let result = prepare_ownership_edition(c, &actor, &facts, &command_key, &input, clock.now().get()).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
@@ -481,14 +497,16 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 let companies =
                                     ownership_record_purchase_companies(c, &holding, &company, &ownership_id).await?;
                                 let (purchased, witnesses) = inspect_ownership_scopes(
-                                    c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    companies,
-                                    CapabilityPurpose::SettleExisting,
+                                    OwnershipScopesArgs {
+                                        c: &mut *c,
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: companies,
+                                        actor_purpose: CapabilityPurpose::SettleExisting,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -509,8 +527,16 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             };
                             lock_finance_ownership_edition_command_sources(c).await?;
-                            let actor = ownership_edition_actor(&current);
-                            let result = decide_ownership_edition(c, &actor, &facts, &command_key, &ownership_id, action, &input, clock.now().get()).await?;
+                            let actor = ownership_edition_actor(current);
+                            let result = decide_ownership_edition(c, OwnershipEditionDecisionRequest {
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                ownership_id: &ownership_id,
+                                action,
+                                input: &input,
+                                now: clock.now().get(),
+                            }).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
                                     holding.clone(),

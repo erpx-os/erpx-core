@@ -761,15 +761,14 @@ impl PgScheduledLegalReader {
         {
             return None;
         }
-        if let Some(attestation) = &engineering {
-            if !valid_attestation(attestation)
+        if let Some(attestation) = &engineering
+            && (!valid_attestation(attestation)
                 || stamp
                     .as_deref()
-                    .is_some_and(|value| value != attestation.software_version)
+                    .is_some_and(|value| value != attestation.software_version))
             {
                 return None;
             }
-        }
         Some(Self {
             production,
             stamp,

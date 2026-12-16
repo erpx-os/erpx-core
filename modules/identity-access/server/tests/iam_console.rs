@@ -3,7 +3,7 @@
 //! grant / mapping / migration / emergency / evidence commands,
 //! through the public domain, application ports and HTTP router.
 use erpx_identity_access_server::public::iam_console::{
-    AuditCursor, EvidenceInput, EvidenceTarget, IamConsoleActor, IamConsoleCommandPorts,
+    AuditCursor, EvidenceInput, EvidencePrepare, EvidenceTarget, IamConsoleActor, IamConsoleCommandPorts,
     IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts, IamInspectorPorts, IamMyAccessPorts,
     audit_needle, bind_iam_evidence, csv_cell, format_audit_cursor, iam_audit_history,
     iam_overview, inspect_iam_access, matrix_export, own_iam_access, parse_audit_cursor,
@@ -437,13 +437,7 @@ impl IamEvidencePorts for EvidenceProbe {
     }
     fn prepare<'a>(
         &'a mut self,
-        _a: &'a IamConsoleActor,
-        _t: EvidenceTarget,
-        _id: &'a str,
-        _i: &'a EvidenceInput,
-        _v: i64,
-        _p: &'a str,
-        _b: &'a str,
+        _request: &'a EvidencePrepare<'a>,
     ) -> IamConsoleFuture<'a, Value> {
         Box::pin(async move { Ok(json!([{"id": "att-1"}])) })
     }

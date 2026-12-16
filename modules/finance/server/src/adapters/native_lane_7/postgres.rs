@@ -7,13 +7,12 @@
 
 use crate::adapters::native_lane_7::{
     application::{InvoiceListFuture, InvoiceListRead},
-    domain::{PG_INVOICE_LIST_SQL, TS_INVOICE_LIST_SQL, project_row, unavailable},
+    domain::{PG_INVOICE_LIST_SQL, project_row, unavailable},
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
 
 /// Postgres-backed owner reader bound to exactly one Holding pool.
 pub struct PgInvoiceListRead {

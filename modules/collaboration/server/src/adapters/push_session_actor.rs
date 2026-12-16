@@ -65,7 +65,7 @@ fn configuration_invalid() -> BusinessError {
 
 /// The one value of a header, or `None` when it is absent, duplicated or
 /// not visible text, so callers fail closed on every drift shape.
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -90,7 +90,7 @@ fn valid_slug(slug: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
 }
 
-fn identifier<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn identifier(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     unique_header(headers, name).filter(|value| valid_identifier(value))
 }
 

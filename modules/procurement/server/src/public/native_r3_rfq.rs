@@ -10,17 +10,17 @@ pub use crate::adapters::native_r3_rfq_http::{
 };
 pub use crate::adapters::native_r3_rfq_read::{rfq_read_in_unit, PgRfqRead, DETAIL_SQL, WORKSPACE_SQL};
 pub use crate::adapters::rfq_write_staging::{
-    pg_rfq_http_backend_with_staging, PgRfqWriteStaging,
+    pg_rfq_http_backend_with_staging, PgRfqWriteStaging, RfqEvidenceBindingFactory,
 };
 pub use crate::adapters::native_r3_rfq_write::{
     PgRfqWrite, CONFIGURATION_SQL, PRODUCT_GUARD_SQL, PRODUCT_SQL, REQUEST_APPROVAL_GUARD_SQL,
     SUPPLIER_GUARD_SQL, SUPPLIER_SQL, VERSION_GUARD_SQL, WAREHOUSE_GUARD_SQL, WAREHOUSE_SQL,
 };
 pub use crate::application::native_r3_rfq::{
-    rfq_act, rfq_create, rfq_detail, rfq_workspace, RfqCommitPlan, RfqEvidenceBinding,
-    RfqEvidenceBindingPort, RfqFuture, RfqInsertPlan, RfqOfferInsertPlan, RfqNoticePort,
-    RfqReadRepository, RfqSourceAuthority, RfqWriteRepository, RfqWriteStaging,
-    StoredRfqReceipt,
+    rfq_act, rfq_create, rfq_detail, rfq_workspace, RfqCommitPlan, RfqEventInsert,
+    RfqEvidenceBinding, RfqEvidenceBindingPort, RfqFuture, RfqInsertPlan, RfqOfferInsertPlan,
+    RfqOfferLineInsert, RfqNoticePort, RfqReadRepository, RfqSourceAuthority,
+    RfqWriteRepository, RfqWriteStaging, StoredRfqReceipt,
 };
 pub use crate::domain::native_r3_rfq::{
     assert_rfq_setup, current_offers, exact_conversion, fingerprint, idempotency_conflict,

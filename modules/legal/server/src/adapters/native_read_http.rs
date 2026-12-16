@@ -281,9 +281,9 @@ async fn plan_route(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })

@@ -374,19 +374,32 @@ pub async fn notify_staff_record(
     Ok(())
 }
 
+pub struct NotifyStaffTaskApproval<'a> {
+    pub key: &'a str,
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub task_id: &'a str,
+    pub version: i64,
+    pub phase: &'a str,
+    pub now: i64,
+}
+
 /// Write the approver notification for one opened Staff Work approval step.
 /// Operations owns `staff_notifications`; Workflow/Composition must not write
 /// it directly. Idempotent per command and user.
 pub async fn notify_staff_task_approval(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    user_id: &str,
-    task_id: &str,
-    version: i64,
-    phase: &str,
-    now: i64,
+    notification: NotifyStaffTaskApproval<'_>,
 ) -> Result<(), BusinessError> {
+    let NotifyStaffTaskApproval {
+        key,
+        company_id,
+        user_id,
+        task_id,
+        version,
+        phase,
+        now,
+    } = notification;
     let label = match phase {
         "start" => "Start",
         "completion" => "Completion",

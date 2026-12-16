@@ -52,6 +52,17 @@ pub struct PgPositionGpo<'c> {
     connection: &'c mut PgConnection,
 }
 
+struct GpoEffects<'a> {
+    actor: &'a IamRoleActor,
+    key: &'a str,
+    request_hash: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    result: &'a Value,
+    now: i64,
+}
+
 impl<'c> PgPositionGpo<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self { connection }
@@ -73,15 +84,18 @@ impl<'c> PgPositionGpo<'c> {
 
     async fn effects(
         &mut self,
-        actor: &IamRoleActor,
-        key: &str,
-        request_hash: &str,
-        operation: &str,
-        record_id: &str,
-        record_version: i64,
-        result: &Value,
-        now: i64,
+        request: GpoEffects<'_>,
     ) -> Result<(), Error> {
+        let GpoEffects {
+            actor,
+            key,
+            request_hash,
+            operation,
+            record_id,
+            record_version,
+            result,
+            now,
+        } = request;
         let authority = actor.authority_json();
         let receipt = sqlx::query(
             "INSERT INTO command_receipts\
@@ -510,16 +524,16 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
             if updated != 1 {
                 return Err(version_conflict().into());
             }
-            self.effects(
+            self.effects(GpoEffects {
                 actor,
                 key,
                 request_hash,
-                crate::domain::position_gpo::PUBLISH_OPERATION,
-                &plan.position_id,
-                plan.version,
-                &plan.result,
-                plan.now,
-            )
+                operation: crate::domain::position_gpo::PUBLISH_OPERATION,
+                record_id: &plan.position_id,
+                record_version: plan.version,
+                result: &plan.result,
+                now: plan.now,
+            })
             .await?;
             Ok(plan.result.clone())
         })
@@ -637,16 +651,16 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
             if updated != 1 {
                 return Err(crate::domain::position_gpo::mapping_changed().into());
             }
-            self.effects(
+            self.effects(GpoEffects {
                 actor,
                 key,
                 request_hash,
-                crate::domain::position_gpo::UNMAP_OPERATION,
-                &plan.position_id,
-                plan.version,
-                &plan.result,
-                plan.now,
-            )
+                operation: crate::domain::position_gpo::UNMAP_OPERATION,
+                record_id: &plan.position_id,
+                record_version: plan.version,
+                result: &plan.result,
+                now: plan.now,
+            })
             .await?;
             Ok(plan.result.clone())
         })
@@ -898,16 +912,16 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
                 "version": input.expected_version + 1,
                 "status": "not_required",
             });
-            self.effects(
+            self.effects(GpoEffects {
                 actor,
                 key,
                 request_hash,
-                crate::domain::position_gpo::NOT_REQUIRED_OPERATION,
-                &input.position_id,
-                input.expected_version + 1,
-                &result,
+                operation: crate::domain::position_gpo::NOT_REQUIRED_OPERATION,
+                record_id: &input.position_id,
+                record_version: input.expected_version + 1,
+                result: &result,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -968,16 +982,16 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
                 "status": "queued",
                 "version": input.expected_version + 1,
             });
-            self.effects(
+            self.effects(GpoEffects {
                 actor,
                 key,
                 request_hash,
-                crate::domain::position_gpo::JOB_RETRY_OPERATION,
-                &input.id,
-                input.expected_version + 1,
-                &result,
+                operation: crate::domain::position_gpo::JOB_RETRY_OPERATION,
+                record_id: &input.id,
+                record_version: input.expected_version + 1,
+                result: &result,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -1040,16 +1054,16 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
                 "version": input.expected_version,
                 "status": "pending",
             });
-            self.effects(
+            self.effects(GpoEffects {
                 actor,
                 key,
                 request_hash,
-                crate::domain::position_gpo::CONFIG_RETRY_OPERATION,
-                &input.position_id,
-                input.expected_version,
-                &result,
+                operation: crate::domain::position_gpo::CONFIG_RETRY_OPERATION,
+                record_id: &input.position_id,
+                record_version: input.expected_version,
+                result: &result,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })

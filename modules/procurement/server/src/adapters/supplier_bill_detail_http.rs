@@ -182,15 +182,14 @@ async fn read_detail(
             return Err(request_invalid());
         }
         let target = target(&state, request.headers(), &slug)?;
-        if let Some(origin) = unique_header(request.headers(), "origin")? {
-            if origin != target.origin {
+        if let Some(origin) = unique_header(request.headers(), "origin")?
+            && origin != target.origin {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "Use the application origin.",
                 ));
             }
-        }
         let bill_id = RecordId::new(bill_id).map_err(|_| request_invalid())?;
         target
             .backend

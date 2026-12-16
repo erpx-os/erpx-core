@@ -41,7 +41,7 @@
 //! generic scope decision), returning the selected capability for
 //! observability — retained callers ignore it.
 use crate::adapters::flow_purchase_guard::{
-    InventoryEnforcementMode, InventoryPackageDecisionCode, InventoryPurchasedAccessCodes,
+    InventoryEnforcementMode, InventoryPackageDecisionCode,
     InventoryPurchasedAccessCodesPort,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;

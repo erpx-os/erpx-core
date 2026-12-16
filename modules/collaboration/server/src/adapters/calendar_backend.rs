@@ -1854,7 +1854,7 @@ async fn layer_leave(
             Some(Value::Array(list)) => list.clone(),
             _ => Vec::new(),
         };
-        participants.sort_by(|x, y| gs(x, "name").cmp(&gs(y, "name")));
+        participants.sort_by_key(|x| gs(x, "name"));
         items.push(json!({
             "id": format!("holiday:{key}"),
             "source": "leave", "sourceId": gs(h, "id"), "kind": "holiday",
@@ -1911,7 +1911,7 @@ async fn layer_lifecycle(
                 Some(kind) => {
                     clearance_ok("people.manage")
                         || clearance_permission(kind)
-                            .is_some_and(|perm| clearance_ok(perm))
+                            .is_some_and(clearance_ok)
                 }
                 None => {
                     if gb(t, "privileged") {
@@ -1949,11 +1949,10 @@ async fn layer_lifecycle(
             "assigneeId": cv(t, "assignee_id"),
             "privileged": gb(t, "privileged"),
         });
-        if ctx.access.lifecycle_reader {
-            if let Some(case_id) = go(t, "case_id") {
+        if ctx.access.lifecycle_reader
+            && let Some(case_id) = go(t, "case_id") {
                 details["caseId"] = json!(case_id);
             }
-        }
         let mut item = json!({
             "id": format!("task:{}", gs(t, "id")),
             "source": "lifecycle", "sourceId": gs(t, "id"), "kind": "task",
@@ -2172,17 +2171,31 @@ fn series_matches(date: &str, start: &str, rule: &Rule) -> bool {
     }
 }
 
-async fn expand_series(
-    connection: &mut PgConnection,
-    company: &str,
-    start_local: &str,
-    end_local: &str,
-    timezone: &str,
-    rule: &Rule,
+struct ExpandSeries<'a> {
+    company: &'a str,
+    start_local: &'a str,
+    end_local: &'a str,
+    timezone: &'a str,
+    rule: &'a Rule,
     from_ms: i64,
     to_ms: i64,
     limit: i64,
+}
+
+async fn expand_series(
+    connection: &mut PgConnection,
+    expand: ExpandSeries<'_>,
 ) -> Result<Vec<(String, i64, i64)>, BusinessError> {
+    let ExpandSeries {
+        company,
+        start_local,
+        end_local,
+        timezone,
+        rule,
+        from_ms,
+        to_ms,
+        limit,
+    } = expand;
     let duration = local_minutes(end_local) - local_minutes(start_local);
     if duration <= 0 || duration > 31 * 1440 {
         return Err(BusinessError::invalid(
@@ -2333,16 +2346,29 @@ async fn layer_announcements(
     Ok(items)
 }
 
-async fn appointment_warnings(
-    connection: &mut PgConnection,
-    company: &str,
-    participant_ids: &[String],
+struct AppointmentWarnings<'a> {
+    company: &'a str,
+    participant_ids: &'a [String],
     start: i64,
     end: i64,
-    timezone: &str,
-    except: &str,
-    user_ids: &[String],
+    timezone: &'a str,
+    except: &'a str,
+    user_ids: &'a [String],
+}
+
+async fn appointment_warnings(
+    connection: &mut PgConnection,
+    warnings: AppointmentWarnings<'_>,
 ) -> Result<Vec<String>, BusinessError> {
+    let AppointmentWarnings {
+        company,
+        participant_ids,
+        start,
+        end,
+        timezone,
+        except,
+        user_ids,
+    } = warnings;
     let overlap = !exec(
         connection,
         company,
@@ -2477,8 +2503,17 @@ async fn layer_appointments(
         let mut occurrences: Vec<(String, i64, i64)> = match &rule {
             Some(rule) => {
                 expand_series(
-                    connection, &a.company_id, &start_local, &end_local, &tz, rule,
-                    ctx.from_ms, ctx.to_ms, ctx.take,
+                    connection,
+                    ExpandSeries {
+                        company: &a.company_id,
+                        start_local: &start_local,
+                        end_local: &end_local,
+                        timezone: &tz,
+                        rule,
+                        from_ms: ctx.from_ms,
+                        to_ms: ctx.to_ms,
+                        limit: ctx.take,
+                    },
                 )
                 .await?
             }
@@ -2843,7 +2878,7 @@ async fn calendar_data(
             }
         }
     }
-    unique.sort_by(|x, y| gs(x, "id").cmp(&gs(y, "id")));
+    unique.sort_by_key(|x| gs(x, "id"));
     let cursor = input.cursor.max(0) as usize;
     let limit = input.limit.max(0) as usize;
     let total = unique.len();
@@ -2873,13 +2908,15 @@ async fn calendar_data(
             let source_id = gs(item, "sourceId");
             let messages = appointment_warnings(
                 connection,
-                &actor.company_id,
-                &participant_ids,
-                start,
-                end,
-                &tz,
-                &source_id,
-                &user_ids,
+                AppointmentWarnings {
+                    company: &actor.company_id,
+                    participant_ids: &participant_ids,
+                    start,
+                    end,
+                    timezone: &tz,
+                    except: &source_id,
+                    user_ids: &user_ids,
+                },
             )
             .await?;
             if let Some(warnings) = item.get_mut("warnings").and_then(Value::as_array_mut) {
@@ -2993,7 +3030,7 @@ async fn calendar_data(
     if let Some(node) = &input.node {
         query["node"] = json!(node);
     }
-    let manual_new_work = access.manual.as_ref().map_or(true, |m| m.new_work);
+    let manual_new_work = access.manual.as_ref().is_none_or(|m| m.new_work);
     let mut result = json!({
         "query": query,
         "from": from,
@@ -3080,7 +3117,17 @@ async fn calendar_availability(
         let start_local = local_at(connection, &actor.company_id, starts_at, &tz).await?;
         let end_local = local_at(connection, &actor.company_id, ends_at, &tz).await?;
         let occurrences = expand_series(
-            connection, &actor.company_id, &start_local, &end_local, &tz, &rule, from_ms, to_ms, 500,
+            connection,
+            ExpandSeries {
+                company: &actor.company_id,
+                start_local: &start_local,
+                end_local: &end_local,
+                timezone: &tz,
+                rule: &rule,
+                from_ms,
+                to_ms,
+                limit: 500,
+            },
         )
         .await?;
         let mut considered: Vec<String> = Vec::new();
@@ -3323,7 +3370,7 @@ async fn calendar_read_dispatch(
     let now = clock.now().get();
     match kind {
         CalendarReadKind::Data(input) => {
-            let value = calendar_data(connection, &actor, input, &clock, pinned).await?;
+            let value = calendar_data(connection, &actor, *input, &clock, pinned).await?;
             Ok(CalendarHttpReadReply::Data(canonical_destination_links(&value)))
         }
         CalendarReadKind::Availability { user_ids, from, to } => {
@@ -3805,7 +3852,7 @@ async fn capture_reminder_authority(
     let capture = single
         || matches!(
             kind,
-            CalendarCommandKind::AppointmentSave { .. }
+            CalendarCommandKind::AppointmentSave(_)
                 | CalendarCommandKind::AppointmentReschedule { .. }
         );
     if !capture {
@@ -3878,7 +3925,7 @@ fn manual_family(kind: &CalendarCommandKind) -> ManualFamily {
     match kind {
         CalendarCommandKind::AppointmentRespond { .. }
         | CalendarCommandKind::AppointmentReminderSet { .. } => ManualFamily::Appointment,
-        CalendarCommandKind::AppointmentSave { .. }
+        CalendarCommandKind::AppointmentSave(_)
         | CalendarCommandKind::AppointmentReschedule { .. }
         | CalendarCommandKind::AppointmentStatusChange { .. } => {
             ManualFamily::AppointmentLifecycle
@@ -4048,11 +4095,10 @@ async fn run_manual_boundary(
     // single result id exactly as before.
     let mut ids: Vec<String> = Vec::new();
     for candidate in [&record_id, &result.id] {
-        if family == ManualFamily::AppointmentLifecycle || candidate == &result.id {
-            if !ids.contains(candidate) {
+        if (family == ManualFamily::AppointmentLifecycle || candidate == &result.id)
+            && !ids.contains(candidate) {
                 ids.push(candidate.clone());
             }
-        }
     }
     if matches!(
         kind,

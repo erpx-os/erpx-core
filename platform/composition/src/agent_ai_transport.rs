@@ -761,7 +761,7 @@ mod tests {
         assert!(pinned[1].is_ipv6());
         assert_eq!(pinned[1].port(), 8443);
         let bad = socket_addrs("api.provider.com", 443, &["not-an-ip".into()]);
-        assert!(matches!(bad, Err(_)));
+        assert!(bad.is_err());
     }
 
     #[test]
@@ -775,7 +775,7 @@ mod tests {
         let empty = parse_dns_answer(br#"{"Status":3}"#).expect("parse empty");
         assert_eq!(empty.status, Some(3));
         assert!(empty.answers.is_empty());
-        assert!(matches!(parse_dns_answer(b"nope"), Err(_)));
+        assert!(parse_dns_answer(b"nope").is_err());
     }
 
     #[tokio::test]

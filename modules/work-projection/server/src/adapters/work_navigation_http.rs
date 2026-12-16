@@ -237,11 +237,10 @@ impl WorkNavigationHttpState {
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
         let origin = unique_header(headers, "origin")?;
-        if mutation || origin.is_some() {
-            if origin != Some(target.origin.as_str()) {
+        if (mutation || origin.is_some())
+            && origin != Some(target.origin.as_str()) {
                 return Err(origin_forbidden());
             }
-        }
         Ok(ParsedTarget { target, host })
     }
 

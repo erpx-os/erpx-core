@@ -1,7 +1,8 @@
 //! Native Files wave-1b Postgres adapter. Executes owner SQL in the caller's
 //! serializable unit and writes receipt/audit/outbox rows in that same unit.
 use crate::application::files_wave1b::{
-    CommandResult, FilesCommandFuture, FilesCommandInput, FilesCommandPort, envelope, unit_error,
+    CommandResult, ExecuteCall, FilesCommandFuture, FilesCommandInput, FilesCommandPort,
+    envelope, unit_error,
     validate,
 };
 use crate::domain::files_wave1b::{RD_FILES_ORPHAN_REFERENCE, invalid, orphan_reference_sql, sql};
@@ -412,12 +413,15 @@ impl FilesCommandPort for PostgresFilesCommandPort {
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
         company: &'a CompanyId,
-        key: &'a str,
-        operation: &'a str,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
+        call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult> {
+        let ExecuteCall {
+            key,
+            operation,
+            kind,
+            values,
+            now,
+        } = call;
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(BusinessError::new(

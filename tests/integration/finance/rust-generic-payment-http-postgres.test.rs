@@ -138,7 +138,8 @@ async fn two_company_targets_require_normal_sessions_and_isolate_payment_effects
         let app=router_for(&p,&["company","company-b"]);
         let make=|token:Option<&str>,company:Option<&str>,assignment:&str,revision:&str,version:&str,key:&str,party:&str,bank:&str,invoice:&str|{
             let mut b=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/payments/generic").header("host","acme.example.test").header("origin","https://acme.example.test").header("idempotency-key",key).header("x-erpx-context-assignment",assignment).header("x-erpx-context-revision",revision).header("x-erpx-context-assignment-version",version).header("content-type","application/json");
-            if let Some(token)=token {b=b.header("cookie",format!("__Host-erpx-product={token}"));}if let Some(company)=company {b=b.header("x-erpx-context-company",company);}
+            if let Some(token)=token {b=b.header("cookie",format!("__Host-erpx-product={token}"));}
+            if let Some(company)=company {b=b.header("x-erpx-context-company",company);}
             b.body(Body::from(serde_json::json!({"kind":"payment","partyId":party,"paymentNumber":format!("PAY-{key}"),"paymentDate":"2026-01-10","currency":"THB","amount":"100.00","bankAccount":bank,"settlementInvoiceId":invoice}).to_string())).unwrap()
         };
         let a=p.maker_token.expose();let b=p.reviewer_token.expose();

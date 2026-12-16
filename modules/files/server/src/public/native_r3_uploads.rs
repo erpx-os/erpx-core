@@ -8,7 +8,7 @@
 pub use crate::adapters::native_r3_uploads::{
     PeelLeg, PgUploads, PgUploadsTaskState, Target, UnboundPeelDispatch, UploadsAuthority,
     UploadsBackend, UploadsCompatBind, UploadsContext, UploadsFuture, UploadsPeelDispatch,
-    UploadsPorts,
+    CompleteUpload, UploadsPorts,
     UploadsTaskState, system_now_millis, uploads_router,
 };
 pub use crate::adapters::native_r3_uploads_bindings::{

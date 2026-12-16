@@ -35,6 +35,13 @@ use sqlx::{Arguments, PgConnection, Row};
 
 // domain: pure types and invariants -----------------------------------------
 
+pub type ProfileMediaStores = (Arc<dyn ProfileMediaRowStore>, Arc<dyn ProfileMediaFileStore>);
+pub type ProfileMediaTargetEntry = (
+    ProfileMediaTarget,
+    Arc<dyn ProfileMediaRowStore>,
+    Arc<dyn ProfileMediaFileStore>,
+);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaKind {
     Avatar,
@@ -956,13 +963,7 @@ pub struct ProfileMediaTarget {
 }
 
 struct ProfileMediaState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn ProfileMediaRowStore>,
-            Arc<dyn ProfileMediaFileStore>,
-        ),
-    >,
+    targets: BTreeMap<(String, String), ProfileMediaStores>,
     authority: Arc<dyn ProfileMediaAuthority>,
 }
 
@@ -1041,11 +1042,7 @@ pub fn router(
 /// (never merge per-Holding `router()` copies: identical method+path
 /// registrations panic in Axum).
 pub fn router_per_target(
-    targets: Vec<(
-        ProfileMediaTarget,
-        Arc<dyn ProfileMediaRowStore>,
-        Arc<dyn ProfileMediaFileStore>,
-    )>,
+    targets: Vec<ProfileMediaTargetEntry>,
     authority: Arc<dyn ProfileMediaAuthority>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();

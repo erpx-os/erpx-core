@@ -142,8 +142,8 @@ pub fn parse_notice_input(raw: &Value) -> Result<NoticeInput, BusinessError> {
     }
 
     let mut audience: Option<Audience> = None;
-    if let Some(value) = object.get("audience") {
-        if !value.is_null() {
+    if let Some(value) = object.get("audience")
+        && !value.is_null() {
             let fields = value
                 .as_object()
                 .ok_or_else(|| validation_failed("Provide a broadcast audience."))?;
@@ -159,7 +159,6 @@ pub fn parse_notice_input(raw: &Value) -> Result<NoticeInput, BusinessError> {
                 .ok_or_else(|| validation_failed("Provide a broadcast audience."))?;
             audience = Some(Audience { kind, id });
         }
-    }
 
     // Retained refine: exactly one of audience / named recipients.
     let exactly_one = (audience.is_some() && recipients.is_empty())

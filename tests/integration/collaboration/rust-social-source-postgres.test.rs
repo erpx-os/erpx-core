@@ -10,8 +10,8 @@
 mod fixture;
 
 use erpx_collaboration_server::public::social_source_policy::{
-    PublishedPost, SourceItem, SourceSnapshot, into_business, read_published_post, source_guard,
-    source_hash, source_snapshot,
+    PostRead, PublishedPost, SourceGuard, SourceItem, SourceSnapshot, into_business,
+    read_published_post, source_guard, source_hash, source_snapshot,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -297,7 +297,16 @@ async fn read(
         .await
         .unwrap();
     let result = read_published_post(
-        &mut tx, "company", user, branch, department, assignment, post_id, NOW,
+        &mut tx,
+        PostRead {
+            company_id: "company",
+            user_id: user,
+            branch_id: branch,
+            department_id: department,
+            assignment_id: assignment,
+            post_id,
+            now: NOW,
+        },
     )
     .await;
     match result {
@@ -688,14 +697,16 @@ async fn guard(
         .unwrap();
     let result = source_guard(
         &mut tx,
-        key,
-        "source-participant-0",
-        post_id,
-        "company",
-        version,
-        user,
-        assignment,
-        NOW,
+        SourceGuard {
+            key,
+            step: "source-participant-0",
+            post_id,
+            company_id: "company",
+            version,
+            user_id: user,
+            assignment_id: assignment,
+            now: NOW,
+        },
     )
     .await;
     match result {

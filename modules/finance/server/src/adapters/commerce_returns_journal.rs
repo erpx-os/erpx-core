@@ -306,7 +306,6 @@ async fn post_journal(
 
 #[derive(Clone, Debug)]
 struct ReturnRow {
-    order_id: String,
     fulfillment_id: String,
     invoice_id: String,
     kind: String,
@@ -331,7 +330,6 @@ struct ReturnRow {
     base_outstanding_minor: i64,
     invoice_version: i64,
     status: String,
-    version: i64,
 }
 
 async fn read_return_row(
@@ -356,7 +354,6 @@ async fn read_return_row(
     .fetch_optional(&mut *c)
     .await?;
     Ok(row.map(|r| ReturnRow {
-        order_id: r.try_get("order_id").unwrap_or_default(),
         fulfillment_id: r.try_get("fulfillment_id").unwrap_or_default(),
         invoice_id: r.try_get("invoice_id").unwrap_or_default(),
         kind: r.try_get("kind").unwrap_or_default(),
@@ -381,7 +378,6 @@ async fn read_return_row(
         base_outstanding_minor: r.try_get("base_outstanding_minor").unwrap_or(0),
         invoice_version: r.try_get("invoice_version").unwrap_or(0),
         status: r.try_get("status").unwrap_or_default(),
-        version: r.try_get("version").unwrap_or(0),
     }))
 }
 
@@ -497,20 +493,34 @@ async fn read_lot_allocations(
         .collect())
 }
 
+struct SnapshotReversal<'a> {
+    company_id: &'a str,
+    source_type: &'a str,
+    source_id: &'a str,
+    amount_kind: &'a str,
+    transaction_date: &'a str,
+    amount_units: i64,
+    original: (&'a str, &'a str, &'a str),
+    now: i64,
+}
+
 /// TS `snapshotMoneyReversal` (Finance `company-money.ts`): plan from the
 /// original snapshot row (USD forced to 0, amount negated) and insert via
 /// the retained `money_snapshot_insert3` shape.
 async fn snapshot_money_reversal(
     c: &mut PgConnection,
-    company_id: &str,
-    source_type: &str,
-    source_id: &str,
-    amount_kind: &str,
-    transaction_date: &str,
-    amount_units: i64,
-    original: (&str, &str, &str),
-    now: i64,
+    arg: SnapshotReversal<'_>,
 ) -> Result<(), Error> {
+    let SnapshotReversal {
+        company_id,
+        source_type,
+        source_id,
+        amount_kind,
+        transaction_date,
+        amount_units,
+        original,
+        now,
+    } = arg;
     if amount_units <= 0 {
         return invalid(
             "INVALID_REVERSAL_AMOUNT",
@@ -1236,11 +1246,12 @@ async fn post_stock_journal(
     .bind(now)
     .execute(&mut *c)
     .await?;
-    let mut ordinal: i64 = 0;
-    for (account, posting) in postings
+    for (ordinal, (account, posting)) in postings
         .iter()
         .filter(|(_, p)| p.debit != 0 || p.credit != 0)
+        .enumerate()
     {
+        let ordinal = ordinal as i64;
         let valid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM finance_accounts WHERE id=$1 AND company_id=$2 \
              AND chart_id=$3 AND status='active')",
@@ -1267,7 +1278,6 @@ async fn post_stock_journal(
         .bind(ordinal)
         .execute(&mut *c)
         .await?;
-        ordinal += 1;
     }
     Ok(())
 }
@@ -1589,21 +1599,23 @@ async fn approve_effects(
     }
     snapshot_money_reversal(
         c,
-        &company_id,
-        "commerce_return",
-        return_id,
-        "credit_total",
-        &row.return_date,
-        row.total_minor,
-        ("finance_invoice", &row.invoice_id, "total"),
-        now,
+        SnapshotReversal {
+            company_id: &company_id,
+            source_type: "commerce_return",
+            source_id: return_id,
+            amount_kind: "credit_total",
+            transaction_date: &row.return_date,
+            amount_units: row.total_minor,
+            original: ("finance_invoice", &row.invoice_id, "total"),
+            now,
+        },
     )
     .await?;
     if let Some(stock_id) = &stock_journal_id {
         post_stock_journal(
             c,
             &company_id,
-            &actor.user_id.as_str(),
+            actor.user_id.as_str(),
             stock_id,
             &config_chart,
             &config_currency,
@@ -1625,18 +1637,20 @@ async fn approve_effects(
         if line.value_minor > 0 {
             snapshot_money_reversal(
                 c,
-                &company_id,
-                "commerce_return_line",
-                &line.id,
-                "stock_value",
-                &row.return_date,
-                line.value_minor,
-                (
-                    "commerce_fulfillment_line",
-                    &line.fulfillment_line_id,
-                    "stock_value",
-                ),
-                now,
+                SnapshotReversal {
+                    company_id: &company_id,
+                    source_type: "commerce_return_line",
+                    source_id: &line.id,
+                    amount_kind: "stock_value",
+                    transaction_date: &row.return_date,
+                    amount_units: line.value_minor,
+                    original: (
+                        "commerce_fulfillment_line",
+                        &line.fulfillment_line_id,
+                        "stock_value",
+                    ),
+                    now,
+                },
             )
             .await?;
         }

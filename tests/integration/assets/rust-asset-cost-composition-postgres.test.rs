@@ -119,7 +119,8 @@ async fn maintenance_purchase_image_matches_real_ts_query_for_work_and_plan() {
             bind_maintenance_asset_purchase_sources, lock_maintenance_asset_purchase_sources,
         },
         asset_purchase_record::{
-            MaintenanceAssetPurchaseKind, observe_maintenance_asset_purchase_record,
+            MaintenanceAssetPurchaseKind, MaintenanceAssetPurchaseRecordQuery,
+            observe_maintenance_asset_purchase_record,
         },
     };
     use erpx_manage_erpx_server::public::inspect_beta_policy_authority_boundary;
@@ -156,7 +157,7 @@ async fn maintenance_purchase_image_matches_real_ts_query_for_work_and_plan() {
         let company=CompanyId::new("company").unwrap();
         for (kind,id,index,department) in [(MaintenanceAssetPurchaseKind::Work,"work",0,None),(MaintenanceAssetPurchaseKind::Plan,"plan",2,Some("department"))] {
             for file in [false,true] {
-                let maintenance=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,kind,&company,Some("branch"),department,id,file).await.unwrap();
+                let maintenance=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,MaintenanceAssetPurchaseRecordQuery{kind,company:&company,branch:Some("branch"),department,id,file}).await.unwrap();
                 let sources=MaintenanceAssetPurchaseSources{maintenance:&maintenance,asset:&asset,identity:&identity,iam:&iam,people:&people,people_authority:&people_authority,organization:&organization,management:&management};
                 let retained=sources.inspect(&mut tx).await.unwrap();
                 let legacy:Option<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(sqls[index+usize::from(file)].as_str())).bind(id).bind("company").bind(Some("branch")).bind(Some("branch")).bind(department).bind(department).fetch_optional(&mut *tx).await.unwrap();
@@ -175,13 +176,13 @@ async fn maintenance_purchase_image_matches_real_ts_query_for_work_and_plan() {
                 assert!(retained.require_current(&mut tx).await.is_err());
                 sqlx::query("ROLLBACK TO SAVEPOINT asset_drift").execute(&mut *tx).await.unwrap();retained.require_current(&mut tx).await.unwrap();
             }
-            let absent=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,kind,&company,Some("foreign-branch"),None,id,false).await.unwrap();
+            let absent=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,MaintenanceAssetPurchaseRecordQuery{kind,company:&company,branch:Some("foreign-branch"),department:None,id,file:false}).await.unwrap();
             let sources=MaintenanceAssetPurchaseSources{maintenance:&absent,asset:&asset,identity:&identity,iam:&iam,people:&people,people_authority:&people_authority,organization:&organization,management:&management};
             assert!(sources.inspect(&mut tx).await.unwrap().image().is_none());
             let legacy_absent:Option<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(sqls[index].as_str())).bind(id).bind("company").bind(Some("foreign-branch")).bind(Some("foreign-branch")).bind(None::<&str>).bind(None::<&str>).fetch_optional(&mut *tx).await.unwrap();
             assert!(legacy_absent.is_none());
             let foreign=CompanyId::new("foreign").unwrap();
-            let absent=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,kind,&foreign,None,None,id,false).await.unwrap();
+            let absent=observe_maintenance_asset_purchase_record(&mut tx,&maintenance_locks,MaintenanceAssetPurchaseRecordQuery{kind,company:&foreign,branch:None,department:None,id,file:false}).await.unwrap();
             let sources=MaintenanceAssetPurchaseSources{maintenance:&absent,asset:&asset,identity:&identity,iam:&iam,people:&people,people_authority:&people_authority,organization:&organization,management:&management};
             assert!(sources.inspect(&mut tx).await.unwrap().image().is_none());
             let legacy_foreign:Option<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(sqls[index].as_str())).bind(id).bind("foreign").bind(None::<&str>).bind(None::<&str>).bind(None::<&str>).bind(None::<&str>).fetch_optional(&mut *tx).await.unwrap();

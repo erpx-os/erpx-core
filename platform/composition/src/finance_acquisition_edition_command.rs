@@ -28,9 +28,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_acquisition_edition_command::{
-    FinanceAcquisitionEditionCommandActor, FinanceAcquisitionEditionCommandFacts,
-    decide_acquisition_edition, lock_finance_acquisition_edition_command_sources,
-    prepare_acquisition_edition,
+    DecideAcquisitionEdition, FinanceAcquisitionEditionCommandActor,
+    FinanceAcquisitionEditionCommandFacts, decide_acquisition_edition,
+    lock_finance_acquisition_edition_command_sources, prepare_acquisition_edition,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -138,16 +138,29 @@ fn acquisition_unavailable() -> BusinessError {
 /// at history purpose. Returns the combined purchased fact
 /// (owner rechecks it) and one witness per inspected Company,
 /// each minted by that Company's reader.
-async fn inspect_acquisition_scopes(
-    c: &mut PgConnection,
+struct InspectScopes<'a> {
     holding: HoldingId,
     catalogue: Arc<CommercialCatalogue>,
     mode: PackageEnforcementMode,
-    clock: &Arc<dyn Clock + Send + Sync>,
+    clock: &'a Arc<dyn Clock + Send + Sync>,
     actor_company: CompanyId,
     source_companies: Vec<CompanyId>,
     actor_purpose: CapabilityPurpose,
+}
+
+async fn inspect_acquisition_scopes(
+    c: &mut PgConnection,
+    inspect: InspectScopes<'_>,
 ) -> Result<(bool, Vec<(CompanyId, PurchaseWitness)>), BusinessError> {
+    let InspectScopes {
+        holding,
+        catalogue,
+        mode,
+        clock,
+        actor_company,
+        source_companies,
+        actor_purpose,
+    } = inspect;
     let mut purchased = true;
     let mut witnesses = Vec::new();
     let actor_inspection =
@@ -189,7 +202,7 @@ async fn inspect_acquisition_scopes(
         )
         .await
         .map_err(acquisition_edition)?;
-        let witness = inspection.require_allowed()?.clone();
+        let _witness = inspection.require_allowed()?.clone();
         purchased &= inspection
             .access
             .iter()
@@ -397,13 +410,15 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                 .await?;
                                 let (purchased, witnesses) = inspect_acquisition_scopes(
                                     c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    companies,
-                                    CapabilityPurpose::NewWork,
+                                    InspectScopes {
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: companies,
+                                        actor_purpose: CapabilityPurpose::NewWork,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -424,7 +439,7 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                 )
                             };
                             lock_finance_acquisition_edition_command_sources(c).await?;
-                            let actor = acquisition_edition_actor(&current);
+                            let actor = acquisition_edition_actor(current);
                             let result = prepare_acquisition_edition(c, &actor, &facts, &command_key, &input, clock.now().get()).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
@@ -534,13 +549,15 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                     acquisition_decide_purchase_companies(c, &holding, &company, &acquisition_id).await?;
                                 let (purchased, witnesses) = inspect_acquisition_scopes(
                                     c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    companies,
-                                    CapabilityPurpose::SettleExisting,
+                                    InspectScopes {
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: companies,
+                                        actor_purpose: CapabilityPurpose::SettleExisting,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -561,8 +578,8 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                 )
                             };
                             lock_finance_acquisition_edition_command_sources(c).await?;
-                            let actor = acquisition_edition_actor(&current);
-                            let result = decide_acquisition_edition(c, &actor, &facts, &command_key, &acquisition_id, action, &input, clock.now().get()).await?;
+                            let actor = acquisition_edition_actor(current);
+                            let result = decide_acquisition_edition(c, DecideAcquisitionEdition { actor: &actor, facts: &facts, command: &command_key, acquisition_id: &acquisition_id, action, input: &input, now: clock.now().get() }).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
                                     holding.clone(),

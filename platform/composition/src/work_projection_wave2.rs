@@ -90,12 +90,7 @@ impl HomeReadCursorHttpBackend for HomeReadCursorBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let HomeReadCursorHttpKind::Mark(input) = request.kind else {
-                return Err(BusinessError::invalid(
-                    "HOME_READ_CURSOR_REQUEST_INVALID",
-                    "Use one bounded home read-cursor command.",
-                ));
-            };
+            let HomeReadCursorHttpKind::Mark(input) = request.kind;
             Self::company(request.headers, &input.company_id)?;
             let data = PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {

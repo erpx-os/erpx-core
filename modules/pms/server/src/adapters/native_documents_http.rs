@@ -7,12 +7,16 @@
 
 use crate::adapters::native_documents_postgres::PgDocumentRead;
 use crate::application::native_documents::{
-    DocumentFuture, DocumentQuery, DocumentRead, PostingQuery,
+    DocumentQuery, DocumentRead, PostingQuery,
 };
 use crate::domain::native_documents::{
-    DocumentRow, RelatedPosting, invalid_configuration, invalid_request, unavailable, valid_id,
+    invalid_configuration, invalid_request, unavailable, valid_id,
     valid_slug,
 };
+#[cfg(test)]
+use crate::application::native_documents::DocumentFuture;
+#[cfg(test)]
+use crate::domain::native_documents::{DocumentRow, RelatedPosting};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -78,8 +82,10 @@ where
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn DocumentRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn DocumentRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -190,7 +196,7 @@ fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
 
 fn reader_map(
     targets: Vec<(DocumentTarget, Arc<dyn DocumentRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn DocumentRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()

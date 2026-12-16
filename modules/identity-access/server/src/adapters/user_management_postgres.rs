@@ -502,11 +502,10 @@ async fn snapshot(
                         })
                 })
             });
-        if hidden {
-            if let Some(object) = group.as_object_mut() {
+        if hidden
+            && let Some(object) = group.as_object_mut() {
                 object.insert("rule".into(), Value::Null);
             }
-        }
     }
 
     let all_values: Vec<Value> = sqlx::query(
@@ -604,8 +603,8 @@ async fn snapshot(
             if let Some(row) = all_values.iter().find(|row| {
                 row.get("target").and_then(Value::as_str) == Some("unit")
                     && row.get("objectId").and_then(Value::as_str) == Some(current.as_str())
-            }) {
-                if let Some(inherited) = row.get("definition").and_then(Value::as_object) {
+            })
+                && let Some(inherited) = row.get("definition").and_then(Value::as_object) {
                     let values_object = record
                         .get_mut("values")
                         .and_then(Value::as_object_mut)
@@ -617,7 +616,6 @@ async fn snapshot(
                         }
                     }
                 }
-            }
             parent = ancestry.get(&current).cloned().flatten();
         }
         if let Some(object) = record.as_object_mut() {
@@ -849,16 +847,29 @@ async fn command_snapshot(
     }))
 }
 
+struct SaveObject<'a> {
+    actor: &'a UserManagementActor,
+    kind: &'a str,
+    id: &'a str,
+    expected_version: i64,
+    definition: &'a Value,
+    extra: Option<(&'a str, &'a str)>,
+    now: i64,
+}
+
 async fn save_object(
     connection: &mut PgConnection,
-    actor: &UserManagementActor,
-    kind: &str,
-    id: &str,
-    expected_version: i64,
-    definition: &Value,
-    extra: Option<(&str, &str)>,
-    now: i64,
+    request: SaveObject<'_>,
 ) -> Result<(), Error> {
+    let SaveObject {
+        actor,
+        kind,
+        id,
+        expected_version,
+        definition,
+        extra,
+        now,
+    } = request;
     let table = table(kind);
     let old = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT version FROM {table} WHERE company_id=$1 AND id=$2 FOR UPDATE"
@@ -1089,22 +1100,20 @@ async fn apply_attribute(
             return Err(attribute_role_invalid().into());
         }
     }
-    if let (Some(read), Some(write)) = (&input.read_roles, &input.write_roles) {
-        if !read.is_empty()
+    if let (Some(read), Some(write)) = (&input.read_roles, &input.write_roles)
+        && !read.is_empty()
             && write
                 .iter()
                 .any(|role| !read.iter().any(|candidate| candidate == role))
         {
             return Err(attribute_acl_invalid().into());
         }
-    }
-    if let Some(old) = &old {
-        if old.get("type").and_then(Value::as_str) != Some(input.field_type.as_str())
-            || old.get("target").and_then(Value::as_str) != Some(input.target.as_str())
+    if let Some(old) = &old
+        && (old.get("type").and_then(Value::as_str) != Some(input.field_type.as_str())
+            || old.get("target").and_then(Value::as_str) != Some(input.target.as_str()))
         {
             return Err(attribute_permanent().into());
         }
-    }
     let used: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM um_groups WHERE company_id=$1 AND NOT (definition->>'archived')::boolean \
          AND EXISTS(SELECT 1 FROM jsonb_array_elements(definition->'rule'->'conditions') x \
@@ -1143,13 +1152,15 @@ async fn apply_attribute(
     }
     save_object(
         connection,
-        actor,
-        "attribute",
-        &id,
-        input.expected_version,
-        &definition,
-        None,
-        _now,
+        SaveObject {
+            actor,
+            kind: "attribute",
+            id: &id,
+            expected_version: input.expected_version,
+            definition: &definition,
+            extra: None,
+            now: _now,
+        },
     )
     .await?;
     Ok(id)
@@ -1306,13 +1317,15 @@ async fn apply_group(
     let definition = definition_of(&ManagementChange::Group(input.clone()))?;
     save_object(
         connection,
-        actor,
-        "group",
-        &id,
-        input.expected_version,
-        &definition,
-        None,
-        now_ms(),
+        SaveObject {
+            actor,
+            kind: "group",
+            id: &id,
+            expected_version: input.expected_version,
+            definition: &definition,
+            extra: None,
+            now: now_ms(),
+        },
     )
     .await?;
     Ok(id)
@@ -1361,13 +1374,15 @@ async fn apply_membership(
     }
     save_object(
         connection,
-        actor,
-        "group",
-        &input.group_id,
-        input.expected_version,
-        &definition,
-        None,
-        now_ms(),
+        SaveObject {
+            actor,
+            kind: "group",
+            id: &input.group_id,
+            expected_version: input.expected_version,
+            definition: &definition,
+            extra: None,
+            now: now_ms(),
+        },
     )
     .await?;
     Ok(input.group_id.clone())
@@ -1547,13 +1562,15 @@ async fn apply_policy(
     let definition = definition_of(&ManagementChange::Policy(input.clone()))?;
     save_object(
         connection,
-        actor,
-        "policy",
-        &id,
-        input.expected_version,
-        &definition,
-        None,
-        now,
+        SaveObject {
+            actor,
+            kind: "policy",
+            id: &id,
+            expected_version: input.expected_version,
+            definition: &definition,
+            extra: None,
+            now,
+        },
     )
     .await?;
     Ok(id)
@@ -1662,13 +1679,15 @@ async fn apply_attachment(
     let definition = definition_of(&ManagementChange::Attachment(input.clone()))?;
     save_object(
         connection,
-        actor,
-        "attachment",
-        &id,
-        input.expected_version,
-        &definition,
-        Some((&actor.user_id, &actor.assignment_id)),
-        now,
+        SaveObject {
+            actor,
+            kind: "attachment",
+            id: &id,
+            expected_version: input.expected_version,
+            definition: &definition,
+            extra: Some((&actor.user_id, &actor.assignment_id)),
+            now,
+        },
     )
     .await?;
     Ok(id)
@@ -2015,11 +2034,10 @@ async fn insert_grant(
     for row in revisions {
         let permissions: Value = row.get("permissions_json");
         for permission in permissions.as_array().into_iter().flatten() {
-            if let Some(permission) = permission.as_str() {
-                if let Some(module) = permission.strip_prefix("module.") {
+            if let Some(permission) = permission.as_str()
+                && let Some(module) = permission.strip_prefix("module.") {
                     modules.insert(module.to_owned());
                 }
-            }
         }
     }
     let scope_node = text(grant, "scopeNodeId");
@@ -2131,11 +2149,10 @@ pub async fn management_command(
     require(connection, actor, permission, now).await?;
     let digest = content_hash(&change.to_value());
     let operation = format!("user-management.{}", change.operation());
-    if !preview {
-        if let Some(result) = existing_receipt(connection, actor, key, &digest).await? {
+    if !preview
+        && let Some(result) = existing_receipt(connection, actor, key, &digest).await? {
             return Ok(result);
         }
-    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(format!("user-management:{}", actor.company_id))
         .execute(&mut *connection)
@@ -2149,16 +2166,14 @@ pub async fn management_command(
     reconcile(connection, &actor.company_id, now).await?;
     let after = command_snapshot(connection, actor, &change, now).await?;
     let mut impact = management_impact(&before, &after);
-    if let ManagementChange::Group(input) = &change {
-        if let Some(rule) = &input.rule {
-            if let Some(object) = impact.as_object_mut() {
+    if let ManagementChange::Group(input) = &change
+        && let Some(rule) = &input.rule
+            && let Some(object) = impact.as_object_mut() {
                 object.insert(
                     "matchingPeople".into(),
                     json!(matching_people(&after, &id, rule)),
                 );
             }
-        }
-    }
     let result = json!({"id": id, "previewToken": stamp, "impact": impact});
     if !preview {
         record_receipt(connection, actor, key, &operation, &digest, &result, now).await?;

@@ -287,7 +287,7 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
             }
             if request
                 .offset
-                .is_none_or(|offset| offset < 0 || offset > 1_000_000)
+                .is_none_or(|offset| !(0..=1_000_000).contains(&offset))
             {
                 return Err(invalid());
             }
@@ -369,23 +369,28 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     Ok(())
 }
 
+pub struct SalesScope<'a> {
+    pub(crate) company: &'a str,
+    pub(crate) branch: Option<&'a str>,
+    pub(crate) department: Option<&'a str>,
+    pub(crate) tab: &'a str,
+    pub(crate) q: &'a str,
+    pub(crate) status: &'a str,
+    pub(crate) start: &'a str,
+    pub(crate) end: &'a str,
+    pub(crate) currency: Option<&'a str>,
+    pub(crate) queue: Option<&'a str>,
+}
+
 /// Mirrors the retired `readListPage` scope hash for the sales lists:
 /// `sha256(JSON.stringify([scope, descending=true, 30]))` with
 /// `scope = [company, branch, department, tab, q, status, start, end,
 /// currency, queue]`; absent currency/queue hash as null (JSON `undefined`
 /// in an array serialises to null) while absent dates bind as `''`.
-pub fn sales_scope_hash(
-    company: &str,
-    branch: Option<&str>,
-    department: Option<&str>,
-    tab: &str,
-    q: &str,
-    status: &str,
-    start: &str,
-    end: &str,
-    currency: Option<&str>,
-    queue: Option<&str>,
-) -> String {
+pub fn sales_scope_hash(scope: SalesScope<'_>) -> String {
+    let SalesScope {
+        company, branch, department, tab, q, status, start, end, currency, queue,
+    } = scope;
     let text = |value: Option<&str>| match value {
         Some(value) => Value::String(value.to_owned()),
         None => Value::Null,
@@ -750,47 +755,47 @@ mod tests {
     fn native_lane_5_sales_scope_hash_matches_read_list_page_contract() {
         // sha256 of JSON.stringify([[company,null,null,"invoices","","",
         // "2026-01-01","2026-01-31",null,null],true,30])
-        let scope = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "invoices",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            None,
-            None,
-        );
+        let scope = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "invoices",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: None,
+            queue: None,
+        });
         assert_eq!(
             scope,
             "6bc190598883742a2d2eb52daaab4fa2c88250ff145b1f0f9442f2192854c522"
         );
-        let other_tab = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "receipts",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            None,
-            None,
-        );
+        let other_tab = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "receipts",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: None,
+            queue: None,
+        });
         assert_ne!(scope, other_tab);
-        let with_currency = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "invoices",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            Some("THB"),
-            None,
-        );
+        let with_currency = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "invoices",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: Some("THB"),
+            queue: None,
+        });
         assert_ne!(scope, with_currency);
     }
 

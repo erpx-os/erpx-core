@@ -7,7 +7,7 @@
 //! visibility/purchase witness, and the caller must still validate the
 //! registered Files policy entry.
 pub use crate::application::portal_collaboration_policy::{
-    PortalBindingFactsPort, PortalBindingQuery, PortalCollaborationVersionPort,
+    PortalBindingFactsPort, PortalBindingQuery, PortalCollaborationVersionPort, VersionGuard,
     ReadableSocialPostPort, SupportIncidentFactsPort,
     authorize_portal_collaboration_attachment_target, portal_binding_query,
     portal_collaboration_attachment_record_version_step,

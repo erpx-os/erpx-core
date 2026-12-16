@@ -6,7 +6,6 @@ use erpx_projects_server::public::project_members_http::{
     ProjectMemberHttpBackend, ProjectMemberHttpFuture, ProjectMemberHttpRequest,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::BusinessError;
 use std::sync::Arc;
 
 pub struct ProjectMemberBackend {

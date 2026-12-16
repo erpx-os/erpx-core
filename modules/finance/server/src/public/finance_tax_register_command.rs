@@ -1,6 +1,7 @@
 //! Native Finance VAT tax register commands.
 pub use crate::adapters::finance_tax_register_command::{
-    VatCommandActor, VatCommandFacts, VatCommerceReturnGuardPort, VatCorrectionInput,
+    PrepareVatCorrectionRequest, ReviewVatCorrectionRequest, ReviewVatEntryRequest, VatCommandActor,
+    VatCommandFacts, VatCommerceReturnGuardPort, VatCorrectionInput,
     VatCorrectionResult, VatEntryInput, VatEntryPlan, VatEntryResult, VatExportResult,
     VatFilingInput, VatPackageInput, VatPackageResult, VatPorts, VatResultFacts, VatReviewInput,
     VatReviewResult, VatSource, approve_vat_package, export_vat_package, file_vat_package,

@@ -26,7 +26,8 @@ use crate::{
     application::{
         auxiliary::LegalPurchaseControlsPort,
         legal_uploads::{
-            LegalUploadPorts, LegalUploadStagingPorts, execute_document_upload_command,
+            DocumentUploadCommand, ExecutedCopyCommand, LegalUploadPorts,
+            LegalUploadStagingPorts, execute_document_upload_command,
             execute_executed_copy_command, execute_inspect_command,
         },
         operations::{OperationsError, OperationsFuture},
@@ -270,9 +271,7 @@ impl LegalUploadPorts for PgLegalUploads<'_> {
                     row.try_get::<i64, _>("item_version")?,
                 ))
             })
-            .transpose()
-            .map_err(OperationsError::from)
-        })
+            .transpose()})
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -401,13 +400,15 @@ pub async fn execute_document_upload_with_purchase_controls(
                 }
                 execute_document_upload_command(
                     &mut ports,
-                    &actor,
-                    &key,
-                    &request_hash,
-                    &id,
-                    expected_version,
-                    &attachment_link_id,
-                    &name,
+                    DocumentUploadCommand {
+                        actor: &actor,
+                        key: &key,
+                        request_hash: &request_hash,
+                        id: &id,
+                        expected_version,
+                        attachment_link_id: &attachment_link_id,
+                        name: &name,
+                    },
                 )
                 .await
             })
@@ -513,13 +514,15 @@ pub async fn execute_executed_copy_upload_with_purchase_controls(
                 }
                 execute_executed_copy_command(
                     &mut ports,
-                    &actor,
-                    &key,
-                    &request_hash,
-                    &id,
-                    expected_version,
-                    &attachment_link_id,
-                    &metadata,
+                    ExecutedCopyCommand {
+                        actor: &actor,
+                        key: &key,
+                        request_hash: &request_hash,
+                        id: &id,
+                        expected_version,
+                        attachment_link_id: &attachment_link_id,
+                        metadata: &metadata,
+                    },
                 )
                 .await
             })
@@ -538,7 +541,7 @@ pub async fn execute_document_inspect(
     kind: &str,
     now: i64,
 ) -> Result<Value, BusinessError> {
-    execute_document_inspect_with_purchase_controls(
+    execute_document_inspect_with_purchase_controls(DocumentInspect {
         pool,
         actor,
         holding_slug,
@@ -546,23 +549,37 @@ pub async fn execute_document_inspect(
         document_id,
         kind,
         now,
-        None,
-    )
+        purchase_controls: None,
+    })
     .await
+}
+
+pub struct DocumentInspect<'a> {
+    pub pool: &'a DatabasePool,
+    pub actor: &'a LegalAuxiliaryActor,
+    pub holding_slug: &'a str,
+    pub key: &'a CommandKey,
+    pub document_id: &'a str,
+    pub kind: &'a str,
+    pub now: i64,
+    pub purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
 }
 
 /// [`execute_document_inspect`] with the composition-bound purchase
 /// controls for the retained history and new-work scopes.
 pub async fn execute_document_inspect_with_purchase_controls(
-    pool: &DatabasePool,
-    actor: &LegalAuxiliaryActor,
-    holding_slug: &str,
-    key: &CommandKey,
-    document_id: &str,
-    kind: &str,
-    now: i64,
-    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    req: DocumentInspect<'_>,
 ) -> Result<Value, BusinessError> {
+    let DocumentInspect {
+        pool,
+        actor,
+        holding_slug,
+        key,
+        document_id,
+        kind,
+        now,
+        purchase_controls,
+    } = req;
     let raw = json!({
         "action": "document.inspect",
         "documentId": document_id,

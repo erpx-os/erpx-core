@@ -31,12 +31,12 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
 use erpx_support_server::public::support_attachment::{
     SUPPORT_EVIDENCE_CAPABILITY, SupportAttachmentActor as SupportActor,
@@ -561,7 +561,7 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
-                    let catalogue = catalogue.clone();
+                    let _catalogue = catalogue.clone();
                     let upload_id = upload_id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding

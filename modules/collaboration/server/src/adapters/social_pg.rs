@@ -1130,14 +1130,13 @@ impl SocialUnit for PgSocialUnit<'_> {
         .ok_or_else(|| {
             source_changed("SOCIAL_SOURCE_CHANGED", "The Social receipt disappeared.")
         })?;
-        if let Some(expected) = &self.receipt {
-            if decode_receipt(&value)? != *expected {
+        if let Some(expected) = &self.receipt
+            && decode_receipt(&value)? != *expected {
                 return Err(source_changed(
                     "SOCIAL_SOURCE_CHANGED",
                     "The Social receipt changed.",
                 ));
             }
-        }
         Ok(())
     }
 }

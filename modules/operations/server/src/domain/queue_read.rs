@@ -242,7 +242,7 @@ fn plain_row(value: &serde_json::Value) -> bool {
     })
 }
 
-fn string_field<'a>(value: &'a serde_json::Value, key: &str) -> bool {
+fn string_field(value: &serde_json::Value, key: &str) -> bool {
     value.get(key).is_some_and(|field| field.is_string())
 }
 

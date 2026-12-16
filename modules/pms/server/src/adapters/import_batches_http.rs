@@ -189,13 +189,15 @@ fn query_property(request: &Request) -> Result<String, BusinessError> {
     Ok(value)
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn ImportBatchRead>>;
+
 struct BatchState {
-    targets: BTreeMap<(String, String), Arc<dyn ImportBatchRead>>,
+    targets: Targets,
 }
 
 fn configured_targets(
     entries: impl IntoIterator<Item = (ImportBatchTarget, Arc<dyn ImportBatchRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn ImportBatchRead>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -213,7 +215,7 @@ fn configured_targets(
     Ok(configured)
 }
 
-fn read_router_from(configured: BTreeMap<(String, String), Arc<dyn ImportBatchRead>>) -> Router {
+fn read_router_from(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pms/imports",

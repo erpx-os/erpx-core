@@ -123,10 +123,10 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -178,6 +178,14 @@ pub struct PlatformSelectInput {
     pub audience: Option<String>,
 }
 
+pub struct PlatformSelectRequest<'a> {
+    pub body: &'a [u8],
+    pub origin: Option<&'a str>,
+    pub expected_origin: &'a str,
+    pub idempotency_key: &'a str,
+    pub now: i64,
+}
+
 fn valid_key(key: &str) -> bool {
     (8..=128).contains(&key.len())
         && key
@@ -191,12 +199,15 @@ pub async fn select_platform_assignment(
     control: &mut sqlx::PgConnection,
     holding: &mut sqlx::PgConnection,
     input: &PlatformSelectInput,
-    body: &[u8],
-    origin: Option<&str>,
-    expected_origin: &str,
-    idempotency_key: &str,
-    now: i64,
+    request: PlatformSelectRequest<'_>,
 ) -> Result<PlatformSelectOutcome, BusinessError> {
+    let PlatformSelectRequest {
+        body,
+        origin,
+        expected_origin,
+        idempotency_key,
+        now,
+    } = request;
     let context =
         require_manage_erpx_context(&mut *control, &mut *holding, &input.manage, now).await?;
     let assignment_id = gate::parse_platform_assignment_body(body)?;

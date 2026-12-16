@@ -223,7 +223,7 @@ fn has_extension(label: &[u8], extensions: &[&str]) -> bool {
             continue;
         }
         for start in 0..=label.len() - needle.len() {
-            if &label[start..start + needle.len()] == needle
+            if label[start..start + needle.len()] == needle
                 && label
                     .get(start + needle.len())
                     .is_none_or(|b| !ascii_alnum(*b))
@@ -792,8 +792,8 @@ impl AttestationExecutor for PgAttestationExecutor {
                                 set_id: set_id.as_str(),
                                 details_json: details.as_str(),
                             });
-                            if let Some(prior) = prior.as_ref() {
-                                if prior.set_id != set_id.as_str() {
+                            if let Some(prior) = prior.as_ref()
+                                && prior.set_id != set_id.as_str() {
                                     return Err(BusinessError::new(
                                         FailureKind::Conflict,
                                         "IDEMPOTENCY_CONFLICT",
@@ -801,7 +801,6 @@ impl AttestationExecutor for PgAttestationExecutor {
                                     )
                                     .into());
                                 }
-                            }
 
                             let locked_state: Option<String> =
                                 sqlx::query_scalar(SET_STATE_LOCK_SQL)
@@ -818,7 +817,7 @@ impl AttestationExecutor for PgAttestationExecutor {
                                 .into());
                             };
 
-                            let rows: Vec<(
+                            type EvidenceRow = (
                                 String,
                                 Option<String>,
                                 Option<String>,
@@ -827,7 +826,8 @@ impl AttestationExecutor for PgAttestationExecutor {
                                 Option<i64>,
                                 Option<String>,
                                 Option<String>,
-                            )> = sqlx::query_as(EVIDENCE_LINKS_SQL)
+                            );
+                            let rows: Vec<EvidenceRow> = sqlx::query_as(EVIDENCE_LINKS_SQL)
                                 .bind(set_id.as_str())
                                 .bind(company.as_str())
                                 .fetch_all(&mut *connection)
@@ -1022,15 +1022,14 @@ async fn attest(
             .targets
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != public_origin {
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != public_origin {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "Use the application origin.",
                 ));
             }
-        }
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
             .filter(|value| valid_command_key(value))
             .ok_or_else(|| {

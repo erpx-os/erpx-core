@@ -34,32 +34,7 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn numeric_overflow() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "DATABASE_NUMBER_OUT_OF_RANGE",
-        "The request could not be completed.",
-    )
-}
 
-/// `to_jsonb(row)` bypasses the retired TypeScript adapter's INT8/NUMERIC
-/// parsers, which reject a value that JavaScript cannot represent exactly.
-/// Match that boundary before a JSON number can be rounded by the consumer.
-/// Only top-level columns are inspected: the retired adapter returns JSON/JSONB
-/// columns as serialized strings and never parses them recursively.
-fn safe_row(value: Value) -> Result<Value, BusinessError> {
-    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
-    let object = value.as_object().ok_or_else(unavailable)?;
-    for value in object.values() {
-        if let Value::Number(number) = value {
-            let n = number.as_f64().ok_or_else(numeric_overflow)?;
-            if !n.is_finite() || (n.fract() == 0.0 && n.abs() > MAX_SAFE) {
-                return Err(numeric_overflow());
-            }
-        }
-    }
-    Ok(value)
-}
 
 /// Replace each `?` placeholder with the Postgres positional `$N`. Owner read
 /// statements never place a `?` inside a string literal (asserted by the read

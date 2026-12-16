@@ -14,13 +14,13 @@ use erpx_legal_server::public::LegalTrustReceipt;
 use erpx_legal_server::public::RustTrustMaterialInspector;
 use erpx_legal_server::public::auxiliary::{
     LegalAuxiliaryActor, LegalAuxiliaryHttpBackend, LegalAuxiliaryHttpFuture,
-    LegalAuxiliaryHttpRequest, LegalAuxiliaryHttpTarget, LegalAuxiliaryRead, PgLegalAuxiliaryReads,
+    LegalAuxiliaryHttpRequest, LegalAuxiliaryRead, PgLegalAuxiliaryReads,
     read_auxiliary,
 };
 use erpx_legal_server::public::auxiliary::{LegalPurchaseControlsPort, PgLegalPurchaseControls};
 use erpx_legal_server::public::auxiliary::{
     LegalRetentionActorFuture, LegalRetentionHttpBackend, LegalRetentionHttpCommandRequest,
-    LegalRetentionHttpFuture, LegalRetentionHttpSessionRequest, LegalRetentionHttpTarget,
+    LegalRetentionHttpFuture, LegalRetentionHttpSessionRequest,
     execute_retention, legal_retention_business_error,
 };
 use erpx_legal_server::public::legal_ai_http::{
@@ -69,7 +69,7 @@ use erpx_legal_server::public::legal_signing_http::{
     legal_signing_business_error,
 };
 use erpx_legal_server::public::legal_uploads_http::{
-    FailClosedLegalUploadStagingPorts, LegalUploadHttpCommand, LegalUploadStagingPorts,
+    DocumentInspect, LegalUploadHttpCommand, LegalUploadStagingPorts,
     LegalUploadsActorFuture, LegalUploadsHttpBackend, LegalUploadsHttpCommandRequest,
     LegalUploadsHttpFuture, LegalUploadsHttpSessionRequest,
     execute_document_inspect_with_purchase_controls,
@@ -83,14 +83,14 @@ use erpx_legal_server::public::operations::{
     execute_saved_view, legal_operations_business_error,
 };
 use erpx_legal_server::public::trust_http::{
-    LegalTrustCommandReply, LegalTrustHttpBackend, LegalTrustHttpCommandRequest,
-    LegalTrustHttpFuture, LegalTrustHttpTarget, LegalTrustIdentityBridge, authorize_trust_actor,
-    execute_legal_trust_command_with_owner_bridge, parse_trust_command,
+    LegalTrustHttpBackend, LegalTrustHttpCommandRequest,
+    LegalTrustHttpFuture, LegalTrustIdentityBridge, authorize_trust_actor,
+    execute_legal_trust_command_with_owner_bridge,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     IdentifierSource, UserId,
 };
 use erpx_records_server::public::employee_request_save::{SaveEmployeeRequestInput, SaveItem};
@@ -100,6 +100,7 @@ use erpx_workflow_server::public::commands::{
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::records_command::{
@@ -125,14 +126,6 @@ fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "LEGAL_UNAVAILABLE",
         "The Legal service is unavailable.",
-    )
-}
-
-fn command_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "LEGAL_COMMAND_UNAVAILABLE",
-        "Native Legal commands are not enabled yet.",
     )
 }
 
@@ -1119,8 +1112,6 @@ async fn prepare_finance_in_unit<C: Clock + Sync>(
 
 struct LegalTrustIdentity {
     company: CompanyId,
-    branch: Option<erpx_platform_shared_server::public::RecordId>,
-    department: Option<erpx_platform_shared_server::public::RecordId>,
 }
 
 impl LegalTrustIdentity {
@@ -1263,8 +1254,6 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
                         authorize_trust_actor(&actor)?;
                         let identity = LegalTrustIdentity {
                             company: workspace.company_id.clone(),
-                            branch: workspace.branch_id.clone(),
-                            department: workspace.department_id.clone(),
                         };
                         let inspector = RustTrustMaterialInspector;
                         let assignment = selected.assignment().id.clone();
@@ -1319,7 +1308,7 @@ pub struct LegalRetentionBackend<C> {
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
-    clock: Arc<C>,
+    marker: PhantomData<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> LegalRetentionBackend<C> {
@@ -1328,14 +1317,14 @@ impl<C: Clock + Send + Sync + 'static> LegalRetentionBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: LegalConfiguration,
-        clock: Arc<C>,
+        _clock: Arc<C>,
     ) -> Self {
         Self {
             policy,
             scopes,
             authorizer,
             configuration,
-            clock,
+            marker: PhantomData,
         }
     }
 }
@@ -1491,7 +1480,7 @@ pub struct LegalFamilyBackend<C> {
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
-    clock: Arc<C>,
+    marker: PhantomData<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> LegalFamilyBackend<C> {
@@ -1500,14 +1489,14 @@ impl<C: Clock + Send + Sync + 'static> LegalFamilyBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: LegalConfiguration,
-        clock: Arc<C>,
+        _clock: Arc<C>,
     ) -> Self {
         Self {
             policy,
             scopes,
             authorizer,
             configuration,
-            clock,
+            marker: PhantomData,
         }
     }
 
@@ -1844,9 +1833,9 @@ pub struct LegalUploadsBackend<C> {
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
-    clock: Arc<C>,
     staging: Arc<dyn LegalUploadStagingPorts>,
     purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    marker: PhantomData<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> LegalUploadsBackend<C> {
@@ -1855,7 +1844,7 @@ impl<C: Clock + Send + Sync + 'static> LegalUploadsBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: LegalConfiguration,
-        clock: Arc<C>,
+        _clock: Arc<C>,
         staging: Arc<dyn LegalUploadStagingPorts>,
         purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
     ) -> Self {
@@ -1864,9 +1853,9 @@ impl<C: Clock + Send + Sync + 'static> LegalUploadsBackend<C> {
             scopes,
             authorizer,
             configuration,
-            clock,
             staging,
             purchase_controls,
+            marker: PhantomData,
         }
     }
 }
@@ -1894,7 +1883,8 @@ impl<C: Clock + Send + Sync + 'static> LegalUploadsHttpBackend for LegalUploadsB
         request: LegalUploadsHttpCommandRequest<'a>,
     ) -> LegalUploadsHttpFuture<'a> {
         Box::pin(async move {
-            let result = match request.command {
+
+            match request.command {
                 LegalUploadHttpCommand::Document {
                     id,
                     expected_version,
@@ -1944,20 +1934,19 @@ impl<C: Clock + Send + Sync + 'static> LegalUploadsHttpBackend for LegalUploadsB
                     .await
                 }
                 LegalUploadHttpCommand::Inspect { document_id, kind } => {
-                    execute_document_inspect_with_purchase_controls(
-                        request.pool,
-                        request.actor,
-                        request.holding_slug,
-                        request.key,
+                    execute_document_inspect_with_purchase_controls(DocumentInspect {
+                        pool: request.pool,
+                        actor: request.actor,
+                        holding_slug: request.holding_slug,
+                        key: request.key,
                         document_id,
                         kind,
-                        request.now,
-                        self.purchase_controls.clone(),
-                    )
+                        now: request.now,
+                        purchase_controls: self.purchase_controls.clone(),
+                    })
                     .await
                 }
-            };
-            result
+            }
         })
     }
 }
@@ -1966,7 +1955,8 @@ impl<C: Clock + Send + Sync + 'static> LegalUploadsHttpBackend for LegalUploadsB
 pub struct FilesLegalByteStore(Arc<crate::files_object_store::HoldingOriginalStore>);
 
 impl FilesLegalByteStore {
-    pub fn new(store: Arc<crate::files_object_store::HoldingOriginalStore>) -> Self {
+    #[cfg(feature = "private-field-api")]
+    pub(crate) fn new(store: Arc<crate::files_object_store::HoldingOriginalStore>) -> Self {
         Self(store)
     }
 }
@@ -1996,8 +1986,8 @@ pub struct LegalDownloadsBackend<C> {
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
-    clock: Arc<C>,
     store: Arc<dyn LegalByteStore>,
+    marker: PhantomData<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
@@ -2006,7 +1996,7 @@ impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: LegalConfiguration,
-        clock: Arc<C>,
+        _clock: Arc<C>,
         store: Arc<dyn LegalByteStore>,
     ) -> Self {
         Self {
@@ -2014,8 +2004,8 @@ impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
             scopes,
             authorizer,
             configuration,
-            clock,
             store,
+            marker: PhantomData,
         }
     }
 
@@ -2086,9 +2076,7 @@ impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
                         let mut ports = PgLegalRecords::new(connection, None, None);
                         if submission {
                             download_submission(&mut ports, &actor, &id, store.as_ref())
-                                .await
-                                .map_err(PgTransactionError::from)
-                        } else {
+                                .await} else {
                             download_document(
                                 &mut ports,
                                 &actor,
@@ -2096,9 +2084,7 @@ impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
                                 format.as_deref(),
                                 store.as_ref(),
                             )
-                            .await
-                            .map_err(PgTransactionError::from)
-                        }
+                            .await}
                     })
                 },
             )

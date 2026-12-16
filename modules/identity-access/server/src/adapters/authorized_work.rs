@@ -40,6 +40,14 @@ pub struct SelectedTransportCallbacks<Ingress, I, E, Action> {
     pub action: Action,
 }
 
+pub struct SelectedTypedRequest<'a, Input, P> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub input: Input,
+    pub access: WorkAuthorizationRequest,
+    pub preparation: P,
+}
+
 impl<Ingress, I, E, Action> SelectedTransportCallbacks<Ingress, I, E, Action> {
     /// Package callbacks without invoking them; the bounds supply closure expectations.
     pub fn new<T>(
@@ -465,11 +473,7 @@ impl HoldingWorkAuthorizer {
         P,
     >(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        access: WorkAuthorizationRequest,
-        preparation: P,
+        request: SelectedTypedRequest<'_, Input, P>,
         ingress: Ingress,
         read_denied: fn(&I, BusinessError) -> Result<E, BusinessError>,
         action: F,
@@ -496,6 +500,13 @@ impl HoldingWorkAuthorizer {
             + Sync
             + 'static,
     {
+        let SelectedTypedRequest {
+            host,
+            proof,
+            input,
+            access,
+            preparation,
+        } = request;
         self.execute_selected_transport_core(
             host,
             proof,

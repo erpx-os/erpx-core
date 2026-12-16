@@ -43,7 +43,7 @@ use crate::application::crm_policy::{
     CrmAccountFactsPort, CrmOpportunityFactsPort, authorize_crm_attachment_target,
 };
 use crate::application::current_attachment_actor::{
-    CurrentAssignmentFactsPort, current_attachment_actor,
+    CurrentActor, CurrentAssignmentFactsPort, current_attachment_actor,
 };
 use crate::application::employee_request_policy::{
     EmployeeRequestFactsPort, authorize_employee_request_attachment_target,
@@ -433,11 +433,13 @@ pub async fn authorize_attachment_target<P: AttachmentDispatcherPorts>(
         c,
         ports.current_assignment(),
         &actor.view(),
-        target_type,
-        target_id,
-        now,
-        catalogue,
-        role_modules,
+        CurrentActor {
+            target_type,
+            target_id,
+            now,
+            catalogue,
+            role_modules,
+        },
     )
     .await?;
     let actor = actor.with_effective(effective_view);

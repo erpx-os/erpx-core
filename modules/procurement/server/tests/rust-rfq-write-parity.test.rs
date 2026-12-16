@@ -13,7 +13,8 @@ use erpx_procurement_server::public::native_r3_rfq::{
     current_offers, fingerprint, operation_for_action, receipt_value, rfq_act, rfq_create,
     rfq_router, source_blocked, RfqHttpBackend, RfqHttpFuture, RfqHttpRequest, RfqHttpTarget,
     RfqActor, RfqAuthority, RfqCommitPlan, RfqConfigFact, RfqDemand, RfqEvidenceBinding,
-    RfqFuture, RfqInsertPlan, RfqOfferInsertPlan, RfqProductFact, RfqRecordReceipt,
+    RfqEventInsert, RfqFuture, RfqInsertPlan, RfqOfferInsertPlan, RfqOfferLineInsert,
+    RfqProductFact, RfqRecordReceipt,
     RfqSource, RfqSourceAuthority, RfqSourceItem, RfqSourceRequest, RfqSupplierFact,
     RfqWarehouseFact, RfqWriteRepository, RfqWriteStaging, StoredRfqReceipt, OPERATION_CREATE,
 };
@@ -169,7 +170,7 @@ impl RfqWriteRepository for Repo {
         self.offer_plan = Some(plan.clone());
         Box::pin(async move { Ok(()) })
     }
-    fn insert_offer_line<'a>(&'a mut self, _: &'a str, _: usize, _: &'a str, _: i64, _: i64, _: i64, _: i64) -> RfqFuture<'a, (), Self::Error> {
+    fn insert_offer_line<'a>(&'a mut self, _: &'a RfqOfferLineInsert<'a>) -> RfqFuture<'a, (), Self::Error> {
         self.note("insert_offer_line");
         Box::pin(async move { Ok(()) })
     }
@@ -189,9 +190,9 @@ impl RfqWriteRepository for Repo {
         self.note("apply_status");
         Box::pin(async move { Ok(()) })
     }
-    fn insert_event<'a>(&'a mut self, _: &'a RfqActor, _: &'a str, _: &'a str, _: i64, action: &'a str, _: &'a str, offer_id: Option<&'a str>, _: TimestampMillis) -> RfqFuture<'a, (), Self::Error> {
+    fn insert_event<'a>(&'a mut self, event: &'a RfqEventInsert<'a>) -> RfqFuture<'a, (), Self::Error> {
         self.note("insert_event");
-        self.events.push((action.to_owned(), offer_id.map(ToOwned::to_owned)));
+        self.events.push((event.action.to_owned(), event.offer_id.map(ToOwned::to_owned)));
         Box::pin(async move { Ok(()) })
     }
     fn insert_receipt<'a>(&'a mut self, _: &'a RfqCommitPlan, _: &'a str, _: &'a str, _: &'a str, _: &'a str) -> RfqFuture<'a, bool, Self::Error> {

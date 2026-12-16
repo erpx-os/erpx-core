@@ -98,8 +98,8 @@ pub async fn legal_export<P: LegalRecordsPorts>(
 ) -> Result<LegalExport, LegalRecordsError> {
     authorize_export(actor)?;
     parse_detail_id(id)?;
-    if let Some(format) = format {
-        if !matches!(format, "txt" | "pdf" | "docx") {
+    if let Some(format) = format
+        && !matches!(format, "txt" | "pdf" | "docx") {
             return Err(BusinessError::new(
                 erpx_platform_shared_server::public::FailureKind::InvalidInput,
                 "LEGAL_EXPORT_FORMAT",
@@ -107,7 +107,6 @@ pub async fn legal_export<P: LegalRecordsPorts>(
             )
             .into());
         }
-    }
     ports.export(actor, id, format).await
 }
 

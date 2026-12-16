@@ -953,11 +953,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::Cancel => {
                 if !["planned", "reserved"].contains(&order.status.as_str()) {
@@ -980,11 +980,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.lines = lines;
                 self.entry_date = entry_date;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::Issue => {
                 if order.status != "reserved" {
@@ -1175,11 +1175,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::PassQc => {
                 if order.status != "awaiting_qc" {
@@ -1319,11 +1319,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
         }
     }
@@ -1877,40 +1877,6 @@ async fn prepare_order_journal<C: Clock + Sync>(
     .map_err(journal_error)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ManufacturingOrderAction, utc_date, valid_date};
-
-    #[test]
-    fn cancel_action_uses_the_native_owner_contract() {
-        let action = ManufacturingOrderAction::parse("cancel").expect("cancel is native");
-        assert_eq!(action.as_str(), "cancel");
-        assert_eq!(action.status(), "cancelled");
-        assert_eq!(action.permission(), "records.write");
-        assert!(action.capabilities().contains(&"manufacturing.execution"));
-        assert!(action.capabilities().contains(&"inventory.stock-core"));
-        let scrap = ManufacturingOrderAction::parse("scrap").expect("scrap is native");
-        assert_eq!(scrap.as_str(), "scrap");
-        assert_eq!(scrap.status(), "cancelled");
-        assert_eq!(scrap.permission(), "records.review");
-        assert!(scrap.capabilities().contains(&"finance.production-costing"));
-    }
-
-    #[test]
-    fn utc_date_derives_the_retained_iso_day() {
-        assert_eq!(utc_date(0), "1970-01-01");
-        assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
-    }
-
-    #[test]
-    fn entry_date_validation_rejects_malformed_dates() {
-        assert!(valid_date("2026-11-13"));
-        assert!(!valid_date("2026-13-13"));
-        assert!(!valid_date("2026-11-3"));
-        assert!(!valid_date("13/11/2026"));
-    }
-}
-
 struct Ids;
 
 impl IdentifierSource for Ids {
@@ -2057,5 +2023,39 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
                 },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ManufacturingOrderAction, utc_date, valid_date};
+
+    #[test]
+    fn cancel_action_uses_the_native_owner_contract() {
+        let action = ManufacturingOrderAction::parse("cancel").expect("cancel is native");
+        assert_eq!(action.as_str(), "cancel");
+        assert_eq!(action.status(), "cancelled");
+        assert_eq!(action.permission(), "records.write");
+        assert!(action.capabilities().contains(&"manufacturing.execution"));
+        assert!(action.capabilities().contains(&"inventory.stock-core"));
+        let scrap = ManufacturingOrderAction::parse("scrap").expect("scrap is native");
+        assert_eq!(scrap.as_str(), "scrap");
+        assert_eq!(scrap.status(), "cancelled");
+        assert_eq!(scrap.permission(), "records.review");
+        assert!(scrap.capabilities().contains(&"finance.production-costing"));
+    }
+
+    #[test]
+    fn utc_date_derives_the_retained_iso_day() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn entry_date_validation_rejects_malformed_dates() {
+        assert!(valid_date("2026-11-13"));
+        assert!(!valid_date("2026-13-13"));
+        assert!(!valid_date("2026-11-3"));
+        assert!(!valid_date("13/11/2026"));
     }
 }

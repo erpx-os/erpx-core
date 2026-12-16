@@ -27,7 +27,8 @@ use erpx_procurement_server::public::supplier_bill_command::{
     CapturePreparedLine, CaptureReceiptFact, PgSupplierBillCommand, PolicyHead, PostingConfig,
     StoredSupplierBillReceipt, SupplierBillCapturePlan, SupplierBillCommandActor,
     SupplierBillCommandFuture, SupplierBillCommandRepository, SupplierBillCommandStaging,
-    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillPolicyPlan, SupplierBillReadback,
+    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillInsertReceipt, SupplierBillPolicyPlan,
+    SupplierBillReadback,
     SupplierBillRecordReceipt, capture_supplier_bill, decide_supplier_bill, save_supplier_bill_policy,
 };
 use erpx_procurement_server::public::supplier_bill_command_http::{
@@ -57,7 +58,7 @@ use erpx_procurement_server::public::supplier_promise_history_http::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
 };
 use serde_json::Value;
@@ -912,9 +913,10 @@ impl<C: Clock + Send + Sync + 'static> ProcurementService<C> {
             .await
     }
 
-    /// Native supplier-bill decision: retained `finance.read` + `finance.write`
-    /// + `finance.approve` permissions with settle-existing admission. A
-    /// return of a draft invoice voids it and clears its links in-unit.
+    /// Native supplier-bill decision: retained `finance.read`,
+    /// `finance.write` and `finance.approve` permissions with
+    /// settle-existing admission. A return of a draft invoice voids it
+    /// and clears its links in-unit.
     pub async fn decide_bill(
         &self,
         host: &str,
@@ -1690,29 +1692,9 @@ impl<'c> SupplierBillCommandRepository for BillCommandUnit<'c> {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierBillCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierBillInsertReceipt<'a>,
     ) -> SupplierBillCommandFuture<'a, bool, Self::Error> {
-        Box::pin(async move {
-            self.repository
-                .insert_receipt(
-                    key,
-                    operation,
-                    actor,
-                    request_fingerprint,
-                    record_id,
-                    result_json,
-                    authority_json,
-                    now,
-                )
-                .await
-        })
+        Box::pin(async move { self.repository.insert_receipt(receipt).await })
     }
 
     fn audit<'a>(
@@ -1965,8 +1947,7 @@ impl<'c> BillCommandUnit<'c> {
                                 ),
                             },
                         )
-                        .await
-                        .map_err(Error::from)?;
+                        .await?;
                         execute_notification_statement(
                             self.connection(),
                             &statement.sql,
@@ -1982,8 +1963,7 @@ impl<'c> BillCommandUnit<'c> {
                         &match_id,
                         &key,
                     )
-                    .await
-                    .map_err(Error::from)?;
+                    .await?;
                     execute_notification_statement(
                         self.connection(),
                         &statement.sql,

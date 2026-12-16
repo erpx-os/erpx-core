@@ -12,7 +12,8 @@ use crate::application::supplier_bill_command::{
     BillHead, CaptureAttributes, CaptureLineFact, CaptureOrderFact, CapturePostingFact,
     CapturePreparedLine, CaptureReceiptFact, PolicyHead, PostingConfig, StoredSupplierBillReceipt,
     SupplierBillCapturePlan, SupplierBillCommandFuture, SupplierBillCommandRepository,
-    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillPolicyPlan,
+    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillInsertReceipt,
+    SupplierBillPolicyPlan,
 };
 use crate::domain::supplier_bill_command::{
     SupplierBillCommandActor, SupplierBillReadback, SupplierBillRecordReceipt,
@@ -34,7 +35,7 @@ impl<'c> PgSupplierBillCommand<'c> {
 
     /// Composition-owned cross-owner staging shares the caller transaction.
     pub fn connection(&mut self) -> &mut PgConnection {
-        &mut self.connection
+        self.connection
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -417,9 +418,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await?;
             image
                 .map(|text| serde_json::from_str(&text).map_err(|_| invalid_image()))
-                .transpose()
-                .map_err(Into::into)
-        })
+                .transpose()})
     }
 
     fn verify_capture_receipts<'a>(
@@ -543,7 +542,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await;
             match inserted {
                 Ok(_) => Ok(()),
-                Err(error) if is_conflict(&error) => Err(changed().into()),
+                Err(error) if is_conflict(&error) => Err(changed()),
                 Err(error) => Err(error.into()),
             }
         })
@@ -574,7 +573,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await;
             match inserted {
                 Ok(_) => Ok(()),
-                Err(error) if is_conflict(&error) => Err(changed().into()),
+                Err(error) if is_conflict(&error) => Err(changed()),
                 Err(error) => Err(error.into()),
             }
         })
@@ -607,7 +606,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
                 .await;
                 match inserted {
                     Ok(_) => (),
-                    Err(error) if is_conflict(&error) => return Err(changed().into()),
+                    Err(error) if is_conflict(&error) => return Err(changed()),
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -738,14 +737,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierBillCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierBillInsertReceipt<'a>,
     ) -> SupplierBillCommandFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
@@ -755,14 +747,14 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
                   authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
-            .bind(key)
-            .bind(operation)
-            .bind(&actor.user_id)
-            .bind(request_fingerprint)
-            .bind(record_id)
-            .bind(result_json)
-            .bind(now.get())
-            .bind(authority_json)
+            .bind(receipt.key)
+            .bind(receipt.operation)
+            .bind(&receipt.actor.user_id)
+            .bind(receipt.request_fingerprint)
+            .bind(receipt.record_id)
+            .bind(receipt.result_json)
+            .bind(receipt.now.get())
+            .bind(receipt.authority_json)
             .execute(&mut *self.connection)
             .await?
             .rows_affected();

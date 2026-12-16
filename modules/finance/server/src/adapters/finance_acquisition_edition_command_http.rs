@@ -22,7 +22,7 @@
 //! registered origin; non-production additionally admits the
 //! local `:3443` origin on `.erpx.localhost` hosts.
 use super::finance_acquisition_edition_command::{
-    AcquisitionCalculationResult, AcquisitionEditionDecisionInput, AcquisitionEditionInput,
+    AcquisitionEditionDecisionInput, AcquisitionEditionInput,
     DecidedAcquisitionEditionResult, PreparedAcquisitionEditionResult, validate_acquisition_input,
     validate_decision_input,
 };

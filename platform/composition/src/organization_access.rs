@@ -25,7 +25,7 @@ use erpx_organization_server::public::position_moves::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use std::sync::Arc;
 
@@ -236,8 +236,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationAccessHttpBackend
                 .read(request.host, proof, move || Ok(selection))
                 .await
                 .map_err(business)?;
-            record_value(&data).map_err(Into::into)
-        })
+            record_value(&data)})
     }
 }
 

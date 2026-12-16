@@ -1,7 +1,8 @@
 //! Native Finance bank-match commands (CSV mapping, mapped CSV import, match-group propose + decide).
 pub use crate::adapters::finance_bank_match_command::{
     BankCsvColumnsInput, BankCsvImportInput, BankCsvMappingInput, BankMatchDecisionInput,
-    BankMatchGroupInput, CreatedBankCsvMappingResult, DecidedBankMatchResult,
+    BankMatchGroupInput, CreatedBankCsvMappingResult, DecideBankMatchGroupParams,
+    DecidedBankMatchResult,
     FinanceBankMatchCommandActor, FinanceBankMatchCommandFacts, ImportedBankCsvResult,
     PreparedBankCsvImport, PreparedBankCsvMapping, PreparedBankMatchDecision,
     PreparedBankMatchGroup, ProposedBankMatchResult, create_bank_csv_mapping,

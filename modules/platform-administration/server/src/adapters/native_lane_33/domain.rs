@@ -42,10 +42,13 @@ pub struct ReleaseChildImage {
     pub image: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidImage;
+
 impl ReleaseChildImage {
-    pub fn new(image: String) -> Result<Self, ()> {
+    pub fn new(image: String) -> Result<Self, InvalidImage> {
         if image.is_empty() || image.len() > 1_048_576 || !image.starts_with('{') {
-            return Err(());
+            return Err(InvalidImage);
         }
         Ok(Self { image })
     }

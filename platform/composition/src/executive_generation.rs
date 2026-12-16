@@ -409,7 +409,7 @@ impl ExecutiveGenerationFailure {
 
 pub enum ExecutiveProviderOutcome {
     Ready {
-        proposal: ExecutiveGenerationProposal,
+        proposal: Box<ExecutiveGenerationProposal>,
         input_tokens: i64,
         output_tokens: i64,
     },
@@ -1132,8 +1132,8 @@ async fn enqueue<C: Clock + Send + Sync + 'static>(
                     // Older jobs already own their queue key. Preserve exact
                     // replay in the current scope without treating their saved
                     // WorkContext projection as a native authority witness.
-                    if let Some(prior) = PgExecutiveGeneration::new(connection).job(&key).await? {
-                        if QueuedWorkBinding::parse(&prior.actor_json).is_err() {
+                    if let Some(prior) = PgExecutiveGeneration::new(connection).job(&key).await?
+                        && QueuedWorkBinding::parse(&prior.actor_json).is_err() {
                             editable_report(
                                 connection,
                                 current,
@@ -1158,7 +1158,6 @@ async fn enqueue<C: Clock + Send + Sync + 'static>(
                             }
                             return Ok(json!({"id": key}));
                         }
-                    }
                     let mut authority = QueueAuthority {
                         current,
                         clock: clock.as_ref(),
@@ -1452,7 +1451,7 @@ fn resolve_target<'a, C>(
     } else {
         let mut candidates = targets
             .iter()
-            .filter(|((h, s, _), _)| h == &host && s == holding_slug);
+            .filter(|((h, s, _), _)| h == host && s == holding_slug);
         let (_, target) = candidates.next().ok_or_else(missing)?;
         if candidates.next().is_some() {
             return Err(BusinessError::new(

@@ -123,6 +123,15 @@ async fn read_file(
     })
 }
 
+pub struct DiscardRequest<'a> {
+    pub actor: &'a MessagingActor,
+    pub assignment_id: &'a str,
+    pub command_key: &'a str,
+    pub file_id: &'a str,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 /// Discard one original unsent attachment.
 ///
 /// The caller owns the SERIALIZABLE transaction and the purchase admission.
@@ -132,14 +141,17 @@ async fn read_file(
 /// rechecks the conversation version that was authorized.
 pub async fn discard_file<P: MessagingFileDiscardPort + ?Sized>(
     connection: &mut PgConnection,
-    actor: &MessagingActor,
-    assignment_id: &str,
-    command_key: &str,
-    file_id: &str,
-    reason: &str,
-    now: i64,
+    request: DiscardRequest<'_>,
     port: &P,
 ) -> Result<DiscardReceipt, UnitError> {
+    let DiscardRequest {
+        actor,
+        assignment_id,
+        command_key,
+        file_id,
+        reason,
+        now,
+    } = request;
     command_ledger::require_serializable(connection, "MESSAGING_SERIALIZABLE_REQUIRED").await?;
     if !valid_file_id(file_id) {
         return Err(UnitError::Business(

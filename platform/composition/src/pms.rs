@@ -97,7 +97,7 @@ use erpx_pms_server::public::pms_http::{
     PmsWorkspaceSelection, PmsWorkspaceView,
 };
 use erpx_pms_server::public::pms_workspace::{
-    PmsWorkspaceCommandDisposition, classify, read_pms_workspace,
+    PmsWorkspaceCommandDisposition, PmsWorkspaceReadRequest, classify, read_pms_workspace,
 };
 use erpx_pms_server::public::property::{
     PgPmsPropertyPorts, PgPmsPropertyRepository, PmsPropertyActor, PmsPropertyCommand,
@@ -111,7 +111,7 @@ use erpx_pms_server::public::refund::{
     PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
     PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail, PmsRefundPart, PmsRefundPayment,
     PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
-    PmsRefundRequest, PmsRefundResult, PmsRefundSelection, approve_refund, parse_parts,
+    PmsRefundRequest, PmsRefundResult, PmsRefundSelection, RetryRefund, approve_refund, parse_parts,
     recover_receipt, refunds_for_finance, request_refund, retry_refund, settle_refund,
 };
 use erpx_pms_server::public::report::{
@@ -1023,7 +1023,7 @@ impl PmsRefundProvider for PmsRefundProviderImpl {
                 .acquire()
                 .await
                 .map_err(|_| refund_provider_unavailable())?;
-            let mut repository = PgPmsBookingMailRepository::new(&mut *connection);
+            let mut repository = PgPmsBookingMailRepository::new(&mut connection);
             let facts = repository
                 .load_mail_facts(&payment.property_id, &payment.reservation_id)
                 .await
@@ -2608,11 +2608,10 @@ async fn booking_allocation_facts(
                 .get("originalId")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty());
-            if let Some(original_id) = original_id {
-                if !refund_ids.iter().any(|id| id == original_id) {
+            if let Some(original_id) = original_id
+                && !refund_ids.iter().any(|id| id == original_id) {
                     refund_ids.push(original_id.to_owned());
                 }
-            }
             records.push(record);
         }
     }
@@ -2992,7 +2991,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             id,
                         };
                         let mut repository = PgPmsPaymentStatusRead::new(connection);
-                        Ok(pms_payment_status(&facts, &mut repository).await?)
+                        pms_payment_status(&facts, &mut repository).await
                     })
                 },
             )
@@ -3258,7 +3257,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let Some(config) = booking_mail.clone() else {
                             return Err(unavailable().into());
                         };
-                        let actor = pms_actor(&current)?;
+                        let actor = pms_actor(current)?;
                         let authority = PmsStaffBookingAuthority {
                             user_id: actor.user_id,
                             company_id: actor.company_id,
@@ -3337,7 +3336,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 now,
                             )
                             .await?;
-                            Ok(StaffBookingChangeOutcome::Confirm(confirmed))
+                            Ok(StaffBookingChangeOutcome::Confirm(Box::new(confirmed)))
                         }
                     })
                 },
@@ -3990,7 +3989,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             .into());
                         }
                         let mut entitlement = PmsEntitlementImpl;
-                        let _ = entitlement
+                        entitlement
                             .entitlement(&actor.company_id)
                             .await?
                             .require_history()?;
@@ -4033,12 +4032,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             let data = read_pms_workspace(
                                 connection,
                                 &actor,
-                                current.beta(),
-                                &selection,
-                                &mut cross_owner,
-                                &mut staff,
-                                &mut entitlement,
-                                now,
+                                PmsWorkspaceReadRequest {
+                                    beta: current.beta(),
+                                    selection: &selection,
+                                    cross_owner: &mut cross_owner,
+                                    staff_directory: &mut staff,
+                                    entitlement: &mut entitlement,
+                                    now,
+                                },
                             )
                             .await?;
                             return Ok(PmsHttpResponse {
@@ -4346,7 +4347,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                         guest_ids.push(part.guest_account_id.clone());
                                     }
                                 }
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4412,7 +4412,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 if queued.len() != outcomes.len() {
                                     return Err(Error::from(unavailable()));
                                 }
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4481,11 +4480,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     &mut repository,
                                     &provider,
                                     &guard,
-                                    &actor,
-                                    &person_ids,
-                                    refund_field(&command, "id")?,
-                                    refund_field(&command, "reason")?,
-                                    now,
+                                    RetryRefund {
+                                        actor: &actor,
+                                        person_ids: &person_ids,
+                                        id: refund_field(&command, "id")?,
+                                        reason: refund_field(&command, "reason")?,
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 serde_json::to_value(&result)
@@ -4532,7 +4533,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     pre_property.ok_or_else(|| Error::from(unavailable()))?;
                                 let guest_ids =
                                     pre_guest.map(|guest| vec![guest]).unwrap_or_default();
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4678,7 +4678,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     "Hotel not found in this workspace.",
                                 )
                             })?;
-                        drop(repository);
                         poster
                             .post_effects(
                                 connection,

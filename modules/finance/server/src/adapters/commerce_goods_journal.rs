@@ -98,7 +98,7 @@ impl CommerceGoodsValuation {
                 "The goods value is invalid.",
             ));
         }
-        convert_at_fx(document_minor, self.fx.micros).map_err(|error| valuation_error(error))
+        convert_at_fx(document_minor, self.fx.micros).map_err(valuation_error)
     }
 }
 
@@ -606,6 +606,8 @@ pub async fn post_commerce_goods_journal<C: Clock + Sync>(
     Ok(plan.journal_id().to_owned())
 }
 
+type StoredJournal = (String, Option<String>, String, String, Option<i64>, String);
+
 #[allow(clippy::too_many_arguments)]
 async fn replay_matches(
     c: &mut PgConnection,
@@ -618,7 +620,7 @@ async fn replay_matches(
     amount: i64,
     base_value: i64,
 ) -> Result<bool, Error> {
-    let existing: Option<(String, Option<String>, String, String, Option<i64>, String)> =
+    let existing: Option<StoredJournal> =
         sqlx::query_as(
             "SELECT source_type,source_id,status,currency,fx_rate_micros,chart_id \
              FROM finance_journals WHERE id=$1 AND company_id=$2",

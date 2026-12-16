@@ -3,6 +3,7 @@
 //! `GET commerce/pricing`, pricing commands, customer notifications).
 //! Session/purchase facts reuse the finance posting-prerequisites
 //! binds exactly as `commerce_masters`/`commerce_invoicing` do (D1).
+#![cfg(feature = "private-field-api")]
 use erpx_commerce_server::public::commerce_notifications_http::{
     CommerceNotificationsHttpBackend, CommerceNotificationsHttpFuture,
     CommerceNotificationsHttpRequest,

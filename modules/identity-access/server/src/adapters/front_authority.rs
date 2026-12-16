@@ -933,11 +933,10 @@ pub fn front_has_permission(
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scopes) = &definition.permitted_scopes {
-        if !scopes.iter().any(|scope| scope == workspace_kind) {
+    if let Some(scopes) = &definition.permitted_scopes
+        && !scopes.iter().any(|scope| scope == workspace_kind) {
             return false;
         }
-    }
     if definition.identity_based {
         return !user_id.is_empty();
     }

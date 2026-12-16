@@ -206,24 +206,42 @@ pub fn classify_subjects(
 fn account_subject_id(company_id: &str, user_id: &str) -> String {
     let encoded = serde_json::to_string(&[company_id, user_id]).unwrap_or_default();
     let digest = Sha256::digest(encoded.as_bytes());
-    format!("account:{}", hex::encode(digest)[..40].to_string())
+    format!("account:{}", &hex::encode(digest)[..40])
+}
+
+pub struct AccessSnapshotInput<'a> {
+    pub scope: &'a PeopleSnapshotScope,
+    pub catalog: &'a PermissionCatalog,
+    pub subjects: Vec<Value>,
+    pub employees: &'a [Value],
+    pub members: &'a [Value],
+    pub control_accounts: &'a [Value],
+    pub organizations: Vec<Value>,
+    pub teams: Vec<Value>,
+    pub units: Vec<Value>,
+    pub roles: &'a [Value],
+    pub assignments: Vec<Value>,
+    pub authorizing_until: i64,
 }
 
 /// Full People access render snapshot from classified subjects.
 pub fn render_access_snapshot(
-    scope: &PeopleSnapshotScope,
-    catalog: &PermissionCatalog,
-    mut subjects: Vec<Value>,
-    employees: &[Value],
-    members: &[Value],
-    control_accounts: &[Value],
-    organizations: Vec<Value>,
-    teams: Vec<Value>,
-    units: Vec<Value>,
-    roles: &[Value],
-    assignments: Vec<Value>,
-    authorizing_until: i64,
+    input: AccessSnapshotInput<'_>,
 ) -> Value {
+    let AccessSnapshotInput {
+        scope,
+        catalog,
+        mut subjects,
+        employees,
+        members,
+        control_accounts,
+        organizations,
+        teams,
+        units,
+        roles,
+        assignments,
+        authorizing_until,
+    } = input;
     for account in control_accounts {
         let account_id = text(account, "id").unwrap_or_default();
         let person_id = members
@@ -374,20 +392,20 @@ mod tests {
         ];
         let (subjects, missing) = classify_subjects(&scope(), &[], &[], &[], &[], &assignments);
         assert_eq!(missing, vec!["ghost".to_owned()]);
-        let rendered = render_access_snapshot(
-            &scope(),
-            permission_catalog().unwrap(),
+        let rendered = render_access_snapshot(AccessSnapshotInput {
+            scope: &scope(),
+            catalog: &permission_catalog().unwrap(),
             subjects,
-            &[],
-            &[],
-            &[json!({"id":"ghost","name":"Ghost","email":"ghost@example.test"})],
-            vec![],
-            vec![],
-            vec![],
-            &[],
+            employees: &[],
+            members: &[],
+            control_accounts: &[json!({"id":"ghost","name":"Ghost","email":"ghost@example.test"})],
+            organizations: vec![],
+            teams: vec![],
+            units: vec![],
+            roles: &[],
             assignments,
-            9,
-        );
+            authorizing_until: 9,
+        });
         let subject = &rendered["subjects"][0];
         assert!(subject["id"].as_str().unwrap().starts_with("account:"));
         assert_eq!(subject["id"].as_str().unwrap().len(), len_account_id());

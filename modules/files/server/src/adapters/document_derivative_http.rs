@@ -280,15 +280,14 @@ async fn save(
                 "The original document is unavailable or changed.",
             ));
         }
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != target.origin {
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != target.origin {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "Use the application origin.",
                 ));
             }
-        }
         let key = command_key(&headers)?;
         let declared = unique_header(&headers, header::CONTENT_LENGTH)?
             .and_then(|value| value.parse::<usize>().ok())

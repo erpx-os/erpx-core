@@ -222,7 +222,7 @@ fn valid_date(value: &str) -> bool {
     else {
         return false;
     };
-    if month < 1 || month > 12 || day < 1 {
+    if !(1..=12).contains(&month) || day < 1 {
         return false;
     }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);

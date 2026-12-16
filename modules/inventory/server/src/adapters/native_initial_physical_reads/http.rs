@@ -225,10 +225,10 @@ fn target_for(
         .ok_or_else(missing)
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Option<Result<&'a str, BusinessError>> {
+) -> Option<Result<&str, BusinessError>> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {

@@ -16,7 +16,7 @@
 //! responsibilities supplied through the backend trait; the router
 //! never mints a session, actor, Company scope or permission.
 use super::finance_book_rule_command::{
-    BookOpeningRow, BookRuleDecisionInput, BookRulePrepareInput, DecidedBookRuleResult,
+    BookRuleDecisionInput, BookRulePrepareInput, DecidedBookRuleResult,
     PreparedBookRuleResult,
     validate_book_rule_decision_input, validate_book_rule_input,
 };

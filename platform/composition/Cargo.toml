@@ -753,3 +753,8 @@ required-features = ["existing-business"]
 name = "generic_bind_parity_postgres"
 path = "../../tests/integration/files/rust-generic-bind-parity.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "rust_talent_attachment_postgres"
+path = "../../tests/integration/files/rust-talent-attachment-postgres.test.rs"
+required-features = ["existing-business"]

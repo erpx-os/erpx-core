@@ -584,7 +584,7 @@ pub fn plan_stay_room(
     let mut superseded_tasks = Vec::new();
     let mut departure_task = None;
     if moving_in_house {
-        let mut room = facts.old_room.clone().ok_or_else(|| record_not_found())?;
+        let mut room = facts.old_room.clone().ok_or_else(record_not_found)?;
         let old = room_facts(&room)?;
         room.data["cleanliness"] = serde_json::Value::String("dirty".to_owned());
         room.data["cleaningCycle"] = serde_json::Value::from(old.cleaning_cycle + 1);

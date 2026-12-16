@@ -194,7 +194,7 @@ async fn ticket_portal_prepare_decide_respond_project_and_acknowledge() {
                 })
             );
             let projection = portal.projection(&customer).await.unwrap();
-            assert_eq!(projection.schema_available, true);
+            assert!(projection.schema_available);
             assert_eq!(projection.items.len(), 1);
             assert_eq!(projection.items[0].id, "support-portal-portal-prepare-1");
             assert_eq!(
@@ -263,6 +263,7 @@ async fn acknowledge_as_enrolled_customer(
         finance_journal_detail_http::FinanceJournalReadScopeHeaders,
         support_workspace::{
             SupportWorkspaceBackend, SupportWorkspaceConfiguration, SupportWorkspaceService,
+            SupportWorkspaceServiceInput,
         },
     };
     use erpx_platform_shared_server::public::{CompanyId, HoldingId};
@@ -315,20 +316,20 @@ async fn acknowledge_as_enrolled_customer(
     let modern_cookie = format!("__Host-erpx-product={}", modern.token.expose());
     let other_cookie = format!("__Host-erpx-product={}", other_holding.token.expose());
 
-    let service = SupportWorkspaceService::new(
-        Arc::new(review::account::fixture::account::policy()),
-        Arc::new(FinanceJournalReadScopeHeaders),
-        p.authorizer.clone(),
-        SupportWorkspaceConfiguration::new(
+    let service = SupportWorkspaceService::new(SupportWorkspaceServiceInput {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(FinanceJournalReadScopeHeaders),
+        authorizer: p.authorizer.clone(),
+        configuration: SupportWorkspaceConfiguration::new(
             HoldingId::new("h001").unwrap(),
             "acme".into(),
             CompanyId::new("company").unwrap(),
         ),
-        p.system.control.clone(),
-        p.system.holdings[0].clone(),
-        review::account::fixture::account::holding_registry(),
-        p.system.scenario.clock.clone(),
-    );
+        control: p.system.control.clone(),
+        holding_pool: p.system.holdings[0].clone(),
+        holdings: review::account::fixture::account::holding_registry(),
+        clock: p.system.scenario.clock.clone(),
+    });
     let router = ticket_portal_http_router(vec![TicketPortalHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),

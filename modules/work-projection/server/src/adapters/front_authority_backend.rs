@@ -70,13 +70,11 @@ fn headers_map(facts: &FrontHeaderFacts) -> HeaderMap {
         ("origin", facts.origin.as_deref()),
         ("cookie", facts.cookie.as_deref()),
     ] {
-        if let Some(value) = value {
-            if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
-                if let Ok(value) = HeaderValue::from_str(value) {
+        if let Some(value) = value
+            && let Ok(name) = HeaderName::from_bytes(name.as_bytes())
+                && let Ok(value) = HeaderValue::from_str(value) {
                     headers.insert(name, value);
                 }
-            }
-        }
     }
     headers
 }
@@ -300,15 +298,15 @@ impl FrontAuthorityBackend {
             options: options
                 .iter()
                 .map(|option| FrontRoleOptionFact {
-                    id: (*option).id.to_owned(),
-                    version: (*option).version,
+                    id: option.id.to_owned(),
+                    version: option.version,
                 })
                 .collect(),
             selection_revision: raw.selection.as_ref().map(|s| s.revision),
             selection_assignment_id: raw.selection.as_ref().and_then(|s| s.assignment_id.clone()),
             selection_assignment_version: raw.selection.as_ref().and_then(|s| s.assignment_version),
-            selected_assignment_id: selected.map(|option| (*option).id.to_owned()),
-            selected_assignment_version: selected.and_then(|option| (*option).version),
+            selected_assignment_id: selected.map(|option| option.id.to_owned()),
+            selected_assignment_version: selected.and_then(|option| option.version),
         })
     }
 

@@ -135,11 +135,10 @@ pub(crate) async fn benefits_people(
         engagement_id: employee.engagement_id.clone(),
     });
     let mut person_ids = extra_person_ids.to_vec();
-    if let Some(worker) = &worker {
-        if !person_ids.iter().any(|id| id == &worker.person_id) {
+    if let Some(worker) = &worker
+        && !person_ids.iter().any(|id| id == &worker.person_id) {
             person_ids.push(worker.person_id.clone());
         }
-    }
     let names = if person_ids.is_empty() {
         Vec::new()
     } else {
@@ -392,7 +391,6 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
-        let personal = personal;
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -437,19 +435,20 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         .await?;
                         let (entitlement, witness) =
                             benefits_entitlement(connection, &holding, &company, now).await?;
-                        let mut repository = PgBenefitsWorkspaceRead::new(connection);
-                        let mut people = BenefitsPeopleSnapshot { worker, names };
-                        let mut entitlement = BenefitsEntitlementSnapshot(entitlement);
-                        let workspace = benefits_workspace(
-                            &actor,
-                            personal,
-                            &mut repository,
-                            &mut people,
-                            &mut entitlement,
-                            now,
-                        )
-                        .await?;
-                        drop(repository);
+                        let workspace = {
+                            let mut repository = PgBenefitsWorkspaceRead::new(connection);
+                            let mut people = BenefitsPeopleSnapshot { worker, names };
+                            let mut entitlement = BenefitsEntitlementSnapshot(entitlement);
+                            benefits_workspace(
+                                &actor,
+                                personal,
+                                &mut repository,
+                                &mut people,
+                                &mut entitlement,
+                                now,
+                            )
+                            .await?
+                        };
                         person.require_current(connection).await.map_err(business)?;
                         let catalogue = current_package_catalogue()?;
                         PgCompanyPurchaseReader::new(
@@ -513,19 +512,20 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         let (entitlement, witness) =
                             benefits_entitlement(connection, &holding, &company, now).await?;
                         let purchase = entitlement.purchase();
-                        let mut repository = PgBenefitsWorkspaceRead::new(connection);
-                        let mut people = BenefitsPeopleSnapshot { worker, names };
-                        let mut entitlement_port = BenefitsEntitlementSnapshot(entitlement);
-                        let detail = benefits_election_detail(
-                            &actor,
-                            &id,
-                            &mut repository,
-                            &mut people,
-                            &mut entitlement_port,
-                            now,
-                        )
-                        .await?;
-                        drop(repository);
+                        let detail = {
+                            let mut repository = PgBenefitsWorkspaceRead::new(connection);
+                            let mut people = BenefitsPeopleSnapshot { worker, names };
+                            let mut entitlement_port = BenefitsEntitlementSnapshot(entitlement);
+                            benefits_election_detail(
+                                &actor,
+                                &id,
+                                &mut repository,
+                                &mut people,
+                                &mut entitlement_port,
+                                now,
+                            )
+                            .await?
+                        };
                         person.require_current(connection).await.map_err(business)?;
                         let catalogue = current_package_catalogue()?;
                         PgCompanyPurchaseReader::new(

@@ -1154,25 +1154,40 @@ async fn fresh_id(c: &mut PgConnection) -> Result<String, Error> {
     Ok(id)
 }
 
+struct CommitParams<'a, T> {
+    c: &'a mut PgConnection,
+    actor: &'a FinanceBankMatchCommandActor,
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    expected_rows: u64,
+    result: &'a T,
+}
+
 /// Commit one admitted owner write with its workflow receipt
 /// envelope on the caller's unit. `expected_rows` is the retained
 /// statement-row count of the kind for this shape.
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &FinanceBankMatchCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    expected_rows: u64,
-    result: &T,
-) -> Result<T, Error>
+async fn commit<T>(params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitParams {
+        c,
+        actor,
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        expected_rows,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1538,19 +1553,19 @@ pub async fn create_bank_csv_mapping(
     let id = fresh_id(c).await?;
     let request_hash = fingerprint(actor, MAPPING_OPERATION, &id, &canonical);
     let result = CreatedBankCsvMappingResult { id: id.clone() };
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        MAPPING_KIND,
-        mapping_values(&prepared, &canonical, actor, &id, now),
-        command,
+        kind: MAPPING_KIND,
+        values: mapping_values(&prepared, &canonical, actor, &id, now),
+        key: command,
         now,
-        MAPPING_OPERATION,
-        &id,
-        &request_hash,
-        1,
-        &result,
-    )
+        operation: MAPPING_OPERATION,
+        record_id: &id,
+        request_hash: &request_hash,
+        expected_rows: 1,
+        result: &result,
+    })
     .await
 }
 
@@ -1631,19 +1646,19 @@ pub async fn import_mapped_bank_csv(
         serde_json::from_value(Value::Object(merged)).map_err(|_| unavailable())?;
     let file_id = fresh_id(c).await?;
     let request_hash = fingerprint(actor, IMPORT_OPERATION, &statement_id, &input_json);
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        IMPORT_FILE_KIND,
-        import_file_values(actor, &prepared, &file_id, &file_hash, &statement_id, now),
-        command,
+        kind: IMPORT_FILE_KIND,
+        values: import_file_values(actor, &prepared, &file_id, &file_hash, &statement_id, now),
+        key: command,
         now,
-        IMPORT_OPERATION,
-        &statement_id,
-        &request_hash,
-        1,
-        &result,
-    )
+        operation: IMPORT_OPERATION,
+        record_id: &statement_id,
+        request_hash: &request_hash,
+        expected_rows: 1,
+        result: &result,
+    })
     .await
 }
 
@@ -1692,20 +1707,31 @@ pub async fn propose_bank_match_group(
         version: 1,
     };
     let expected_rows = 1 + allocations.len() as u64;
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        PROPOSE_KIND,
-        propose_values(actor, &source, &explanation, &id, now, &allocations),
-        command,
+        kind: PROPOSE_KIND,
+        values: propose_values(actor, &source, &explanation, &id, now, &allocations),
+        key: command,
         now,
-        PROPOSE_OPERATION,
-        &id,
-        &request_hash,
+        operation: PROPOSE_OPERATION,
+        record_id: &id,
+        request_hash: &request_hash,
         expected_rows,
-        &result,
-    )
+        result: &result,
+    })
     .await
+}
+
+pub struct DecideBankMatchGroupParams<'a> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a FinanceBankMatchCommandActor,
+    pub facts: &'a FinanceBankMatchCommandFacts,
+    pub command: &'a CommandKey,
+    pub group_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a BankMatchDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a bank match group (`confirm` / `reverse` / `reject`) on
@@ -1716,15 +1742,18 @@ pub async fn propose_bank_match_group(
 /// evidence (confirm only), guard rechecks as reads, then the
 /// decide commit. Result `{id,status,version}`.
 pub async fn decide_bank_match_group(
-    c: &mut PgConnection,
-    actor: &FinanceBankMatchCommandActor,
-    facts: &FinanceBankMatchCommandFacts,
-    command: &CommandKey,
-    group_id: &str,
-    action: &str,
-    input: &BankMatchDecisionInput,
-    now: i64,
+    params: DecideBankMatchGroupParams<'_>,
 ) -> Result<DecidedBankMatchResult, Error> {
+    let DecideBankMatchGroupParams {
+        c,
+        actor,
+        facts,
+        command,
+        group_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1826,19 +1855,19 @@ pub async fn decide_bank_match_group(
         version: group.version + 1,
     };
     let request_hash = fingerprint(actor, &operation, group_id, &input_json);
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        DECIDE_KIND,
-        decide_values(action, &bank_ids, &line_ids, status, actor, group_id, now),
-        command,
+        kind: DECIDE_KIND,
+        values: decide_values(action, &bank_ids, &line_ids, status, actor, group_id, now),
+        key: command,
         now,
-        &operation,
-        group_id,
-        &request_hash,
+        operation: &operation,
+        record_id: group_id,
+        request_hash: &request_hash,
         expected_rows,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 

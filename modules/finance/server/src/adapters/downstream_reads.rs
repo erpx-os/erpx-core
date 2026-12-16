@@ -369,17 +369,15 @@ fn trial_balance_dates(query: &TrialBalanceQuery) -> Result<ReportDates, Error> 
     let start_date = present(&query.start_date).map(ToOwned::to_owned);
     let end_date = present(&query.end_date).map(ToOwned::to_owned);
     for value in [&start_date, &end_date] {
-        if let Some(value) = value {
-            if !valid_calendar_date(value) {
+        if let Some(value) = value
+            && !valid_calendar_date(value) {
                 return Err(invalid_trial_balance_dates());
             }
-        }
     }
-    if let (Some(start), Some(end)) = (&start_date, &end_date) {
-        if start > end {
+    if let (Some(start), Some(end)) = (&start_date, &end_date)
+        && start > end {
             return Err(invalid_trial_balance_dates());
         }
-    }
     Ok(ReportDates {
         start_date,
         end_date,
@@ -401,17 +399,15 @@ fn ensure_period_found(requested: Option<&str>, exists: bool) -> Result<(), Erro
 /// validation failure wins over an unknown period.
 fn validate_statement_query_dates(query: &StatementsQuery) -> Result<(), Error> {
     for value in [&query.start_date, &query.end_date] {
-        if let Some(value) = value {
-            if !valid_calendar_date(value) {
+        if let Some(value) = value
+            && !valid_calendar_date(value) {
                 return Err(invalid_dates());
             }
-        }
     }
-    if let (Some(start), Some(end)) = (&query.start_date, &query.end_date) {
-        if start > end {
+    if let (Some(start), Some(end)) = (&query.start_date, &query.end_date)
+        && start > end {
             return Err(invalid_dates());
         }
-    }
     Ok(())
 }
 
@@ -656,8 +652,8 @@ pub async fn read_statements(
     let dates = resolve_dates(query, period)?;
     let charts = chart_ids(c, company).await?;
     let chart_id = resolve_chart(present(&query.chart_id), &charts)?;
-    if let Some(chart_id) = &chart_id {
-        if !chart_exists(c, company, chart_id).await? {
+    if let Some(chart_id) = &chart_id
+        && !chart_exists(c, company, chart_id).await? {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
                 "CHART_NOT_FOUND",
@@ -665,7 +661,6 @@ pub async fn read_statements(
             )
             .into());
         }
-    }
     let trial = trial_rows(c, company, None, chart_id.as_deref(), &dates, false).await?;
     let cumulative = ReportDates {
         start_date: None,
@@ -693,8 +688,8 @@ async fn read_trial_balance_with_exclude(
     let dates = trial_balance_dates(query)?;
     let charts = chart_ids(c, company).await?;
     let chart_id = resolve_chart(present(&query.chart_id), &charts)?;
-    if let Some(chart_id) = &chart_id {
-        if !chart_exists(c, company, chart_id).await? {
+    if let Some(chart_id) = &chart_id
+        && !chart_exists(c, company, chart_id).await? {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
                 "CHART_NOT_FOUND",
@@ -702,7 +697,6 @@ async fn read_trial_balance_with_exclude(
             )
             .into());
         }
-    }
     let period_id = present(&query.period_id);
     if let Some(period_id) = period_id {
         let exists = period_exists(c, company, period_id).await?;

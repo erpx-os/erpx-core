@@ -315,7 +315,7 @@ fn router_with_organization(
 
 fn key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
     let raw = unique_header(headers, HeaderName::from_static("idempotency-key"))?
-        .ok_or_else(|| invalid())?;
+        .ok_or_else(invalid)?;
     CommandKey::new(raw).map_err(|_| invalid())
 }
 

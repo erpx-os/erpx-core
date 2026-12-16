@@ -55,6 +55,16 @@ pub trait DailyPlanSnapshotPort: Send + Sync {
     ) -> DailyPlanFuture<'a, DailyPlanSnapshot>;
 }
 
+pub struct DailyPlanWrite<'a> {
+    pub actor: &'a DailyPlanActor,
+    pub date: &'a str,
+    pub items_json: &'a str,
+    pub version: i64,
+    pub key: &'a str,
+    pub now_ms: i64,
+    pub expected_version: i64,
+}
+
 /// Stored-plan persistence (TS `DailyPlanUnit.read/write`).
 pub trait DailyPlanStore: Send + Sync {
     fn read<'a>(
@@ -63,16 +73,7 @@ pub trait DailyPlanStore: Send + Sync {
         date: &'a str,
     ) -> DailyPlanFuture<'a, Option<PlanRow>>;
     /// Version-guarded upsert. `Err(Conflict)` is the stale-plan answer.
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()>;
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()>;
 }
 
 /// Idempotent replay lookup (`replayCommand(..., "daily.plan.save", ...)`).
@@ -202,23 +203,24 @@ impl DailyPlanStore for PgDailyPlanStore {
         })
     }
 
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()> {
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+        let DailyPlanWrite {
+            actor,
+            date,
+            items_json,
+            version,
+            key,
+            now_ms,
+            expected_version,
+        } = write;
+        let (version, now_ms, expected_version) = (*version, *now_ms, *expected_version);
         let unit = PgUnitOfWork::new(self.pool.clone());
         let (company, user, date, items_json, key) = (
             actor.company_id.clone(),
             actor.user_id.clone(),
-            date.to_owned(),
-            items_json.to_owned(),
-            key.to_owned(),
+            (*date).to_owned(),
+            (*items_json).to_owned(),
+            (*key).to_owned(),
         );
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -505,15 +507,15 @@ async fn save(
         };
         target
             .store
-            .write(
-                &actor,
-                &input.date,
-                &items_json,
-                result.version,
-                &key,
-                (target.now_ms)(),
-                input.expected_version,
-            )
+            .write(&DailyPlanWrite {
+                actor: &actor,
+                date: &input.date,
+                items_json: &items_json,
+                version: result.version,
+                key: &key,
+                now_ms: (target.now_ms)(),
+                expected_version: input.expected_version,
+            })
             .await?;
         Ok(result.wire())
     }
@@ -578,21 +580,21 @@ mod tests {
             let row = self.row.clone();
             Box::pin(async move { Ok(row) })
         }
-        fn write<'a>(
-            &'a self,
-            _: &'a DailyPlanActor,
-            date: &'a str,
-            items_json: &'a str,
-            version: i64,
-            key: &'a str,
-            now_ms: i64,
-            expected: i64,
-        ) -> DailyPlanFuture<'a, ()> {
-            self.writes.lock().unwrap().push((
-                date.to_owned(),
-                format!("{items_json}:{key}:{now_ms}"),
+        fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+            let DailyPlanWrite {
+                date,
+                items_json,
                 version,
-                expected,
+                key,
+                now_ms,
+                expected_version: expected,
+                ..
+            } = write;
+            self.writes.lock().unwrap().push((
+                (*date).to_owned(),
+                format!("{items_json}:{key}:{now_ms}"),
+                *version,
+                *expected,
             ));
             Box::pin(async move { Ok(()) })
         }

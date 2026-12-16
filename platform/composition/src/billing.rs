@@ -8,7 +8,7 @@ use erpx_billing_server::public::access_event_http::{
     BillingAccessEventHttpResponse, BillingOwnerWriteHttpRequest, BillingOwnerWriteHttpResponse,
 };
 use erpx_billing_server::public::admin_command::{
-    BillingAdminCommandRepository, PgBillingAdminCommand, execute_assign_target,
+    PgBillingAdminCommand, execute_assign_target,
     execute_revise_plan,
 };
 use erpx_billing_server::public::admin_command_http::{
@@ -47,7 +47,7 @@ use erpx_billing_server::public::invoice::{
 };
 use erpx_billing_server::public::invoice_http::{
     BillingInvoiceHttpBackend, BillingInvoiceHttpFuture, BillingInvoiceHttpRequest,
-    BillingInvoiceHttpResponse, BillingInvoiceHttpTarget,
+    BillingInvoiceHttpResponse,
 };
 use erpx_billing_server::public::retry_job::{RetryJob, execute_retry_job};
 use erpx_billing_server::public::retry_job_http::{
@@ -83,7 +83,7 @@ use erpx_billing_server::public::target_rollout_http::{
     BillingTargetRolloutHttpRequest, BillingTargetRolloutHttpResponse,
 };
 use erpx_billing_server::public::workspace::PgBillingWorkspace;
-use erpx_billing_server::public::workspace::{BillingActor, BillingWorkspace, billing_workspace};
+use erpx_billing_server::public::workspace::{BillingActor, billing_workspace};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
@@ -132,6 +132,7 @@ where
     factories.insert(holding.to_owned(), Arc::new(factory));
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn forecast_backend(
     holding: &str,
 ) -> Option<Arc<dyn erpx_billing_server::public::forecast_http::BillingForecastHttpBackend>> {
@@ -1550,26 +1551,6 @@ impl<C: Clock + Send + Sync + 'static> BillingRateTargetHttpBackend for BillingB
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_storage_limit_defaults_and_rejects_invalid_deployment_values() {
-        assert_eq!(parse_beta_storage_limit(None).unwrap(), 1_073_741_824);
-        assert_eq!(
-            parse_beta_storage_limit(Some(" 20000000000 ")).unwrap(),
-            20_000_000_000
-        );
-        for invalid in ["", "0", "-1", "abc", "1.5", "9007199254740992"] {
-            let error = parse_beta_storage_limit(Some(invalid))
-                .err()
-                .expect("invalid trusted storage caps fail closed");
-            assert_eq!(error.code, "BILLING_UNAVAILABLE");
-        }
-    }
-}
-
 pub struct BillingForecastBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
@@ -1918,5 +1899,24 @@ impl<C: Clock + Send + Sync + 'static> BillingHoldingTargetHttpBackend for Billi
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_storage_limit_defaults_and_rejects_invalid_deployment_values() {
+        assert_eq!(parse_beta_storage_limit(None).unwrap(), 1_073_741_824);
+        assert_eq!(
+            parse_beta_storage_limit(Some(" 20000000000 ")).unwrap(),
+            20_000_000_000
+        );
+        for invalid in ["", "0", "-1", "abc", "1.5", "9007199254740992"] {
+            let error = parse_beta_storage_limit(Some(invalid))
+                .expect_err("invalid trusted storage caps fail closed");
+            assert_eq!(error.code, "BILLING_UNAVAILABLE");
+        }
     }
 }

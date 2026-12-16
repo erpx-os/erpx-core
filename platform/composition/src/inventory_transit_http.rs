@@ -2,7 +2,7 @@
 //! cookie and rendered work-context CAS headers are verified again inside the
 //! command's own serializable transaction; this layer supplies no authority.
 use crate::http_scope::{BusinessScopeSlugs, selected_company_target};
-use crate::inventory_transit_commands::InventoryTransitCommand;
+use crate::inventory_transit_commands::{InventoryTransitCommand, TransitArgs};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -134,13 +134,15 @@ async fn post_transit<C: Clock + Send + Sync + 'static>(
                 let id = id.clone();
                 target
                     .dispatch(
-                        host,
-                        proof,
-                        move || captured.resolve(),
-                        id,
+                        TransitArgs {
+                            host,
+                            proof,
+                            workspace: move || captured.resolve(),
+                            id,
+                            wire,
+                            key,
+                        },
                         input,
-                        wire,
-                        key,
                     )
                     .await
             }
@@ -150,13 +152,15 @@ async fn post_transit<C: Clock + Send + Sync + 'static>(
                 let id = id.clone();
                 target
                     .receive(
-                        host,
-                        proof,
-                        move || captured.resolve(),
-                        id,
+                        TransitArgs {
+                            host,
+                            proof,
+                            workspace: move || captured.resolve(),
+                            id,
+                            wire,
+                            key,
+                        },
                         input,
-                        wire,
-                        key,
                     )
                     .await
             }
@@ -166,13 +170,15 @@ async fn post_transit<C: Clock + Send + Sync + 'static>(
                 let id = id.clone();
                 target
                     .loss(
-                        host,
-                        proof,
-                        move || captured.resolve(),
-                        id,
+                        TransitArgs {
+                            host,
+                            proof,
+                            workspace: move || captured.resolve(),
+                            id,
+                            wire,
+                            key,
+                        },
                         input,
-                        wire,
-                        key,
                     )
                     .await
             }
@@ -182,13 +188,15 @@ async fn post_transit<C: Clock + Send + Sync + 'static>(
                 let id = id.clone();
                 target
                     .decide_loss(
-                        host,
-                        proof,
-                        move || captured.resolve(),
-                        id,
+                        TransitArgs {
+                            host,
+                            proof,
+                            workspace: move || captured.resolve(),
+                            id,
+                            wire,
+                            key,
+                        },
                         input,
-                        wire,
-                        key,
                     )
                     .await
             }
@@ -198,13 +206,15 @@ async fn post_transit<C: Clock + Send + Sync + 'static>(
                 let id = id.clone();
                 target
                     .cancel(
-                        host,
-                        proof,
-                        move || captured.resolve(),
-                        id,
+                        TransitArgs {
+                            host,
+                            proof,
+                            workspace: move || captured.resolve(),
+                            id,
+                            wire,
+                            key,
+                        },
                         input,
-                        wire,
-                        key,
                     )
                     .await
             }

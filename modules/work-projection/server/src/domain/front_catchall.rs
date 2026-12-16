@@ -225,23 +225,23 @@ pub fn classify_put_upload(app_raw: &str, segments: &[String]) -> bool {
 
 /// Handover acknowledgement version (`x-erpx-handover-version`): absent
 /// header stays absent; a present one must match `^[1-9][0-9]{0,15}$` and
-/// be a safe integer. Err is the route's 422 case.
-pub fn parse_handover_version(header: Option<&str>) -> Result<Option<i64>, ()> {
+/// be a safe integer. The outer `None` is the route's 422 case.
+pub fn parse_handover_version(header: Option<&str>) -> Option<Option<i64>> {
     let Some(value) = header else {
-        return Ok(None);
+        return Some(None);
     };
     let valid_shape = !value.is_empty()
         && value.len() <= 16
         && value.as_bytes()[0] != b'0'
         && value.bytes().all(|byte| byte.is_ascii_digit());
     if !valid_shape {
-        return Err(());
+        return None;
     }
-    let parsed: i64 = value.parse().map_err(|_| ())?;
+    let parsed: i64 = value.parse().ok()?;
     if parsed > 9_007_199_254_740_991 {
-        return Err(());
+        return None;
     }
-    Ok(Some(parsed))
+    Some(Some(parsed))
 }
 
 /// Zod `z.string().uuid()` acceptance: hyphenated 8-4-4-4-12 hex with a
@@ -493,11 +493,10 @@ fn convert_guest_account(value: &Value) -> Result<Value, String> {
                 } else {
                     convert_guest_account(item)?
                 };
-                if let Some(existing) = output.get(name) {
-                    if *existing != next {
+                if let Some(existing) = output.get(name)
+                    && *existing != next {
                         return Err("GUEST_ACCOUNT_REFERENCE_CONFLICT".to_owned());
                     }
-                }
                 output.insert(name.to_owned(), next);
             }
             Ok(Value::Object(output))
@@ -671,11 +670,11 @@ mod tests {
 
     #[test]
     fn handover_version_matches_route_rule() {
-        assert_eq!(parse_handover_version(None), Ok(None));
-        assert_eq!(parse_handover_version(Some("1")), Ok(Some(1)));
+        assert_eq!(parse_handover_version(None), Some(None));
+        assert_eq!(parse_handover_version(Some("1")), Some(Some(1)));
         assert_eq!(
             parse_handover_version(Some("9007199254740991")),
-            Ok(Some(9_007_199_254_740_991))
+            Some(Some(9_007_199_254_740_991))
         );
         for bad in [
             "",
@@ -687,7 +686,7 @@ mod tests {
             "9007199254740992",
             "12345678901234567",
         ] {
-            assert_eq!(parse_handover_version(Some(bad)), Err(()), "{bad}");
+            assert_eq!(parse_handover_version(Some(bad)), None, "{bad}");
         }
     }
 

@@ -1130,7 +1130,7 @@ mod tests {
             error.message,
             "The publication dispatch actor source is not bound."
         );
-        let _enrichment = PublicationActorEnrichment::default();
+        let _enrichment = PublicationActorEnrichment;
     }
 
     #[test]

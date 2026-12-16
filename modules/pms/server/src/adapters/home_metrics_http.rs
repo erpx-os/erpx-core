@@ -173,8 +173,10 @@ impl From<PmsHotelMetric> for HotelMetricRow {
     }
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>;
+
 struct MetricsState {
-    targets: BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>,
+    targets: Targets,
 }
 
 /// Validate exact registered targets and index them by `(host, holding_slug)`.
@@ -182,7 +184,7 @@ struct MetricsState {
 /// rejection cannot drift between them.
 fn configured_targets(
     entries: impl IntoIterator<Item = (HomeMetricsTarget, Arc<dyn HomeMetricsRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -200,7 +202,7 @@ fn configured_targets(
     Ok(configured)
 }
 
-fn read_router_from(configured: BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>) -> Router {
+fn read_router_from(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pms/home-metrics",

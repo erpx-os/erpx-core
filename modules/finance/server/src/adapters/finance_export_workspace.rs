@@ -388,14 +388,13 @@ pub fn verify_report_snapshot_export(row: &Value) -> Result<FinanceRetainedExpor
         _ => return Err(unavailable()),
     };
     let sha256 = sha256_hex(&content);
-    if let Some(recorded) = present_text(row, "export_sha256") {
-        if recorded != sha256 {
+    if let Some(recorded) = present_text(row, "export_sha256")
+        && recorded != sha256 {
             return Err(conflict(
                 "REPORT_EXPORT_INTEGRITY",
                 "The retained export does not match its recorded checksum.",
             ));
         }
-    }
     Ok(FinanceRetainedExport {
         content,
         sha256,

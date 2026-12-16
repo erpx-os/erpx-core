@@ -41,22 +41,20 @@ impl OwnerWriteCommand {
         if !supported(&self.kind) || self.values.is_empty() || self.values.len() > 64 {
             return Err(invalid());
         }
-        if let Some(target) = &self.target {
-            if !matches!(target.as_str(), "room" | "team" | "social_draft") {
+        if let Some(target) = &self.target
+            && !matches!(target.as_str(), "room" | "team" | "social_draft") {
                 return Err(invalid());
             }
-        }
-        if let Some(predicate) = &self.predicate {
-            if predicate.is_empty()
+        if let Some(predicate) = &self.predicate
+            && (predicate.is_empty()
                 || predicate.len() > 4_000
                 || predicate.contains(';')
                 || predicate.contains("--")
                 || predicate.contains("/*")
-                || predicate.contains("*/")
+                || predicate.contains("*/"))
             {
                 return Err(invalid());
             }
-        }
         Ok(())
     }
 }

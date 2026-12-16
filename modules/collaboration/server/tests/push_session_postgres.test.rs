@@ -19,7 +19,8 @@ mod fixture;
 
 use erpx_collaboration_server::public::push_session::{
     JsString, PgPushSessionUnit, PushActor, PushSessionPorts, PushSessionUnit, RawJson,
-    endpoint_hash, push_disabled, register_push, remove_current_push_session, remove_push_device,
+    RegisterPush, endpoint_hash, push_disabled, register_push, remove_current_push_session,
+    remove_push_device,
     remove_push_session,
 };
 use erpx_collaboration_server::public::web_push::{
@@ -273,12 +274,14 @@ async fn pg_subscribe_seals_stores_and_evicts_previous_owner() {
                 register_push(
                     &mut unit,
                     &ports,
-                    &actor(C1, U1, Some("session-1")),
-                    ORIGIN,
-                    "/inbox",
-                    &raw(EP_A),
-                    10,
-                    "sub-1",
+                    RegisterPush {
+                        actor: &actor(C1, U1, Some("session-1")),
+                        origin: ORIGIN,
+                        inbox_path: "/inbox",
+                        raw: &raw(EP_A),
+                        now: 10,
+                        new_id: "sub-1",
+                    },
                 )
                 .await
                 .unwrap()
@@ -341,12 +344,14 @@ async fn pg_subscribe_seals_stores_and_evicts_previous_owner() {
                 register_push(
                     &mut unit,
                     &ports,
-                    &actor(C1, U1, Some("session-1")),
-                    ORIGIN,
-                    "/inbox",
-                    &raw(EP_A),
-                    20,
-                    "sub-ignored",
+                    RegisterPush {
+                        actor: &actor(C1, U1, Some("session-1")),
+                        origin: ORIGIN,
+                        inbox_path: "/inbox",
+                        raw: &raw(EP_A),
+                        now: 20,
+                        new_id: "sub-ignored",
+                    },
                 )
                 .await
                 .unwrap();
@@ -385,12 +390,14 @@ async fn pg_subscribe_seals_stores_and_evicts_previous_owner() {
                 register_push(
                     &mut unit,
                     &ports,
-                    &actor(C1, U1, Some("session-9")),
-                    ORIGIN,
-                    "/inbox",
-                    &raw(EP_A),
-                    30,
-                    "sub-9",
+                    RegisterPush {
+                        actor: &actor(C1, U1, Some("session-9")),
+                        origin: ORIGIN,
+                        inbox_path: "/inbox",
+                        raw: &raw(EP_A),
+                        now: 30,
+                        new_id: "sub-9",
+                    },
                 )
                 .await
                 .unwrap();
@@ -458,7 +465,7 @@ async fn pg_remove_device_disables_only_when_last_device_goes() {
                     &mut unit,
                     &ports,
                     &actor(C1, U1, Some("session-1")),
-                    Some(&JsString::from_str(EP_A)),
+                    Some(&JsString::from_text(EP_A)),
                     11,
                 )
                 .await
@@ -513,7 +520,7 @@ async fn pg_remove_device_disables_only_when_last_device_goes() {
                     &mut unit,
                     &ports,
                     &actor(C1, U1, Some("session-2")),
-                    Some(&JsString::from_str(EP_C)),
+                    Some(&JsString::from_text(EP_C)),
                     13,
                 )
                 .await
@@ -707,12 +714,14 @@ async fn pg_subscribe_rollback_and_seal_failure_leave_no_rows() {
                 register_push(
                     &mut unit,
                     &ports,
-                    &actor(C1, U1, Some("session-1")),
-                    ORIGIN,
-                    "/inbox",
-                    &raw(EP_A),
-                    10,
-                    "sub-rb",
+                    RegisterPush {
+                        actor: &actor(C1, U1, Some("session-1")),
+                        origin: ORIGIN,
+                        inbox_path: "/inbox",
+                        raw: &raw(EP_A),
+                        now: 10,
+                        new_id: "sub-rb",
+                    },
                 )
                 .await
                 .unwrap();
@@ -738,12 +747,14 @@ async fn pg_subscribe_rollback_and_seal_failure_leave_no_rows() {
                 register_push(
                     &mut unit,
                     &failing,
-                    &actor(C1, U1, Some("session-1")),
-                    ORIGIN,
-                    "/inbox",
-                    &raw(EP_A),
-                    10,
-                    "sub-seal",
+                    RegisterPush {
+                        actor: &actor(C1, U1, Some("session-1")),
+                        origin: ORIGIN,
+                        inbox_path: "/inbox",
+                        raw: &raw(EP_A),
+                        now: 10,
+                        new_id: "sub-seal",
+                    },
                 )
                 .await
                 .unwrap_err()

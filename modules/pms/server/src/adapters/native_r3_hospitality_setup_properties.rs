@@ -211,8 +211,10 @@ where
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>,
+    targets: Readers,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -269,7 +271,7 @@ pub struct PropertiesParams {
 
 fn reader_map(
     targets: Vec<(LaneTarget, Arc<dyn SetupPropertiesRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()

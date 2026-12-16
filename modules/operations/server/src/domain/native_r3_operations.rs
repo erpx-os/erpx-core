@@ -53,6 +53,7 @@ pub fn prelude_origin(origin: Option<&str>, public_origin: &str) -> Result<(), P
 
 /// Key gate: the retained handler rejects a missing key before reading the
 /// body or resolving the work context.
+#[cfg(test)]
 pub fn prelude_key(key: Option<&str>) -> Result<(), PreludeError> {
     match key {
         Some(value) if !value.is_empty() => Ok(()),
@@ -125,6 +126,7 @@ pub fn get_field_fallback(has_id: bool, detail_not_found: bool, modules: &[Strin
 }
 
 /// Module slugs from a validated native work-context object.
+#[cfg(test)]
 pub fn context_modules(context: &Value) -> Vec<String> {
     match context.get("modules").and_then(Value::as_array) {
         Some(modules) => modules
@@ -315,12 +317,14 @@ pub fn browser_envelope(data: Value) -> Value {
     serde_json::json!({ "data": data })
 }
 
+#[cfg(test)]
 fn safe_int(value: Option<&Value>) -> bool {
     value
         .and_then(Value::as_i64)
         .is_some_and(|number| (1..=9_007_199_254_740_991).contains(&number))
 }
 
+#[cfg(test)]
 fn row_values(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.values().all(|item| {
@@ -333,6 +337,7 @@ fn row_values(value: &Value) -> bool {
     })
 }
 
+#[cfg(test)]
 fn field_exception_ok(row: &Value, source: &Value, company: &str) -> bool {
     let Some(e) = row.as_object() else {
         return false;
@@ -396,6 +401,7 @@ fn field_exception_ok(row: &Value, source: &Value, company: &str) -> bool {
 
 /// Mirror of `validFieldOperationsWorkspace` (operations-work-model): the
 /// field workspace reply shape a binding must prove before merging.
+#[cfg(test)]
 pub fn valid_field_workspace(value: &Value, company: &str) -> bool {
     let Some(v) = value.as_object() else {
         return false;
@@ -459,6 +465,7 @@ pub fn valid_field_workspace(value: &Value, company: &str) -> bool {
 }
 
 /// Mirror of `validFieldOperationsDetailRead`: detail reply shape for `id`.
+#[cfg(test)]
 pub fn valid_field_detail_read(value: &Value, company: &str, id: &str) -> bool {
     let Some(v) = value.as_object() else {
         return false;

@@ -226,10 +226,10 @@ fn valid_key(key: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -540,24 +540,24 @@ async fn matrix_export(
     respond(result)
 }
 
-async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Response> {
+async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Box<Response>> {
     let headers = request.headers().clone();
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
-        Err(_) => return Err(error_response(malformed())),
+        Err(_) => return Err(Box::new(error_response(malformed()))),
     };
     let key = match unique_header(&headers, HeaderName::from_static("idempotency-key")) {
         Ok(Some(key)) if valid_key(key) => key.to_owned(),
-        Ok(_) => return Err(error_response(key_required())),
-        Err(error) => return Err(error_response(error)),
+        Ok(_) => return Err(Box::new(error_response(key_required()))),
+        Err(error) => return Err(Box::new(error_response(error))),
     };
     match unique_header(&headers, header::CONTENT_TYPE) {
         Ok(Some(value)) if value.starts_with("application/json") => {}
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     }
     let value: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(value) if value.is_object() => value,
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     };
     Ok((headers, key, value))
 }
@@ -571,7 +571,7 @@ macro_rules! post_command {
         ) -> Response {
             let (headers, key, value) = match command_body(request).await {
                 Ok(parts) => parts,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             let build: fn(Value, String) -> IamConsoleHttpCommand = $build;
             match run(&state, &slug, &headers, build(value, key)).await {
@@ -606,7 +606,7 @@ async fn review_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         run(
@@ -630,7 +630,7 @@ async fn migration_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         run(
@@ -759,7 +759,7 @@ macro_rules! platform_post_command {
         ) -> Response {
             let (headers, key, value) = match command_body(request).await {
                 Ok(parts) => parts,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             let build: fn(Value, String) -> IamConsoleHttpCommand = $build;
             match platform_run(&state, &headers, build(value, key)).await {
@@ -800,7 +800,7 @@ async fn platform_review_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         platform_run(
@@ -823,7 +823,7 @@ async fn platform_migration_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         platform_run(

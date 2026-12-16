@@ -630,7 +630,7 @@ pub fn rule_source_id(rule_id: &str, engagement_id: &str, legacy: bool) -> Strin
     } else {
         format!(
             "gpo-rule:{}",
-            serde_json::json!([rule_id, engagement_id]).to_string()
+            serde_json::json!([rule_id, engagement_id])
         )
     }
 }

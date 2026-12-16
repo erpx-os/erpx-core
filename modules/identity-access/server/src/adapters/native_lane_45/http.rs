@@ -204,7 +204,7 @@ async fn read(
             serde_json::from_slice::<SessionListRequest>(&bytes).map_err(|_| invalid())?
         };
         let _ = body;
-        Ok::<_, BusinessError>(execute(reader.as_ref(), &user).await?)
+        execute(reader.as_ref(), &user).await
     }
     .await;
     match result {

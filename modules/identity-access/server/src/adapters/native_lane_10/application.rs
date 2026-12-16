@@ -126,7 +126,7 @@ pub async fn execute(
         AccountAccessReadRequest::InvitationByToken { token_hash, now } => reader
             .invitation_by_token(&token_hash, now)
             .await
-            .map(AccountAccessReadResult::Invitation),
+            .map(|value| AccountAccessReadResult::Invitation(value.map(Box::new))),
         AccountAccessReadRequest::RecoveryAccountEmail { user_id } => reader
             .recovery_account_email(&user_id)
             .await

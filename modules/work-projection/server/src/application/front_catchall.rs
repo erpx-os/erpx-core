@@ -783,11 +783,10 @@ async fn front_actor<B: FrontCatchAllBackend + ?Sized>(
     app: FrontAppKind,
 ) -> Result<FrontActorFacts, BusinessError> {
     let brand = brand_or_404(backend, request).await?;
-    if let Some(requested) = request.headers.front_company.as_deref() {
-        if !requested.is_empty() && requested != request.company_slug {
+    if let Some(requested) = request.headers.front_company.as_deref()
+        && !requested.is_empty() && requested != request.company_slug {
             return Err(front_not_found());
         }
-    }
     // PMS attachment content may carry the location in `frontLocation`
     // (the route regex `/attachment-links/[^/]+/content$` on the pathname).
     let content_location = if app == FrontAppKind::Pms
@@ -853,11 +852,10 @@ fn front_location(request: &FrontCatchAllRequest, content_location: Option<&str>
             return trimmed.to_owned();
         }
     }
-    if let Some(content) = content_location {
-        if !content.is_empty() {
+    if let Some(content) = content_location
+        && !content.is_empty() {
             return content.to_owned();
         }
-    }
     "holding".to_owned()
 }
 
@@ -1324,18 +1322,20 @@ async fn pms_home_post<B: FrontCatchAllBackend + ?Sized>(
             "The native Collaboration service is unavailable.",
         ));
     }
-    let handover_version =
-        if social.len() == 3 && social[0] == "handover" && social[2] == "acknowledgement" {
-            parse_handover_version(request.headers.handover_version.as_deref()).map_err(|()| {
-                error(
-                    FailureKind::InvalidInput,
-                    "HANDOVER_VERSION_INVALID",
-                    "Provide the handover version shown on this page.",
-                )
-            })?
-        } else {
-            None
-        };
+    let handover_version = if social.len() == 3
+        && social[0] == "handover"
+        && social[2] == "acknowledgement"
+    {
+        parse_handover_version(request.headers.handover_version.as_deref()).ok_or_else(|| {
+            error(
+                FailureKind::InvalidInput,
+                "HANDOVER_VERSION_INVALID",
+                "Provide the handover version shown on this page.",
+            )
+        })?
+    } else {
+        None
+    };
     let body = json_or_internal(&request.body)?;
     let key = command_key(request)?;
     let data = backend

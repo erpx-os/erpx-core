@@ -93,6 +93,14 @@ pub trait SupportIncidentFactsPort: Sync {
     ) -> PgWorkFuture<'a, SupportIncidentFacts, BusinessError>;
 }
 
+pub struct VersionGuard<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub company_id: &'a str,
+    pub version: i64,
+    pub index: usize,
+}
+
 /// Owner version guard/step executed on the caller's connection,
 /// mirroring the TypeScript `versionGuard` / `versionStep` effects.
 /// Composition selects the owning implementation with
@@ -105,11 +113,7 @@ pub trait PortalCollaborationVersionPort: Sync {
         &'a self,
         c: &'a mut PgConnection,
         command_id: &'a str,
-        target_type: &'a str,
-        target_id: &'a str,
-        company_id: &'a str,
-        version: i64,
-        index: usize,
+        call: VersionGuard<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError>;
 
     fn version_step<'a>(
@@ -197,11 +201,13 @@ where
     port.version_guard(
         c,
         command_id,
-        target_type,
-        target_id,
-        company_id,
-        version,
-        index,
+        VersionGuard {
+            target_type,
+            target_id,
+            company_id,
+            version,
+            index,
+        },
     )
     .await
 }

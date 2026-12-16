@@ -216,16 +216,29 @@ const OUTBOX_SQL: &str = "INSERT INTO outbox_events(id,command_id,event_type,agg
 
 /// Write receipt, audit and outbox with the caller key/operation/fingerprint/
 /// result/authority on the same serializable unit as the owner statements.
+pub(crate) struct LedgerWrite<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) actor: &'a str,
+    pub(crate) assignment: &'a str,
+    pub(crate) company: &'a str,
+    pub(crate) now: i64,
+    pub(crate) command: &'a NativeCommand,
+    pub(crate) rows: u64,
+}
+
 pub(crate) async fn write_ledger(
     connection: &mut PgConnection,
-    key: &str,
-    actor: &str,
-    assignment: &str,
-    company: &str,
-    now: i64,
-    command: &NativeCommand,
-    rows: u64,
+    write: LedgerWrite<'_>,
 ) -> Result<Value, Error> {
+    let LedgerWrite {
+        key,
+        actor,
+        assignment,
+        company,
+        now,
+        command,
+        rows,
+    } = write;
     crate::adapters::command_ledger::require_serializable(
         connection,
         "COLLABORATION_NATIVE_UNIT_REQUIRED",
@@ -362,7 +375,16 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for PgCollaborat
                                 .rows
                         };
                         let result = write_ledger(
-                            connection, &key, &actor, &assignment, &company, now, &command, rows,
+                            connection,
+                            LedgerWrite {
+                                key: &key,
+                                actor: &actor,
+                                assignment: &assignment,
+                                company: &company,
+                                now,
+                                command: &command,
+                                rows,
+                            },
                         )
                         .await?;
                         Ok(result)

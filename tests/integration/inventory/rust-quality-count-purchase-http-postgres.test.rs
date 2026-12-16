@@ -2,8 +2,7 @@
 //! These assert target behavior and intentionally fail until command integration.
 #[path = "rust-quality-count-origin-postgres.test.rs"]
 mod origin;
-#[path = "../../support/finance/review-composition.rs"]
-mod review;
+use origin::review;
 
 use axum::{
     body::{Body, to_bytes},

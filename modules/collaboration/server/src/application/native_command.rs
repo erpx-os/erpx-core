@@ -68,8 +68,8 @@ pub fn admit_statement(
     let rendered = statement_for(kind, values.len(), target, predicate).ok_or_else(invalid)?;
     // For statements without typed fragments the rendered SQL is the owner
     // template itself; its placeholder count is the exact admitted arity.
-    if target.is_none() && predicate.is_none() {
-        if let Some(template) = owner_sql(kind)
+    if target.is_none() && predicate.is_none()
+        && let Some(template) = owner_sql(kind)
             && rendered == template
         {
             let expected = template.bytes().filter(|byte| *byte == b'?').count();
@@ -77,7 +77,6 @@ pub fn admit_statement(
                 return Err(invalid());
             }
         }
-    }
     Ok(AdmittedStatement {
         sql: rendered,
         values: values.to_vec(),

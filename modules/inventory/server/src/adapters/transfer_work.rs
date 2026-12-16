@@ -29,7 +29,7 @@ use crate::adapters::native_transfer_list::valid_id;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
 

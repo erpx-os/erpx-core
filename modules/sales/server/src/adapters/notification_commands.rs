@@ -53,6 +53,18 @@ pub struct PgNotificationCommands<'c> {
     production: bool,
 }
 
+struct Ledger<'a> {
+    actor: &'a NotificationActor,
+    key: &'a str,
+    operation: &'a str,
+    request_hash: &'a str,
+    record_id: &'a str,
+    result: &'a str,
+    version: i64,
+    purpose: &'a str,
+    now: i64,
+}
+
 impl<'c> PgNotificationCommands<'c> {
     pub fn new(
         connection: &'c mut PgConnection,
@@ -180,18 +192,18 @@ impl<'c> PgNotificationCommands<'c> {
         Ok(())
     }
 
-    async fn ledger(
-        &mut self,
-        actor: &NotificationActor,
-        key: &str,
-        operation: &str,
-        request_hash: &str,
-        record_id: &str,
-        result: &str,
-        version: i64,
-        purpose: &str,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn ledger(&mut self, x: Ledger<'_>) -> Result<(), Error> {
+        let Ledger {
+            actor,
+            key,
+            operation,
+            request_hash,
+            record_id,
+            result,
+            version,
+            purpose,
+            now,
+        } = x;
         let authority = actor.authority_json();
         sqlx::query(
             "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
@@ -458,17 +470,17 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
             .execute(&mut *self.connection)
             .await?;
             let result = plan.receipt.wire().to_string();
-            self.ledger(
-                plan.actor,
-                plan.key,
-                crate::domain::notifications::SETTINGS_OPERATION,
-                plan.request_hash,
-                &plan.actor.company_id,
-                &result,
-                plan.receipt.version,
-                "Customer notification settings",
+            self.ledger(Ledger {
+                actor: plan.actor,
+                key: plan.key,
+                operation: crate::domain::notifications::SETTINGS_OPERATION,
+                request_hash: plan.request_hash,
+                record_id: &plan.actor.company_id,
+                result: &result,
+                version: plan.receipt.version,
+                purpose: "Customer notification settings",
                 now,
-            )
+            })
             .await?;
             self.flush().await?;
             if !self.authority(plan.actor, "commerce.approve", now).await? {
@@ -550,17 +562,17 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
             .execute(&mut *self.connection)
             .await?;
             let result = plan.receipt.wire().to_string();
-            self.ledger(
-                plan.actor,
-                plan.key,
-                crate::domain::notifications::QUEUE_OPERATION,
-                plan.request_hash,
-                plan.fulfillment_id,
-                &result,
-                1,
-                "Customer notification queued",
+            self.ledger(Ledger {
+                actor: plan.actor,
+                key: plan.key,
+                operation: crate::domain::notifications::QUEUE_OPERATION,
+                request_hash: plan.request_hash,
+                record_id: plan.fulfillment_id,
+                result: &result,
+                version: 1,
+                purpose: "Customer notification queued",
                 now,
-            )
+            })
             .await?;
             self.flush().await?;
             if !self.authority(plan.actor, "commerce.sales", now).await? {
@@ -619,17 +631,17 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
                 return Err(version_conflict().into());
             }
             let result = plan.receipt.wire().to_string();
-            self.ledger(
-                plan.actor,
-                plan.key,
-                crate::domain::notifications::RETRY_OPERATION,
-                plan.request_hash,
-                &plan.source.id,
-                &result,
-                plan.receipt.version,
-                "Customer notification retried",
+            self.ledger(Ledger {
+                actor: plan.actor,
+                key: plan.key,
+                operation: crate::domain::notifications::RETRY_OPERATION,
+                request_hash: plan.request_hash,
+                record_id: &plan.source.id,
+                result: &result,
+                version: plan.receipt.version,
+                purpose: "Customer notification retried",
                 now,
-            )
+            })
             .await?;
             self.flush().await?;
             if !self.authority(plan.actor, "commerce.sales", now).await? {

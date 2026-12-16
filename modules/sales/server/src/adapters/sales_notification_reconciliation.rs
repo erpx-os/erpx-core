@@ -211,7 +211,7 @@ impl<'c> PgNotificationReconciliation<'c> {
                AND company_id=$5 AND source_hash=$6 AND provider_message_id=$7 \
                AND outcome=$8 AND notification_version=$9)",
         )
-        .bind(&plan.event_id)
+        .bind(plan.event_id)
         .bind(plan.key)
         .bind(plan.notification_id)
         .bind(&plan.attempt.id)
@@ -389,7 +389,7 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
                  provider_event,outcome,provider_observation_json,provider_observed_at,reason,created_at) \
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
             )
-            .bind(&plan.event_id)
+            .bind(plan.event_id)
             .bind(plan.key)
             .bind(plan.notification_id)
             .bind(&plan.attempt.id)

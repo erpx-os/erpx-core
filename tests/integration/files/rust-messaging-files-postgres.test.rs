@@ -4,8 +4,8 @@
 mod fixture;
 
 use erpx_collaboration_server::public::messaging_file_discard::{
-    discard_file, DiscardReceipt, MessagingFileDiscardFuture, MessagingFileDiscardPort,
-    MessagingFileWithdrawRequest,
+    DiscardReceipt, DiscardRequest, MessagingFileDiscardFuture, MessagingFileDiscardPort,
+    MessagingFileWithdrawRequest, discard_file,
 };
 use erpx_collaboration_server::public::messaging_http::{
     MessagingFilesBindRequest, MessagingFilesContentRequest, MessagingFilesPort,
@@ -453,12 +453,14 @@ async fn discard(
         Box::pin(async move {
             discard_file(
                 connection,
-                &actor,
-                "assignment-1",
-                &key,
-                &file_id,
-                &reason,
-                NOW,
+                DiscardRequest {
+                    actor: &actor,
+                    assignment_id: "assignment-1",
+                    command_key: &key,
+                    file_id: &file_id,
+                    reason: &reason,
+                    now: NOW,
+                },
                 &port,
             )
             .await

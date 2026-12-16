@@ -243,6 +243,13 @@ pub async fn landed_cost_attachment_purchase_scope_pg(
     }))
 }
 
+#[derive(Clone, Copy)]
+pub struct LandedCostCtx<'a> {
+    pub mode: InventoryEnforcementMode,
+    pub now: TimestampMillis,
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+}
+
 /// Retained read half of `authorizeLandedCostAttachmentPurchase`:
 /// purchase scope first (404 before any assignment verdict), then
 /// the current-assignment recheck plan verbatim, then the three
@@ -255,10 +262,9 @@ pub async fn authorize_landed_cost_attachment_purchase_pg(
     target_type: &str,
     id: &str,
     operation: LandedCostAttachmentOperation,
-    mode: InventoryEnforcementMode,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
+    ctx: LandedCostCtx<'_>,
 ) -> TxResult<Option<LandedCostAttachmentPurchaseScope>> {
+    let LandedCostCtx { mode, now, facts } = ctx;
     let purpose = LandedCostAttachmentPurpose::for_operation(operation);
     let Some(scope) =
         landed_cost_attachment_purchase_scope_pg(connection, actor, target_type, id, purpose, mode)
@@ -543,9 +549,11 @@ mod tests {
                     target_type,
                     "cost-missing",
                     Op::Read,
-                    mode,
-                    now,
-                    &granted,
+                    LandedCostCtx {
+                        mode,
+                        now,
+                        facts: &granted,
+                    },
                 )
                 .await
                 .unwrap();
@@ -562,9 +570,11 @@ mod tests {
                 "landed_cost",
                 "cost-missing",
                 Op::Read,
-                enforced,
-                now,
-                &granted,
+                LandedCostCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap_err();
@@ -585,9 +595,11 @@ mod tests {
                 "landed_cost",
                 "cost-a",
                 Op::Read,
-                enforced,
-                now,
-                &granted,
+                LandedCostCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap()
@@ -604,9 +616,11 @@ mod tests {
                 "landed_cost",
                 "cost-a",
                 Op::Bind,
-                enforced,
-                now,
-                &granted,
+                LandedCostCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap()
@@ -639,9 +653,11 @@ mod tests {
                     "landed_cost",
                     "cost-a",
                     Op::Read,
-                    enforced,
-                    now,
-                    &granted,
+                    LandedCostCtx {
+                        mode: enforced,
+                        now,
+                        facts: &granted,
+                    },
                 )
                 .await
                 .unwrap_err();
@@ -683,9 +699,11 @@ mod tests {
                     "landed_cost",
                     "cost-a",
                     operation,
-                    enforced,
-                    now,
-                    &facts,
+                    LandedCostCtx {
+                        mode: enforced,
+                        now,
+                        facts: &facts,
+                    },
                 )
                 .await
                 .unwrap_err();
@@ -709,9 +727,11 @@ mod tests {
                 "landed_cost",
                 "cost-a",
                 Op::Read,
-                InventoryEnforcementMode::Shadow,
-                now,
-                &denied,
+                LandedCostCtx {
+                    mode: InventoryEnforcementMode::Shadow,
+                    now,
+                    facts: &denied,
+                },
             )
             .await
             .unwrap()
@@ -725,9 +745,11 @@ mod tests {
                 "landed_cost",
                 "cost-a",
                 Op::Read,
-                enforced,
-                now,
-                &UnavailableInventoryPurchaseAccessPort,
+                LandedCostCtx {
+                    mode: enforced,
+                    now,
+                    facts: &UnavailableInventoryPurchaseAccessPort,
+                },
             )
             .await
             .unwrap_err();

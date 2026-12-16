@@ -203,29 +203,42 @@ async fn body(request: Request) -> Result<Value, BusinessError> {
         .map_err(|_| invalid("VALIDATION_FAILED", "Request body must be valid JSON."))
 }
 
+type CommandRun = for<'a> fn(
+    &'a dyn PublicationCommandStore,
+    &'a CommandContext,
+    &'a Value,
+    Option<(&'a str, &'a str)>,
+    &'a PublicationEnvironment,
+) -> super::application::CommandFuture<'a, Value>;
+
+struct CommandCall<'a> {
+    origin: &'a str,
+    environment: &'a PublicationEnvironment,
+    parse_body: bool,
+    target_type: Option<&'a str>,
+    target_id: Option<&'a str>,
+    run: CommandRun,
+}
+
 async fn command(
     request: Request,
     store: Arc<dyn PublicationCommandStore>,
-    origin: &str,
-    environment: &PublicationEnvironment,
-    parse_body: bool,
-    target_type: Option<&str>,
-    target_id: Option<&str>,
-    run: for<'a> fn(
-        &'a dyn PublicationCommandStore,
-        &'a CommandContext,
-        &'a Value,
-        Option<(&'a str, &'a str)>,
-        &'a PublicationEnvironment,
-    ) -> super::application::CommandFuture<'a, Value>,
+    call: CommandCall<'_>,
 ) -> Response {
+    let CommandCall {
+        origin,
+        environment,
+        parse_body,
+        target_type,
+        target_id,
+        run,
+    } = call;
     let result = async {
         let headers = request.headers().clone();
-        if let Some(found) = unique_header(&headers, header::ORIGIN)? {
-            if found != origin {
+        if let Some(found) = unique_header(&headers, header::ORIGIN)?
+            && found != origin {
                 return Err(origin_forbidden());
             }
-        }
         let key = unique_header(&headers, KEY_HEADER)?
             .ok_or_else(|| {
                 invalid(
@@ -312,18 +325,20 @@ async fn order(
             command(
                 request,
                 store,
-                &origin,
-                &environment,
-                true,
-                None,
-                None,
-                |store, ctx, value, _, environment| {
+                CommandCall {
+                    origin: &origin,
+                    environment: &environment,
+                    parse_body: true,
+                    target_type: None,
+                    target_id: None,
+                    run: |store, ctx, value, _, environment| {
                     let input = parse_order(value);
                     Box::pin(async move {
                         let input = input?;
                         require_attachments_v2(&**environment)?;
                         reorder_command(store, ctx, &input).await
                     })
+                },
                 },
             )
             .await
@@ -353,19 +368,20 @@ async fn approve(
             command(
                 request,
                 store,
-                &origin,
-                &environment,
-                false,
-                None,
-                Some(&id),
-                |store, ctx, _, resource, environment| {
-                    let id = resource
-                        .and_then(|(_, id)| Some(id.to_owned()))
+                CommandCall {
+                    origin: &origin,
+                    environment: &environment,
+                    parse_body: false,
+                    target_type: None,
+                    target_id: Some(&id),
+                    run: |store, ctx, _, resource, environment| {
+                    let id = resource.map(|(_, id)| id.to_owned())
                         .unwrap_or_default();
                     Box::pin(async move {
                         require_attachments_v2(&**environment)?;
                         approve_command(store, ctx, &id).await
                     })
+                },
                 },
             )
             .await
@@ -395,21 +411,22 @@ async fn revoke(
             command(
                 request,
                 store,
-                &origin,
-                &environment,
-                true,
-                None,
-                Some(&id),
-                |store, ctx, value, resource, environment| {
+                CommandCall {
+                    origin: &origin,
+                    environment: &environment,
+                    parse_body: true,
+                    target_type: None,
+                    target_id: Some(&id),
+                    run: |store, ctx, value, resource, environment| {
                     let reason = parse_reason(value);
-                    let id = resource
-                        .and_then(|(_, id)| Some(id.to_owned()))
+                    let id = resource.map(|(_, id)| id.to_owned())
                         .unwrap_or_default();
                     Box::pin(async move {
                         let reason = reason?;
                         require_attachments_v2(&**environment)?;
                         revoke_command(store, ctx, &id, &reason).await
                     })
+                },
                 },
             )
             .await

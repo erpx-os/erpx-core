@@ -2,8 +2,10 @@
 mod binding;
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_materialization.rs"]
 mod procurement_rfq_materialization;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_request.rs"]
 mod request_binding;
 use erpx_collaboration_server::public::rfq_notifications::lock_rfq_notifications;

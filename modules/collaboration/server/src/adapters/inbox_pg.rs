@@ -745,7 +745,7 @@ fn candidate_facts(row: &sqlx::postgres::PgRow) -> Result<CandidateFacts, Error>
 
 fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
     match verdict {
-        CandidateVerdict::Item(item) => Ok(item),
+        CandidateVerdict::Item(item) => Ok(*item),
         CandidateVerdict::Native(value) => serde_json::from_value(value).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,

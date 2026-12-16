@@ -84,30 +84,31 @@ pub fn requires_actor_post(action: &Action) -> bool {
 /// Whether the retained handler applies its route-level
 /// `Idempotency-Key` gate to this POST arm (see module doc).
 pub fn route_requires_key(action: &Action) -> bool {
-    match action {
-        Action::ExpensesMoved | Action::PaymentExportReleased => false,
-        Action::InvoicePost { .. }
-        | Action::InvoiceConfirmNoCharge { .. }
-        | Action::InvoiceEdit { .. }
-        | Action::InvoiceVoid { .. }
-        | Action::PeriodCloseAction { .. }
-        | Action::RevenueRecognize { .. }
-        | Action::DueDraftCreate
-        | Action::DueDraftDecide { .. }
-        | Action::OpeningBalance { .. }
-        | Action::BankStatementsImport
-        | Action::BankGenericImport
-        | Action::BankTransactionReconcile { .. }
-        | Action::BankOther
-        | Action::ServicePaymentAction { .. }
-        | Action::PeriodCreate
-        | Action::SupplierBatchCreate
-        | Action::SupplierBatchDecide { .. }
-        | Action::SupplierBatchExport { .. }
-        | Action::SupplierInstructionResult { .. }
-        | Action::SupplierInstructionConfirm { .. } => false,
-        _ => true,
-    }
+    !matches!(
+        action,
+        Action::ExpensesMoved
+            | Action::PaymentExportReleased
+            | Action::InvoicePost { .. }
+            | Action::InvoiceConfirmNoCharge { .. }
+            | Action::InvoiceEdit { .. }
+            | Action::InvoiceVoid { .. }
+            | Action::PeriodCloseAction { .. }
+            | Action::RevenueRecognize { .. }
+            | Action::DueDraftCreate
+            | Action::DueDraftDecide { .. }
+            | Action::OpeningBalance { .. }
+            | Action::BankStatementsImport
+            | Action::BankGenericImport
+            | Action::BankTransactionReconcile { .. }
+            | Action::BankOther
+            | Action::ServicePaymentAction { .. }
+            | Action::PeriodCreate
+            | Action::SupplierBatchCreate
+            | Action::SupplierBatchDecide { .. }
+            | Action::SupplierBatchExport { .. }
+            | Action::SupplierInstructionResult { .. }
+            | Action::SupplierInstructionConfirm { .. }
+    )
 }
 
 /// Resolve one GET request. Query facts are the decoded `has_any`,

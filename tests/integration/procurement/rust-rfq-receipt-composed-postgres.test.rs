@@ -1,7 +1,10 @@
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_receipt.rs"]
 mod binding;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_assertions.rs"]
 mod procurement_rfq_assertions;
+#[allow(dead_code)]
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
 use erpx_commercial_server::public::purchases::{
@@ -69,10 +72,10 @@ async fn real_selected_identity_binds_rfq_receipt_fingerprint() {
             let catalogue=current_package_catalogue()?;
             let locks=bind_purchase_write_sources(c).await?;
             assert!(binding::inspect_rfq_purchase(c,current,PackageEnforcementMode::Disabled,&input,None,&catalogue,now).await?.is_none());
-            assert!(binding::prepare_rfq_purchase(c,current,PackageEnforcementMode::Disabled,&input,None,None,&catalogue,"unused",now).await?.is_none());
+            assert!(binding::prepare_rfq_purchase(c,current,&binding::PrepareRfqPurchase{mode:PackageEnforcementMode::Disabled,input:&input,receipt:None,locks:None,catalogue:&catalogue,boundary_key:"unused",now}).await?.is_none());
             let shadow=binding::inspect_rfq_purchase(c,current,PackageEnforcementMode::Shadow,&input,Some(&receipt),&catalogue,now).await?.unwrap();
             assert!(shadow.access.iter().all(|x|x.allowed_by_mode));
-            let pending=binding::prepare_rfq_purchase(c,current,PackageEnforcementMode::Shadow,&input,Some(&receipt),Some(&locks),&catalogue,"rfq-shadow-boundary",now).await?.unwrap();
+            let pending=binding::prepare_rfq_purchase(c,current,&binding::PrepareRfqPurchase{mode:PackageEnforcementMode::Shadow,input:&input,receipt:Some(&receipt),locks:Some(&locks),catalogue:&catalogue,boundary_key:"rfq-shadow-boundary",now}).await?.unwrap();
             assert_eq!(pending.read_observation().access[0].purpose,CapabilityPurpose::History);
             assert!(!pending.read_observation().access[0].decision.allowed);
             let active=pending.begin(c,current,&locks,&catalogue).await?;
@@ -104,7 +107,7 @@ async fn real_selected_identity_binds_rfq_receipt_fingerprint() {
             let input=normalize_rfq_transition(&SourceOrderedJson::parse(raw)?).unwrap();let receipt=inspect_rfq_receipt(c,"rfq-receipt-test").await?;let catalogue=current_package_catalogue()?;
             let locks=bind_purchase_write_sources(c).await?;
             sqlx::query("SAVEPOINT changed_grant").execute(&mut *c).await?;
-            let changed=binding::prepare_rfq_purchase(c,current,PackageEnforcementMode::Enforced,&input,Some(&receipt),Some(&locks),&catalogue,"rfq-changed-boundary",now).await?.unwrap();
+            let changed=binding::prepare_rfq_purchase(c,current,&binding::PrepareRfqPurchase{mode:PackageEnforcementMode::Enforced,input:&input,receipt:Some(&receipt),locks:Some(&locks),catalogue:&catalogue,boundary_key:"rfq-changed-boundary",now}).await?.unwrap();
             let changed=changed.begin(c,current,&locks,&catalogue).await?;
             sqlx::query("UPDATE company_package_grants SET state='inactive' WHERE company_id='company' AND package_id='supply'").execute(&mut *c).await?;
             // The database retains History rights when an existing grant is withdrawn.
@@ -112,13 +115,13 @@ async fn real_selected_identity_binds_rfq_receipt_fingerprint() {
             sqlx::query("ROLLBACK TO SAVEPOINT changed_grant").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT changed_new_work").execute(&mut *c).await?;
             let missing=inspect_rfq_receipt(c,"fresh-rfq-key").await?;
-            let changed=binding::prepare_rfq_purchase(c,current,PackageEnforcementMode::Enforced,&input,Some(&missing),Some(&locks),&catalogue,"rfq-new-work-boundary",now).await?.unwrap();
+            let changed=binding::prepare_rfq_purchase(c,current,&binding::PrepareRfqPurchase{mode:PackageEnforcementMode::Enforced,input:&input,receipt:Some(&missing),locks:Some(&locks),catalogue:&catalogue,boundary_key:"rfq-new-work-boundary",now}).await?.unwrap();
             let changed=changed.begin(c,current,&locks,&catalogue).await?;
             sqlx::query("UPDATE company_package_grants SET state='inactive' WHERE company_id='company' AND package_id='supply'").execute(&mut *c).await?;
-            let denied=changed.complete(c,current,&locks,&catalogue).await.err().expect("withdrawn grant must fail the new-work post-effect guard");
+            let denied=changed.complete(c,current,&locks,&catalogue).await.expect_err("withdrawn grant must fail the new-work post-effect guard");
             assert!(matches!(denied,PgTransactionError::Business(e) if e.kind==FailureKind::Conflict && e.code=="PACKAGE_CAPABILITY_CHANGED"));
             sqlx::query("ROLLBACK TO SAVEPOINT changed_new_work").execute(&mut *c).await?;
-            let pending=binding::prepare_rfq_purchase(c,current,PackageEnforcementMode::Enforced,&input,Some(&receipt),Some(&locks),&catalogue,"rfq-enforced-boundary",now).await?.unwrap();
+            let pending=binding::prepare_rfq_purchase(c,current,&binding::PrepareRfqPurchase{mode:PackageEnforcementMode::Enforced,input:&input,receipt:Some(&receipt),locks:Some(&locks),catalogue:&catalogue,boundary_key:"rfq-enforced-boundary",now}).await?.unwrap();
             let active=pending.begin(c,current,&locks,&catalogue).await?;
             let _observation=active.complete(c,current,&locks,&catalogue).await?;
             let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM command_assertions WHERE command_id='rfq-enforced-boundary'").fetch_one(c).await?;

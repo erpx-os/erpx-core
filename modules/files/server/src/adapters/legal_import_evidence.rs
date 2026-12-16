@@ -99,17 +99,28 @@ pub async fn inspect_legal_import_evidence(
         bytes: row.try_get("bytes")?,
     })
 }
+pub struct LegalImportBind<'a> {
+    pub actor: &'a str,
+    pub command_key: &'a str,
+    pub binding_type: &'a str,
+    pub binding_id: &'a str,
+    pub now: i64,
+}
+
 impl LegalImportEvidence {
     pub async fn bind(
         &self,
         c: &mut PgConnection,
         company: &CompanyId,
-        actor: &str,
-        command_key: &str,
-        binding_type: &str,
-        binding_id: &str,
-        now: i64,
+        call: LegalImportBind<'_>,
     ) -> Result<(), Error> {
+        let LegalImportBind {
+            actor,
+            command_key,
+            binding_type,
+            binding_id,
+            now,
+        } = call;
         if actor.is_empty()
             || actor.len() > 1024
             || command_key.is_empty()

@@ -436,7 +436,7 @@ impl PromiseOrderSource {
                 .as_ref()
                 .map(|value| value.as_str())
                 .is_some_and(|department| {
-                    self.department_id.as_ref().map(|value| value.as_str()) != Some(department)
+                    self.department_id.as_deref() != Some(department)
                 })
         {
             return Err(not_found());

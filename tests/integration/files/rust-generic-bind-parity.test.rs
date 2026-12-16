@@ -19,7 +19,8 @@ use erpx_identity_access_server::public::effective_authority::{
     HoldingWorkSourcePreparation, WorkAuthorizationRequest,
 };
 use erpx_platform_composition::generic_attachment_bind::{
-    PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
+    BindReadyShared, PmsAttachmentPurchases, SharedGenericBindOutcome,
+    bind_ready_shared_generic_in_unit,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
@@ -109,19 +110,19 @@ async fn bind(
                 let key = key.clone();
                 Box::pin(async move {
                     let catalogue = current_package_catalogue().unwrap();
-                    bind_ready_shared_generic_in_unit(
-                        c,
-                        actor,
-                        clock.as_ref(),
-                        &mut Ids,
-                        PmsAttachmentPurchases {
+                    bind_ready_shared_generic_in_unit(BindReadyShared {
+                        connection: c,
+                        current: actor,
+                        clock: clock.as_ref(),
+                        identifiers: &mut Ids,
+                        purchases: PmsAttachmentPurchases {
                             catalogue: &catalogue,
                             mode: PackageEnforcementMode::Disabled,
                         },
-                        &set_id,
-                        &key,
+                        set_id: &set_id,
+                        key: &key,
                         expected,
-                    )
+                    })
                     .await
                 })
             },

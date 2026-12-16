@@ -7,7 +7,6 @@
 //! Both ports run on the caller's connection: no transaction is opened
 //! here and no predicate is accepted from a caller.
 
-pub use crate::adapters::marked_count_authority::PgMarkedCountAuthorityPort;
 use crate::adapters::native_count_reads::application::{
     CountHistoryReadPort, CountOptionsData, CountOptionsReadPort,
 };

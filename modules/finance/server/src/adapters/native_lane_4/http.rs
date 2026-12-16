@@ -12,7 +12,7 @@ use super::domain::{
 };
 use super::postgres::PgFinanceReferenceRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, get, header, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -91,18 +91,31 @@ async fn read_value(
     read_reference(reader.as_ref(), kind, company).await
 }
 
+struct GuardRead<'a> {
+    host: Option<&'a str>,
+    slug: &'a str,
+    kind: &'a str,
+    company: Option<&'a str>,
+    id: Option<&'a str>,
+    chart: Option<&'a str>,
+    currency: Option<&'a str>,
+}
+
 /// Resolve and run one lock-free posting guard probe after the same target and
 /// Company validation as the reference reads.
 async fn read_guard_value(
     state: &LaneState,
-    host: Option<&str>,
-    slug: &str,
-    kind: &str,
-    company: Option<&str>,
-    id: Option<&str>,
-    chart: Option<&str>,
-    currency: Option<&str>,
+    args: GuardRead<'_>,
 ) -> Result<serde_json::Value, BusinessError> {
+    let GuardRead {
+        host,
+        slug,
+        kind,
+        company,
+        id,
+        chart,
+        currency,
+    } = args;
     let host = host.filter(|value| !value.is_empty()).ok_or_else(missing)?;
     let reader = state
         .targets
@@ -238,8 +251,19 @@ async fn posting_guard(
         let id = unique_header(request.headers(), CONTEXT_ID)?;
         let chart = unique_header(request.headers(), CONTEXT_CHART)?;
         let currency = unique_header(request.headers(), CONTEXT_CURRENCY)?;
-        let data =
-            read_guard_value(&state, host, &slug, kind, company, id, chart, currency).await?;
+        let data = read_guard_value(
+            &state,
+            GuardRead {
+                host,
+                slug: &slug,
+                kind,
+                company,
+                id,
+                chart,
+                currency,
+            },
+        )
+        .await?;
         Ok::<_, BusinessError>(data)
     }
     .await;
@@ -390,13 +414,15 @@ mod tests {
         let state = state();
         let ok = read_guard_value(
             &state,
-            Some("acme.jesadakorn.com"),
-            "acme",
-            "chart_active",
-            Some("company-1"),
-            Some("chart-1"),
-            None,
-            Some("THB"),
+            GuardRead {
+                host: Some("acme.jesadakorn.com"),
+                slug: "acme",
+                kind: "chart_active",
+                company: Some("company-1"),
+                id: Some("chart-1"),
+                chart: None,
+                currency: Some("THB"),
+            },
         )
         .await
         .unwrap();
@@ -404,13 +430,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("acme.jesadakorn.com"),
-                "acme",
-                "account_liability",
-                Some("company-1"),
-                Some("acct-1"),
-                None,
-                Some("THB"),
+                GuardRead {
+                    host: Some("acme.jesadakorn.com"),
+                    slug: "acme",
+                    kind: "account_liability",
+                    company: Some("company-1"),
+                    id: Some("acct-1"),
+                    chart: None,
+                    currency: Some("THB"),
+                },
             )
             .await
             .unwrap_err(),
@@ -419,13 +447,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("acme.jesadakorn.com"),
-                "acme",
-                "party_customer",
-                Some("company-1"),
-                Some("party-1"),
-                None,
-                Some("BAD-CURRENCY"),
+                GuardRead {
+                    host: Some("acme.jesadakorn.com"),
+                    slug: "acme",
+                    kind: "party_customer",
+                    company: Some("company-1"),
+                    id: Some("party-1"),
+                    chart: None,
+                    currency: Some("BAD-CURRENCY"),
+                },
             )
             .await
             .unwrap_err(),
@@ -434,13 +464,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("wrong.example"),
-                "acme",
-                "chart_active",
-                Some("company-1"),
-                Some("chart-1"),
-                None,
-                Some("THB"),
+                GuardRead {
+                    host: Some("wrong.example"),
+                    slug: "acme",
+                    kind: "chart_active",
+                    company: Some("company-1"),
+                    id: Some("chart-1"),
+                    chart: None,
+                    currency: Some("THB"),
+                },
             )
             .await
             .unwrap_err(),

@@ -3,7 +3,8 @@ pub use crate::adapters::files_wave1b_postgres::{
     PlannedStatement, PostgresFilesCommandPort, plan,
 };
 pub use crate::application::files_wave1b::{
-    CommandEnvelope, CommandResult, FilesCommandFuture, FilesCommandInput, FilesCommandPort,
+    CommandEnvelope, CommandResult, ExecuteCall, FilesCommandFuture, FilesCommandInput,
+    FilesCommandPort,
     NoFilesCommandPort, envelope, execute, unit_error, validate,
 };
 pub use crate::domain::files_wave1b::{

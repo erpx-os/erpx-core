@@ -543,7 +543,7 @@ impl FinanceTaxRegisterCommandHttpState {
                         input,
                     })
                     .await?;
-                return Ok(serde_json::to_value(filed).map_err(|_| invalid("Invalid VAT filing."))?);
+                return serde_json::to_value(filed).map_err(|_| invalid("Invalid VAT filing."));
             }
             let input: VatReviewInput =
                 serde_json::from_value(value).map_err(|_| invalid("Invalid VAT review."))?;

@@ -155,14 +155,13 @@ impl LaneReadRequest {
                 "Use the bounded native Inventory read values.",
             ));
         }
-        if let Some(index) = self.kind.company_value_index() {
-            if self.values[index].as_str() != Some(self.company.as_str()) {
+        if let Some(index) = self.kind.company_value_index()
+            && self.values[index].as_str() != Some(self.company.as_str()) {
                 return Err(invalid(
                     "INVENTORY_LANE17_SCOPE_INVALID",
                     "The read Company differs from the request Company.",
                 ));
             }
-        }
         Ok(())
     }
 }

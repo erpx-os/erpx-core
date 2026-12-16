@@ -78,11 +78,10 @@ fn valid_slug(slug: &str) -> bool {
 fn front_headers(facts: &FrontHeaderFacts) -> HeaderMap {
     let mut headers = HeaderMap::new();
     let mut put = |name: &'static str, value: &Option<String>| {
-        if let Some(value) = value {
-            if let Ok(value) = HeaderValue::from_str(value) {
+        if let Some(value) = value
+            && let Ok(value) = HeaderValue::from_str(value) {
                 headers.insert(HeaderName::from_static(name), value);
             }
-        }
     };
     put("host", &facts.host);
     put("origin", &facts.origin);
@@ -101,19 +100,17 @@ fn front_headers(facts: &FrontHeaderFacts) -> HeaderMap {
                 .map(|pair| pair[1])
                 .filter(|slug| valid_slug(slug))
         };
-        if let Some(branch) = slug_after("branches").or_else(|| slug_after("branch")) {
-            if let Ok(value) = HeaderValue::from_str(branch) {
+        if let Some(branch) = slug_after("branches").or_else(|| slug_after("branch"))
+            && let Ok(value) = HeaderValue::from_str(branch) {
                 headers.insert(HeaderName::from_static("x-erpx-workspace-branch"), value);
             }
-        }
-        if let Some(department) = slug_after("departments").or_else(|| slug_after("department")) {
-            if let Ok(value) = HeaderValue::from_str(department) {
+        if let Some(department) = slug_after("departments").or_else(|| slug_after("department"))
+            && let Ok(value) = HeaderValue::from_str(department) {
                 headers.insert(
                     HeaderName::from_static("x-erpx-workspace-department"),
                     value,
                 );
             }
-        }
     }
     headers
 }
@@ -205,7 +202,7 @@ impl FrontCatchAllCompositionBackend {
     ) -> Result<crate::finance_journal_detail_http::FinanceMoneyBackend<FrontClock>, BusinessError>
     {
         let configuration = crate::finance_journal_detail::FinanceJournalReadConfiguration::new(
-            self.environment.clone(),
+            self.environment,
             HoldingId::new(actor.holding_id.clone())?,
             CompanyId::new(actor.company_id.clone())?,
             self.catalogue.clone(),
@@ -320,7 +317,7 @@ impl FrontCatchAllBackend for FrontCatchAllCompositionBackend {
         headers: &'a FrontHeaderFacts,
     ) -> FrontCatchAllFuture<'a, Value> {
         Box::pin(async move {
-            let host = headers.host.as_deref().unwrap_or_default();
+            let _host = headers.host.as_deref().unwrap_or_default();
             let host = headers.host.as_deref().unwrap_or_default();
             let headers = front_headers(headers);
             let backend = self.finance_money_backend(actor)?;
@@ -350,7 +347,7 @@ impl FrontCatchAllBackend for FrontCatchAllCompositionBackend {
         headers: &'a FrontHeaderFacts,
     ) -> FrontCatchAllFuture<'a, Value> {
         Box::pin(async move {
-            let host = headers.host.as_deref().unwrap_or_default();
+            let _host = headers.host.as_deref().unwrap_or_default();
             let host = headers.host.as_deref().unwrap_or_default();
             let headers = front_headers(headers);
             let backend = self.finance_money_backend(actor)?;

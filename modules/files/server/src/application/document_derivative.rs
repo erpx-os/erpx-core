@@ -57,6 +57,14 @@ pub struct SaveDocumentPage<'a> {
 
 /// Composition-owned owner-unit ports. All SQL stays in the Files adapter; the
 /// cross-owner expense authority remains with the owning business owner.
+pub struct CommitDerivative<'a, 'b> {
+    pub fingerprint: &'a str,
+    pub result: &'a DocumentDerivativeResult,
+    pub object_key: &'a str,
+    pub command: &'a SaveDocumentPage<'b>,
+    pub now: i64,
+}
+
 pub trait DocumentDerivativePorts<C>: Send + Sync {
     fn read_only(&self) -> bool;
     fn uploads_frozen(&self) -> bool;
@@ -113,11 +121,7 @@ pub trait DocumentDerivativePorts<C>: Send + Sync {
         c: &'a mut C,
         actor: &'a CommandActor,
         authority: &'a DerivativeAuthority,
-        fingerprint: &'a str,
-        result: &'a DocumentDerivativeResult,
-        object_key: &'a str,
-        command: &'a SaveDocumentPage<'b>,
-        now: i64,
+        call: CommitDerivative<'a, 'b>,
     ) -> PgWorkFuture<'a, (), BusinessError>;
 }
 
@@ -275,11 +279,13 @@ where
             c,
             command.actor,
             &authority,
-            &fingerprint,
-            &result,
-            &object_key,
-            command,
-            command.now,
+            CommitDerivative {
+                fingerprint: &fingerprint,
+                result: &result,
+                object_key: &object_key,
+                command,
+                now: command.now,
+            },
         )
         .await
     {
@@ -441,11 +447,7 @@ mod tests {
             _: &'a mut (),
             _: &'a CommandActor,
             authority: &'a DerivativeAuthority,
-            _: &'a str,
-            _: &'a DocumentDerivativeResult,
-            _: &'a str,
-            _: &'a SaveDocumentPage<'b>,
-            _: i64,
+            _call: CommitDerivative<'a, 'b>,
         ) -> PgWorkFuture<'a, (), BusinessError> {
             self.reads.lock().unwrap().push(format!(
                 "commit:{}:{}",

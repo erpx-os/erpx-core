@@ -56,6 +56,8 @@ struct Entry {
     origin: String,
 }
 
+type Configured = (BTreeMap<(String, String), Entry>, Arc<dyn PortalAuthority>);
+
 struct StateData {
     targets: BTreeMap<(String, String), Entry>,
     predicate: Arc<str>,
@@ -770,11 +772,10 @@ async fn enroll(State(state): State<Arc<EnrollState>>, request: Request) -> Resp
         Ok(host) => host,
         Err(error) => return error_response(error),
     };
-    if let Some(account_origin) = &state.account_origin {
-        if state.public_origin != *account_origin || host != state.account_host.as_deref() {
+    if let Some(account_origin) = &state.account_origin
+        && (state.public_origin != *account_origin || host != state.account_host.as_deref()) {
             return error_response(account_required());
         }
-    }
     match unique_header(&headers, header::ORIGIN) {
         Ok(Some(origin)) if origin == state.public_origin => {}
         Ok(_) => return error_response(origin_forbidden()),
@@ -974,7 +975,7 @@ async fn enrollment_continue(
 fn configure_targets(
     authority: Arc<dyn PortalAuthority>,
     targets: Vec<PortalTarget>,
-) -> Result<(BTreeMap<(String, String), Entry>, Arc<dyn PortalAuthority>), BusinessError> {
+) -> Result<Configured, BusinessError> {
     let invalid_targets = || {
         invalid(
             "LEGAL_PORTAL_CONFIG_INVALID",

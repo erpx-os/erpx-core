@@ -441,14 +441,13 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
             "Review the Windows policy fields.",
         ));
     }
-    if let Some(seconds) = policy.lock_seconds {
-        if !(60..=86_400).contains(&seconds) {
+    if let Some(seconds) = policy.lock_seconds
+        && !(60..=86_400).contains(&seconds) {
             return Err(invalid(
                 "DIRECTORY_POLICY_INVALID",
                 "Review the Windows policy fields.",
             ));
         }
-    }
     if policy.scope == "computer" && policy.computer_target_id.is_none() {
         return Err(invalid(
             "DIRECTORY_POLICY_INVALID",
@@ -663,11 +662,10 @@ pub fn hash_value(value: &Value) -> String {
 }
 
 fn push_id(set: &mut BTreeSet<String>, value: Option<&str>) {
-    if let Some(value) = value {
-        if !value.is_empty() {
+    if let Some(value) = value
+        && !value.is_empty() {
             set.insert(value.to_owned());
         }
-    }
 }
 
 /// Transitive impact of one action inside the observed inventory.
@@ -711,15 +709,14 @@ pub fn affected_objects(
         for object in &inventory.objects {
             if ids.contains(&object.id) {
                 let mut members = object.member_ids.clone();
-                if object.kind == "gpo" {
-                    if let Some(values) = object
+                if object.kind == "gpo"
+                    && let Some(values) = object
                         .properties
                         .get("securityFilterGroupIds")
                         .and_then(Value::as_array)
                     {
                         members.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
                     }
-                }
                 for id in members {
                     if ids.insert(id) {
                         changed = true;
@@ -773,11 +770,10 @@ pub fn validate_object_target(
     if let Some(id) = action.object_id() {
         by_id(inventory, id)?;
     }
-    if let Some(parent) = action.parent_id() {
-        if by_id(inventory, parent)?.kind != "ou" {
+    if let Some(parent) = action.parent_id()
+        && by_id(inventory, parent)?.kind != "ou" {
             return Err(target_invalid("Choose a directory OU or container."));
         }
-    }
     match action {
         DirectoryAction::AccountUpdate { object_id, fields } => {
             if by_id(inventory, object_id)?.kind != "account" {
@@ -896,11 +892,10 @@ pub fn validate_object_target(
                             "Nested groups cannot form a cycle.",
                         ));
                     }
-                    if seen.insert(next.clone()) {
-                        if let Some(object) = inventory.object(&next) {
+                    if seen.insert(next.clone())
+                        && let Some(object) = inventory.object(&next) {
                             todo.extend(object.member_ids.iter().cloned());
                         }
-                    }
                 }
             }
         }
@@ -915,13 +910,12 @@ pub fn validate_object_target(
                 return Err(target_invalid("Choose a Windows GPO."));
             }
             if object_id.is_some() {
-                if let Some(target) = &definition.computer_target_id {
-                    if !by_id(inventory, target)
+                if let Some(target) = &definition.computer_target_id
+                    && !by_id(inventory, target)
                         .is_ok_and(|object| matches!(object.kind.as_str(), "ou" | "group"))
                     {
                         return Err(target_invalid("Choose an explicit computer group or OU."));
                     }
-                }
                 return Ok(());
             }
             let target = by_id(inventory, &definition.target_ou_id)?;

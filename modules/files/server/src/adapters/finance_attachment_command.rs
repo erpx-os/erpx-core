@@ -6,7 +6,8 @@
 //! caller-connection port. A replayed command reuses the one bound set image.
 use crate::application::finance_attachment_command::{
     FINANCE_BINDING_TYPE, FinanceAttachmentCommand,
-    FinanceAttachmentResult, FinanceAttachmentVersionPort, FinanceVersionStep, accept_step,
+    BumpVersion, FinanceAttachmentResult, FinanceAttachmentVersionPort, FinanceVersionStep,
+    accept_step,
     validate,
 };
 use crate::domain::files_wave1b::sql;
@@ -431,10 +432,12 @@ pub async fn bind_finance_attachment<P: FinanceAttachmentVersionPort>(
                 &mut *c,
                 command.actor,
                 command.command,
-                command.target_type,
-                command.target_id,
-                command.expected_version,
-                command.now,
+                BumpVersion {
+                    target_type: command.target_type,
+                    target_id: command.target_id,
+                    expected_version: command.expected_version,
+                    now: command.now,
+                },
             )
             .await?;
         accept_step(&step, command)?;
@@ -457,10 +460,12 @@ pub async fn bind_finance_attachment<P: FinanceAttachmentVersionPort>(
             &mut *c,
             command.actor,
             command.command,
-            command.target_type,
-            command.target_id,
-            command.expected_version,
-            command.now,
+            BumpVersion {
+                target_type: command.target_type,
+                target_id: command.target_id,
+                expected_version: command.expected_version,
+                now: command.now,
+            },
         )
         .await?;
     accept_step(&step, command)?;

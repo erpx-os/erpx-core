@@ -12,17 +12,18 @@ use erpx_identity_access_server::public::directory_field_mapping_postgres::{
 use erpx_identity_access_server::public::directory_operation::{
     AutomationConfiguration, DirectoryOperationHttpBackend, DirectoryOperationHttpCommand,
     DirectoryOperationHttpFuture, DirectoryOperationHttpRequest, DirectoryOperationHttpResponse,
-    apply_operation_review, cancel_operation, configure_automation, directory_automation_data,
-    parse_change, preview_change, refresh_inventory, retry_operation, submit_change,
+    SubmitChangeInput, apply_operation_review, cancel_operation, configure_automation,
+    directory_automation_data, parse_change, preview_change, refresh_inventory, retry_operation,
+    submit_change,
 };
 use erpx_identity_access_server::public::iam_roles::{
-    AccessReviewCampaignInput, AccessReviewCancelInput, AccessReviewDecisionInput, IamRoleActor,
-    PgIamRolesReviews, ReviewDecisionInput, RoleSaveInput, cancel_access_review_campaign,
+    IamRoleActor,
+    PgIamRolesReviews, cancel_access_review_campaign,
     decide_access_review_item, decide_review, save_role, start_access_review,
 };
 use erpx_identity_access_server::public::iam_roles_http::{
     IamRolesReviewsHttpBackend, IamRolesReviewsHttpCommand, IamRolesReviewsHttpFuture,
-    IamRolesReviewsHttpRequest, IamRolesReviewsHttpResponse, IamRolesReviewsHttpTarget,
+    IamRolesReviewsHttpRequest, IamRolesReviewsHttpResponse,
 };
 use erpx_identity_access_server::public::people_access::{
     PeopleAccessActor, PgPeopleRelationships, RELATIONSHIP_MANAGE_PERMISSION, apply_relationship,
@@ -96,7 +97,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -361,7 +362,7 @@ impl<'c> FieldSyncConnectionEffects<'c> {
 impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
     fn preview_values<'a>(&'a self, change: &'a Value) -> FieldSyncFuture<'a, Value> {
         Box::pin(async move {
-            let Some(mut connection) = self.take() else {
+            let Some(connection) = self.take() else {
                 return Err(unavailable());
             };
             let result = management_command(
@@ -386,7 +387,7 @@ impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
         preview_token: &'a str,
     ) -> FieldSyncFuture<'a, Value> {
         Box::pin(async move {
-            let Some(mut connection) = self.take() else {
+            let Some(connection) = self.take() else {
                 return Err(unavailable());
             };
             let result = management_command(
@@ -411,7 +412,7 @@ impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
         _authorize_key: &'a str,
     ) -> FieldSyncFuture<'a, ()> {
         Box::pin(async move {
-            let Some(mut connection) = self.take() else {
+            let Some(connection) = self.take() else {
                 return Err(unavailable());
             };
             let result = async {
@@ -444,7 +445,7 @@ impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
         change: &'a erpx_identity_access_server::public::directory_operation::DirectoryChangeInput,
     ) -> FieldSyncFuture<'a, Value> {
         Box::pin(async move {
-            let Some(mut connection) = self.take() else {
+            let Some(connection) = self.take() else {
                 return Err(unavailable());
             };
             let result =
@@ -461,18 +462,20 @@ impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
         idempotency_key: &'a str,
     ) -> FieldSyncFuture<'a, Value> {
         Box::pin(async move {
-            let Some(mut connection) = self.take() else {
+            let Some(connection) = self.take() else {
                 return Err(unavailable());
             };
             let result = submit_change(
                 &mut *connection,
-                &self.actor,
-                change.clone(),
-                preview_token,
-                idempotency_key,
-                false,
-                self.fresh,
-                self.now,
+                SubmitChangeInput {
+                    actor: &self.actor,
+                    input: change.clone(),
+                    token: preview_token,
+                    key: idempotency_key,
+                    direct: false,
+                    fresh: self.fresh,
+                    now: self.now,
+                },
             )
             .await;
             self.put_back(connection);
@@ -1255,13 +1258,15 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                     .map_err(PgTransactionError::Business)?;
                                 submit_change(
                                     connection,
-                                    &actor,
-                                    change,
-                                    &token,
-                                    key.as_str(),
-                                    direct,
-                                    fresh,
-                                    now,
+                                    SubmitChangeInput {
+                                        actor: &actor,
+                                        input: change,
+                                        token: &token,
+                                        key: key.as_str(),
+                                        direct,
+                                        fresh,
+                                        now,
+                                    },
                                 )
                                 .await?
                             }
@@ -1609,13 +1614,16 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                     .map_err(PgTransactionError::Business)?;
                                 submit_change(
                                     connection,
-                                    &actor,
-                                    parse_change(change).map_err(PgTransactionError::Business)?,
-                                    &token,
-                                    key.as_str(),
-                                    direct,
-                                    fresh,
-                                    now,
+                                    SubmitChangeInput {
+                                        actor: &actor,
+                                        input: parse_change(change)
+                                            .map_err(PgTransactionError::Business)?,
+                                        token: &token,
+                                        key: key.as_str(),
+                                        direct,
+                                        fresh,
+                                        now,
+                                    },
                                 )
                                 .await?
                             }
@@ -1753,11 +1761,11 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         };
                         let data = match command {
                             IamRolesReviewsHttpCommand::SaveRole { input, .. } => {
-                                save_role(&mut repository, &actor, &catalog, &key, &input, now)
+                                save_role(&mut repository, &actor, catalog, &key, &input, now)
                                     .await
                             }
                             IamRolesReviewsHttpCommand::DecideReview { review_id, input, .. } => {
-                                decide_review(&mut repository, &actor, &catalog, &key, &review_id, &input, now)
+                                decide_review(&mut repository, &actor, catalog, &key, &review_id, &input, now)
                                     .await
                             }
                             IamRolesReviewsHttpCommand::StartAccessReview { input, .. } => {
