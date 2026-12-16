@@ -10,7 +10,7 @@ const config = `${data}/config`;
 const lease = '/run/erpx-secrets/workspace-key';
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || process.platform !== 'linux' || process.getuid?.() !== 0 || !existsSync('/.dockerenv') || resolve(process.cwd()) !== root || !existsSync(`${root}/.git`)) throw new Error('ISOLATED_KEYED_WORKSPACE_REQUIRED');
 for (const name of readdirSync(root)) if ((name === '.env' || name.startsWith('.env.')) && name !== '.env.example') throw new Error('WORKSPACE_ENV_FILES_FORBIDDEN');
-for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
+for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY' && name !== 'ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
 if (Bun.version !== '1.4.3' || (await Bun.$`/usr/local/bin/node --version`.text()).trim() !== 'v26.11.1') throw new Error('PINNED_TOOLCHAIN_REQUIRED');
 const hasLease = existsSync(lease);
 if (hasLease && (readFileSync(lease, 'utf8').trim() !== key || (statSync(lease).mode & 0o077) !== 0)) throw new Error('WORKSPACE_LEASE_MISMATCH');
@@ -88,6 +88,7 @@ if (existing) {
 }
 if (nativeState) nativeState = await (await import('./dev-container-native')).prepareNativeLeases(config, key, phase.sourceId, admin.href);
 const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: '/root', ERPX_NODE_BIN: '/usr/local/bin/node', ERPX_BUN_BIN: '/usr/local/bin/bun', ERPX_ENVIRONMENT: 'local', ERPX_DATA_DIR: data, ERPX_DATABASE_MANIFEST: `${config}/databases.json`, ERPX_PUBLIC_ORIGIN: 'http://localhost:3100', ERPX_DEV_WORKSPACE_KEY: key };
+if (process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG !== undefined) env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG;
 const authSecretPath = `${config}/bootstrap-auth-secret`;
 if (existing && !existsSync(authSecretPath)) throw new Error('EXISTING_AUTH_SECRET_REQUIRED');
 if (!existing) {
