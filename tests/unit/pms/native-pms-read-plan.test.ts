@@ -261,7 +261,9 @@ describe('native PMS posting-journal read retirement', () => {
     expect(adapter).not.toContain(nativeLockSql.PROPERTY_COMMAND);
     const rust = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_sql.rs', import.meta.url), 'utf8');
     expectRustLock(rust, 'PROPERTY_COMMAND', 'pms_lock_property_command', nativeLockSql.PROPERTY_COMMAND, 3);
-    expect(adapter).toContain('nativePmsOwnerWrite');
+    expect(adapter).toContain('const write = ownerWrite(companyId)');
+    const writer = await readFile(new URL('../../../modules/pms/server/src/adapters/pms-owner-write-rows.ts', import.meta.url), 'utf8');
+    expect(writer).toContain('nativePmsOwnerWrite(companyId, kind, values)');
   });
 
   it('plans the posting reads in Rust and runs them on the caller unit', async () => {

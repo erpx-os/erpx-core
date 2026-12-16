@@ -5,7 +5,7 @@ import {executeNativeAll,executeNativeFirst,nativeStatement} from '@erpx/platfor
 
 import { nativeCommercialOwnerWrite, NativeCommercialOwnerWriteError } from "@erpx/commercial-server/adapters/native-owner-write";
 import { nativeCommercialOwnerRead, nativeCommercialOwnerDynamic } from "@erpx/commercial-server/adapters/native-owner-read";
-async function ownerWrite(kind: any, values: readonly unknown[], recordId: string, key: string) {
+async function ownerWrite(kind: Parameters<typeof nativeCommercialOwnerWrite>[0], values: readonly unknown[], recordId: string, key: string) {
   try { return await nativeCommercialOwnerWrite(kind, values, recordId, 'system', key); }
   catch (error) { if (error instanceof NativeCommercialOwnerWriteError) throw new Error(error.code + ': ' + error.message); throw error; }
 }

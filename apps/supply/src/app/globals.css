@@ -2287,6 +2287,7 @@
 @source "../../../../modules/pms/server/src/adapters/native-lane-20/room-summary-client.ts";
 @source "../../../../modules/pms/server/src/adapters/native-pms-command-ledger.ts";
 @source "../../../../modules/pms/server/src/adapters/native-pms-read.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-owner-write-rows.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts";

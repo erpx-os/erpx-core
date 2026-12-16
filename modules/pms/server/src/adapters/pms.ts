@@ -37,41 +37,10 @@ import { pmsCommerceFacts } from "@erpx/commerce-server/public/pms-command-facts
 import { pmsPosFacts } from "@erpx/pos-server/public/pms-command-facts";
 import { pmsWorkflowFacts } from "@erpx/workflow-server/public/pms-command-facts";
 import { pmsFilesFacts } from "@erpx/files-server/public/pms-command-facts";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
-type Rows = { results: Record<string, unknown>[] };
-type Write = Promise<Rows> & Readonly<{ __pmsOwnerWrite: true; run(): Promise<Rows> }>;
-type WriteEffect = SqlStatement | Write;
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-function isWrite(step: WriteEffect): step is Write {
-    return '__pmsOwnerWrite' in step && step.__pmsOwnerWrite === true;
-}
-async function rowsOf(write: ReturnType<typeof nativePmsOwnerWrite>): Promise<Rows> {
-    const result = await write.run();
-    if (result.ok !== true)
-        throw new ApiError(503, 'NATIVE_PMS_OWNER_WRITE_FAILED', 'The native Hotel write failed.');
-    if (result.row === null || result.row === undefined)
-        return { results: [] };
-    if (!isRecord(result.row))
-        throw new ApiError(503, 'NATIVE_PMS_OWNER_WRITE_INVALID', 'The native Hotel write acknowledgement was invalid.');
-    return { results: [result.row] };
-}
+import { isWrite, ownerWrite, type WriteEffect } from "./pms-owner-write-rows";
 function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<WriteEffect> {
-    const write = (kind: string, values: unknown[]): Write => {
-        const native = nativePmsOwnerWrite(companyId, kind, values);
-        let pending: Promise<Rows> | null = null;
-        const run = (): Promise<Rows> => (pending ??= rowsOf(native));
-        return {
-            __pmsOwnerWrite: true,
-            run,
-            then: (onfulfilled, onrejected) => run().then(onfulfilled, onrejected),
-            catch: onrejected => run().catch(onrejected),
-            finally: onfinally => run().finally(onfinally),
-            [Symbol.toStringTag]: 'Write',
-        };
-    };
+    const write = ownerWrite(companyId);
     const identity_access = pmsIdentityAccessFacts(db);
     const organization = pmsOrganizationFacts(db);
     const finance = pmsFinanceFacts(db, actor);

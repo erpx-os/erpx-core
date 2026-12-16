@@ -1008,6 +1008,7 @@
 @source "../../../../modules/pms/server/src/adapters/pms-booking-changes.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-booking-refunds.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-booking.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-owner-write-rows.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts";
