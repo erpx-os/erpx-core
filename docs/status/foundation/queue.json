@@ -265,7 +265,12 @@
     {
       "id": "P07-BILL",
       "title": "Test ERPX AI charges as auditable cost plus service fee in the mock system",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "modules/billing/server",
+        "modules/commercial/server"
+      ]
     },
     {
       "id": "P07-ENT",

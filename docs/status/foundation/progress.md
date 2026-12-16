@@ -12,7 +12,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
 | P05 | 18/95 | 0 | 0 | 0 | 73 | 4 |
 | P06 | 0/5 | 0 | 0 | 1 | 1 | 3 |
-| P07 | 0/4 | 0 | 0 | 1 | 0 | 3 |
+| P07 | 0/4 | 0 | 0 | 2 | 0 | 2 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 
 ## M00
@@ -176,7 +176,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 - [ ] P07-MENU · [in_progress](delivery/p07-menu.md) · Build menus and forms with mock data via BYOK, Local AI, and ERPX AI
 - [ ] P07-REVIEW · planned · Check the impact of editing menus and menu, item, and field permissions
-- [ ] P07-BILL · planned · Test ERPX AI charges as auditable cost plus service fee in the mock system
+- [ ] P07-BILL · in_progress · Test ERPX AI charges as auditable cost plus service fee in the mock system
 - [ ] P07-ENT · planned · Check central commands by app, module, and field, separating Enterprise and Community permissions
 
 ## P08
