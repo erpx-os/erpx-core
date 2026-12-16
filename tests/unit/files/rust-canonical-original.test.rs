@@ -163,6 +163,32 @@ fn original_link_binding_policy_and_integrity_are_exact() {
 }
 
 #[test]
+fn portal_submission_binding_tuple_passes_and_cross_tuples_fail() {
+    let mut portal = facts();
+    portal.purpose_key = "legal_portal_submission".into();
+    portal.component_kind = "action".into();
+    portal.binding_type = Some("legal_portal_submission".into());
+    assert!(portal.validate(&query()).is_ok());
+
+    let mut document_action = facts();
+    document_action.component_kind = "action".into();
+    assert!(document_action.validate(&query()).is_err());
+
+    let mut portal_record = facts();
+    portal_record.purpose_key = "legal_portal_submission".into();
+    portal_record.binding_type = Some("legal_portal_submission".into());
+    assert!(portal_record.validate(&query()).is_err());
+
+    let mut wrong_binding = portal.clone();
+    wrong_binding.binding_id = Some("other".into());
+    assert!(wrong_binding.validate(&query()).is_err());
+
+    let mut unbound = portal;
+    unbound.binding_type = None;
+    assert!(unbound.validate(&query()).is_err());
+}
+
+#[test]
 fn each_legal_original_media_requires_its_exact_scanned_source_mime() {
     for media in [
         LegalOriginalMediaType::Pdf,
