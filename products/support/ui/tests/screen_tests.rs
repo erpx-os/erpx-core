@@ -324,7 +324,7 @@ fn http_list_tickets_request_shape() {
 fn http_list_tickets_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"t1","title":"Cannot print","status":"in_progress","due_date":"2026-12-20","owner_id":"u1","version":2,"updated_at":10,"source_kind":"general","source_record_json":null},{"title":"no id"}],"sources":[]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"Cannot print","status":"in_progress","due_date":"2026-12-20","owner_id":"u1","version":2,"updated_at":10,"source_kind":"general","source_record_json":null}],"sources":[]}}"#,
     );
     let port = http(rec);
     let page = run(port.list_tickets()).expect("page");
@@ -432,12 +432,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Ticket not found"}}"#,
+        r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_ticket("t9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Incident not found"}}"#,
+        r#"{"error":{"code":"SUPPORT_INCIDENT_NOT_FOUND","message":"Incident is not available in this scope."}}"#,
     ));
     assert_eq!(run(port.get_incident("i9")).expect("read"), None);
     let port = http(Rec::new(
@@ -446,6 +446,147 @@ fn http_not_found_detail_is_none() {
     ));
     let err = run(port.list_incidents()).expect_err("list 404 must fail");
     assert_eq!(err, SupportError::NotFound);
+}
+
+#[test]
+fn http_generic_not_found_detail_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_ticket("t9")).expect_err("generic 404 must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_incident("i9")).expect_err("generic 404 must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+    ));
+    let err = run(port.get_incident("i9")).expect_err("ticket code on incident route must fail");
+    assert_eq!(err, SupportError::NotFound);
+}
+
+#[test]
+fn http_malformed_ticket_lists_are_unavailable() {
+    for body in [
+        r#"{"data":{"sources":[]}}"#,
+        r#"{"data":{"items":{}}}"#,
+        r#"{"data":{"items":"none"}}"#,
+        r#"{"data":{"items":[{"title":"no id","status":"open","source_kind":"general","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"","title":"Blank","status":"open","source_kind":"general","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","status":"open","source_kind":"general","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"No status","source_kind":"general","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"No kind","status":"open","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"No version","status":"open","source_kind":"general"}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"Bad version","status":"open","source_kind":"general","version":"2"}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"Bad owner","status":"open","source_kind":"general","version":1,"owner_id":7}]}}"#,
+        r#"{"data":{"items":[{"id":"t1","title":"Good","status":"open","source_kind":"general","version":1},{"title":"no id"}]}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_tickets()).expect_err("malformed list must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_incident_lists_are_unavailable() {
+    for body in [
+        r#"{"data":{"tickets":[]}}"#,
+        r#"{"data":{"items":[{"id":"i1","title":"Outage","status":"open","owner_id":"u2","due_date":"2026-12-21","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"i1","title":"Outage","impact":"Offline","severity":"high","status":"open","owner_id":"u2","version":1}]}}"#,
+        r#"{"data":{"items":[{"id":"i1","title":"Outage","impact":"Offline","severity":"high","status":"open","owner_id":"u2","due_date":"2026-12-21"}]}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_incidents()).expect_err("malformed list must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_ticket_detail_is_unavailable_not_none() {
+    for body in [
+        r#"{"data":{"managedInFieldService":false}}"#,
+        r#"{"data":{"row":null,"managedInFieldService":false}}"#,
+        r#"{"data":{"row":[],"managedInFieldService":false}}"#,
+        r#"{"data":{"row":{"id":"t1","status":"open","source_kind":"general","version":1},"managedInFieldService":false}}"#,
+        r#"{"data":{"row":{"id":"t1","title":"X","status":"open","source_kind":"general","version":1}}}"#,
+        r#"{"data":{"row":{"id":"t1","title":"X","status":"open","source_kind":"general","version":1},"managedInFieldService":"no"}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_ticket("t1")).expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_incident_detail_is_unavailable_not_none() {
+    for body in [
+        r#"{"data":{"canManage":true}}"#,
+        r#"{"data":{"row":"i1"}}"#,
+        r#"{"data":{"row":{"id":"i1","title":"Outage","impact":"Offline","severity":"high","status":"open","owner_id":"u2","due_date":"2026-12-21"}}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_incident("i1")).expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_nullable_ticket_fields_stay_empty_not_malformed() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"t1","title":"Triage report","status":"triage","due_date":null,"owner_id":null,"version":1,"source_kind":"general","source_record_json":null}]}}"#,
+    ));
+    let page = run(port.list_tickets()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].due_date, "");
+    assert_eq!(page.items[0].owner_id, "");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"t1","title":"Triage report","issue":"Help","status":"triage","due_date":null,"owner_id":null,"owner_name":null,"customer_name":null,"order_number":null,"resolution":null,"source_kind":"general","version":1},"managedInFieldService":false}}"#,
+    ));
+    let got = run(port.get_ticket("t1")).expect("ticket");
+    let item = got.expect("some ticket");
+    assert_eq!(item.owner_name, "");
+    assert!(!item.managed);
+}
+
+#[test]
+fn http_denied_and_transport_failures_stay_errors_on_details() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_ticket("t1")).expect_err("denied detail must fail");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_incident("i1")).expect_err("transport detail must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        500,
+        r#"{"error":{"code":"INTERNAL","message":"boom"}}"#,
+    ));
+    let err = run(port.list_tickets()).expect_err("server error must fail");
+    assert_eq!(err, SupportError::Unavailable("boom".to_owned()));
 }
 
 #[test]
