@@ -653,6 +653,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::load_more(self).map_err(|error| error.to_string())
     }
 
+    fn wire_id(&self, id: u64) -> Option<&str> {
+        HttpInbox::wire_id(self, id)
+    }
+
     fn counts(&self) -> Counts {
         HttpInbox::counts(self)
     }

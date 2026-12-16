@@ -339,6 +339,10 @@ pub trait InboxPort {
         Err("workspace preference is not available".to_owned())
     }
 
+    fn wire_id(&self, _id: u64) -> Option<&str> {
+        None
+    }
+
     fn has_more(&self) -> bool {
         false
     }
@@ -496,6 +500,10 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn load_more(&mut self) -> Result<usize, String> {
         self.inner.load_more()
+    }
+
+    pub fn wire_id(&self, id: u64) -> Option<&str> {
+        self.inner.wire_id(id)
     }
 
     pub fn counts(&self) -> Counts {

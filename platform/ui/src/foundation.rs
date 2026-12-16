@@ -12,6 +12,7 @@ const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired. Sign 
 const STALE_CHOICE_TEXT: &str = "Your start page changed elsewhere. Showing the latest saved choice — review it, then save again.";
 const SAVED_CHOICE_TEXT: &str = "Start page saved.";
 const TASKS_ID: &str = "fx-tasks";
+const TASK_GONE_TEXT: &str = "That task isn't in your inbox. It may belong to another role or workspace, or it may no longer exist. Showing your tasks instead.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -23,6 +24,7 @@ enum Filter {
 #[derive(Clone)]
 struct Row {
     id: u64,
+    wire: String,
     title: String,
     context: String,
     done: bool,
@@ -63,20 +65,45 @@ fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
     snapshot_with_pending(items, &[])
 }
 
+fn row_of(item: &erpx_client::Item, pending: &[u64], wire: String) -> Row {
+    Row {
+        id: item.id,
+        wire,
+        title: item.title.clone(),
+        context: item.context.clone(),
+        done: item.done,
+        pending: pending.contains(&item.id),
+        href: item
+            .href
+            .as_deref()
+            .and_then(safe_link)
+            .map(str::to_owned),
+    }
+}
+
 fn snapshot_with_pending(items: &[erpx_client::Item], pending: &[u64]) -> Vec<Row> {
     items
         .iter()
-        .map(|item| Row {
-            id: item.id,
-            title: item.title.clone(),
-            context: item.context.clone(),
-            done: item.done,
-            pending: pending.contains(&item.id),
-            href: item
-                .href
-                .as_deref()
-                .and_then(safe_link)
-                .map(str::to_owned),
+        .map(|item| row_of(item, pending, item.id.to_string()))
+        .collect()
+}
+
+fn wire_rows<P: erpx_client::InboxPort>(
+    inbox: &erpx_client::Inbox<P>,
+    pending: &[u64],
+) -> Vec<Row> {
+    inbox
+        .items()
+        .iter()
+        .map(|item| {
+            row_of(
+                item,
+                pending,
+                inbox
+                    .wire_id(item.id)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| item.id.to_string()),
+            )
         })
         .collect()
 }
@@ -286,6 +313,7 @@ fn filter_from(value: &str) -> Filter {
 struct UrlQuery {
     filter: Filter,
     q: String,
+    task: Option<String>,
     tiles: bool,
 }
 
@@ -345,10 +373,12 @@ fn parse_query(search: &str) -> UrlQuery {
     let mut query = UrlQuery {
         filter: Filter::Open,
         q: String::new(),
+        task: None,
         tiles: false,
     };
     let mut seen_filter = false;
     let mut seen_q = false;
+    let mut seen_task = false;
     let mut seen_tiles = false;
     for pair in search.trim_start_matches('?').split('&') {
         if pair.is_empty() {
@@ -367,6 +397,12 @@ fn parse_query(search: &str) -> UrlQuery {
                 seen_q = true;
                 query.q = decode_part(value);
             }
+            "task" if !seen_task => {
+                seen_task = true;
+                let task = decode_part(value);
+                let task = task.trim();
+                query.task = (!task.is_empty()).then(|| task.to_owned());
+            }
             "tiles" if !seen_tiles => {
                 seen_tiles = true;
                 query.tiles = decode_part(value) == "1";
@@ -377,13 +413,16 @@ fn parse_query(search: &str) -> UrlQuery {
     query
 }
 
-fn build_query(filter: Filter, q: &str, tiles: bool) -> String {
+fn build_query(filter: Filter, q: &str, task: Option<&str>, tiles: bool) -> String {
     let mut parts = Vec::new();
     if filter != Filter::Open {
         parts.push(format!("filter={}", filter_name(filter)));
     }
     if !q.is_empty() {
         parts.push(format!("q={}", encode_part(q)));
+    }
+    if let Some(task) = task.filter(|task| !task.trim().is_empty()) {
+        parts.push(format!("task={}", encode_part(task.trim())));
     }
     if tiles {
         parts.push("tiles=1".to_owned());
@@ -395,9 +434,48 @@ fn build_query(filter: Filter, q: &str, tiles: bool) -> String {
     }
 }
 
-fn needs_replace(current: &str, filter: Filter, q: &str, tiles: bool) -> Option<String> {
-    let next = build_query(filter, q, tiles);
+fn needs_replace(
+    current: &str,
+    filter: Filter,
+    q: &str,
+    task: Option<&str>,
+    tiles: bool,
+) -> Option<String> {
+    let next = build_query(filter, q, task, tiles);
     (next != current).then_some(next)
+}
+
+fn pick(rows: &[Row], want: &str) -> Option<u64> {
+    rows.iter()
+        .find(|row| row.wire == want)
+        .map(|row| row.id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Wait,
+    Pick(u64),
+    Gone(String),
+}
+
+fn link(rows: &[Row], want: Option<&str>, expired: bool, failed: bool, more: bool) -> Link {
+    let Some(want) = want else {
+        return Link::Wait;
+    };
+    if expired || failed || more {
+        return Link::Wait;
+    }
+    match pick(rows, want) {
+        Some(id) => Link::Pick(id),
+        None => Link::Gone(want.to_owned()),
+    }
+}
+
+fn task_param(rows: &[Row], selected: Option<u64>, want: Option<&str>) -> Option<String> {
+    selected
+        .and_then(|id| rows.iter().find(|row| row.id == id))
+        .map(|row| row.wire.clone())
+        .or_else(|| want.map(str::to_owned))
 }
 
 fn commit_input(query: &str, composing: bool, value: &str) -> String {
@@ -519,6 +597,7 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
     mut selected: Signal<Option<u64>>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
+    mut gone: Signal<Option<String>>,
 ) {
     let result = {
         let mut inbox = state.write();
@@ -534,6 +613,7 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
             state.write().1 = None;
             error.set(None);
             notice.set(None);
+            gone.set(None);
             let rows = snapshot(state.read().0.items());
             if selected
                 .read()
@@ -762,13 +842,13 @@ fn url_search() -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn reflect_url(filter: Filter, query: &str, tiles: bool) {
+fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
     let Some(window) = web_sys::window() else {
         return;
     };
     let location = window.location();
     let Some(search) =
-        needs_replace(&location.search().unwrap_or_default(), filter, query, tiles)
+        needs_replace(&location.search().unwrap_or_default(), filter, query, task, tiles)
     else {
         return;
     };
@@ -782,8 +862,8 @@ fn reflect_url(filter: Filter, query: &str, tiles: bool) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn reflect_url(filter: Filter, query: &str, tiles: bool) {
-    let _ = needs_replace("", filter, query, tiles);
+fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
+    let _ = needs_replace("", filter, query, task, tiles);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1379,9 +1459,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let UrlQuery {
         filter: initial_filter,
         q: initial_q,
+        task: initial_task,
         tiles: tiles_on,
     } = parse_query(&url_search());
     let mut selected = use_signal(|| None::<u64>);
+    let mut want = use_signal(|| initial_task.clone());
+    let mut gone = use_signal(|| None::<String>);
     let mut filter = use_signal(|| initial_filter);
     let mut query = use_signal(|| initial_q);
     let mut composing = use_signal(|| false);
@@ -1398,11 +1481,75 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut draft = use_signal(|| land.clone());
     let choice_message = use_signal(|| None::<String>);
     use_effect(move || {
-        reflect_url(*filter.read(), &query.read().clone(), tiles_on);
+        let current_filter = *filter.read();
+        let current_query = query.read().clone();
+        let current_selected = *selected.read();
+        let current_want = want.read().clone();
+        let task = {
+            let guard = state.read();
+            let pending_now = guard.0.pending_completions();
+            let rows_now = wire_rows(&guard.0, &pending_now);
+            task_param(&rows_now, current_selected, current_want.as_deref())
+        };
+        reflect_url(
+            current_filter,
+            &current_query,
+            task.as_deref(),
+            tiles_on,
+        );
+    });
+    use_effect(move || {
+        let wanted = want.read().clone();
+        let Some(wanted) = wanted else {
+            return;
+        };
+        let verdict = {
+            let guard = state.read();
+            let load_failed = guard.1.is_some();
+            let expired_now = guard.0.session_expired()
+                || guard.1.as_deref().is_some_and(is_expiry_message)
+                || guard
+                    .0
+                    .work_error()
+                    .is_some_and(is_expiry_message)
+                || error.read().clone().as_deref().is_some_and(is_expiry_message);
+            let failed_now = load_failed
+                || error
+                    .read()
+                    .clone()
+                    .as_deref()
+                    .is_some_and(|message| !is_expiry_message(message));
+            let more_now = guard.0.has_more();
+            let pending_now = guard.0.pending_completions();
+            let rows_now = wire_rows(&guard.0, &pending_now);
+            link(
+                &rows_now,
+                Some(&wanted),
+                expired_now,
+                failed_now,
+                more_now,
+            )
+        };
+        match verdict {
+            Link::Pick(id) => {
+                selected.set(Some(id));
+                filter.set(Filter::All);
+                query.set(String::new());
+                pending.set(None);
+                area.set(None);
+                gone.set(None);
+                want.set(None);
+            }
+            Link::Gone(task) => {
+                gone.set(Some(task));
+                want.set(None);
+            }
+            Link::Wait => {}
+        }
     });
 
     let pending_ids = state.read().0.pending_completions();
-    let rows = snapshot_with_pending(state.read().0.items(), &pending_ids);
+    let rows = wire_rows(&state.read().0, &pending_ids);
     let load_error = state.read().1.clone();
     let checked_line = last_checked_line(state.read().0.last_checked());
     let probe_text = probe_line(state.read().0.probe());
@@ -1653,7 +1800,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     p { class: "fx-error", role: "alert", "{message}" }
                     button {
                         class: "fx-btn fx-btn-ghost",
-                        onclick: move |_| refresh_task(state, selected, error, notice),
+                        onclick: move |_| refresh_task(state, selected, error, notice, gone),
                         "Try again"
                     }
                 }
@@ -1682,7 +1829,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             p { class: "fx-muted", "{SIGN_IN_TEXT}" }
                             button {
                                 class: "fx-btn fx-btn-ghost",
-                                onclick: move |_| refresh_task(state, selected, error, notice),
+                                onclick: move |_| refresh_task(state, selected, error, notice, gone),
                                 "Try again"
                             }
                         }
@@ -1693,9 +1840,26 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                 p { class: "fx-error", role: "alert", "{message}" }
                                 button {
                                     class: "fx-btn fx-btn-ghost",
-                                    onclick: move |_| refresh_task(state, selected, error, notice),
+                                    onclick: move |_| refresh_task(state, selected, error, notice, gone),
                                     "Try again"
                                 }
+                            }
+                        }
+                    }
+                    if gone.read().is_some() {
+                        div { class: "fx-signin", role: "alert",
+                            p { class: "fx-signin-title", "Task not found" }
+                            p { class: "fx-muted", "{TASK_GONE_TEXT}" }
+                            button {
+                                class: "fx-btn fx-btn-ghost",
+                                onclick: move |_| {
+                                    filter.set(Filter::All);
+                                    query.set(String::new());
+                                    pending.set(None);
+                                    area.set(None);
+                                    gone.set(None);
+                                },
+                                "View all tasks"
                             }
                         }
                     }
@@ -1735,6 +1899,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         query.set(String::new());
                                         pending.set(None);
                                         area.set(None);
+                                        gone.set(None);
                                     },
                                     "View all tasks"
                                 }
@@ -1751,6 +1916,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, true);
                                     selected.set(next);
+                                    gone.set(None);
                                     if let Some(id) = next {
                                         focus_id(&row_id(id));
                                     }
@@ -1761,6 +1927,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, false);
                                     selected.set(next);
+                                    gone.set(None);
                                     if let Some(id) = next {
                                         focus_id(&row_id(id));
                                     }
@@ -1770,6 +1937,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     if let Some(row) = shown_ids.first() {
                                         let id = *row;
                                         selected.set(Some(id));
+                                        gone.set(None);
                                         focus_id(&row_id(id));
                                     }
                                 }
@@ -1778,6 +1946,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     if let Some(row) = shown_ids.last() {
                                         let id = *row;
                                         selected.set(Some(id));
+                                        gone.set(None);
                                         focus_id(&row_id(id));
                                     }
                                 }
@@ -1791,7 +1960,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     class: if Some(row.id) == active_id { "fx-row fx-row-selected" } else { "fx-row" },
                                     aria_current: if Some(row.id) == active_id { "true" } else { "false" },
                                     aria_label: "{row.title}",
-                                    onclick: move |_| selected.set(Some(row.id)),
+                                    onclick: move |_| {
+                                        selected.set(Some(row.id));
+                                        gone.set(None);
+                                    },
                                     span {
                                         class: if row.done { "fx-check fx-check-done" } else { "fx-check" },
                                         aria_hidden: "true",
@@ -3031,6 +3203,7 @@ mod tests {
             UrlQuery {
                 filter: Filter::All,
                 q: "invoice".to_owned(),
+                task: None,
                 tiles: false,
             }
         );
@@ -3039,6 +3212,7 @@ mod tests {
             UrlQuery {
                 filter: Filter::Done,
                 q: "payroll".to_owned(),
+                task: None,
                 tiles: false,
             }
         );
@@ -3047,6 +3221,7 @@ mod tests {
             UrlQuery {
                 filter: Filter::All,
                 q: "one".to_owned(),
+                task: None,
                 tiles: false,
             }
         );
@@ -3086,21 +3261,21 @@ mod tests {
 
     #[test]
     fn build_query_omits_the_defaults_and_encodes_the_search() {
-        assert_eq!(build_query(Filter::Open, "", false), "");
-        assert_eq!(build_query(Filter::All, "", false), "?filter=all");
-        assert_eq!(build_query(Filter::Done, "", false), "?filter=done");
-        assert_eq!(build_query(Filter::Open, "x y", false), "?q=x%20y");
+        assert_eq!(build_query(Filter::Open, "", None, false), "");
+        assert_eq!(build_query(Filter::All, "", None, false), "?filter=all");
+        assert_eq!(build_query(Filter::Done, "", None, false), "?filter=done");
+        assert_eq!(build_query(Filter::Open, "x y", None, false), "?q=x%20y");
         assert_eq!(
-            build_query(Filter::All, "a&b=c", false),
+            build_query(Filter::All, "a&b=c", None, false),
             "?filter=all&q=a%26b%3Dc"
         );
         assert_eq!(
-            build_query(Filter::Open, "สวัสดี", false),
+            build_query(Filter::Open, "สวัสดี", None, false),
             "?q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5"
         );
-        assert_eq!(build_query(Filter::Open, "", true), "?tiles=1");
+        assert_eq!(build_query(Filter::Open, "", None, true), "?tiles=1");
         assert_eq!(
-            build_query(Filter::All, "x y", true),
+            build_query(Filter::All, "x y", None, true),
             "?filter=all&q=x%20y&tiles=1"
         );
     }
@@ -3114,19 +3289,21 @@ mod tests {
             (Filter::Open, "สวัสดี"),
         ] {
             assert_eq!(
-                parse_query(&build_query(filter, q, false)),
+                parse_query(&build_query(filter, q, None, false)),
                 UrlQuery {
                     filter,
                     q: q.to_owned(),
+                    task: None,
                     tiles: false,
                 }
             );
         }
         assert_eq!(
-            parse_query(&build_query(Filter::All, "invoice", true)),
+            parse_query(&build_query(Filter::All, "invoice", None, true)),
             UrlQuery {
                 filter: Filter::All,
                 q: "invoice".to_owned(),
+                task: None,
                 tiles: true,
             }
         );
@@ -3134,22 +3311,203 @@ mod tests {
 
     #[test]
     fn needs_replace_is_none_when_the_url_already_matches() {
-        assert_eq!(needs_replace("", Filter::Open, "", false), None);
-        assert_eq!(needs_replace("?filter=all", Filter::All, "", false), None);
-        assert_eq!(needs_replace("?q=x%20y", Filter::Open, "x y", false), None);
-        assert_eq!(needs_replace("?tiles=1", Filter::Open, "", true), None);
+        assert_eq!(needs_replace("", Filter::Open, "", None, false), None);
         assert_eq!(
-            needs_replace("", Filter::All, "", false),
+            needs_replace("?filter=all", Filter::All, "", None, false),
+            None
+        );
+        assert_eq!(
+            needs_replace("?q=x%20y", Filter::Open, "x y", None, false),
+            None
+        );
+        assert_eq!(needs_replace("?tiles=1", Filter::Open, "", None, true), None);
+        assert_eq!(
+            needs_replace("", Filter::All, "", None, false),
             Some("?filter=all".to_owned())
         );
         assert_eq!(
-            needs_replace("?filter=open", Filter::Open, "", false),
+            needs_replace("?filter=open", Filter::Open, "", None, false),
             Some(String::new())
         );
         assert_eq!(
-            needs_replace("", Filter::Open, "", true),
+            needs_replace("", Filter::Open, "", None, true),
             Some("?tiles=1".to_owned())
         );
+    }
+
+    #[test]
+    fn parse_query_reads_the_task_wire_id_first_value_only() {
+        assert_eq!(parse_query("?task=n-1").task, Some("n-1".to_owned()));
+        assert_eq!(
+            parse_query("?filter=all&q=x&task=n-2&tiles=1").task,
+            Some("n-2".to_owned())
+        );
+        assert_eq!(parse_query("?task=").task, None);
+        assert_eq!(parse_query("?task").task, None);
+        assert_eq!(parse_query("?task=%20%20").task, None);
+        assert_eq!(parse_query("").task, None);
+        assert_eq!(parse_query("?task=n-1&task=n-2").task, Some("n-1".to_owned()));
+        assert_eq!(parse_query("?task=%20n-1%20").task, Some("n-1".to_owned()));
+        assert_eq!(parse_query("?task=a%26b").task, Some("a&b".to_owned()));
+    }
+
+    #[test]
+    fn build_query_includes_the_task_and_round_trips_it() {
+        assert_eq!(
+            build_query(Filter::Open, "", Some("n-1"), false),
+            "?task=n-1"
+        );
+        assert_eq!(
+            build_query(Filter::All, "x y", Some("n-2"), true),
+            "?filter=all&q=x%20y&task=n-2&tiles=1"
+        );
+        assert_eq!(build_query(Filter::Open, "", Some(""), false), "");
+        assert_eq!(build_query(Filter::Open, "", Some("  "), false), "");
+        assert_eq!(
+            parse_query(&build_query(Filter::Done, "payroll", Some("n-9"), true)),
+            UrlQuery {
+                filter: Filter::Done,
+                q: "payroll".to_owned(),
+                task: Some("n-9".to_owned()),
+                tiles: true,
+            }
+        );
+        assert_eq!(
+            needs_replace("?task=n-1", Filter::Open, "", Some("n-1"), false),
+            None
+        );
+        assert_eq!(
+            needs_replace("", Filter::Open, "", Some("n-1"), false),
+            Some("?task=n-1".to_owned())
+        );
+        assert_eq!(
+            needs_replace("?task=n-1", Filter::Open, "", Some("n-2"), false),
+            Some("?task=n-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn pick_matches_the_wire_id_exactly_not_the_local_id_or_title() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(rows[0].wire, "n-1");
+        assert_eq!(rows[1].wire, "n-2");
+        assert_eq!(pick(&rows, "n-2"), Some(2));
+        assert_eq!(pick(&rows, "n-1"), Some(1));
+        assert_eq!(pick(&rows, "2"), None);
+        assert_eq!(pick(&rows, "N-2"), None);
+        assert_eq!(pick(&rows, "invoice"), None);
+        assert_eq!(pick(&rows, "n-"), None);
+        assert_eq!(pick(&rows, ""), None);
+        let sample = sample_rows();
+        assert_eq!(pick(&sample, "3"), Some(3));
+        assert_eq!(pick(&sample, "invoice"), None);
+    }
+
+    #[test]
+    fn link_picks_a_known_wire_id_once_the_inbox_is_ready() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(link(&rows, Some("n-2"), false, false, false), Link::Pick(2));
+        assert_eq!(link(&rows, Some("n-1"), false, false, false), Link::Pick(1));
+        assert_eq!(link(&rows, None, false, false, false), Link::Wait);
+    }
+
+    #[test]
+    fn link_unknown_or_denied_wire_id_is_gone_and_keeps_only_own_rows() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(
+            link(&rows, Some("n-foreign"), false, false, false),
+            Link::Gone("n-foreign".to_owned())
+        );
+        assert_eq!(
+            link(&rows, Some("n-99"), false, false, false),
+            Link::Gone("n-99".to_owned())
+        );
+        assert_eq!(ids(&rows), vec![1, 2]);
+        assert_eq!(ids(&visible(&rows, Filter::Open, "")), vec![1]);
+        assert_eq!(rows.first().map(|row| row.id), Some(1));
+        assert!(!TASK_GONE_TEXT.contains("n-foreign"));
+    }
+
+    #[test]
+    fn link_waits_while_expired_failed_or_more_pages_remain() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(link(&rows, Some("n-2"), true, false, false), Link::Wait);
+        assert_eq!(link(&rows, Some("n-2"), false, true, false), Link::Wait);
+        assert_eq!(link(&rows, Some("n-2"), false, false, true), Link::Wait);
+        assert_eq!(link(&rows, Some("n-99"), false, false, true), Link::Wait);
+        assert_eq!(link(&rows, Some("n-2"), true, false, false), Link::Wait);
+        assert_eq!(link(&rows, Some("n-2"), false, false, false), Link::Pick(2));
+    }
+
+    #[test]
+    fn task_param_reflects_selection_and_preserves_a_pending_want() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(task_param(&rows, Some(2), None), Some("n-2".to_owned()));
+        assert_eq!(task_param(&rows, Some(1), None), Some("n-1".to_owned()));
+        assert_eq!(
+            task_param(&rows, None, Some("n-2")),
+            Some("n-2".to_owned())
+        );
+        assert_eq!(task_param(&rows, None, None), None);
+        assert_eq!(
+            task_param(&rows, Some(99), Some("n-1")),
+            Some("n-1".to_owned())
+        );
+        assert_eq!(
+            build_query(
+                Filter::Open,
+                "",
+                task_param(&rows, None, Some("n-2")).as_deref(),
+                false
+            ),
+            "?task=n-2"
+        );
+    }
+
+    #[test]
+    fn expired_refresh_keeps_the_snapshot_and_restores_the_pick() {
+        let mut inbox = http_inbox(
+            vec![
+                ok(PAGE),
+                Ok(erpx_client::TransportResponse {
+                    status: 401,
+                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#
+                        .to_owned(),
+                }),
+                ok(PAGE),
+            ],
+            vec![],
+        );
+        let before = wire_rows(&inbox, &[]);
+        assert_eq!(pick(&before, "n-2"), Some(2));
+
+        assert!(inbox.refresh().is_err());
+        assert!(inbox.session_expired());
+
+        let stale = wire_rows(&inbox, &[]);
+        assert_eq!(ids(&stale), vec![1, 2]);
+        assert_eq!(link(&stale, Some("n-2"), true, false, false), Link::Wait);
+        assert_eq!(
+            task_param(&stale, None, Some("n-2")),
+            Some("n-2".to_owned())
+        );
+
+        assert_eq!(inbox.refresh(), Ok(()));
+        assert!(!inbox.session_expired());
+
+        let restored = wire_rows(&inbox, &[]);
+        assert_eq!(link(&restored, Some("n-2"), false, false, false), Link::Pick(2));
+        assert_eq!(task_param(&restored, Some(2), None), Some("n-2".to_owned()));
     }
 
     #[test]
