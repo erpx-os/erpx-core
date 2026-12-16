@@ -764,7 +764,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-legal.md",
       "resources": [
-        "products/legal/ui"
+        "products/legal/ui",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
@@ -906,7 +907,7 @@
     {
       "id": "P05-CUSTOMER-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
