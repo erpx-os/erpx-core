@@ -2,6 +2,9 @@ pub mod http;
 
 pub use http::{HttpError, HttpInbox, Transport, TransportResponse};
 
+#[cfg(target_arch = "wasm32")]
+pub use http::Browser;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: u64,

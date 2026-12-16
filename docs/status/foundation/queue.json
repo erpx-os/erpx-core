@@ -166,22 +166,14 @@
     {
       "id": "P03-RENDER",
       "title": "Test an example page that reads and writes mock data through Rust",
-      "status": "in_progress",
-      "evidence": "delivery/p03.md",
-      "worker": "w-render",
-      "resources": [
-        "platform/client"
-      ]
+      "status": "review",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-CAT",
       "title": "Prove that a product outside the Core build set can be added",
-      "status": "in_progress",
-      "evidence": "delivery/p03.md",
-      "worker": "w-cat",
-      "resources": [
-        "tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
-      ]
+      "status": "review",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-QUALITY",
@@ -393,7 +385,8 @@
     {
       "id": "P05-PEOPLE-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-people.md"
     },
     {
       "id": "P05-PEOPLE-02",
@@ -418,7 +411,8 @@
     {
       "id": "P05-SALES-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-sales.md"
     },
     {
       "id": "P05-SALES-02",
@@ -469,7 +463,8 @@
     {
       "id": "P05-ASSETS-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-assets.md"
     },
     {
       "id": "P05-ASSETS-02",
@@ -494,7 +489,8 @@
     {
       "id": "P05-PROJECTS-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-projects.md"
     },
     {
       "id": "P05-PROJECTS-02",
@@ -597,7 +593,8 @@
     {
       "id": "P05-SERVICE-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-service.md"
     },
     {
       "id": "P05-SERVICE-02",
@@ -622,7 +619,8 @@
     {
       "id": "P05-LEGAL-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-legal.md"
     },
     {
       "id": "P05-LEGAL-02",
@@ -647,7 +645,8 @@
     {
       "id": "P05-MANUFACTURING-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-manufacturing.md"
     },
     {
       "id": "P05-MANUFACTURING-02",
@@ -672,7 +671,8 @@
     {
       "id": "P05-IT-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/p05-it.md"
     },
     {
       "id": "P05-IT-02",

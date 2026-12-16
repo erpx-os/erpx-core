@@ -156,7 +156,21 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Live;
+
+#[cfg(target_arch = "wasm32")]
+type Live = erpx_client::Browser;
+
+#[cfg(target_arch = "wasm32")]
+fn live_transport() -> Live {
+    erpx_client::Browser
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn live_transport() -> Live {
+    Live
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Live {
@@ -220,26 +234,6 @@ impl erpx_client::Transport for Live {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl erpx_client::Transport for Live {
-    fn get(
-        &self,
-        _url: &str,
-        _headers: &[(String, String)],
-    ) -> Result<erpx_client::TransportResponse, String> {
-        Err("live inbox transport is unavailable in the browser build".to_owned())
-    }
-
-    fn post(
-        &self,
-        _url: &str,
-        _headers: &[(String, String)],
-        _body: &str,
-    ) -> Result<erpx_client::TransportResponse, String> {
-        Err("live inbox transport is unavailable in the browser build".to_owned())
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -262,7 +256,7 @@ fn live_inbox() -> (
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let mut http = erpx_client::HttpInbox::new(base, slug.clone(), headers, Live);
+    let mut http = erpx_client::HttpInbox::new(base, slug.clone(), headers, live_transport());
     let error = http.refresh().err().map(|error| error.to_string());
     (erpx_client::Inbox::new(http), error, slug)
 }

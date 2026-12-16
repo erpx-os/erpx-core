@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -10,7 +11,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_catalog::{
-    Dependency, Manifest, Migration, ProductId, Surface, Version, package_digest, sign,
+    Dependency, Ed25519Trust, FileStore, Manifest, Migration, ProductId, Registry, RegistryStore,
+    Surface, TrustedEntry, Version, package_digest, sign,
 };
 use erpx_platform_composition::catalog_verify::{MAX_BODY, PATH, router_with_path};
 use ring::rand::SystemRandom;
@@ -241,4 +243,71 @@ async fn oversize_body_is_too_large() {
     let (status, value) = send(router_with_path(path), body(&manifest, &package)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(value["error"]["code"], "BODY_TOO_LARGE");
+}
+
+#[tokio::test]
+async fn verified_package_installs_and_opens_shell_after_reload() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (path, _file) = config(json!([entry(&pair, false, None)]), now(), 3600);
+    let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["verdict"], "valid");
+    assert_eq!(value["product_id"], PRODUCT);
+    assert_eq!(value["version"], "1.4.0");
+
+    let (stale, _stale_file) = config(
+        json!([entry(&pair, false, None)]),
+        now().saturating_sub(7200),
+        3600,
+    );
+    let (status, value) = send(router_with_path(stale), body(&manifest, PACKAGE)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value["error"]["code"], "TRUST_SNAPSHOT_STALE");
+
+    let trusted = TrustedEntry::new(
+        PUBLISHER,
+        OWNER,
+        ProductId::new(PRODUCT).unwrap(),
+        &hex::encode(pair.public_key().as_ref()),
+    )
+    .unwrap();
+    let auth = Ed25519Trust::new(vec![trusted], now());
+    let trust = auth.package(PACKAGE);
+    let product = ProductId::new(PRODUCT).unwrap();
+    let mut registry = Registry::new(3);
+    registry.add_module("pos", Version::new(2, 0, 0)).unwrap();
+    registry.allow_permission("kitchen.read").unwrap();
+    registry.allow_permission("kitchen.write").unwrap();
+    let receipt = registry
+        .install(&trust, "install-kitchen-e2e", manifest.clone())
+        .unwrap();
+    assert_eq!(receipt.command_id, "install-kitchen-e2e");
+    assert_eq!(receipt.product_id, product);
+    assert_eq!(receipt.version, Version::new(1, 4, 0));
+    assert_eq!(receipt.digest, package_digest(PACKAGE));
+    registry.enable(&trust, &product).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::new(dir.path().join("registry.json"));
+    store.save(&registry).unwrap();
+
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.active_version(&product), Some(Version::new(1, 4, 0)));
+    let granted: BTreeSet<String> = ["kitchen.read", "kitchen.write"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let grant = loaded
+        .open(&product, Surface::Shell, &granted, Some("acme"))
+        .unwrap();
+    assert_eq!(grant.product_id, product);
+    assert_eq!(grant.version, Version::new(1, 4, 0));
+    assert_eq!(grant.route, "/kitchen");
+    assert_eq!(grant.surface, Surface::Shell);
+    assert!(loaded.visible(&product, &granted, Some("acme")));
+    assert!(
+        loaded
+            .open(&product, Surface::Shell, &granted, Some("other"))
+            .is_err()
+    );
 }

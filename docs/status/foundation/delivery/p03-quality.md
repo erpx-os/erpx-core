@@ -1,0 +1,178 @@
+# P03-QUALITY local evidence
+
+This is the local half of `P03-QUALITY` from the [queue](../queue.json). The [P03 record](p03.md) and the [verification record](verification.md) remain the cited sources for caller suites and live checks. This file records only commands run in this task at the HEAD below, plus the read-only inspections named in the task.
+
+- HEAD: `c0a5b0f86d3515ed43a9ae2eaa616629d5074242` (`git rev-parse HEAD`)
+- Queue title checked: code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, Markdown sync with GitHub Projects, dependency direction, adapter swapping, and the change in maintenance points.
+- Worktree caution: the runs below were made in the checkout as found, which had pre-existing uncommitted changes in `Cargo.lock`, `modules/identity-access/server/src/application/work_context.rs`, `modules/identity-access/server/src/domain/work_context.rs`, `platform/client/Cargo.toml`, `platform/client/src/http.rs`, `platform/client/src/lib.rs`, `platform/client/tests/http_inbox.rs`, and `tests/integration/shared.foundation/rust-catalog-verify-http.test.rs`. Cargo metadata therefore reflects that dirty tree. Where a dirty-only effect is identified below, it is marked as such and checked against `git show HEAD:`.
+
+## Verdicts by queue clause
+
+| Clause | Verdict | Evidence in this file |
+| --- | --- | --- |
+| Code quality | Failed with evidence | 5 of 6 required commands pass; `foundation-crates.py --check` fails on a stale `crates.csv` |
+| Shared Rust reuse | Proven (name/owner scan) | 6 manifests added since `d1f9fee6ee`; no duplicate crate name or owner+layer |
+| No added comments | Failed with evidence | 84 added line-start comment lines in the last 10 commits, all outside the five Foundation crates; the five crates themselves pass |
+| Caller test results | Proven by citation | Cited from [verification.md](verification.md); broad suites were not rerun |
+| Contracts | Proven (local inventories) | Trace and mounts checks pass with the counts below |
+| Documentation | Proven (local inventories) | Progress check passes; the full Markdown pass is cited, not rerun |
+| Markdown sync with GitHub Projects | Externally blocked | Token scopes are `read:project` only; no project write scope |
+| Dependency direction | Proven | No edge-to-server or ui-to-composition edge among the five focus crates |
+| Adapter swapping | Externally blocked (live) | Crate boundaries prove the swap seams; live real-service swapping is the open item in [p03.md](p03.md) |
+| Maintenance points | Failed with evidence | Change is quantified (+5 workspace crates, +1 detached fixture); the generated crate inventory drifted |
+
+## Required commands
+
+All six commands were run from the repository root. Exit codes are the command's own.
+
+```text
+$ python3 scripts/testing/foundation/check.py --self-test
+self-test: 12 cases passed
+EXIT:0
+
+$ python3 scripts/testing/foundation/check.py
+inspected=erpx-ui,erpx-client,erpx-catalog,erpx-edge,erpx-launcher findings=0 source=cargo
+PASS
+EXIT:0
+
+$ python3 scripts/docs/foundation-progress.py
+141 tasks, handoff and collision checks passed
+EXIT:0
+
+$ python3 scripts/docs/foundation-crates.py --check
+Traceback (most recent call last):
+  File "/Users/fluke/Desktop/Work/erpx/scripts/docs/foundation-crates.py", line 139, in <module>
+    main()
+    ~~~~^^
+  File "/Users/fluke/Desktop/Work/erpx/scripts/docs/foundation-crates.py", line 125, in main
+    raise ValueError("crates.csv differs from Cargo metadata")
+ValueError: crates.csv differs from Cargo metadata
+EXIT:1
+
+$ python3 scripts/docs/foundation-trace.py --check
+trace check ok: 1681 cases, 427 alias groups
+EXIT:0
+
+$ python3 scripts/docs/foundation-mounts.py --check
+routes=1897 jobs=72 -> docs/status/foundation/mounts/inventory.json
+EXIT:0
+```
+
+The mounts check rewrote its inventory path with identical content: `git status` showed no change to `docs/status/foundation/mounts/inventory.json` after the run.
+
+### `crates.csv` drift detail
+
+`foundation-crates.py` compares `docs/status/foundation/delivery/crates.csv` row-for-row against `cargo metadata --locked --no-deps --offline`. Recomputing its `rows()` in memory (no file written) gave 47 rows on both sides, no added or removed crate, and 3 changed crates:
+
+| Crate | Field | `crates.csv` | Cargo metadata |
+| --- | --- | --- | --- |
+| `erpx-catalog` | `local_consumers` | empty | `erpx-platform-composition` |
+| `erpx-platform-composition` | `dependencies` | without `erpx-catalog` | with `erpx-catalog` |
+| `erpx-client` | `dependencies` | empty | `web-sys` |
+
+The first two rows are stale at clean HEAD: `git show HEAD:platform/composition/Cargo.toml` contains `erpx-catalog = { workspace = true, optional = true }` and the `existing-business` feature entry `dep:erpx-catalog`, added in `5b9d7ee15a`, while `crates.csv` was last regenerated in `97ac29791e`. The third row is dirty-tree only: `git show HEAD:platform/client/Cargo.toml` has no dependencies, and the `web-sys` dependency comes from the pre-existing uncommitted `platform/client/Cargo.toml` change (`[target.'cfg(target_arch = "wasm32")'.dependencies] web-sys = { version = "=0.3.104", features = ["XmlHttpRequest"] }`). On a clean tree the check would still fail on the first two rows. Regenerating `crates.csv` is lead work and was not done here.
+
+## (a) No added comments, last 10 commits
+
+Method: net diff and per-commit diff over the same range, restricted to Rust and TypeScript sources, counting only added lines (`+` lines, excluding `+++` headers) whose first non-space token is `//`, `///`, `//!`, or `/*`. Inline occurrences were counted separately with a preceding-character rule that excludes URLs (`://`).
+
+```bash
+git diff HEAD~10 HEAD -- '*.rs' '*.ts' '*.tsx' '*.mts' '*.cts'
+git log -10 -p --no-merges -- '*.rs' '*.ts' '*.tsx' '*.mts' '*.cts'
+```
+
+Both scans agree: 84 added line-start comment lines, 0 inline comment hits, 0 block-comment (`/*`) line starts, in 25 files, all Rust (`*.rs`); no TypeScript file appears. By kind: `///` doc comments 54, `//!` inner-doc comments 16, `//` line comments 14. By commit: all 84 are in `f03745603399ec2f76c1393f3aa45926d1eb24df` ("Integrate native composition and owners, talent attachment lease, test gate fixes"); the other 9 of the last 10 commits added 0 line-start comment lines by this method.
+
+| Added lines | Path |
+| --- | --- |
+| 26 | `modules/work-projection/server/src/domain/native_r3_staff.rs` |
+| 7 | `modules/finance/server/src/adapters/native_r3_posting_prereq_pg.rs` |
+| 6 | `platform/composition/src/files_object_store.rs` |
+| 6 | `platform/composition/src/records.rs` |
+| 5 | `modules/finance/server/src/application/finance_statement_package.rs` |
+| 4 | `modules/inventory/server/src/public/landed_cost_attachment_purchase.rs` |
+| 4 | `platform/composition/src/procurement.rs` |
+| 3 | `modules/finance/server/src/adapters/finance_bank_match_command.rs` |
+| 3 | `modules/finance/server/src/adapters/hospitality_tax_documents_http.rs` |
+| 2 | `modules/collaboration/server/src/domain/calendar_command.rs` |
+| 2 | `modules/finance/server/src/adapters/finance_payment_command.rs` |
+| 2 | `modules/finance/server/src/adapters/finance_statement_package.rs` |
+| 2 | `modules/procurement/server/src/adapters/mod.rs` |
+| 1 | `modules/collaboration/server/src/adapters/push_session_backend.rs` |
+| 1 | `modules/collaboration/server/src/domain/web_push_codec.rs` |
+| 1 | `modules/files/server/src/application/attachment_bind_assembly.rs` |
+| 1 | `modules/files/server/src/domain/current_attachment_actor.rs` |
+| 1 | `modules/finance/server/src/adapters/asset_accounting_postgres.rs` |
+| 1 | `modules/finance/server/src/adapters/finance_ai_loop.rs` |
+| 1 | `modules/finance/server/src/adapters/finance_year_closing_command.rs` |
+| 1 | `modules/sales/server/src/adapters/native_lane_30/read_execute.rs` |
+| 1 | `modules/work-projection/server/src/adapters/staff_presentation.rs` |
+| 1 | `modules/work-projection/server/src/domain/front_catchall.rs` |
+| 1 | `platform/composition/src/pms_import_http.rs` |
+| 1 | `platform/composition/src/pos_images.rs` |
+
+Scope note: `scripts/testing/foundation/check.py` enforces the comment ban only inside the five Foundation crates (`erpx-ui`, `erpx-client`, `erpx-catalog`, `erpx-edge`, `erpx-launcher`) and reported `findings=0` there. Every hit above is outside those five crates, in `modules/*/server` or `platform/composition`. Against the repository-wide "add no comments" rule the last-10 record fails; against the five-crate Foundation gate it passes. This scan counts added lines only, so a comment moved within a file still counts as added, and comments added and removed again inside the range would appear only in the per-commit scan (the two scans agree here, so none did).
+
+## (b) Shared Rust reuse since baseline `d1f9fee6ee`
+
+```bash
+git log --diff-filter=A --name-only --pretty=format:'COMMIT %H %s' d1f9fee6ee..HEAD -- '**Cargo.toml' 'Cargo.toml'
+```
+
+Result: 6 manifests added on this branch, in 2 commits (`9ec3755239` and `032d25f17f`):
+
+| Manifest | Crate | Role |
+| --- | --- | --- |
+| `apps/launcher/Cargo.toml` | `erpx-launcher` | Workspace member |
+| `platform/catalog/Cargo.toml` | `erpx-catalog` | Workspace member |
+| `platform/client/Cargo.toml` | `erpx-client` | Workspace member |
+| `platform/edge/Cargo.toml` | `erpx-edge` | Workspace member |
+| `platform/ui/Cargo.toml` | `erpx-ui` | Workspace member |
+| `fixtures/external-product/Cargo.toml` | `erpx-external-product-fixture` | Detached fixture (`[workspace]` of its own, depends on `erpx-catalog` by path; absent from the 47-row `crates.csv`) |
+
+The workspace grew from 42 members to 47. Duplicate-owner scan over the 47 `crates.csv` rows: 0 duplicate crate names, 0 duplicate owner+layer pairs, and each added name token (`catalog`, `client`, `edge`, `ui`, `launcher`) matches exactly one crate. No obvious duplicate-owner implementation is visible by crate name. Limit: this is a name/owner scan only; it cannot prove that two differently named crates do not implement the same behavior.
+
+## (c) Dependency direction
+
+Method: `cargo metadata --locked --no-deps --offline --format-version 1`, then direct and transitive local-dependency walks for the five focus crates. `check.py` independently reported the same five packages with `findings=0` (including its server-dependency, renderer-ownership, and workspace-inherit rules).
+
+| Crate | Direct dependencies | Transitive local | Violations |
+| --- | --- | --- | --- |
+| `erpx-edge` | `axum, tokio, tower, url` | none | none |
+| `erpx-client` | `web-sys` (dirty tree only; empty at clean HEAD) | none | none |
+| `erpx-catalog` | `hex, ring, serde, serde_json` | none | none |
+| `erpx-ui` | `dioxus, erpx-client` | `erpx-client` | no composition, no `*-server` |
+| `erpx-launcher` | `dioxus, erpx-ui, web-sys` | `erpx-ui, erpx-client` | no composition, no `*-server` |
+
+No `erpx-edge` → server edge and no `erpx-ui` → composition edge exists, directly or transitively. The inward composition edge does exist as designed: `erpx-platform-composition` depends on `erpx-catalog`. Adapter seams visible at this level: the edge has no local crate dependency, the UI depends only on the client crate, and only `erpx-launcher` selects a renderer (enforced by `check.py`).
+
+## (d) Caller test results (cited, not rerun)
+
+Broad suites were not rerun in this task, per instructions. The [verification record](verification.md) already records, among others:
+
+- Batch C: the reproduce set (`erpx-edge`, `erpx-catalog`, `erpx-client`, `erpx-ui`) passed 118 tests with strict Clippy clean, and `catalog_verify_http` passed 11/11 through the real composition route.
+- Batch C: composition lib/binary checks with `existing-business` passed, root `tsc --noEmit` passed, suite catalogue counted 2,736 suites, and Foundation self-checks were 12 cases with 0 findings.
+- Batch D: the P03-CUT shadow matrix behind the edge proxy on `127.0.0.1:3310` passed for the recorded host, sanitization, and refusal cases, with the signed-in cookie matrix still open.
+- Earlier sections: 1,662 tests passed across nine selected Rust test targets, and the PostgreSQL portal/purchase/approval suites passed with the counts recorded there.
+
+These citations are exactly as recorded; this task did not reproduce them, and the dirty worktree noted above means a clean-tree rerun belongs to the lead's gate.
+
+## GitHub Projects sync (read-only probe)
+
+`gh` 2.107.0 is installed. Read-only probes only; nothing was created or modified:
+
+```bash
+gh auth status
+gh api user --jq '{login:.login}'
+gh api -i user   # X-Oauth-Scopes header
+gh api orgs/erpx-os/projects
+```
+
+Observed: the active account is `fluke-jesadakorn`; `gh api user` returned `{"login":"fluke-jesadakorn"}` with exit 0. Token scopes from both `gh auth status` and the `X-Oauth-Scopes` response header are `gist, read:org, read:project, repo, workflow` — `read:project` only, with no project write scope. `gh api orgs/erpx-os/projects` exited 1 with `{"message":"Not Found","status":"404"}`. This matches the recorded state in [p03.md](p03.md) and [verification.md](verification.md) (Batch A: token carries `read:project` only, no `erpx-os` organization project exists yet, personal board untouched). Verdict: externally blocked until a token with project write access is granted; the Git queue stays authoritative.
+
+## Remaining open items
+
+- Regenerate `crates.csv` on a clean tree and rerun `python3 scripts/docs/foundation-crates.py --check` until it passes; the `erpx-catalog`/`erpx-platform-composition` drift is already present at HEAD.
+- Decide the repository-wide comment record (84 added lines in `f037456033`) against the five-crate gate that passes; fixes to those files are outside this task's single-file scope.
+- Platform matrix, release bundle size, and live real-service adapter swapping remain as recorded open in [p03.md](p03.md); no CI was run here.
+- GitHub Projects publication remains blocked on token project-write scope; see the probe above.

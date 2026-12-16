@@ -8,9 +8,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P00 | 4/4 | 0 | 0 | 0 | 0 | 0 |
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
-| P03 | 0/5 | 0 | 1 | 4 | 0 | 0 |
+| P03 | 0/5 | 0 | 1 | 2 | 2 | 0 |
 | P04 | 0/4 | 0 | 0 | 2 | 0 | 2 |
-| P05 | 10/95 | 0 | 0 | 1 | 0 | 84 |
+| P05 | 18/95 | 0 | 0 | 1 | 0 | 76 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
 | P08 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -55,8 +55,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 - [ ] P03-CUT · [blocked](delivery/p03.md) · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
 - [ ] P03-DEV · [in_progress](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
-- [ ] P03-RENDER · [in_progress](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
-- [ ] P03-CAT · [in_progress](delivery/p03.md) · Prove that a product outside the Core build set can be added
+- [ ] P03-RENDER · [review](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
+- [ ] P03-CAT · [review](delivery/p03.md) · Prove that a product outside the Core build set can be added
 - [ ] P03-QUALITY · [in_progress](delivery/p03.md) · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
 
 ## P04
@@ -88,12 +88,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-FINANCE-03 · planned · Open in ERPX
 - [ ] P05-FINANCE-04 · planned · Verify correctness
 - [ ] P05-FINANCE-05 · planned · Submit for release review
-- [ ] P05-PEOPLE-01 · planned · Define scope
+- [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · planned · Standalone use
 - [ ] P05-PEOPLE-03 · planned · Open in ERPX
 - [ ] P05-PEOPLE-04 · planned · Verify correctness
 - [ ] P05-PEOPLE-05 · planned · Submit for release review
-- [ ] P05-SALES-01 · planned · Define scope
+- [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · planned · Standalone use
 - [ ] P05-SALES-03 · planned · Open in ERPX
 - [ ] P05-SALES-04 · planned · Verify correctness
@@ -103,12 +103,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-SUPPLY-03 · planned · Open in ERPX
 - [ ] P05-SUPPLY-04 · planned · Verify correctness
 - [ ] P05-SUPPLY-05 · planned · Submit for release review
-- [ ] P05-ASSETS-01 · planned · Define scope
+- [x] P05-ASSETS-01 · [done](delivery/p05-assets.md) · Define scope
 - [ ] P05-ASSETS-02 · planned · Standalone use
 - [ ] P05-ASSETS-03 · planned · Open in ERPX
 - [ ] P05-ASSETS-04 · planned · Verify correctness
 - [ ] P05-ASSETS-05 · planned · Submit for release review
-- [ ] P05-PROJECTS-01 · planned · Define scope
+- [x] P05-PROJECTS-01 · [done](delivery/p05-projects.md) · Define scope
 - [ ] P05-PROJECTS-02 · planned · Standalone use
 - [ ] P05-PROJECTS-03 · planned · Open in ERPX
 - [ ] P05-PROJECTS-04 · planned · Verify correctness
@@ -128,22 +128,22 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-SUPPORT-03 · planned · Open in ERPX
 - [ ] P05-SUPPORT-04 · planned · Verify correctness
 - [ ] P05-SUPPORT-05 · planned · Submit for release review
-- [ ] P05-SERVICE-01 · planned · Define scope
+- [x] P05-SERVICE-01 · [done](delivery/p05-service.md) · Define scope
 - [ ] P05-SERVICE-02 · planned · Standalone use
 - [ ] P05-SERVICE-03 · planned · Open in ERPX
 - [ ] P05-SERVICE-04 · planned · Verify correctness
 - [ ] P05-SERVICE-05 · planned · Submit for release review
-- [ ] P05-LEGAL-01 · planned · Define scope
+- [x] P05-LEGAL-01 · [done](delivery/p05-legal.md) · Define scope
 - [ ] P05-LEGAL-02 · planned · Standalone use
 - [ ] P05-LEGAL-03 · planned · Open in ERPX
 - [ ] P05-LEGAL-04 · planned · Verify correctness
 - [ ] P05-LEGAL-05 · planned · Submit for release review
-- [ ] P05-MANUFACTURING-01 · planned · Define scope
+- [x] P05-MANUFACTURING-01 · [done](delivery/p05-manufacturing.md) · Define scope
 - [ ] P05-MANUFACTURING-02 · planned · Standalone use
 - [ ] P05-MANUFACTURING-03 · planned · Open in ERPX
 - [ ] P05-MANUFACTURING-04 · planned · Verify correctness
 - [ ] P05-MANUFACTURING-05 · planned · Submit for release review
-- [ ] P05-IT-01 · planned · Define scope
+- [x] P05-IT-01 · [done](delivery/p05-it.md) · Define scope
 - [ ] P05-IT-02 · planned · Standalone use
 - [ ] P05-IT-03 · planned · Open in ERPX
 - [ ] P05-IT-04 · planned · Verify correctness

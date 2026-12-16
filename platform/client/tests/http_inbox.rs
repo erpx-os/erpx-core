@@ -238,6 +238,14 @@ fn complete_status_error_leaves_item_open() {
     assert!(!inbox.items()[0].done);
 }
 
+#[cfg(target_arch = "wasm32")]
+#[test]
+fn browser_is_a_transport() {
+    fn check<T: Transport>(_: &T) {}
+
+    check(&erpx_client::Browser);
+}
+
 #[test]
 fn complete_unknown_or_done_id_errors_without_transport_call() {
     let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![]));

@@ -17,6 +17,64 @@ pub trait Transport {
     ) -> Result<TransportResponse, String>;
 }
 
+#[cfg(target_arch = "wasm32")]
+pub struct Browser;
+
+#[cfg(target_arch = "wasm32")]
+impl Transport for Browser {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Browser {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<TransportResponse, String> {
+        let xhr = web_sys::XmlHttpRequest::new().map_err(text)?;
+        xhr.open_with_async(method, url, false).map_err(text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(text)?;
+            }
+        }
+        match body {
+            Some(body) => xhr.send_with_opt_str(Some(body)),
+            None => xhr.send(),
+        }
+        .map_err(text)?;
+        Ok(TransportResponse {
+            status: xhr.status().map_err(text)?,
+            body: xhr
+                .response_text()
+                .map_err(text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| format!("browser request failed: {error:?}"))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HttpError {
     Transport(String),
