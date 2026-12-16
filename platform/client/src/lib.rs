@@ -1,0 +1,162 @@
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: u64,
+    pub title: String,
+    pub context: String,
+    pub done: bool,
+}
+
+pub trait InboxPort {
+    fn items(&self) -> &[Item];
+    fn complete(&mut self, id: u64) -> Result<(), String>;
+}
+
+pub struct MemoryInbox {
+    items: Vec<Item>,
+}
+
+impl MemoryInbox {
+    pub fn new(items: Vec<Item>) -> Self {
+        Self { items }
+    }
+
+    fn sample() -> Self {
+        Self::new(vec![
+            Item {
+                id: 1,
+                title: "Approve the March payroll run for the Bangkok office".to_string(),
+                context: "People & Payroll · 148 employees · net pay THB 4,280,500".to_string(),
+                done: false,
+            },
+            Item {
+                id: 2,
+                title: "Release purchase order PO-10482 to the paper supplier".to_string(),
+                context: "Procurement · Acme Stationery Co. · delivery due Friday".to_string(),
+                done: false,
+            },
+            Item {
+                id: 3,
+                title: "Issue invoice INV-2026-0317 to Northstar Retail Group".to_string(),
+                context: "Finance · THB 186,400 · payment terms Net 30".to_string(),
+                done: false,
+            },
+            Item {
+                id: 4,
+                title: "Confirm the warehouse transfer for SKU-4410 to Chiang Mai".to_string(),
+                context: "Inventory · 240 units · goods arrive Monday morning".to_string(),
+                done: false,
+            },
+            Item {
+                id: 5,
+                title: "Schedule maintenance for compressor COMP-07 before the holiday shutdown"
+                    .to_string(),
+                context: "Maintenance · Plant 2 · technician Hex available Thursday".to_string(),
+                done: false,
+            },
+        ])
+    }
+}
+
+impl InboxPort for MemoryInbox {
+    fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    fn complete(&mut self, id: u64) -> Result<(), String> {
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("inbox item {id} was not found"))?;
+        if item.done {
+            return Err(format!("inbox item {id} is already completed"));
+        }
+        item.done = true;
+        Ok(())
+    }
+}
+
+pub struct Inbox<P = MemoryInbox> {
+    inner: P,
+}
+
+impl Inbox {
+    pub fn sample() -> Self {
+        Self::new(MemoryInbox::sample())
+    }
+}
+
+impl<P: InboxPort> Inbox<P> {
+    pub fn new(inner: P) -> Self {
+        Self { inner }
+    }
+
+    pub fn items(&self) -> &[Item] {
+        self.inner.items()
+    }
+
+    pub fn complete(&mut self, id: u64) -> Result<(), String> {
+        self.inner.complete(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inbox, InboxPort, MemoryInbox};
+
+    #[test]
+    fn sample_has_five_pending_items() {
+        let inbox = Inbox::sample();
+
+        assert_eq!(inbox.items().len(), 5);
+        assert_eq!(
+            inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(inbox.items().iter().all(|item| !item.done));
+        assert!(inbox.items().iter().all(|item| !item.title.is_empty()));
+        assert!(inbox.items().iter().all(|item| !item.context.is_empty()));
+    }
+
+    #[test]
+    fn complete_marks_only_the_named_item_done() {
+        let mut inbox = Inbox::sample();
+
+        assert_eq!(inbox.complete(3), Ok(()));
+
+        assert!(inbox.items()[2].done);
+        assert_eq!(inbox.items().iter().filter(|item| item.done).count(), 1);
+    }
+
+    #[test]
+    fn complete_unknown_id_errors_without_mutating() {
+        let mut inbox = Inbox::sample();
+
+        assert_eq!(
+            inbox.complete(99),
+            Err("inbox item 99 was not found".to_string())
+        );
+        assert!(inbox.items().iter().all(|item| !item.done));
+    }
+
+    #[test]
+    fn completing_twice_errors_and_stays_done() {
+        let mut inbox = Inbox::sample();
+
+        assert_eq!(inbox.complete(1), Ok(()));
+        assert_eq!(
+            inbox.complete(1),
+            Err("inbox item 1 is already completed".to_string())
+        );
+        assert!(inbox.items()[0].done);
+    }
+
+    #[test]
+    fn memory_adapter_satisfies_the_port() {
+        let mut port: Box<dyn InboxPort> = Box::new(MemoryInbox::sample());
+
+        assert_eq!(port.items().len(), 5);
+        assert_eq!(port.complete(5), Ok(()));
+        assert!(port.items()[4].done);
+    }
+}

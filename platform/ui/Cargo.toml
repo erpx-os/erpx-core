@@ -1,0 +1,17 @@
+[package]
+name = "erpx-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+dioxus = { workspace = true, default-features = false }
+erpx-client = { path = "../client" }
+
+[lints]
+workspace = true

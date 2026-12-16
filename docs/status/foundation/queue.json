@@ -150,27 +150,32 @@
     {
       "id": "P03-CUT",
       "title": "Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO",
-      "status": "planned"
+      "status": "blocked",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-DEV",
       "title": "Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64",
-      "status": "planned"
+      "status": "blocked",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-RENDER",
       "title": "Test an example page that reads and writes mock data through Rust",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-CAT",
       "title": "Prove that a product outside the Core build set can be added",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-QUALITY",
       "title": "Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points",
-      "status": "planned"
+      "status": "blocked",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P04-LOGIN",

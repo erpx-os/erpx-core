@@ -1,0 +1,47 @@
+# Foundation verification record
+
+The approved merge brought PR 1 into development at `d1f9fee6ee`. The first integrated Foundation checkpoint below is `c69acf59bb` on [draft PR 60](https://github.com/erpx-os/erpx-core/pull/60). Results are local development checks collected during this change series. The [first CI run](https://github.com/erpx-os/erpx-core/actions/runs/49788508625) failed the Benefits lint and affected verification jobs. Follow the pull request for later runs.
+
+## Scope and evidence
+
+- [x] P00, P01 and P02 have 18 reviewed deliverables. The [queue](../queue.json) retains 136 tasks. P03 starts the runtime cutover.
+- [x] Translate both planning Pages, contracts and generated task lists to English. Compare every non-title task field against the previous JSON.
+- [x] Check 1,681 trace cases, 427 alias groups, 42 Cargo members, 1,897 route candidates and 72 job candidates. These inventories describe source coverage only.
+- [x] Verify all Cargo targets compile. Run strict library Clippy on Runtime, Commercial and Workflow.
+- [x] Exercise PostgreSQL fixtures with the real Commercial read router and the pinned Node runtime. Portal purchase passed 5 cases, purchase passed 30, approval planning passed 15, staff approval passed 7, POS images passed 2 and Marketing to CRM passed 4.
+- [x] Check the root TypeScript project, architecture boundaries, workspace catalogue and repository layout. The boundary checker reported zero remaining legacy edges after moving cross-owner consumers to public entry points.
+- [x] Validate 315 Markdown documents and 1,867 local references. One private artifact has unverified availability. Historical source paths resolve against the recorded Git objects.
+- [ ] Pass the full native worker Clippy gate and the affected verification job. Keep failures visible and preserve all checks.
+- [ ] Create a new Community project under `erpx-os` when project write access is available. Publish only the approved [phase summary](../community.csv). Leave personal boards untouched.
+
+## Follow-up at `1f8f460da0`
+
+Both TypeScript projects passed. The seven-file ESLint check had zero errors and 11 unused-symbol warnings. The architecture checker reported zero legacy edges. The catalogue counted 2,732 suites, including 676 PostgreSQL suites. Repository layout passed. The targeted unit run passed 945 tests across 49 files. Strict library Clippy passed on Agent, Assets, Brand, Benefits, Billing, CRM, POS and Support. These results cover selected owners. The [P03 verification record](p03.md) covers the expanded workspace.
+
+## Remaining migration work
+
+| Task | Evidence and retained consumers | Next check |
+| --- | --- | --- |
+| `retire.talent.standing-delegation-residue` | Rust lease tests exercise the application port. Files still calls `withTalentAttachmentContentRead` in the TypeScript attachment service. | Bind the PostgreSQL transaction, prove lock order, denial auditing and revalidation, and verify commit before byte delivery. |
+| `retire.technology.next-read-family-20` | Removed seven stale exports. The record source authority still uses the revoked-session probe and the TypeScript scope builder. | Compare the native scope and ordered binds with the remaining caller, including revocation, expiry and permission failures. |
+| `integration.final` | The merge carried a check waiver. The [migration register](migration.csv) distinguishes blocked tasks from blocked packets. | Verify both retirements, review the 156 task waivers by 2026-12-23 and rerun integration checks. Keep production acceptance separate. |
+
+## Reproduce
+
+Run from the repository root using the pinned tools. The PostgreSQL tests require the isolated test administrator URL in the environment and the pinned Node executable. Never use a production or staging database.
+
+```bash
+python3 scripts/docs/foundation-progress.py
+python3 scripts/docs/foundation-trace.py --check
+python3 scripts/docs/foundation-crates.py --check
+python3 scripts/docs/foundation-mounts.py --check
+bun scripts/testing/workspace-catalogue.ts --check
+bun scripts/architecture/check.ts
+bun scripts/docs/check-documentation.ts
+bun run structure:check
+node node_modules/@typescript/native/bin/tsc --noEmit --project tsconfig.json
+node node_modules/@typescript/native/bin/tsc --noEmit --project tests/config/tsconfig.json
+cargo check --workspace --all-targets --locked --keep-going
+cargo clippy --locked -p erpx-platform-composition --all-targets --features files-scan-worker,contracts -- -D warnings
+ERPX_NODE_BIN="$(command -v node)" cargo test --locked -p erpx-commercial-server -p erpx-workflow-server --test portal_purchase_postgres --test purchase_postgres --test approval_planning_postgres --test staff_approval_postgres -- --test-threads=2
+```

@@ -4,7 +4,7 @@ Use the [task register](queue.json) and [architecture](architecture.md) on `code
 
 ## Start here
 
-Open [progress](progress.md) for reviewed deliverables and the next task. P00–P02 cover discovery, project structure and contract design. P03-CUT starts the runtime transition. A completed design does not certify a product, a production rollout or the remaining migration work.
+Open [progress](progress.md) for reviewed deliverables and the next task. See the [verification record](delivery/verification.md) for checks and remaining migration work. P00–P02 cover discovery, project structure and contract design. Track the [P03 runtime transition](delivery/p03.md) separately. A completed design does not certify a product, a production rollout or the remaining migration work.
 
 | Phase | Read first | Inspect or reproduce |
 | --- | --- | --- |

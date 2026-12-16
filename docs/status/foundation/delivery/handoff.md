@@ -2,7 +2,7 @@
 
 ## P00-WIP
 
-The Git base is the full commit in [queue.json](../queue.json) after merging PR 1. Review history only, using `bun scripts/testing/rust-migration-work.ts status --json` and `bun scripts/testing/rust-migration-work.ts validate`. New work uses only the Foundation queue on this base. Registry revision 52054: the previous coordinator, muse-lead generation 367, holds no work. The reservation external-wip-2026-11-10 has been released. Expired rights do not transfer work to anyone. Do not seize the queue or overwrite existing evidence.
+The Git base is the full commit in [queue.json](../queue.json) after merging PR 1. Review history only, using `bun scripts/testing/rust-migration-work.ts status --json` and `bun scripts/testing/rust-migration-work.ts validate`. New work uses only the Foundation queue on this base. Registry revision 52054: the previous coordinator, muse-lead generation 367, holds no work. The reservation external-wip-2026-11-10 has been released. An expired lease does not reassign work. Do not seize the queue or overwrite existing evidence.
 
 | Scope | Owner and what to preserve |
 | --- | --- |
@@ -10,14 +10,14 @@ The Git base is the full commit in [queue.json](../queue.json) after merging PR 
 | application, domain, and adapter | The owner in [the crate table](crates.csv); separate write rights per file and test database |
 | Talent and Files | Do not remove the authorization check and lease while reading attachments until every caller has migrated, with test results |
 | Identity Access and POS | Do not expand user scope when changing a read plan; check company, branch, and assignee |
-| Existing work with exceptions | [The account](migration.csv) has 156 tasks blocked at task level and 153 blocked packets. Do not add these two numbers. Two retirement tasks and integration.final are also pending internal review by 2026-12-23, excluding production acceptance |
+| Existing work with exceptions | The [migration register](migration.csv) lists 156 blocked tasks and 153 blocked packets. Do not add these two numbers. Two retirement tasks and integration.final are also pending internal review by 2026-12-23, excluding production acceptance |
 | Live systems | Preserve dev 3100, private production 3101, and PostgreSQL 5432. Do not modify staging or run full acceptance |
 
 ## P01-QUEUE
 
 Git decides status. Codex reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Hold a claim only once the claim commit has reached the central branch by fast-forward. If two machines start from the same base, the machine whose push is rejected must stop, fetch, and review the new items. No force push. A local check alone cannot lock another machine.
 
-1. Change planned to in_progress with worker and resources. Instruct Muse with the task ID, SHA, write scope, and check list.
+1. Change planned to in_progress with worker and resources. Instruct Muse with the task ID, SHA, write scope, and checklist.
 2. Return the task ID, SHA, files changed, actual check results, remaining callers, limitations, and the next command. Keep temporary logs only in .scratch/dev.
 3. Stop the writer before submitting for review or blocked. Record evidence as paths relative to Foundation. Wait for Codex to review the results and change to done only when the criteria are met. Waived work must name the approver and limitations. The implementer must not accept their own work.
 4. Run `python3 scripts/docs/foundation-progress.py --write`, then run it again without --write. The in-memory rehearsal rejects duplicate IDs and a claim on modules/pos/server overlapping modules/pos, then accepts the handoff after A stops writing and gives the evidence to B.

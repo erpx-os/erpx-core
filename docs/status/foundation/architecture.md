@@ -2,7 +2,7 @@
 
 Requirements for the new development base. Use the work register in this folder to check actual status. The target structure is still being migrated.
 
-## Redesignable scope
+## Scope of the redesign
 
 **Both legacy Rust and new code may be changed.** The count of 42 is reference data as of the branch-merge date; there is no requirement to keep the same number. Crates may be moved, split, merged, or renamed when doing so reduces unnecessary dependencies and clarifies ownership. Explain the rationale and impact on ADR-052 and ADR-058 before approving the new structure.
 
@@ -52,7 +52,7 @@ When the destination save succeeds but the response is lost, the screen shows aw
 
 **Shared acceptance criteria.** Swap adapters without changing business rules. Test reads and writes separately for: a user without permission, a different company, and resubmission. Check both the success result and error type. When read data lags, show status and known-at time. Never let stale summary data decide permissions or confirm totals in place of the command owner.
 
-## Reducing Rust code to maintain
+## Rust reuse and maintenance
 
 **Do this with the work that finds duplication.** Let Muse inspect callers and rules to preserve before writing new code. Reuse existing equivalent code if present. If several copies must change together, consolidate them under the appropriate owner, move callers, test, then delete the copies that lose all users in that same work. Separate refactoring from behavior change so results remain reviewable and reversible.
 
@@ -113,7 +113,7 @@ Select the set with the smallest total space among equivalently tested groups: b
 
 **Evidence required.** Check that `cargo metadata` and `dx` logs reference the planned root and build-output locations. Use `cargo build --timings` together with Fresh and Compiling lists to distinguish rebuilt work. Record SHA, tool versions, and exact commands. Compare first-build time against the median of three repeat builds. Keep reused and rebuilt unit lists, `sccache --show-stats` results before and after, and space used; split results by machine and renderer. Judge correctness and rebuilt scope before drawing speed conclusions. No measurements exist yet, and no speedup percentage is certified.
 
-# File direction
+# File placement
 
 | If changing | Target location | Decision rule |
 | --- | --- | --- |
