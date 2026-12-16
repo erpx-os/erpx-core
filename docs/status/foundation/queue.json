@@ -344,7 +344,12 @@
     {
       "id": "P05-POS-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pos.md",
+      "resources": [
+        "products/pos/ui"
+      ]
     },
     {
       "id": "P05-POS-05",
