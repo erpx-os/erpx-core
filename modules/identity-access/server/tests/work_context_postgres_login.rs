@@ -126,6 +126,56 @@ async fn holding_scoped_assignment_passes_branched_and_company_only_and_denies_f
     .await;
 }
 #[tokio::test]
+async fn branch_scoped_assignment_passes_its_branch_and_denies_foreign_branch_company_only_and_foreign_company() {
+    fixture::with_database(2, |pool| async move {
+        let now = now(&pool).await;
+        seed(
+            &pool,
+            now,
+            "branch",
+            Some("branch"),
+            now - 1000,
+            now + 3600000,
+            now + 3600000,
+        )
+        .await;
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('other-branch','branch','south','South','company','company','other-branch','active');").execute(pool.raw()).await.unwrap();
+        let branched = inspect(&pool, now, &request(now)).await.unwrap();
+        assert_eq!(branched.assignment().scope_kind, WorkScopeKind::Branch);
+        assert_eq!(
+            branched.assignment().scope_node_id.as_ref().map(|id| id.as_str()),
+            Some("branch")
+        );
+        assert_eq!(branched.workspace().branch_slug.as_deref(), Some("north"));
+        assert_eq!(branched.role_revision(), 1);
+        let mut south_request = request(now);
+        south_request.branch_slug = Some("south".into());
+        south_request.department_slug = None;
+        let south = inspect(&pool, now, &south_request).await;
+        assert_eq!(code(&south), "WORK_ROLE_UNAVAILABLE");
+        let mut company_request = request(now);
+        company_request.branch_slug = None;
+        company_request.department_slug = None;
+        let company = inspect(&pool, now, &company_request).await;
+        assert_eq!(code(&company), "WORK_ROLE_UNAVAILABLE");
+        sqlx::query("UPDATE assignments SET scope_node_id=NULL WHERE id='grant'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let no_node = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&no_node), "WORK_ROLE_UNAVAILABLE");
+        sqlx::query(
+            "UPDATE assignments SET scope_node_id='branch',company_id='foreign' WHERE id='grant'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let foreign = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&foreign), "WORK_ROLE_UNAVAILABLE");
+    })
+    .await;
+}
+#[tokio::test]
 async fn expired_selection_or_assignment_never_passes_login_time_checks() {
     fixture::with_database(2, |pool| async move {
         let now = now(&pool).await;
