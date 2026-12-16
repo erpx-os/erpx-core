@@ -428,17 +428,39 @@ fn http_unauthorized_maps_to_error() {
 }
 
 #[test]
-fn http_not_found_detail_is_none() {
+fn http_not_found_is_error_not_none() {
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"PMS_NOT_FOUND","message":"Hotel not found in this workspace."}}"#,
     ));
-    assert_eq!(run(port.get_room("r9")).expect("read"), None);
+    assert_eq!(
+        run(port.get_room("r9")).expect_err("read must fail"),
+        PmsError::NotFound
+    );
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"PMS_NOT_FOUND","message":"Hotel not found in this workspace."}}"#,
     ));
-    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
+    assert_eq!(
+        run(port.get_stay("s9")).expect_err("read must fail"),
+        PmsError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_room("r9")).expect_err("read must fail"),
+        PmsError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stay("s9")).expect_err("read must fail"),
+        PmsError::NotFound
+    );
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"PMS_NOT_FOUND","message":"gone"}}"#,
@@ -495,4 +517,273 @@ fn http_validation_errors_stay_local() {
         PmsError::Invalid("invalid page cursor".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+fn board(records: &str, meta: &str) -> String {
+    format!(
+        r##"{{"data":{{"properties":[],"snapshot":{{"property":{{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{{"currency":"THB"}}}} ,"records":{records},"listMeta":{meta}}},"defaultDate":"2026-01-01"}},"context":{{}}}}"##
+    )
+}
+
+fn room_row(id: &str, data: &str) -> String {
+    format!(r##"{{"id":"{id}","kind":"room","version":1,"updatedAt":100,"data":{data}}}"##)
+}
+
+fn room_data() -> &'static str {
+    r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean","dnd":false}"#
+}
+
+fn stay_row(id: &str, data: &str) -> String {
+    format!(r##"{{"id":"{id}","kind":"stay","version":2,"updatedAt":100,"data":{data}}}"##)
+}
+
+fn stay_data() -> &'static str {
+    r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[{"date":"2026-01-01","net":100,"service":10,"tax":7,"total":117}]}"#
+}
+
+fn meta(ids: &str, has_next: bool) -> String {
+    format!(
+        r##"{{"section":"rooms","kind":"room","ids":{ids},"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":{has_next}}}"##
+    )
+}
+
+fn unavailable<T: std::fmt::Debug>(result: Result<T, PmsError>) -> PmsError {
+    result.expect_err("must be unavailable")
+}
+
+#[test]
+fn http_list_rooms_malformed_payloads_fail() {
+    let bodies = [
+        r#"{"data":{"properties":[],"defaultDate":"2026-01-01"},"context":{}}"#.to_owned(),
+        board(&room_row("r1", room_data()), "null"),
+        format!(
+            r##"{{"data":{{"snapshot":{{"property":{{"id":"p1","config":{{"currency":"THB"}}}} ,"listMeta":{}}}}}}},"context":{{}}}}"##,
+            meta(r#"["r1"]"#, false)
+        ),
+        board("{}", &meta(r#"["r1"]"#, false)),
+        board(
+            &format!("[{}]", room_row("r1", room_data())),
+            r#"{"section":"rooms","kind":"room","from":"2025-12-02","to":"2026-03-02","page":0,"hasNext":false}"#,
+        ),
+        board(
+            &format!("[{}]", room_row("r1", room_data())),
+            r#"{"section":"rooms","kind":"room","ids":[7],"page":0,"hasNext":false}"#,
+        ),
+        board(
+            &format!("[{}]", room_row("r1", room_data())),
+            r#"{"section":"rooms","kind":"room","ids":["r1"],"page":0}"#,
+        ),
+        board(
+            &format!("[{}]", room_row("r1", room_data())),
+            r#"{"section":"rooms","kind":"room","ids":["r1"],"hasNext":false}"#,
+        ),
+        board("[7]", &meta(r#"["r1"]"#, false)),
+        board(
+            &format!("[{}]", room_row("r1", room_data())),
+            &meta(r#"["r9"]"#, false),
+        ),
+    ];
+    for body in &bodies {
+        let port = http(Rec::new(200, body));
+        let err = unavailable(run(port.list_rooms(None)));
+        assert!(
+            matches!(err, PmsError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_rooms_malformed_rows_fail() {
+    let datas = [
+        r#"{"typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#,
+        r#"{"number":"","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#,
+        r#"{"number":"101","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#,
+        r#"{"number":"101","typeId":"deluxe","floor":"1","active":true,"cleanliness":"clean"}"#,
+        r#"{"number":"101","typeId":"deluxe","building":"A","active":true,"cleanliness":"clean"}"#,
+        r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","cleanliness":"clean"}"#,
+        r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":"yes","cleanliness":"clean"}"#,
+        r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true}"#,
+        r#"{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":3}"#,
+        r#"{"number":101,"typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#,
+    ];
+    for data in datas {
+        let body = board(
+            &format!("[{}]", room_row("r1", data)),
+            &meta(r#"["r1"]"#, false),
+        );
+        let port = http(Rec::new(200, &body));
+        let err = unavailable(run(port.list_rooms(None)));
+        assert!(matches!(err, PmsError::Unavailable(_)), "data {data} gave {err:?}");
+    }
+    let body = board(
+        r#"[{"kind":"room","version":1,"updatedAt":100,"data":{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}}]"#,
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    assert!(matches!(
+        unavailable(run(port.list_rooms(None))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_list_rooms_empty_ids_page_is_empty() {
+    let body = board(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta("[]", false),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_rooms(None)).expect("page");
+    assert!(page.items.is_empty());
+    assert_eq!(page.next_cursor, None);
+    let body = board(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta("[]", true),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_rooms(None)).expect("page");
+    assert!(page.items.is_empty());
+    assert_eq!(page.next_cursor.as_deref(), Some("1"));
+}
+
+#[test]
+fn http_get_room_absent_and_selected_rules() {
+    let body = board(
+        &format!("[{}]", room_row("r1", room_data())),
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_room("r9")).expect("read"), None);
+    let selected = board(
+        &format!("[{}]", room_row("r1", room_data())),
+        r#"{"section":"rooms","kind":"room","ids":["r1"],"page":0,"hasNext":false,"selectedId":"r9"}"#,
+    );
+    let port = http(Rec::new(200, &selected));
+    assert!(matches!(
+        unavailable(run(port.get_room("r9"))),
+        PmsError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"properties":[],"snapshot":null,"defaultDate":"2026-01-01"},"context":{}}"#,
+    ));
+    assert_eq!(run(port.get_room("r9")).expect("read"), None);
+    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
+    let bad = board(
+        &format!(
+            "[{}]",
+            room_row(
+                "r1",
+                r#"{"typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#
+            )
+        ),
+        &meta(r#"["r1"]"#, false),
+    );
+    let port = http(Rec::new(200, &bad));
+    assert!(matches!(
+        unavailable(run(port.get_room("r1"))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_list_stays_malformed_rows_fail() {
+    let datas = [
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","state":"in_house","prices":[]}"#,
+        r#"{"roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[]}"#,
+        r#"{"guestId":"g1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[]}"#,
+        r#"{"guestId":"g1","roomId":"r1","departure":"2026-01-03","adults":2,"state":"in_house","prices":[]}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"prices":[]}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house"}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":{}}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[{"net":100,"service":10}]}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[{"total":"117"}]}"#,
+        r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":"2","state":"in_house","prices":[]}"#,
+    ];
+    for data in datas {
+        let body = board(
+            &format!("[{}]", stay_row("s1", data)),
+            &meta(r#"["s1"]"#, false),
+        );
+        let port = http(Rec::new(200, &body));
+        let err = unavailable(run(port.list_stays(None)));
+        assert!(matches!(err, PmsError::Unavailable(_)), "data {data} gave {err:?}");
+    }
+    let no_currency = format!(
+        r##"{{"data":{{"snapshot":{{"property":{{"id":"prop1","config":{{"chartId":"c1"}}}} ,"records":[{}],"listMeta":{}}}}},"context":{{}}}}"##,
+        stay_row("s1", stay_data()),
+        meta(r#"["s1"]"#, false)
+    );
+    let port = http(Rec::new(200, &no_currency));
+    assert!(matches!(
+        unavailable(run(port.list_stays(None))),
+        PmsError::Unavailable(_)
+    ));
+    let port = http(Rec::new(200, &no_currency));
+    assert!(matches!(
+        unavailable(run(port.get_stay("s1"))),
+        PmsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_list_stays_price_derivation_and_redaction() {
+    let derived = r#"{"guestId":"g1","roomId":"","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"status":"reserved","prices":[{"net":100,"service":10,"tax":7},{"net":200,"service":20,"tax":14,"total":234}]}"#;
+    let body = board(
+        &format!("[{}]", stay_row("s1", derived)),
+        &meta(r#"["s1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_stays(None)).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].total_minor, 117 + 234);
+    assert_eq!(page.items[0].room_id, "");
+    assert_eq!(page.items[0].state, "reserved");
+    let redacted = r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","prices":[]}"#;
+    let body = board(
+        &format!("[{}]", stay_row("s1", redacted)),
+        &meta(r#"["s1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_stays(None)).expect("page");
+    assert_eq!(page.items[0].total_minor, 0);
+}
+
+#[test]
+fn http_get_stay_absent_is_none() {
+    let body = board(
+        &format!("[{}]", stay_row("s1", stay_data())),
+        &meta(r#"["s1"]"#, false),
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
+    let found = run(port.get_stay("s1")).expect("read").expect("stay");
+    assert_eq!(found.total_minor, 117);
+    assert_eq!(found.currency, "THB");
+}
+
+#[test]
+fn http_detail_denied_and_transport_fail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_room("r1")).expect_err("must be unauthorized"),
+        PmsError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        unavailable(run(port.get_stay("s1"))),
+        PmsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"PMS_FRONT_DESK_READ_INVALID","message":"The hotel front desk could not be read."}}"#,
+    ));
+    assert_eq!(
+        unavailable(run(port.get_stay("s1"))),
+        PmsError::Unavailable("The hotel front desk could not be read.".to_owned())
+    );
 }
