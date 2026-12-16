@@ -1,4 +1,3 @@
-pub(crate) mod native_r3_people_evaluation;
 pub(crate) mod expense;
 pub(crate) mod native_r3_roster;
 pub(crate) mod identity_facts;
@@ -10,6 +9,8 @@ pub(crate) mod leave;
 pub(crate) mod leave_gate;
 #[allow(dead_code)]
 pub(crate) mod native_r3_hire_pay_groups;
+pub(crate) mod native_r3_people_evaluation;
+pub mod native_r3_people_hr_settings;
 pub(crate) mod native_command;
 pub(crate) mod roster_position_exit;
 pub(crate) mod workforce;
@@ -22,5 +23,3 @@ pub(crate) mod payroll_run;
 pub(crate) mod payroll_schedule;
 pub(crate) mod payroll_summary;
 pub(crate) mod native_r3_people_explorer_detail;
-pub(crate) mod people_templates;
-pub(crate) mod final_pay_cancellation;

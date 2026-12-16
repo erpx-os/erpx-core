@@ -1,5 +1,7 @@
 //! Native R3 owner slice for the payroll tail reads served by the retained
-//! Next people catch-all:
+//! Next people catch-all, plus the Thai profile writes:
+//! `POST .../people/payroll/thai-profiles` (201) and
+//! `POST .../people/payroll/thai-profiles/{id}/decision` (200),
 //! `GET .../people/payroll/thai-configuration`,
 //! `GET .../people/payroll/posting-options`,
 //! `GET .../people/payroll/cost-assignments/{engagementId}`,
@@ -33,23 +35,33 @@ mod domain;
 mod http;
 mod postgres;
 
-pub use application::{FileReadFuture, PayrollFileRead, PayrollTailRead, TailFile, TailReadFuture};
-pub use domain::{
-    LIABILITY_KINDS, Obligation, PostedRun, ScheduleDto, SummaryDto, SummaryScope, THAI_PACK_JSON,
-    TailActor, can_manage_people, company_scope_required, configuration_invalid,
-    engagement_not_found, invalid, liability_ambiguous, liability_invalid, obligation,
-    pay_group_not_found, payment_file_not_found, payment_file_unavailable, permission_required,
-    posting_missing, require_company_scope, require_permission, review_export_not_found,
-    review_export_unavailable, revision_required, summary_runs_visible, summary_scope, unavailable,
-    valid_id, valid_slug,
+pub use application::{
+    FileReadFuture, FinishRequest, InsertProfile, PayrollFileRead, PayrollTailRead, TailFile,
+    TailReadFuture, ThaiProfileWrite, ThaiProfileWriteStore, ThaiWriteFuture, create_thai_profile,
+    decide_thai_profile, evidence_digest, request_hash,
 };
-pub use http::{TailReadsTarget, router, router_with_reader};
+pub use domain::{
+    CreateThaiProfileInput, DecideThaiProfileInput, LIABILITY_KINDS, Obligation, PostedRun,
+    ReceiptRow, ScheduleDto, SummaryDto, SummaryScope, THAI_PACK_JSON, TailActor,
+    ThaiProfileReadRow, ThaiProfileResult, can_manage_people, command_key_required,
+    company_scope_required, configuration_invalid, conflict, engagement_not_found, invalid,
+    liability_ambiguous, liability_invalid, obligation, parse_create_thai_profile,
+    parse_decide_thai_profile, pay_group_not_found, payment_file_not_found,
+    payment_file_unavailable, permission_required, posting_missing, require_company_scope,
+    require_permission, review_export_not_found, review_export_unavailable, revision_required,
+    summary_runs_visible, summary_scope, unavailable, valid_command_key, valid_id, valid_slug,
+    validation, write_unavailable,
+};
+pub use http::{MAX_BODY, TailReadsTarget, router, router_with_ports, router_with_reader};
 pub use postgres::{
-    PgPayrollTailRead, SQL_COST_ASSIGNMENTS, SQL_COST_ENGAGEMENT, SQL_LIABILITY_CREDITS,
+    PgPayrollTailRead, PgThaiProfileWrite, PgThaiProfileWriteStore, SQL_COST_ASSIGNMENTS,
+    SQL_COST_ENGAGEMENT, SQL_CREATE_THAI_PROFILE, SQL_DECIDE_THAI_PROFILE, SQL_LIABILITY_CREDITS,
     SQL_PAYMENT_FILE, SQL_POSTED_RUN, SQL_POSTING_ACCOUNTS, SQL_POSTING_CHARTS, SQL_POSTING_GROUPS,
-    SQL_POSTING_MAPPINGS, SQL_POSTING_PERIODS, SQL_REVIEW_FILE, SQL_SCHEDULE_GROUP,
-    SQL_STATUTORY_REMITTED, SQL_SUMMARY_ACTIVE, SQL_SUMMARY_CONTRACTOR, SQL_SUMMARY_PENDING_LEAVE,
-    SQL_SUMMARY_PEOPLE, SQL_SUMMARY_RUNS, SQL_THAI_EMPLOYEES, SQL_THAI_PROFILES,
+    SQL_POSTING_MAPPINGS, SQL_POSTING_PERIODS, SQL_READ_THAI_PROFILE, SQL_REVIEW_FILE,
+    SQL_SCHEDULE_GROUP, SQL_STATUTORY_REMITTED, SQL_SUMMARY_ACTIVE, SQL_SUMMARY_CONTRACTOR,
+    SQL_SUMMARY_PENDING_LEAVE, SQL_SUMMARY_PEOPLE, SQL_SUMMARY_RUNS, SQL_THAI_DECISION_EVIDENCE,
+    SQL_THAI_EMPLOYEES, SQL_THAI_ENGAGEMENT_GUARD, SQL_THAI_LOCK, SQL_THAI_OVERLAP_GUARD,
+    SQL_THAI_PROFILE_GUARD, SQL_THAI_PROFILES, renumber,
 };
 
 #[cfg(test)]

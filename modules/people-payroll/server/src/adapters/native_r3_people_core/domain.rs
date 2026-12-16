@@ -26,13 +26,6 @@ pub fn invalid() -> BusinessError {
     )
 }
 
-pub fn invalid_hr_setting() -> BusinessError {
-    BusinessError::invalid(
-        "INVALID_HR_SETTING",
-        "Choose one HR settings topic or staff record.",
-    )
-}
-
 pub fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -96,13 +89,16 @@ pub fn valid_topic(value: &str) -> bool {
     HR_TOPICS.contains(&value)
 }
 
-/// `impact` is a comma-separated engagement list: raw 1..100 ids of
-/// 1..180 bytes each (TS zod bounds; dedupe is the application's job).
+/// `impact` is a comma-separated, deduplicated engagement list of 1..100 ids.
 pub fn valid_impact(value: &str) -> bool {
-    let ids: Vec<&str> = value.split(',').collect();
-    !ids.is_empty()
-        && ids.len() <= MAX_IDS
-        && ids.iter().all(|id| (1..=180).contains(&id.len()))
+    let mut seen = Vec::new();
+    for id in value.split(',') {
+        if !valid_id(id) || seen.contains(&id) || seen.len() >= MAX_IDS {
+            return false;
+        }
+        seen.push(id);
+    }
+    !seen.is_empty()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -264,7 +260,7 @@ mod tests {
         assert!(!valid_topic("unknown"));
         assert!(valid_impact("e-1,e-2"));
         assert!(!valid_impact(""));
-        assert!(valid_impact("e-1,e-1"));
+        assert!(!valid_impact("e-1,e-1"));
         assert!(!valid_impact(&format!("{}", "x".repeat(MAX_ID_LEN + 1))));
     }
 

@@ -357,11 +357,7 @@ async fn hr_settings(
         )?;
         let data =
             hr_settings_data_with_ports(target.store.as_ref(), &target.ports, &input).await?;
-        let mut envelope = serde_json::json!({ "data": data });
-        erpx_records_server::public::native_r3_self_service_summary::canonical_destination_links(
-            &mut envelope,
-        );
-        Ok::<_, BusinessError>(envelope)
+        Ok::<_, BusinessError>(serde_json::json!({ "data": data }))
     }
     .await;
     result.map_or_else(error_response, bounded)

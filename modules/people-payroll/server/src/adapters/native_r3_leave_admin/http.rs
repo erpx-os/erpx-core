@@ -8,9 +8,9 @@
 
 use super::application::{LeaveAdminCommandPort, LeaveAdminFuture, LeaveAdminRead};
 use super::domain::{
-    LeaveAdminActor, LeaveAdminTarget, MAX_BODY, MAX_KEY, company_authority_required,
-    configuration_invalid, forbidden, invalid, not_found, origin_forbidden,
-    parse_admin_input, unavailable, valid_id, valid_origin, valid_slug,
+    LeaveAdminActor, LeaveAdminTarget, MAX_BODY, company_authority_required, configuration_invalid,
+    forbidden, invalid, not_found, origin_forbidden, parse_admin_input, unavailable, valid_id,
+    valid_origin, valid_slug,
 };
 use super::postgres::PgLeaveAdminRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -224,20 +224,23 @@ async fn command(
                 return Err(origin_forbidden());
             }
         }
+        // Retained route order: Origin, key presence, schema parse, then
+        // work-context/permission. Key format (8..180) stays with the
+        // command's commit gate, as retained.
         let key = unique(&headers, KEY_HEADER)?
-            .filter(|key| !key.is_empty() && key.len() <= MAX_KEY)
+            .filter(|key| !key.is_empty())
             .ok_or_else(|| invalid("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required."))?
             .to_owned();
-        let who = actor(&headers)?;
-        if !who.has("leave.policy.manage") {
-            return Err(forbidden());
-        }
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave administration request."))?;
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave administration request."))?;
         parse_admin_input(&body)?;
+        let who = actor(&headers)?;
+        if !who.has("leave.policy.manage") {
+            return Err(forbidden());
+        }
         ports.command.administer(&who, &body, &key).await
     }
     .await;
@@ -368,7 +371,8 @@ mod tests {
         assert_eq!(code, 200);
         assert!(body["data"]["types"].is_array());
 
-        let calendar = "{\"resource\":\"calendar\",\"name\":\"Holidays\",\"timezone\":\"Asia/Bangkok\"}";
+        let calendar =
+            "{\"resource\":\"calendar\",\"name\":\"Holidays\",\"timezone\":\"Asia/Bangkok\"}";
         let post = format!(
             "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             headers("leave.policy.manage"),
@@ -409,7 +413,21 @@ mod tests {
         );
         let (code, body) = serve(ports(Arc::new(FakeCommand)), denied_post).await;
         assert_eq!(code, 403);
-        assert_eq!(body["error"]["code"], json!("FORBIDDEN"));
+        assert_eq!(body["error"]["code"], json!("PERMISSION_REQUIRED"));
+
+        // Retained route parses the schema before the permission gate.
+        let (code, body) = serve(
+            ports(Arc::new(FakeCommand)),
+            format!(
+                "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                headers("people.read"),
+                bogus.len(),
+                bogus
+            ),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("VALIDATION_FAILED"));
 
         let (code, _) = serve(ports(Arc::new(DownCommand)), format!(
             "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

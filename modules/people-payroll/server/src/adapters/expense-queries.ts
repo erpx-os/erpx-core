@@ -10,7 +10,7 @@ import { expenseAiStatus, queueExpenseAi } from "@erpx/people-payroll-server/ada
 import { createExpensePostingPreview } from "@erpx/people-payroll-server/application/expense-posting-preview";
 import { expenseJournalProjection, expensePostingAccounts } from "@erpx/finance-server/public/expense-posting-projection";
 import { expensePostingConfiguration } from "@erpx/commerce-server/public/expense-posting-configuration";
-import type { ExpenseRow } from '@erpx/people-payroll-server/adapters/expense-read';
+import type { ExpenseRow } from '@erpx/people-payroll-server/adapters/expenses';
 
 export async function expensePostingPreview(actor: WorkContext, expense: ExpenseRow) {
   const {write}=await holdingResources(actor.holdingId);

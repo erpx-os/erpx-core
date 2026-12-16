@@ -4,8 +4,7 @@
 //! `$1..$n`. No TypeScript fallback and no plan-only SQL are part of this file.
 
 use super::application::{
-    CoreFuture, DirectoryOptionsPort, LeaveAdministrationPort, PeopleCoreActor, PeopleCorePorts,
-    PeopleCoreRead,
+    CoreFuture, LeaveAdministrationPort, PeopleCoreActor, PeopleCorePorts, PeopleCoreRead,
 };
 use crate::adapters::native_r3_leave_admin::{LeaveAdminRead, PgLeaveAdminRead};
 use crate::adapters::native_r3_staff::PgStaffLevelsRead;
@@ -16,7 +15,7 @@ use super::domain::{
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::Row;
 use std::sync::Arc;
 
@@ -587,99 +586,14 @@ impl LeaveAdministrationPort for PgLeaveAdministration {
     }
 }
 
-/// Retained `people_directory_nodes` registry statement verbatim
-/// (organization_owner_write.rs:1476-1478), `?` renumbered to $1..$5.
-/// Binds mirror the TS app call: [company, branch, branch, dept, dept];
-/// None binds NULL (SQL-side IS NULL widens), exactly as TS.
-pub const SQL_DIRECTORY_OPTIONS: &str = "SELECT id,kind,display_name,branch_id \
-    FROM organization_nodes WHERE company_id=$1 AND status='active' \
-    AND kind IN ('branch','department') \
-    AND ($2::text IS NULL OR branch_id=$3) \
-    AND ($4::text IS NULL OR kind='branch' OR id=$5) \
-    ORDER BY display_name";
-
-pub struct PgDirectoryOptions {
-    pool: DatabasePool,
-}
-
-impl PgDirectoryOptions {
-    pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
-    }
-}
-
-fn directory_option_row(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
-    // text/opt_text are the existing postgres.rs helpers (:64-71);
-    // any decode miss fails closed via unavailable().
-    Ok(json!({
-        "id": text(row, "id")?,
-        "kind": text(row, "kind")?,
-        "display_name": text(row, "display_name")?,
-        "branch_id": opt_text(row, "branch_id")?,
-    }))
-}
-
-impl DirectoryOptionsPort for PgDirectoryOptions {
-    fn options(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value> {
-        let pool = self.pool.clone();
-        let company = actor.company_id.clone();
-        let branch = actor.branch_id.clone();
-        let department = actor.department_id.clone();
-        Box::pin(async move {
-            // Sibling posture (PgPeopleCoreRead reads in this file):
-            // unusable company scope fails closed, never an empty list.
-            if !valid_id(&company) {
-                return Err(unavailable());
-            }
-            let rows = sqlx::query(SQL_DIRECTORY_OPTIONS)
-                .bind(company.as_str())
-                .bind(branch.as_deref())
-                .bind(branch.as_deref())
-                .bind(department.as_deref())
-                .bind(department.as_deref())
-                .fetch_all(pool.raw())
-                .await
-                .map_err(|_| unavailable())?;
-            let nodes: Vec<Value> = rows.iter().map(directory_option_row).collect::<Result<Vec<Value>, BusinessError>>()?;
-            Ok(Value::Array(nodes))
-        })
-    }
-}
-
-// ==== INSERT END ====
-
-// mod.rs delta (native_r3_people_core/mod.rs:32-38 postgres pub use):
-//   pub use postgres::{
-//       PgDirectoryOptions, PgLeaveAdministration, PgPeopleCoreRead,
-//       SQL_DIRECTORY_OPTIONS, SQL_AFFECTED_PEOPLE, ...
-//   };
-// (keep the existing list; only the two names are added. public/
-//  native_r3_people_core.rs:4 `pub use crate::adapters::*` then
-//  surfaces both as erpx_people_payroll_server::public::
-//  native_r3_people_core::{PgDirectoryOptions, SQL_DIRECTORY_OPTIONS}
-//  for the composition flips in file 04.)
-//
-// Owner unit tests to add beside postgres.rs tests (lead parity):
-//   SQL_DIRECTORY_OPTIONS starts_with SELECT, contains no '?',
-//   contains "company_id=$1" and "kind IN ('branch','department')",
-//   ORDER BY display_name; row mapping keeps branch_id null for
-//   branch rows and string for department rows.
-// Council alternative (flagged, not drafted): resolve the org
-// registry kind via owner_statement("people_directory_nodes", ...)
-// instead of the verbatim const — needs a one-line const export in
-// organization public/organization_owner_write.rs; no trait/bind
-// change either way (r62c01 finding 4). people-payroll has no
-// organization-server dep at fc347cccea (Cargo.toml grep: 0 hits).
-
 /// Same-owner subset of `PeopleCorePorts` for one Holding pool: the
 /// levels read (`PgStaffLevelsRead`, `staff_levels`) and leave
 /// administration above. Every cross-owner field stays `None`, so its
 /// branches keep failing closed until composition supplies a port.
 pub fn pg_ports(pool: DatabasePool) -> PeopleCorePorts {
-    // Leave administration stays unwired here on purpose: the gated
-    // composition bind supplies it. Never spread an ungated leave read.
     PeopleCorePorts {
         levels: Some(Arc::new(PgStaffLevelsRead::new(pool.clone()))),
+        leave_administration: Some(Arc::new(PgLeaveAdministration::new(pool))),
         ..Default::default()
     }
 }

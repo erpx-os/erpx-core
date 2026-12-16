@@ -33,7 +33,8 @@
 //! the mounted path.
 
 use super::application::{ExpenseCommandPort, OwnerFuture};
-use super::domain::{ExpenseActor, ExpensePath, invalid, not_found};
+use super::domain::{Decision, ExpenseActor, ExpensePath, invalid, not_found};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use super::postgres::renumber;
 use crate::adapters::expense::PgExpenseCommand;
 use crate::adapters::expense_ports::PgExpenseDepartmentPort;
@@ -315,6 +316,37 @@ pub fn pg_expense_command_port(
         || app::NoExpenseSettlementPort,
         || app::NoExpensePaymentNotifyPort,
     ))
+}
+
+/// Department-override expense decision over any mounted
+/// [`ExpenseCommandPort`] (retained `transitionExpense` shape:
+/// outcome path, `reason` body, `override: true`). The port owns
+/// replay, version and approval ordering; this only binds the path
+/// and body the authority catch-all executor supplies.
+#[allow(clippy::too_many_arguments)]
+pub async fn decide_expense_override(
+    port: &dyn ExpenseCommandPort,
+    host: &str,
+    headers: &HeaderMap,
+    actor: &ExpenseActor,
+    id: &str,
+    outcome: &str,
+    expected_version: i64,
+    reason: &str,
+    key: &str,
+) -> Result<Value, BusinessError> {
+    let decision = match outcome {
+        "approve" => Decision::Approve,
+        "reject" => Decision::Reject,
+        _ => return Err(invalid()),
+    };
+    let path = ExpensePath::Decision(id.to_owned(), decision);
+    let body = json!({
+        "expectedVersion": expected_version,
+        "reason": reason,
+        "override": true,
+    });
+    port.execute(host, headers, actor, &path, &body, key).await
 }
 
 fn write_json<T: serde::Serialize>(result: T) -> Result<Value, BusinessError> {

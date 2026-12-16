@@ -110,11 +110,13 @@ pub fn origin_forbidden() -> BusinessError {
     )
 }
 
+/// Retained `requirePermission(actor, 'leave.policy.manage')` surface
+/// behind `POST .../leave/admin` (the purchase wrapper's first gate).
 pub fn forbidden() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
-        "FORBIDDEN",
-        "Your role cannot administer leave.",
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
     )
 }
 
@@ -374,12 +376,7 @@ fn text(body: &Value, key: &str, min: usize, max: usize) -> Result<String, Busin
     Ok(value.to_owned())
 }
 
-fn text_or(
-    body: &Value,
-    key: &str,
-    max: usize,
-    default: &str,
-) -> Result<String, BusinessError> {
+fn text_or(body: &Value, key: &str, max: usize, default: &str) -> Result<String, BusinessError> {
     match body.get(key) {
         None => Ok(default.to_owned()),
         Some(value) => value
@@ -469,10 +466,7 @@ fn opt_text(body: &Value, key: &str) -> Result<Option<String>, BusinessError> {
     }
 }
 
-fn enum_text<'a>(
-    value: Option<&'a str>,
-    allowed: &[&str],
-) -> Result<String, BusinessError> {
+fn enum_text<'a>(value: Option<&'a str>, allowed: &[&str]) -> Result<String, BusinessError> {
     value
         .filter(|value| allowed.contains(value))
         .map(str::to_owned)
@@ -601,7 +595,10 @@ pub fn date_range_check(input: &AdminInput) -> Result<(), BusinessError> {
 pub fn duplicate_rule_check(input: &AdminInput) -> Result<(), BusinessError> {
     if let AdminInput::Policy { rules, .. } = input {
         let mut seen = std::collections::HashSet::new();
-        if rules.iter().any(|rule| !seen.insert(rule.leave_type_id.as_str())) {
+        if rules
+            .iter()
+            .any(|rule| !seen.insert(rule.leave_type_id.as_str()))
+        {
             return Err(invalid(
                 "LEAVE_RULE_DUPLICATE",
                 "Use one rule per leave type in this policy.",
@@ -640,14 +637,19 @@ pub fn parse_admin_input(body: &Value) -> Result<AdminInput, BusinessError> {
                 .as_array()
                 .filter(|rules| !rules.is_empty())
                 .ok_or_else(schema_bad)?;
-            let rules = raw_rules.iter().map(parse_rule).collect::<Result<Vec<_>, _>>()?;
+            let rules = raw_rules
+                .iter()
+                .map(parse_rule)
+                .collect::<Result<Vec<_>, _>>()?;
             let raw_workweek = field(body, "workweek")?
                 .as_array()
                 .filter(|days| !days.is_empty())
                 .ok_or_else(schema_bad)?;
             let mut workweek = Vec::with_capacity(raw_workweek.len());
             for day in raw_workweek {
-                let day = int_value(day).filter(|day| (1..=7).contains(day)).ok_or_else(schema_bad)?;
+                let day = int_value(day)
+                    .filter(|day| (1..=7).contains(day))
+                    .ok_or_else(schema_bad)?;
                 workweek.push(day);
             }
             Ok(AdminInput::Policy {
@@ -880,7 +882,10 @@ mod tests {
             "evidenceMinCount": 1, "evidenceNote": "  note  ",
         }]));
         let input = parse_admin_input(&complete).unwrap();
-        assert_eq!(input.normalized_json()["rules"][0]["evidenceNote"], json!("note"));
+        assert_eq!(
+            input.normalized_json()["rules"][0]["evidenceNote"],
+            json!("note")
+        );
         let unconfigured = policy(json!([{"leaveTypeId": "t1", "grantKind": "untracked"}]));
         assert!(parse_admin_input(&unconfigured).is_ok());
     }
@@ -892,7 +897,10 @@ mod tests {
             "effectiveFrom": "2027-02-01", "effectiveTo": "2027-01-01",
         }))
         .unwrap();
-        assert_eq!(date_range_check(&reversed).unwrap_err().code, "LEAVE_DATE_RANGE");
+        assert_eq!(
+            date_range_check(&reversed).unwrap_err().code,
+            "LEAVE_DATE_RANGE"
+        );
         let dup = parse_admin_input(&policy(json!([
             {"leaveTypeId": "t1", "grantKind": "annual"},
             {"leaveTypeId": "t1", "grantKind": "period"},

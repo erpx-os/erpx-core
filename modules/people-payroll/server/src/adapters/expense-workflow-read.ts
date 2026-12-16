@@ -14,7 +14,7 @@ import { approvalView } from '@erpx/workflow-server/public/approval-planning';
 
 import { expenseRoleUsers } from "@erpx/people-payroll-server/adapters/expense-routing";
 
-import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
+import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
 
 function nativeExpensePayers(db: SqlDatabase) {
   return createExpensePayers({

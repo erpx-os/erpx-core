@@ -8,10 +8,10 @@
 //! exact retired `data` payload. This keeps owner SQL in the owner crate while
 //! leaving no TypeScript SQL or business fallback in this slice.
 
-use super::domain::{LeaveCommandKind, LeaveCursor, LeaveListFilter, LeaveListRow};
+use super::domain::{LeaveCommandKind, LeaveCursor, LeaveListFilter, LeaveListRow, invalid};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
 
 pub type LeaveFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -78,4 +78,45 @@ pub trait LeaveRequestsBackend: Send + Sync {
         body: &'a Value,
         key: Option<&'a str>,
     ) -> LeaveFuture<'a, Value>;
+}
+
+/// Department-override leave decision over any mounted backend
+/// (retained `nativeLeaveOverrideDecision` shape: approve posts the
+/// decide body, reject posts the lifecycle `reject` transition, both
+/// with `note` = reason and `override: true`). The backend owns
+/// purchase, replay, version and approval ordering; the caller's
+/// headers carry the session cookie and work-selection proof the
+/// authorized backend resolves, exactly as the retained transport
+/// forwarded them.
+#[allow(clippy::too_many_arguments)]
+pub async fn decide_leave_override(
+    backend: &dyn LeaveRequestsBackend,
+    host: &str,
+    headers: &HeaderMap,
+    actor: &LeaveActor,
+    id: &str,
+    outcome: &str,
+    expected_version: i64,
+    reason: &str,
+    key: &str,
+) -> Result<Value, BusinessError> {
+    let (kind, body) = match outcome {
+        "approve" => (
+            LeaveCommandKind::Approve,
+            json!({"expectedVersion": expected_version, "note": reason, "override": true}),
+        ),
+        "reject" => (
+            LeaveCommandKind::Transition,
+            json!({"action": "reject", "expectedVersion": expected_version, "note": reason, "override": true}),
+        ),
+        _ => {
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Invalid leave decision outcome.",
+            ));
+        }
+    };
+    backend
+        .command(host, headers, actor, kind, Some(id), &body, Some(key))
+        .await
 }

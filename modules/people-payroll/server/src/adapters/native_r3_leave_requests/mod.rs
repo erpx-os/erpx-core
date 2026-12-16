@@ -13,7 +13,9 @@ mod http;
 mod postgres;
 mod preview;
 
-pub use application::{LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead};
+pub use application::{
+    LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead, decide_leave_override,
+};
 pub use backend::{
     LeaveActorResolver, LeaveApprovalOpenStep, LeaveEvidenceBindPort, LeaveEvidenceBinding,
     LeaveWorkflowApprovalPort, LeaveWorkflowCloseRequest, LeaveWorkflowDecisionOutcome,

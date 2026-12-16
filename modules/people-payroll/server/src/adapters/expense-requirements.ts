@@ -8,7 +8,7 @@ import "server-only";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { activeStaff } from "@erpx/operations-server/public/staff-policy";
 
-import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
+import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
 import { attachmentsV2Readable } from "@erpx/files-server/public/attachments/feature";
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 

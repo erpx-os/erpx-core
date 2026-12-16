@@ -65,7 +65,7 @@ function ScheduleForm({
   const frequency = schedule.frequency;
   async function save(form: HTMLFormElement) {
     const data = new FormData(form);
-    await send(`payroll/groups/${encodeURIComponent(schedule.id)}/schedule`, {
+    await send(`pay-groups/${encodeURIComponent(schedule.id)}/schedule`, {
       enabled, payDelayDays: Number(data.get("payDelayDays")), anchorDate: String(data.get("anchorDate") ?? "") || null, expectedVersion: schedule.version,
     });
   }

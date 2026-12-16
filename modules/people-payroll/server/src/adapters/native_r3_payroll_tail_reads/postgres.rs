@@ -7,15 +7,29 @@
 //! fence. Export file bytes resolve through the composition `PayrollFileRead`
 //! port; a missing object fails with the retained 503.
 
-use super::application::{PayrollFileRead, PayrollTailRead, TailFile, TailReadFuture};
-use super::domain::{
-    PostedRun, ScheduleDto, payment_file_unavailable, review_export_unavailable, unavailable,
+use super::application::{
+    FinishRequest, InsertProfile, PayrollFileRead, PayrollTailRead, TailFile, TailReadFuture,
+    ThaiProfileWrite, ThaiProfileWriteStore, ThaiWriteFuture, create_thai_profile,
+    decide_thai_profile,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::BusinessError;
+use super::domain::{
+    CreateThaiProfileInput, DecideThaiProfileInput, PostedRun, ReceiptRow, ScheduleDto, TailActor,
+    ThaiProfileReadRow, payment_file_unavailable, review_export_unavailable, unavailable,
+};
+use crate::adapters::native_guard_sql::{
+    PP_GUARD_THAI_ENGAGEMENT_VERSION, PP_GUARD_THAI_PROFILE_OVERLAP, PP_GUARD_THAI_PROFILE_VERSION,
+    guard_statement,
+};
+use crate::adapters::native_lock_sql::{PP_LOCK_ADVISORY, lock_statement};
+use crate::adapters::native_read_sql::{RD_THAI_PAYROLL_PROFILE, read_statement};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `people_payroll_rd_thai_profiles_optional` (`?` rewritten to `$n`).
 pub const SQL_THAI_PROFILES: &str = "SELECT * FROM hr_thai_payroll_profiles WHERE company_id=$1 AND ($2::text IS NULL OR engagement_id=$3) ORDER BY created_at DESC,id";
@@ -474,6 +488,490 @@ impl PayrollTailRead for PgPayrollTailRead {
     }
 }
 
+/// `payroll_statutory_profile_insert` verbatim (collaboration owner registry,
+/// `?` renumbered to `$n`).
+pub const SQL_CREATE_THAI_PROFILE: &str = r#"INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)"#;
+/// `payroll_statutory_profile_decide` verbatim (collaboration owner registry).
+pub const SQL_DECIDE_THAI_PROFILE: &str = r#"UPDATE hr_thai_payroll_profiles SET status=$1,approved_by=CASE WHEN $2='approved' THEN $3 ELSE approved_by END,version=version+1,updated_at=$4 WHERE id=$5"#;
+/// `pp_guard_thai_engagement_version` condition verbatim (owner guard registry).
+pub const SQL_THAI_ENGAGEMENT_GUARD: &str = "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND version=? AND currency='THB' AND worker_type='employee')";
+/// `pp_guard_thai_profile_version` condition verbatim (owner guard registry).
+pub const SQL_THAI_PROFILE_GUARD: &str = "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)";
+/// `pp_guard_thai_profile_overlap` condition verbatim (owner guard registry).
+pub const SQL_THAI_OVERLAP_GUARD: &str = "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)";
+/// `people_payroll_rd_thai_payroll_profile` verbatim (owner read registry).
+pub const SQL_READ_THAI_PROFILE: &str = "SELECT * FROM hr_thai_payroll_profiles WHERE id=? AND company_id=?";
+/// `pp_lock_advisory` verbatim (owner lock registry).
+pub const SQL_THAI_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended(?,0))";
+/// `wf_native_payroll_statutory_decision_effects_17` verbatim (workflow owner registry).
+pub const SQL_THAI_DECISION_EVIDENCE: &str = "INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+
+/// `?` to `$n` outside single-quoted literals (registry SQL shape).
+pub fn renumber(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0usize;
+    let mut chars = sql.chars().peekable();
+    let mut in_literal = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                out.push(ch);
+                if in_literal && chars.peek() == Some(&'\'') {
+                    out.push(chars.next().unwrap());
+                } else {
+                    in_literal = !in_literal;
+                }
+            }
+            '?' if !in_literal => {
+                index += 1;
+                out.push('$');
+                out.push_str(&index.to_string());
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn image_text(row: &Value, key: &str) -> Result<String, BusinessError> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(unavailable)
+}
+
+fn image_int(row: &Value, key: &str) -> Result<i64, BusinessError> {
+    row.get(key)
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|raw| raw.parse().ok()))
+        })
+        .ok_or_else(unavailable)
+}
+
+pub struct PgThaiProfileWriteStore<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl<'c> PgThaiProfileWriteStore<'c> {
+    pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self { connection }
+    }
+
+    fn in_transaction(&self) -> Result<(), BusinessError> {
+        if self.connection.is_in_transaction() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+}
+
+impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
+    fn current_receipt<'a>(&'a mut self, key: &'a str) -> ThaiWriteFuture<'a, Option<ReceiptRow>> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let row = sqlx::query(
+                "SELECT record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(key)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+            row.map(|row| {
+                Ok(ReceiptRow {
+                    record_id: row.try_get("record_id").map_err(|_| unavailable())?,
+                    request_hash: row.try_get("request_hash").map_err(|_| unavailable())?,
+                    result_json: row.try_get("result_json").map_err(|_| unavailable())?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn finish<'a>(&'a mut self, request: &'a FinishRequest) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let changed = sqlx::query(
+                "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+            )
+            .bind(&request.key)
+            .bind(&request.operation)
+            .bind(&request.user_id)
+            .bind(&request.request_hash)
+            .bind(&request.record_id)
+            .bind(&request.result.to_string())
+            .bind(request.now)
+            .bind(&request.authority_json)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+            .rows_affected();
+            if changed != 1 {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "IDEMPOTENCY_CONFLICT",
+                    "This command key belongs to a different request.",
+                ));
+            }
+            sqlx::query(
+                "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,'hr_thai_payroll_profile',$6,$7,$8,$9,$10)",
+            )
+            .bind(format!("thai-profile-audit-{}", request.key))
+            .bind(&request.key)
+            .bind(&request.user_id)
+            .bind(&request.assignment_id)
+            .bind(&request.operation)
+            .bind(&request.record_id)
+            .bind(request.version)
+            .bind(&request.operation)
+            .bind(request.now)
+            .bind(&request.authority_json)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+            let authority: Value =
+                serde_json::from_str(&request.authority_json).unwrap_or(Value::Null);
+            let payload = serde_json::json!({
+                "authority": authority,
+                "id": request.record_id,
+                "state": request.result.get("status").and_then(Value::as_str).unwrap_or(""),
+                "companyId": request.company_id,
+                "version": request.version,
+            })
+            .to_string();
+            sqlx::query(
+                "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,'hr_thai_payroll_profile',$4,$5,$6,$7)",
+            )
+            .bind(format!("thai-profile-outbox-{}", request.key))
+            .bind(&request.key)
+            .bind(&request.operation)
+            .bind(&request.record_id)
+            .bind(request.version)
+            .bind(payload)
+            .bind(request.now)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+            Ok(())
+        })
+    }
+
+    fn guard_engagement<'a>(
+        &'a mut self,
+        engagement_id: &'a str,
+        company_id: &'a str,
+        expected_version: i64,
+        fail: BusinessError,
+    ) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let statement = guard_statement(PP_GUARD_THAI_ENGAGEMENT_VERSION).ok_or_else(unavailable)?;
+            debug_assert_eq!(statement.condition, SQL_THAI_ENGAGEMENT_GUARD);
+            let sql = format!("SELECT {}", renumber(statement.condition));
+            let held: bool = sqlx::query(AssertSqlSafe(sql))
+                .bind(engagement_id)
+                .bind(company_id)
+                .bind(expected_version)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?
+                .try_get(0)
+                .map_err(|_| unavailable())?;
+            if held { Ok(()) } else { Err(fail) }
+        })
+    }
+
+    fn insert_profile<'a>(&'a mut self, profile: &'a InsertProfile) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            sqlx::query(AssertSqlSafe(SQL_CREATE_THAI_PROFILE))
+                .bind(&profile.id)
+                .bind(&profile.company_id)
+                .bind(&profile.engagement_id)
+                .bind(profile.tax_year)
+                .bind(&profile.effective_from)
+                .bind(&profile.effective_to)
+                .bind(profile.annual_deductions_minor)
+                .bind(profile.scheduled_pays)
+                .bind(profile.social_security_eligible)
+                .bind(&profile.exemption_evidence)
+                .bind(&profile.opening_through_date)
+                .bind(profile.opening_taxable_minor)
+                .bind(profile.opening_irregular_minor)
+                .bind(profile.opening_withheld_minor)
+                .bind(profile.prior_income_complete)
+                .bind(&profile.evidence_ref)
+                .bind(&profile.user_id)
+                .bind(profile.now)
+                .bind(profile.now)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(())
+        })
+    }
+
+    fn read_profile<'a>(
+        &'a mut self,
+        profile_id: &'a str,
+        company_id: &'a str,
+    ) -> ThaiWriteFuture<'a, Option<ThaiProfileReadRow>> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let statement = read_statement(RD_THAI_PAYROLL_PROFILE).ok_or_else(unavailable)?;
+            debug_assert_eq!(statement.sql, SQL_READ_THAI_PROFILE);
+            let sql = format!(
+                "SELECT to_jsonb(x)::text AS image FROM ({}) x",
+                renumber(statement.sql)
+            );
+            let row = sqlx::query(AssertSqlSafe(sql))
+                .bind(profile_id)
+                .bind(company_id)
+                .fetch_optional(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            row.map(|row| {
+                let image: String = row.try_get("image").map_err(|_| unavailable())?;
+                let value: Value = serde_json::from_str(&image).map_err(|_| unavailable())?;
+                Ok(ThaiProfileReadRow {
+                    engagement_id: image_text(&value, "engagement_id")?,
+                    tax_year: image_int(&value, "tax_year")?,
+                    effective_from: image_text(&value, "effective_from")?,
+                    effective_to: image_text(&value, "effective_to")?,
+                    status: image_text(&value, "status")?,
+                    created_by: value
+                        .get("created_by")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    version: image_int(&value, "version")?,
+                    row: value,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn lock_profile<'a>(&'a mut self, lock_key: &'a str) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let statement = lock_statement(PP_LOCK_ADVISORY).ok_or_else(unavailable)?;
+            debug_assert_eq!(statement.sql, SQL_THAI_LOCK);
+            sqlx::query(AssertSqlSafe(renumber(statement.sql)))
+                .bind(lock_key)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(())
+        })
+    }
+
+    fn guard_profile_version<'a>(
+        &'a mut self,
+        profile_id: &'a str,
+        company_id: &'a str,
+        status: &'a str,
+        version: i64,
+        fail: BusinessError,
+    ) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let statement = guard_statement(PP_GUARD_THAI_PROFILE_VERSION).ok_or_else(unavailable)?;
+            debug_assert_eq!(statement.condition, SQL_THAI_PROFILE_GUARD);
+            let sql = format!("SELECT {}", renumber(statement.condition));
+            let held: bool = sqlx::query(AssertSqlSafe(sql))
+                .bind(profile_id)
+                .bind(company_id)
+                .bind(status)
+                .bind(version)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?
+                .try_get(0)
+                .map_err(|_| unavailable())?;
+            if held { Ok(()) } else { Err(fail) }
+        })
+    }
+
+    fn guard_no_overlap<'a>(
+        &'a mut self,
+        engagement_id: &'a str,
+        company_id: &'a str,
+        tax_year: i64,
+        effective_to: &'a str,
+        effective_from: &'a str,
+        fail: BusinessError,
+    ) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            let statement = guard_statement(PP_GUARD_THAI_PROFILE_OVERLAP).ok_or_else(unavailable)?;
+            debug_assert_eq!(statement.condition, SQL_THAI_OVERLAP_GUARD);
+            let sql = format!("SELECT {}", renumber(statement.condition));
+            let held: bool = sqlx::query(AssertSqlSafe(sql))
+                .bind(engagement_id)
+                .bind(company_id)
+                .bind(tax_year)
+                .bind(effective_to)
+                .bind(effective_from)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?
+                .try_get(0)
+                .map_err(|_| unavailable())?;
+            if held { Ok(()) } else { Err(fail) }
+        })
+    }
+
+    fn decide_profile<'a>(
+        &'a mut self,
+        status: &'a str,
+        user_id: &'a str,
+        now: i64,
+        profile_id: &'a str,
+    ) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            sqlx::query(AssertSqlSafe(SQL_DECIDE_THAI_PROFILE))
+                .bind(status)
+                .bind(status)
+                .bind(user_id)
+                .bind(now)
+                .bind(profile_id)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_decision_evidence<'a>(
+        &'a mut self,
+        id: &'a str,
+        command_id: &'a str,
+        profile_id: &'a str,
+        action: &'a str,
+        user_id: &'a str,
+        assignment_id: &'a str,
+        reviewed_version: i64,
+        input_digest: &'a str,
+        now: i64,
+    ) -> ThaiWriteFuture<'a, ()> {
+        Box::pin(async move {
+            self.in_transaction()?;
+            sqlx::query(AssertSqlSafe(SQL_THAI_DECISION_EVIDENCE))
+                .bind(id)
+                .bind(command_id)
+                .bind(profile_id)
+                .bind(action)
+                .bind(user_id)
+                .bind(assignment_id)
+                .bind(reviewed_version)
+                .bind(input_digest)
+                .bind(now)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(())
+        })
+    }
+}
+
+pub struct PgThaiProfileWrite {
+    pool: DatabasePool,
+}
+
+impl PgThaiProfileWrite {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl ThaiProfileWrite for PgThaiProfileWrite {
+    fn create<'a>(
+        &'a self,
+        actor: &'a TailActor,
+        input: &'a CreateThaiProfileInput,
+        key: &'a str,
+    ) -> ThaiWriteFuture<'a, Value> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let now = now_ms();
+        let actor = actor.clone();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let input = input.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let mut store = PgThaiProfileWriteStore::new(connection);
+                    create_thai_profile(&mut store, &actor, &input, &key, now)
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+
+    fn decide<'a>(
+        &'a self,
+        actor: &'a TailActor,
+        profile_id: &'a str,
+        input: &'a DecideThaiProfileInput,
+        key: &'a str,
+    ) -> ThaiWriteFuture<'a, Value> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let evidence_id = uuid::Uuid::new_v4().to_string();
+        let now = now_ms();
+        let actor = actor.clone();
+        let profile_id = profile_id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let profile_id = profile_id.clone();
+                let input = input.clone();
+                let key = key.clone();
+                let evidence_id = evidence_id.clone();
+                Box::pin(async move {
+                    let mut store = PgThaiProfileWriteStore::new(connection);
+                    decide_thai_profile(
+                        &mut store,
+                        &actor,
+                        &profile_id,
+                        &input,
+                        &key,
+                        &evidence_id,
+                        now,
+                    )
+                    .await
+                    .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +1012,39 @@ mod tests {
         assert!(wrapped.starts_with("SELECT to_jsonb(x)::text AS image FROM (SELECT id,name"));
         assert!(wrapped.ends_with("OFFSET 0) x"));
         assert!(valid_id("acme-co"));
+    }
+
+    #[test]
+    fn thai_write_statements_match_registries_verbatim() {
+        assert_eq!(
+            guard_statement(PP_GUARD_THAI_ENGAGEMENT_VERSION).unwrap().condition,
+            SQL_THAI_ENGAGEMENT_GUARD
+        );
+        assert_eq!(
+            guard_statement(PP_GUARD_THAI_PROFILE_VERSION).unwrap().condition,
+            SQL_THAI_PROFILE_GUARD
+        );
+        assert_eq!(
+            guard_statement(PP_GUARD_THAI_PROFILE_OVERLAP).unwrap().condition,
+            SQL_THAI_OVERLAP_GUARD
+        );
+        assert_eq!(
+            read_statement(RD_THAI_PAYROLL_PROFILE).unwrap().sql,
+            SQL_READ_THAI_PROFILE
+        );
+        assert_eq!(lock_statement(PP_LOCK_ADVISORY).unwrap().sql, SQL_THAI_LOCK);
+        assert_eq!(
+            renumber(SQL_THAI_LOCK),
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))"
+        );
+        assert_eq!(
+            renumber(SQL_READ_THAI_PROFILE),
+            "SELECT * FROM hr_thai_payroll_profiles WHERE id=$1 AND company_id=$2"
+        );
+        assert!(SQL_CREATE_THAI_PROFILE.contains("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)"));
+        assert!(!SQL_CREATE_THAI_PROFILE.contains('?'));
+        assert!(SQL_DECIDE_THAI_PROFILE.contains("CASE WHEN $2='approved' THEN $3 ELSE approved_by END"));
+        assert!(SQL_DECIDE_THAI_PROFILE.ends_with("WHERE id=$5"));
+        assert!(SQL_THAI_DECISION_EVIDENCE.starts_with("INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at)"));
     }
 }

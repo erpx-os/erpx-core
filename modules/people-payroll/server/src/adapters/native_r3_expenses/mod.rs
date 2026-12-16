@@ -40,7 +40,7 @@ pub use bridges::{
 };
 pub use command::{
     ExpenseActorResolver, PgExpenseCommandPort, PgExpenseCommandPortDefault, PgExpenseCommandRoute,
-    PgExpenseCommandStaff, pg_expense_command_port,
+    PgExpenseCommandStaff, decide_expense_override, pg_expense_command_port,
 };
 pub use cross_ports::{
     PgExpenseAiAllowed, PgExpenseApproval, PgExpenseAttachmentsFlags, PgExpenseHeartbeat,

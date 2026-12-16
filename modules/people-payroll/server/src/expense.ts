@@ -1,7 +1,6 @@
 /** Server-facing Expense slice. Existing callers retain their request/results. */
 export { readExpenseAiStatus, expensePageCapabilities, requestExpenseAi, expensePostingPreview } from "@erpx/people-payroll-server/adapters/expense-queries";
-export { canAccountExpenses, canPostExpenses, canEditExpense, canReviewExpense, listExpenses, getExpense, type ExpenseRow } from "@erpx/people-payroll-server/adapters/expense-read";
-export { saveExpenseDraft as saveExpense, expenseDraftSchema, expenseUpdateSchema } from "@erpx/people-payroll-server/adapters/expense-drafts";
+export { canAccountExpenses, canPostExpenses, canEditExpense, canReviewExpense, listExpenses, getExpense, expenseDetail, expenseOptions, saveExpense, transitionExpense, postExpense, reverseExpense, revokeExpenseAttachment, expenseDraftSchema, expenseUpdateSchema, expenseDecisionSchema, expenseVersionSchema, expensePostSchema, expenseReversalSchema, type ExpenseRow } from "@erpx/people-payroll-server/adapters/expenses";
 export { saveExpenseAccounting, expenseAccountingSchema } from "@erpx/people-payroll-server/adapters/expense-workflow";
 export { createExpensePayment, confirmExpensePayment, revokePaymentSlip, expensePaymentSchema } from "@erpx/people-payroll-server/adapters/expense-payments";
 export { queueExpenseAi } from "@erpx/people-payroll-server/adapters/expense-ai";

@@ -431,7 +431,7 @@ pub async fn hr_settings_data_with_ports(
         return Ok(Value::Object(data));
     }
     if let Some(position) = input.position.as_deref() {
-        if !(1..=180).contains(&position.len()) {
+        if !valid_id(position) {
             return Err(invalid());
         }
         need_both(&input.permissions)?;
@@ -454,8 +454,8 @@ pub async fn hr_settings_data_with_ports(
     }
 
     if let Some(engagement) = input.engagement.as_deref() {
-        if !(1..=180).contains(&engagement.len()) || !has(&input.permissions, "people.manage") {
-            return Err(if !(1..=180).contains(&engagement.len()) {
+        if !valid_id(engagement) || !has(&input.permissions, "people.manage") {
+            return Err(if !valid_id(engagement) {
                 invalid()
             } else {
                 forbidden(
@@ -536,18 +536,10 @@ pub async fn hr_settings_data_with_ports(
         let can_read_pay = ["people.compensation.read", "people.compensation.payroll"]
             .iter()
             .any(|permission| has(&input.permissions, permission));
-        let shifts = if can_read_roster {
-            store.future_shifts(company, &ids, now_ms()).await?
-        } else {
-            Vec::new()
-        };
+        let shifts = store.future_shifts(company, &ids, now_ms()).await?;
         let leaves = store.future_leaves(company, &today, &ids).await?;
         let policies = store.current_policies(company, &ids, &today).await?;
-        let groups = if can_read_pay {
-            store.engagement_groups(company, &ids).await?
-        } else {
-            Vec::new()
-        };
+        let groups = store.engagement_groups(company, &ids).await?;
         let rows = people
             .into_iter()
             .map(|person| {
@@ -626,11 +618,7 @@ pub async fn hr_settings_data_with_ports(
 }
 
 fn valid_impact_ids(ids: &[String]) -> bool {
-    !ids.is_empty()
-        && ids.len() <= super::domain::MAX_IDS
-        && ids
-            .iter()
-            .all(|id| (1..=180).contains(&id.len()))
+    !ids.is_empty() && ids.len() <= super::domain::MAX_IDS && ids.iter().all(|id| valid_id(id))
 }
 
 /// Exact `{data: ...}` payload of `GET .../hire-handoffs/{id}/pay-groups`.
@@ -697,14 +685,17 @@ pub async fn hire_pay_group_workspace(
     data.insert("companyId".into(), json!(company));
     let mut handoff_row = Map::new();
     handoff_row.insert("id".into(), json!(source.id));
+    // TS parity (`hire-handoff-workspace.ts`): a missing offer row yields
+    // `null` at runtime, not an empty string.
     handoff_row.insert(
         "applicationId".into(),
-        json!(
-            store
-                .offer_application(company, &source.offer_id)
-                .await?
-                .unwrap_or_default()
-        ),
+        match store
+            .offer_application(company, &source.offer_id)
+            .await?
+        {
+            Some(application_id) => json!(application_id),
+            None => Value::Null,
+        },
     );
     handoff_row.insert("offerVersion".into(), json!(source.offer_version));
     handoff_row.insert("candidateVersion".into(), json!(source.candidate_version));
@@ -715,9 +706,16 @@ pub async fn hire_pay_group_workspace(
     handoff_row.insert("baseAmountMinor".into(), json!(source.base_amount_minor));
     handoff_row.insert("startDate".into(), json!(source.start_date));
     data.insert("handoff".into(), Value::Object(handoff_row));
-    if let Some(receipt) = receipt {
-        data.insert("receipt".into(), json!(receipt));
-    }
+    // TS parity: the retained workspace always carries `receipt`
+    // (`null` when unconsumed); the talent UI validator rejects a
+    // missing key (`receipt === null || row(receipt)`).
+    data.insert(
+        "receipt".into(),
+        match receipt {
+            Some(receipt) => json!(receipt),
+            None => Value::Null,
+        },
+    );
     data.insert("payGroups".into(), json!(groups));
     data.insert("people".into(), json!(people));
     data.insert("canConsume".into(), json!(!consumed && eligible));
@@ -855,6 +853,127 @@ mod tests {
                     name: "New Year".into(),
                 }])
             })
+        }
+    }
+
+    /// Eligible accepted-hire source with no receipt and no offer row,
+    /// for the `receipt: null` / `applicationId: null` TS-parity shape.
+    struct HireProbe;
+
+    impl PeopleCoreRead for HireProbe {
+        fn today(&self) -> CoreFuture<'_, String> {
+            Box::pin(async { Ok("2026-11-28".into()) })
+        }
+        fn pay_group_options(&self, _: &str) -> CoreFuture<'_, Vec<PayGroupOption>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn engagement(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> CoreFuture<'_, Option<super::super::domain::HrEngagement>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn assignments(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HrAssignment>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn policies(&self, _: &str) -> CoreFuture<'_, Vec<HrPolicy>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn calendars(&self, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HrCalendar>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn eligibility(&self, _: &str, _: &str) -> CoreFuture<'_, Option<super::super::domain::HrEligibility>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn affected_people(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> CoreFuture<'_, Vec<HrAffectedPerson>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn future_shifts(&self, _: &str, _: &str, _: i64) -> CoreFuture<'_, Vec<HrShiftTotal>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn future_leaves(&self, _: &str, _: &str, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HrPersonTotal>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn current_policies(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HrCurrentPolicy>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn engagement_groups(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HrEngagementGroup>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn hire_source(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Option<super::super::domain::HireSource>> {
+            Box::pin(async {
+                Ok(Some(super::super::domain::HireSource {
+                    id: "handoff-1".into(),
+                    offer_id: "offer-1".into(),
+                    application_id: None,
+                    offer_version: 4,
+                    candidate_version: 1,
+                    legal_name: "Ada".into(),
+                    email: "ada@example.test".into(),
+                    job_title: "Lead".into(),
+                    currency: "THB".into(),
+                    base_amount_minor: 4500000,
+                    start_date: "2026-12-01".into(),
+                    offer_status: "accepted".into(),
+                    source_offer_version: 4,
+                    candidate_status: "active".into(),
+                    retention_until: "2027-01-01".into(),
+                    consent_evidence: "consent".into(),
+                    accepted_evidence: Some("accepted".into()),
+                }))
+            })
+        }
+        fn hire_receipt(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Option<super::super::domain::HireReceipt>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn same_currency_groups(&self, _: &str, _: &str) -> CoreFuture<'_, Vec<PayGroupOption>> {
+            Box::pin(async {
+                Ok(vec![PayGroupOption {
+                    id: "pg-1".into(),
+                    name: "Standard".into(),
+                    currency: "THB".into(),
+                    frequency: "monthly".into(),
+                }])
+            })
+        }
+        fn matching_people(&self, _: &str, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HirePerson>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn offer_application(&self, _: &str, _: &str) -> CoreFuture<'_, Option<String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn holidays(&self, _: &str) -> CoreFuture<'_, Vec<HrHoliday>> {
+            Box::pin(async { Ok(vec![]) })
         }
     }
 
@@ -1151,5 +1270,27 @@ mod tests {
         assert_eq!(data["people"][0]["engagementId"], json!("e-1"));
         assert_eq!(data["people"][0]["upcomingShifts"], Value::Null);
         assert_eq!(data["people"][0]["upcomingLeave"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn hire_workspace_carries_null_receipt_and_application() {
+        // TS parity: unconsumed receipt is present-and-null (the talent
+        // validator accepts only `null` or a row), and a missing offer
+        // row yields `applicationId: null`, not "".
+        let data = hire_pay_group_workspace(
+            &HireProbe,
+            "acme-co",
+            "handoff-1",
+            None,
+            None,
+            &["people.manage".to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(data["receipt"], Value::Null);
+        assert_eq!(data["handoff"]["applicationId"], Value::Null);
+        assert_eq!(data["handoff"]["id"], json!("handoff-1"));
+        assert_eq!(data["canConsume"], json!(true));
+        assert_eq!(data["payGroups"][0]["id"], json!("pg-1"));
     }
 }

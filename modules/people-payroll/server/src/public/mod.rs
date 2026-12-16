@@ -1,12 +1,4 @@
-pub mod leave_gate {
-    pub use crate::application::leave_gate::{
-        AuthorityPort, GateFuture, InnerPort, PgPurchase, PurchasePort, gated_administration,
-    };
-    pub use crate::domain::leave_gate::{GateActor, LEAVE_POLICY_PERMISSION};
-}
-
-pub mod self_service_ports;
-pub mod native_r3_people_evaluation;
+pub mod department_override_facts;
 pub mod expense;
 pub mod expense_attachment_read;
 pub mod expense_attachment_authority;
@@ -65,27 +57,6 @@ pub mod field_service_worker;
 pub mod payroll_accounting;
 pub mod payroll_run;
 pub mod payroll_run_http;
-pub mod people_templates;
-pub mod people_templates_http;
-pub mod final_pay_cancellation {
-    pub use crate::adapters::final_pay_cancellation::{
-        FinalPayCancellationActor, cancel_final_pay_preparation, cancellation_grant,
-        cancellation_receipt_prior, lock_final_pay_cancellation_sources,
-        read_final_pay_cancellation,
-    };
-    pub use crate::domain::final_pay_cancellation::{
-        CANCELLATION_OPERATION, FinalPayCancellationInput, FinalPayCancellationResult,
-        FinalPayCancellationView, cancellation_blocker, grant_forbidden, parse_input,
-    };
-}
-pub mod final_pay_cancellation_http {
-    pub use crate::adapters::final_pay_cancellation_http::{
-        FinalPayCancellationHttpBackend, FinalPayCancellationHttpFuture,
-        FinalPayCancellationHttpKind, FinalPayCancellationHttpRequest,
-        FinalPayCancellationHttpResponse, FinalPayCancellationHttpTarget,
-        people_final_pay_cancellation_router,
-    };
-}
 pub mod payroll_schedule;
 
 pub mod payroll_summary;
@@ -149,11 +120,12 @@ pub mod native_people_list {
     pub use crate::adapters::native_people_list::*;
 }
 pub mod native_r3_worker_people_options;
-pub mod native_r3_project_worker_startup;
 pub mod native_r3_learning_worker_startup;
+pub mod native_r3_project_worker_startup;
 pub mod native_r3_leave_summary;
 pub mod native_r3_expenses;
 pub mod native_r3_self_service;
+pub mod self_service_ports;
 pub mod native_r3_people_core;
 pub mod native_r3_hire_pay_groups;
 pub mod native_r3_leave_requests;
@@ -161,18 +133,38 @@ pub mod native_r3_overtime_requests;
 pub mod native_r3_overtime_commands;
 pub mod overtime_evidence;
 pub mod native_r3_people_country_packs;
-pub mod native_r3_payroll_deferred;
-pub mod native_r3_payroll_money_reads;
-pub mod native_r3_payroll_tail_reads;
-pub mod native_r3_people_catchall_reads { pub use crate::adapters::native_r3_people_catchall_reads::*; }
+pub mod native_r3_people_catchall_reads;
+pub mod native_r3_people_lifecycle_read;
+pub mod native_r3_people_org_readiness;
+pub mod native_r3_people_hire_consume;
+pub mod native_r3_people_lifecycle_writes;
+pub mod native_r3_people_lifecycle_cases;
+pub mod native_r3_people_lifecycle_extras;
 pub mod native_leave_calendar { pub use crate::adapters::native_leave_calendar::*; }
 pub mod native_r3_staff;
 pub mod native_r3_people_access;
 pub mod native_r3_evaluation;
+pub mod native_r3_people_evaluation;
 pub mod native_r3_roster;
-pub mod people_person_detail;
-pub mod people_lifecycle_data;
+pub mod native_r3_people_explorer_detail;
 pub mod native_r3_leave_admin;
+pub mod native_r3_hr_settings;
+pub mod native_r3_people_hr_settings;
+pub mod native_r3_payroll_deferred;
+pub mod native_r3_payroll_money_reads;
+pub mod native_r3_payroll_tail_reads;
+pub mod native_r3_payroll_run_writes;
+pub mod native_r3_people_core_writes;
+pub mod native_r3_people_time_entries;
+pub mod native_r3_payroll_recoveries;
+pub mod native_r3_payroll_posting_prerequisites;
+pub mod native_r3_payroll_account_mappings;
+pub mod native_r3_payroll_advances;
+pub mod native_r3_payment_batches;
+pub mod native_r3_payroll_other_remittances;
+pub mod native_r3_people_org_writes;
+pub mod native_r3_people_directory_access;
+pub mod native_r3_people_org_drafts;
 
 pub mod assistant_quota_sql;
 
@@ -204,23 +196,3 @@ pub mod native_lock_sql {
         NativeLockStatement, PP_LOCK_TECH_RETRY_OPERATION, lock_statement,
     };
 }
-pub mod native_r3_payment_batches;
-pub mod native_r3_payroll_account_mappings;
-pub mod native_r3_payroll_advances;
-pub mod native_r3_payroll_other_remittances;
-pub mod native_r3_payroll_posting_prerequisites;
-pub mod native_r3_payroll_recoveries;
-pub mod native_r3_payroll_run_writes;
-pub mod native_r3_people_core_writes;
-pub mod native_r3_people_directory_access;
-pub mod native_r3_people_hire_consume;
-pub mod native_r3_people_lifecycle_cases;
-pub mod native_r3_people_lifecycle_extras;
-pub mod native_r3_people_lifecycle_read;
-pub mod native_r3_people_lifecycle_writes;
-pub mod native_r3_people_org_drafts;
-pub mod native_r3_people_org_readiness;
-pub mod native_r3_people_org_writes;
-pub mod native_r3_people_time_entries;
-pub mod native_r3_hire_handoff_pay_group;
-pub mod native_r3_people_explorer_detail;

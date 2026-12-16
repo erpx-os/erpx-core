@@ -1,4 +1,6 @@
-//! Owner-local axum ingress for the native R3 payroll tail reads:
+//! Owner-local axum ingress for the native R3 payroll tail reads plus the
+//! Thai profile writes (`POST .../people/payroll/thai-profiles` 201 and
+//! `POST .../people/payroll/thai-profiles/{id}/decision` 200):
 //! `GET .../people/payroll/thai-configuration`,
 //! `GET .../people/payroll/posting-options`,
 //! `GET .../people/payroll/cost-assignments/{engagementId}`,
@@ -15,18 +17,18 @@
 //! R3 slices, `canonicalDestinationLinks` wrapping stays with the retained
 //! route until composition mounts this router.
 
-use super::application::{PayrollFileRead, PayrollTailRead, TailFile};
+use super::application::{PayrollFileRead, PayrollTailRead, TailFile, ThaiProfileWrite};
 use super::domain::{
     LIABILITY_KINDS, SummaryDto, THAI_PACK_JSON, TailActor, can_manage_people,
-    configuration_invalid, engagement_not_found, invalid, obligation, pay_group_not_found,
-    payment_file_not_found, posting_missing, require_company_scope, require_permission,
-    review_export_not_found, revision_required, summary_runs_visible, summary_scope, valid_id,
-    valid_slug,
+    configuration_invalid, engagement_not_found, invalid, obligation, parse_create_thai_profile,
+    parse_decide_thai_profile, pay_group_not_found, payment_file_not_found, posting_missing,
+    require_company_scope, require_permission, review_export_not_found, revision_required,
+    summary_runs_visible, summary_scope, valid_id, valid_slug, write_unavailable,
 };
-use super::postgres::PgPayrollTailRead;
+use super::postgres::{PgPayrollTailRead, PgThaiProfileWrite};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get, serde_json,
+    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -40,6 +42,9 @@ const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
 const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
+const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+
+pub const MAX_BODY: usize = 1_048_576;
 
 const COMPANY_WIDE: &str = "Company-wide payroll requires a holding-level assignment.";
 
@@ -52,6 +57,10 @@ pub struct TailReadsTarget {
 
 struct TailState {
     targets: BTreeMap<(String, String), Arc<dyn PayrollTailRead>>,
+    /// Thai profile writers per target; absent only for the reader-only
+    /// test constructor, where POST handlers fail closed with the
+    /// write-unavailable error.
+    writers: BTreeMap<(String, String), Arc<dyn ThaiProfileWrite>>,
 }
 
 fn missing() -> BusinessError {
@@ -146,11 +155,22 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn PayrollTailRead>>) -> Router {
+fn finish(
+    configured: BTreeMap<(String, String), Arc<dyn PayrollTailRead>>,
+    writers: BTreeMap<(String, String), Arc<dyn ThaiProfileWrite>>,
+) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/thai-configuration",
             get(thai_configuration),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/payroll/thai-profiles",
+            post(create_thai_profile_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/payroll/thai-profiles/{id}/decision",
+            post(decide_thai_profile_handler),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/posting-options",
@@ -182,29 +202,81 @@ fn finish(configured: BTreeMap<(String, String), Arc<dyn PayrollTailRead>>) -> R
         )
         .with_state(Arc::new(TailState {
             targets: configured,
+            writers,
         }))
 }
 
-/// Native router with one Pg owner reader per registered Holding pool.
-/// Composition supplies the object-store port for exported files.
+/// Native router with one Pg owner reader and Thai profile writer per
+/// registered Holding pool. Composition supplies the object-store port for
+/// exported files. This is the composition mount form: the GET reads plus
+/// the Thai profile create (201) and decision (200) writes.
 pub fn router(
     targets: Vec<(TailReadsTarget, DatabasePool, Arc<dyn PayrollFileRead>)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure(targets.into_iter().map(
-        |(target, pool, files)| {
-            (
-                target,
-                Arc::new(PgPayrollTailRead::new(pool, files)) as Arc<dyn PayrollTailRead>,
-            )
-        },
-    ))?))
+    let mut readers = Vec::new();
+    let mut writers = Vec::new();
+    for (target, pool, files) in targets {
+        writers.push((
+            target.clone(),
+            Arc::new(PgThaiProfileWrite::new(pool.clone())) as Arc<dyn ThaiProfileWrite>,
+        ));
+        readers.push((
+            target,
+            Arc::new(PgPayrollTailRead::new(pool, files)) as Arc<dyn PayrollTailRead>,
+        ));
+    }
+    Ok(finish(
+        configure(readers)?,
+        writers
+            .into_iter()
+            .map(|(target, writer)| ((target.host, target.holding_slug), writer))
+            .collect(),
+    ))
 }
 
-/// Reader-injection path used by owner-local contract tests.
+/// Reader-injection path used by owner-local contract tests. POST routes
+/// fail closed (503) in this shape.
 pub fn router_with_reader(
     targets: Vec<(TailReadsTarget, Arc<dyn PayrollTailRead>)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure(targets)?))
+    Ok(finish(configure(targets)?, BTreeMap::new()))
+}
+
+/// Reader+writer injection path used by owner-local contract tests.
+pub fn router_with_ports(
+    targets: Vec<(
+        TailReadsTarget,
+        Arc<dyn PayrollTailRead>,
+        Arc<dyn ThaiProfileWrite>,
+    )>,
+) -> Result<Router, BusinessError> {
+    let mut readers = Vec::new();
+    let mut writers = Vec::new();
+    for (target, reader, writer) in targets {
+        writers.push((
+            (target.host.clone(), target.holding_slug.clone()),
+            writer,
+        ));
+        readers.push((target, reader));
+    }
+    Ok(finish(configure(readers)?, writers.into_iter().collect()))
+}
+
+fn writer_for<'a>(
+    state: &'a TailState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<&'a Arc<dyn ThaiProfileWrite>, BusinessError> {
+    // Target must exist first: an unknown host/slug is the retained 404,
+    // while a known target without a writer fails closed with 503.
+    let _ = reader_for(state, headers, slug)?;
+    let host = unique(headers, header::HOST)?
+        .filter(|host| !host.is_empty())
+        .ok_or_else(missing)?;
+    state
+        .writers
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(write_unavailable)
 }
 
 fn reader_for<'a>(
@@ -219,6 +291,75 @@ fn reader_for<'a>(
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)
+}
+
+/// Retained handler transport order: actor, JSON body, then the
+/// Idempotency-Key presence check (`command(request)`).
+fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
+    unique(headers, KEY_HEADER)?
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required.")
+        })
+}
+
+async fn json_body(request: Request) -> Result<Value, BusinessError> {
+    let bytes = to_bytes(request.into_body(), MAX_BODY)
+        .await
+        .map_err(|_| invalid())?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        BusinessError::invalid("INVALID_JSON", "Request body must be valid JSON.")
+    })
+}
+
+#[derive(serde::Serialize)]
+struct WriteResponse {
+    data: Value,
+}
+
+async fn create_thai_profile_handler(
+    State(state): State<Arc<TailState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let writer = writer_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        let body = json_body(request).await?;
+        let key = command_key(&headers)?;
+        let input = parse_create_thai_profile(&body)?;
+        let data = writer.create(&who, &input, &key).await?;
+        Ok::<_, BusinessError>((StatusCode::CREATED, Json(WriteResponse { data })))
+    }
+    .await;
+    match result {
+        Ok(response) => response.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn decide_thai_profile_handler(
+    State(state): State<Arc<TailState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let writer = writer_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        let body = json_body(request).await?;
+        let key = command_key(&headers)?;
+        let input = parse_decide_thai_profile(&body)?;
+        let data = writer.decide(&who, &id, &input, &key).await?;
+        Ok::<_, BusinessError>((StatusCode::OK, Json(WriteResponse { data })))
+    }
+    .await;
+    match result {
+        Ok(response) => response.into_response(),
+        Err(error) => error_response(error),
+    }
 }
 
 /// All tail reads except cost-assignments and summary carry
@@ -599,7 +740,8 @@ async fn payment_file(
 #[cfg(test)]
 mod tests {
     use super::super::application::{TailFile, TailReadFuture};
-    use super::super::domain::{PostedRun, ScheduleDto};
+    use super::super::application::ThaiWriteFuture;
+    use super::super::domain::{PostedRun, ScheduleDto, permission_required};
     use super::*;
 
     struct Probe {
@@ -1121,6 +1263,131 @@ mod tests {
         assert_eq!(scoped_json["data"]["payrollRuns"], 0);
         assert_eq!(scoped_json["data"]["pendingLeave"], 4);
 
+        server.abort();
+    }
+
+    struct ProbeWrite {
+        created: Value,
+        decided: Value,
+        fail_code: Option<BusinessError>,
+    }
+
+    impl ThaiProfileWrite for ProbeWrite {
+        fn create<'a>(
+            &'a self,
+            _actor: &'a TailActor,
+            _input: &'a super::super::domain::CreateThaiProfileInput,
+            _key: &'a str,
+        ) -> ThaiWriteFuture<'a, Value> {
+            let fail = self.fail_code.clone();
+            let created = self.created.clone();
+            Box::pin(async move {
+                if let Some(error) = fail {
+                    return Err(error);
+                }
+                Ok(created)
+            })
+        }
+
+        fn decide<'a>(
+            &'a self,
+            _actor: &'a TailActor,
+            _profile_id: &'a str,
+            _input: &'a super::super::domain::DecideThaiProfileInput,
+            _key: &'a str,
+        ) -> ThaiWriteFuture<'a, Value> {
+            let fail = self.fail_code.clone();
+            let decided = self.decided.clone();
+            Box::pin(async move {
+                if let Some(error) = fail {
+                    return Err(error);
+                }
+                Ok(decided)
+            })
+        }
+    }
+
+    fn post(path: &str, key: Option<&str>, body: &str) -> String {
+        let key_header = key
+            .map(|value| format!("Idempotency-Key: {value}\r\n"))
+            .unwrap_or_default();
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\
+             x-erpx-context-company: acme-co\r\nx-erpx-context-user: user-1\r\n\
+             x-erpx-context-assignment: assign-1\r\n\
+             x-erpx-context-permissions: payroll.prepare,people.compensation.approve\r\n\
+             {key_header}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    const CREATE_BODY: &str = r#"{"engagementId":"eng-1","expectedEngagementVersion":2,"taxYear":2026,"effectiveFrom":"2026-01-01","effectiveTo":"2026-12-31","verifiedAnnualDeductionsMinor":6000000,"scheduledPaysInYear":12,"socialSecurityEligible":true,"openingThroughDate":"2025-12-31","openingTaxableMinor":100,"openingIrregularMinor":50,"openingWithheldMinor":10,"priorIncomeComplete":true,"evidenceRef":"form-2026-evidence"}"#;
+
+    #[tokio::test]
+    async fn thai_profile_writes_match_retained_contract() {
+        let writer: Arc<dyn ThaiProfileWrite> = Arc::new(ProbeWrite {
+            created: json!({"id": "thai-payroll-profile-command-key-1", "status": "draft", "version": 1}),
+            decided: json!({"id": "profile-1", "status": "approved", "version": 2}),
+            fail_code: None,
+        });
+        let router = router_with_ports(vec![(target("acme.test", "acme"), probe(false), writer)]).unwrap();
+        let (addr, server) = serve(router).await;
+        let base = "/api/v1/holdings/acme/people/payroll/thai-profiles";
+
+        let created = http(addr, post(base, Some("command-key-1"), CREATE_BODY)).await;
+        assert_eq!(created.0, 201, "{}", created.2);
+        let created_json: Value = serde_json::from_str(&created.2).unwrap();
+        assert_eq!(created_json["data"]["status"], json!("draft"));
+
+        let decided = http(
+            addr,
+            post(
+                &format!("{base}/profile-1/decision"),
+                Some("command-key-1"),
+                r#"{"expectedVersion":1,"action":"approve","reason":"reviewed evidence"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(decided.0, 200, "{}", decided.2);
+
+        let no_key = http(addr, post(base, None, CREATE_BODY)).await;
+        assert_eq!(no_key.0, 422);
+        assert!(no_key.2.contains("IDEMPOTENCY_KEY_REQUIRED"));
+
+        let bad_json = http(addr, post(base, Some("command-key-1"), "{broken")).await;
+        assert_eq!(bad_json.0, 422);
+        assert!(bad_json.2.contains("INVALID_JSON"));
+
+        let bad_schema = http(addr, post(base, Some("command-key-1"), "{}")).await;
+        assert_eq!(bad_schema.0, 422);
+        assert!(bad_schema.2.contains("VALIDATION_FAILED"));
+
+        let wrong_host = http(
+            addr,
+            post(base, Some("command-key-1"), CREATE_BODY)
+                .replace("Host: acme.test", "Host: other.test"),
+        )
+        .await;
+        assert_eq!(wrong_host.0, 404);
+        server.abort();
+
+        let denied: Arc<dyn ThaiProfileWrite> = Arc::new(ProbeWrite {
+            created: json!({}),
+            decided: json!({}),
+            fail_code: Some(permission_required()),
+        });
+        let router = router_with_ports(vec![(target("acme.test", "acme"), probe(false), denied)]).unwrap();
+        let (addr, server) = serve(router).await;
+        let denied = http(addr, post(base, Some("command-key-1"), CREATE_BODY)).await;
+        assert_eq!(denied.0, 403);
+        assert!(denied.2.contains("PERMISSION_REQUIRED"));
+        server.abort();
+
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe(false))]).unwrap();
+        let (addr, server) = serve(router).await;
+        let unavailable = http(addr, post(base, Some("command-key-1"), CREATE_BODY)).await;
+        assert_eq!(unavailable.0, 503);
+        assert!(unavailable.2.contains("PEOPLE_PAYROLL_THAI_PROFILE_WRITE_UNAVAILABLE"));
         server.abort();
     }
 

@@ -9,7 +9,7 @@ import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import {expenseFromDatabase} from '@erpx/people-payroll-server/adapters/expense-read';
-import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
+import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
 import {expensePayers} from '@erpx/people-payroll-server/adapters/expense-workflow-read';
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 

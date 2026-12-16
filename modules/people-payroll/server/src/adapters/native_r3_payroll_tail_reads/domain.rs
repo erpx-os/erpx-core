@@ -35,6 +35,24 @@ impl TailActor {
     pub fn company_scoped(&self) -> bool {
         self.branch_id.is_none() && self.department_id.is_none()
     }
+
+    /// Retained `samePerson(actor, userId)`: direct user-id equality only
+    /// (the gateway actor carries no `iam.personUserIds` list; same
+    /// deviation as the payroll-run writes slice).
+    pub fn same_person(&self, user_id: Option<&str>) -> bool {
+        user_id == Some(self.user_id.as_str())
+    }
+
+    pub fn authority_json(&self) -> String {
+        serde_json::json!({
+            "role": self.role,
+            "assignmentId": self.assignment_id,
+            "companyId": self.company_id,
+            "branchId": self.branch_id,
+            "departmentId": self.department_id,
+        })
+        .to_string()
+    }
 }
 
 /// Retained `authorize(actor, permission)` denial.
@@ -324,6 +342,341 @@ pub fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+/// Retained `BusinessRuleError(422, "VALIDATION_FAILED", firstIssue)`
+/// transport for schema failures (`parsed()` in the retained handler).
+pub fn validation(message: &'static str) -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", message)
+}
+
+/// Retained commit key guard (`nativePpLedgerCommit`): 422 COMMAND_KEY_REQUIRED.
+pub fn command_key_required() -> BusinessError {
+    BusinessError::invalid(
+        "COMMAND_KEY_REQUIRED",
+        "Use a valid Idempotency-Key for this action.",
+    )
+}
+
+pub fn conflict(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Conflict, code, message)
+}
+
+pub fn write_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_THAI_PROFILE_WRITE_UNAVAILABLE",
+        "The native People Payroll Thai profile write service is unavailable.",
+    )
+}
+
+pub fn valid_command_key(key: &str) -> bool {
+    (8..=180).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b':' || b == b'_' || b == b'.' || b == b'-')
+}
+
+fn js_integer(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                return Some(integer);
+            }
+            if let Some(unsigned) = number.as_u64() {
+                return i64::try_from(unsigned).ok();
+            }
+            let float = number.as_f64()?;
+            if float.is_finite()
+                && float.fract() == 0.0
+                && float >= i64::MIN as f64
+                && float <= i64::MAX as f64
+            {
+                return Some(float as i64);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Zod `.date()` shape: `YYYY-MM-DD` naming a real calendar day.
+fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let part = |from: usize, to: usize| value.get(from..to)?.parse::<i64>().ok();
+    let (Some(year), Some(month), Some(day)) =
+        (part(0, 4), part(5, 7), part(8, 10))
+    else {
+        return false;
+    };
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&day)
+}
+
+fn trimmed(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &'static str,
+    min: usize,
+    max: usize,
+) -> Result<String, BusinessError> {
+    let raw = object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| validation("Field is required and must be a string."))?;
+    let text = raw.trim().to_owned();
+    let count = text.chars().count();
+    if count < min {
+        return Err(validation("Field is too short."));
+    }
+    if count > max {
+        return Err(validation("Field is too long."));
+    }
+    Ok(text)
+}
+
+fn amount(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &'static str,
+) -> Result<i64, BusinessError> {
+    let raw = object
+        .get(key)
+        .ok_or_else(|| validation("Field is required."))?;
+    js_integer(raw)
+        .filter(|value| (0..=9_007_199_254_740_991).contains(value))
+        .ok_or_else(|| validation("Field must be a nonnegative integer amount."))
+}
+
+fn strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(validation("Request contains an unrecognized field."));
+    }
+    Ok(())
+}
+
+/// `thaiPayrollProfileSchema` (`domain/payroll-statutory.ts:5-12`, strict):
+/// engagement id min 1 (untrimmed), amounts int nonnegative up to
+/// MAX_SAFE_INTEGER, tax year 2000..=2200, dates, scheduled pays 1..=12,
+/// optional trimmed exemption evidence 3..=2000, trimmed evidence ref
+/// 8..=2000. Unknown keys are rejected (zod `.strict()`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CreateThaiProfileInput {
+    pub engagement_id: String,
+    pub expected_engagement_version: i64,
+    pub tax_year: i64,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub verified_annual_deductions_minor: i64,
+    pub scheduled_pays_in_year: i64,
+    pub social_security_eligible: bool,
+    pub social_security_exemption_evidence: Option<String>,
+    pub opening_through_date: String,
+    pub opening_taxable_minor: i64,
+    pub opening_irregular_minor: i64,
+    pub opening_withheld_minor: i64,
+    pub prior_income_complete: bool,
+    pub evidence_ref: String,
+}
+
+impl CreateThaiProfileInput {
+    /// Parsed-input image hashed by the retained command fingerprint.
+    pub fn input_value(&self) -> serde_json::Value {
+        let mut object = serde_json::json!({
+            "engagementId": self.engagement_id,
+            "expectedEngagementVersion": self.expected_engagement_version,
+            "taxYear": self.tax_year,
+            "effectiveFrom": self.effective_from,
+            "effectiveTo": self.effective_to,
+            "verifiedAnnualDeductionsMinor": self.verified_annual_deductions_minor,
+            "scheduledPaysInYear": self.scheduled_pays_in_year,
+            "socialSecurityEligible": self.social_security_eligible,
+            "openingThroughDate": self.opening_through_date,
+            "openingTaxableMinor": self.opening_taxable_minor,
+            "openingIrregularMinor": self.opening_irregular_minor,
+            "openingWithheldMinor": self.opening_withheld_minor,
+            "priorIncomeComplete": self.prior_income_complete,
+            "evidenceRef": self.evidence_ref,
+        });
+        if let Some(evidence) = &self.social_security_exemption_evidence {
+            object["socialSecurityExemptionEvidence"] =
+                serde_json::Value::String(evidence.clone());
+        }
+        object
+    }
+}
+
+const CREATE_KEYS: &[&str] = &[
+    "engagementId",
+    "expectedEngagementVersion",
+    "taxYear",
+    "effectiveFrom",
+    "effectiveTo",
+    "verifiedAnnualDeductionsMinor",
+    "scheduledPaysInYear",
+    "socialSecurityEligible",
+    "socialSecurityExemptionEvidence",
+    "openingThroughDate",
+    "openingTaxableMinor",
+    "openingIrregularMinor",
+    "openingWithheldMinor",
+    "priorIncomeComplete",
+    "evidenceRef",
+];
+
+pub fn parse_create_thai_profile(
+    input: &serde_json::Value,
+) -> Result<CreateThaiProfileInput, BusinessError> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| validation("Request body must be an object."))?;
+    strict_keys(object, CREATE_KEYS)?;
+    let engagement_id = object
+        .get("engagementId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| validation("engagementId is required."))?
+        .to_owned();
+    let expected_engagement_version = object
+        .get("expectedEngagementVersion")
+        .and_then(js_integer)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| validation("expectedEngagementVersion must be a positive integer."))?;
+    let tax_year = object
+        .get("taxYear")
+        .and_then(js_integer)
+        .filter(|value| (2000..=2200).contains(value))
+        .ok_or_else(|| validation("taxYear must be an integer from 2000 to 2200."))?;
+    let date = |key: &'static str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| valid_date(value))
+            .map(str::to_owned)
+            .ok_or_else(|| validation("Field must be a valid date."))
+    };
+    let scheduled_pays_in_year = object
+        .get("scheduledPaysInYear")
+        .and_then(js_integer)
+        .filter(|value| (1..=12).contains(value))
+        .ok_or_else(|| validation("scheduledPaysInYear must be an integer from 1 to 12."))?;
+    let flag = |key: &'static str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| validation("Field is required and must be a boolean."))
+    };
+    let social_security_exemption_evidence = match object.get("socialSecurityExemptionEvidence") {
+        None => None,
+        Some(_) => Some(trimmed(object, "socialSecurityExemptionEvidence", 3, 2000)?),
+    };
+    Ok(CreateThaiProfileInput {
+        engagement_id,
+        expected_engagement_version,
+        tax_year,
+        effective_from: date("effectiveFrom")?,
+        effective_to: date("effectiveTo")?,
+        verified_annual_deductions_minor: amount(object, "verifiedAnnualDeductionsMinor")?,
+        scheduled_pays_in_year,
+        social_security_eligible: flag("socialSecurityEligible")?,
+        social_security_exemption_evidence,
+        opening_through_date: date("openingThroughDate")?,
+        opening_taxable_minor: amount(object, "openingTaxableMinor")?,
+        opening_irregular_minor: amount(object, "openingIrregularMinor")?,
+        opening_withheld_minor: amount(object, "openingWithheldMinor")?,
+        prior_income_complete: flag("priorIncomeComplete")?,
+        evidence_ref: trimmed(object, "evidenceRef", 8, 2000)?,
+    })
+}
+
+/// `thaiPayrollProfileDecisionSchema` (`domain/payroll-statutory.ts:13`,
+/// strict): expectedVersion int positive, action approve|supersede,
+/// reason trimmed 8..=2000.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecideThaiProfileInput {
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+impl DecideThaiProfileInput {
+    pub fn input_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "expectedVersion": self.expected_version,
+            "action": self.action,
+            "reason": self.reason,
+        })
+    }
+}
+
+pub fn parse_decide_thai_profile(
+    input: &serde_json::Value,
+) -> Result<DecideThaiProfileInput, BusinessError> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| validation("Request body must be an object."))?;
+    strict_keys(object, &["expectedVersion", "action", "reason"])?;
+    let expected_version = object
+        .get("expectedVersion")
+        .and_then(js_integer)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| validation("expectedVersion must be a positive integer."))?;
+    let action = object
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| matches!(*value, "approve" | "supersede"))
+        .ok_or_else(|| validation("action must be one of approve, supersede."))?
+        .to_owned();
+    Ok(DecideThaiProfileInput {
+        expected_version,
+        action,
+        reason: trimmed(object, "reason", 8, 2000)?,
+    })
+}
+
+/// Retained create/decide result (`{id,status,version}`), field order
+/// pinned to the TS object literals.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct ThaiProfileResult {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+/// `people_payroll_rd_thai_payroll_profile` read row: the typed fields the
+/// decide gate consumes plus the full row image the retained decision
+/// digest canonicalizes (`{row, reason}`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThaiProfileReadRow {
+    pub engagement_id: String,
+    pub tax_year: i64,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub status: String,
+    pub created_by: Option<String>,
+    pub version: i64,
+    pub row: serde_json::Value,
+}
+
+/// Current command receipt row (`command_receipts` by command id).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptRow {
+    pub record_id: String,
+    pub request_hash: String,
+    pub result_json: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +842,91 @@ mod tests {
             serde_json::to_string(&schedule).unwrap(),
             r#"{"id":"group-1","frequency":"monthly","timezone":"Asia/Bangkok","currency":"THB","enabled":true,"payDelayDays":5,"anchorDate":null,"version":3}"#
         );
+    }
+
+    fn create_body() -> serde_json::Value {
+        serde_json::json!({
+            "engagementId": "eng-1",
+            "expectedEngagementVersion": 2,
+            "taxYear": 2026,
+            "effectiveFrom": "2026-01-01",
+            "effectiveTo": "2026-12-31",
+            "verifiedAnnualDeductionsMinor": 6000000,
+            "scheduledPaysInYear": 12,
+            "socialSecurityEligible": true,
+            "openingThroughDate": "2025-12-31",
+            "openingTaxableMinor": 100,
+            "openingIrregularMinor": 50,
+            "openingWithheldMinor": 10,
+            "priorIncomeComplete": true,
+            "evidenceRef": "  form-2026-evidence  "
+        })
+    }
+
+    #[test]
+    fn thai_create_schema_trims_and_rejects_unknown_keys() {
+        let parsed = parse_create_thai_profile(&create_body()).unwrap();
+        assert_eq!(parsed.evidence_ref, "form-2026-evidence");
+        assert_eq!(parsed.social_security_exemption_evidence, None);
+        let mut unknown = create_body();
+        unknown["extra"] = serde_json::json!(true);
+        assert!(parse_create_thai_profile(&unknown).is_err());
+        let mut bad_date = create_body();
+        bad_date["effectiveFrom"] = serde_json::json!("2026-02-30");
+        assert!(parse_create_thai_profile(&bad_date).is_err());
+        let mut bad_amount = create_body();
+        bad_amount["openingTaxableMinor"] = serde_json::json!(-1);
+        assert!(parse_create_thai_profile(&bad_amount).is_err());
+        let mut bad_year = create_body();
+        bad_year["taxYear"] = serde_json::json!(1999);
+        assert!(parse_create_thai_profile(&bad_year).is_err());
+        let mut null_evidence = create_body();
+        null_evidence["socialSecurityExemptionEvidence"] = serde_json::Value::Null;
+        assert!(parse_create_thai_profile(&null_evidence).is_err());
+        let mut short_evidence = create_body();
+        short_evidence["evidenceRef"] = serde_json::json!("short");
+        let err = parse_create_thai_profile(&short_evidence).unwrap_err();
+        assert_eq!(err.code, "VALIDATION_FAILED");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn thai_decision_schema_bounds() {
+        let parsed = parse_decide_thai_profile(&serde_json::json!({
+            "expectedVersion": 1, "action": "approve", "reason": "  reviewed evidence  "
+        }))
+        .unwrap();
+        assert_eq!(parsed.reason, "reviewed evidence");
+        assert!(parse_decide_thai_profile(&serde_json::json!({
+            "expectedVersion": 1, "action": "reject", "reason": "reviewed evidence"
+        }))
+        .is_err());
+        assert!(parse_decide_thai_profile(&serde_json::json!({
+            "expectedVersion": 0, "action": "approve", "reason": "reviewed evidence"
+        }))
+        .is_err());
+        assert!(parse_decide_thai_profile(&serde_json::json!({
+            "expectedVersion": 1, "action": "approve", "reason": "short"
+        }))
+        .is_err());
+        assert!(parse_decide_thai_profile(&serde_json::json!({
+            "expectedVersion": 1, "action": "approve", "reason": "reviewed evidence", "x": 1
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn thai_result_field_order_is_retained() {
+        let result = ThaiProfileResult {
+            id: "thai-payroll-profile-k1".into(),
+            status: "draft".into(),
+            version: 1,
+        };
+        assert_eq!(
+            serde_json::to_string(&result).unwrap(),
+            r#"{"id":"thai-payroll-profile-k1","status":"draft","version":1}"#
+        );
+        assert!(valid_command_key("command-key-1"));
+        assert!(!valid_command_key("short"));
     }
 }
