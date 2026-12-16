@@ -734,7 +734,12 @@
     {
       "id": "P05-LEGAL-03",
       "title": "Open in ERPX",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P05-LEGAL-04",
@@ -868,7 +873,7 @@
     {
       "id": "P05-CUSTOMER-03",
       "title": "Open in ERPX",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
