@@ -617,7 +617,7 @@
     {
       "id": "P05-RECRUIT-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-recruit.md",
       "resources": [
@@ -732,7 +732,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-service.md",
       "resources": [
-        "products/service/ui-dioxus"
+        "products/service/ui-dioxus",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
