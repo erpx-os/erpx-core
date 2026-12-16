@@ -187,6 +187,12 @@ pub mod finance_recognition_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_billing_correction_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_acquisition_edition_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_ownership_edition_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_group_edition_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_book_adjustment_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_company_tool_command;

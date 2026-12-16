@@ -1913,6 +1913,30 @@
     },
     {
       "method": "POST",
+      "path": "finance/group-editions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/group-editions/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/group-editions/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/ownership-editions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/ownership-editions/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/ownership-editions/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {

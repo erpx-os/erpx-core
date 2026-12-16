@@ -458,6 +458,42 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // D1 (Batch D group-editions): the group-edition POSTs flipped TsOnly -> PINNED (gateway-pinned,
+        // served by their PDA-mounted router, so the TS
+        // catch-all reports them unserved like any other pin).
+        // The route-level key gate and actor requirement are
+        // unchanged.
+        for segments in [
+            &["group-editions"][..],
+            &["group-editions", "group-edition-1", "approve"][..],
+            &["group-editions", "group-edition-1", "reject"][..],
+        ] {
+            let pinned_d1 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_d1), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed D1 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        // D2 (Batch D ownership-editions): the ownership-edition POSTs flipped TsOnly -> PINNED (gateway-pinned,
+        // served by their PDA-mounted router, so the TS
+        // catch-all reports them unserved like any other pin).
+        // The route-level key gate and actor requirement are
+        // unchanged.
+        for segments in [
+            &["ownership-editions"][..],
+            &["ownership-editions", "ownership-1", "approve"][..],
+            &["ownership-editions", "ownership-1", "reject"][..],
+        ] {
+            let pinned_d2 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_d2), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed D2 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));

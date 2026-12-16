@@ -1272,7 +1272,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         return Ok(classified(Action::CompanyToolSet, PINNED));
     }
     if s0 == "group-editions" && n == 1 {
-        return Ok(classified(Action::GroupEditionPrepare, DUE));
+        return Ok(classified(Action::GroupEditionPrepare, PINNED));
     }
     if s0 == "group-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1281,12 +1281,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
     if s0 == "ownership-editions" && n == 1 {
-        return Ok(classified(Action::OwnershipEditionPrepare, DUE));
+        return Ok(classified(Action::OwnershipEditionPrepare, PINNED));
     }
     if s0 == "ownership-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1295,7 +1295,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2784,22 +2784,74 @@ mod tests {
     }
 
     #[test]
-    fn group_edition_workspace_is_rust_workspace() {
+    fn group_edition_workspace_and_posts_are_native_pinned() {
         assert_eq!(
             get(&["group-editions"]).unwrap().disposition,
             Disposition::RustWorkspace
         );
-        // The export sibling stays Provider; the POST families stay
-        // TsOnly.
+        // The export sibling stays Provider; the POST families
+        // flipped TsOnly -> PINNED (Batch D first slice).
         assert_eq!(
             get(&["group-editions", "g1", "export"])
                 .unwrap()
                 .disposition,
             Disposition::Provider
         );
+        let c = post(&["group-editions"]).unwrap();
+        assert_eq!(c.action, Action::GroupEditionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareGroupReportEdition");
+        for action in ["approve", "reject"] {
+            let c = post(&["group-editions", "group-edition-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::GroupEditionDecide {
+                    id: "group-edition-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideGroupReportEdition");
+        }
         assert_eq!(
-            post(&["group-editions"]).unwrap().disposition,
-            Disposition::TsOnly
+            post(&["group-editions", "group-edition-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["group-editions", "group-edition-1"]).unwrap_err(),
+            not_found()
+        );
+    }
+
+    #[test]
+    fn ownership_edition_posts_are_native_pinned() {
+        let c = post(&["ownership-editions"]).unwrap();
+        assert_eq!(c.action, Action::OwnershipEditionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareOwnershipEdition");
+        for action in ["approve", "reject"] {
+            let c = post(&["ownership-editions", "ownership-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::OwnershipEditionDecide {
+                    id: "ownership-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideOwnershipEdition");
+        }
+        assert_eq!(
+            post(&["ownership-editions", "ownership-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["ownership-editions", "ownership-1"]).unwrap_err(),
+            not_found()
         );
     }
 

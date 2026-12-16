@@ -68,6 +68,11 @@ pub(crate) mod finance_recognition_command;
 pub(crate) mod finance_recognition_command_http;
 pub(crate) mod finance_billing_correction_command;
 pub(crate) mod finance_billing_correction_command_http;
+pub(crate) mod finance_group_edition_command;
+pub(crate) mod finance_group_edition_command_http;
+pub(crate) mod finance_ownership_edition_command;
+pub(crate) mod finance_ownership_edition_command_http;
+
 pub(crate) mod company_tools_list;
 pub(crate) mod company_tools_list_http;
 pub(crate) mod company_tool_set;

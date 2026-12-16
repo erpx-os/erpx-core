@@ -7368,6 +7368,8 @@ async fn assemble_checked(
         let mut finance_acquisition_edition_command_targets: Vec<erpx_finance_server::public::finance_acquisition_edition_command_http::FinanceAcquisitionEditionCommandHttpTarget> = Vec::new();
         let mut finance_recognition_command_targets: Vec<erpx_finance_server::public::finance_recognition_command_http::FinanceRecognitionCommandHttpTarget> = Vec::new();
         let mut finance_billing_correction_command_targets: Vec<erpx_finance_server::public::finance_billing_correction_command_http::FinanceBillingCorrectionCommandHttpTarget> = Vec::new();
+        let mut finance_group_edition_command_targets: Vec<erpx_finance_server::public::finance_group_edition_command_http::FinanceGroupEditionCommandHttpTarget> = Vec::new();
+        let mut finance_ownership_edition_command_targets: Vec<erpx_finance_server::public::finance_ownership_edition_command_http::FinanceOwnershipEditionCommandHttpTarget> = Vec::new();
         let mut finance_company_tools_list_targets: Vec<erpx_finance_server::public::company_tools_list_http::FinanceCompanyToolsListHttpTarget> = Vec::new();
         let mut finance_company_tool_set_targets: Vec<erpx_finance_server::public::company_tool_set_http::FinanceCompanyToolSetHttpTarget> = Vec::new();
         let mut finance_book_workspace_targets: Vec<erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceHttpTarget> = Vec::new();
@@ -13079,6 +13081,38 @@ Arc::new(crate::legal::LegalService::new(
                         }),
                     },
                 );
+                finance_group_edition_command_targets.push(
+                    erpx_finance_server::public::finance_group_edition_command_http::FinanceGroupEditionCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::finance_group_edition_command::FinanceGroupEditionCommandBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding.registration.holding_id.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SystemAccountClock),
+                            purchase_mode: finance_package_mode,
+                        }),
+                    },
+                );
+                finance_ownership_edition_command_targets.push(
+                    erpx_finance_server::public::finance_ownership_edition_command_http::FinanceOwnershipEditionCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::finance_ownership_edition_command::FinanceOwnershipEditionCommandBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding.registration.holding_id.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SystemAccountClock),
+                            purchase_mode: finance_package_mode,
+                        }),
+                    },
+                );
                 finance_book_adjustment_command_targets.push(
                     erpx_finance_server::public::finance_book_adjustment_command_http::FinanceBookAdjustmentCommandHttpTarget {
                         host: holding.host.clone(),
@@ -13659,13 +13693,6 @@ Arc::new(crate::legal::LegalService::new(
             );
         }
 
-No PDA gate/path change is needed: the business-contract
-command router merges beside this block with no path gate
-(registered host/slug targets plus the HTTP origin check
-carry the guard), and the acquisition mount follows the same
-shape, passing `FinanceBookWorkspaceOriginPolicy` exactly
-like the landed book-rule, dimension and book-workspace
-mounts beside it.
         if !finance_recognition_command_targets.is_empty() {
             let origin_policy = if config.environment == "development" {
                 erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::NonProduction
@@ -13693,6 +13720,33 @@ mounts beside it.
                 ).map_err(|_| "PRIVATE_API_FINANCE_BILLING_CORRECTION_COMMAND_CONFIGURATION_INVALID")?,
             );
         }
+        if !finance_group_edition_command_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_group_edition_command_http::finance_group_edition_command_http_router_with_origin_policy(
+                    finance_group_edition_command_targets,
+                    origin_policy,
+                ).map_err(|_| "PRIVATE_API_FINANCE_GROUP_EDITION_COMMAND_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !finance_ownership_edition_command_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_ownership_edition_command_http::finance_ownership_edition_command_http_router_with_origin_policy(
+                    finance_ownership_edition_command_targets,
+                    origin_policy,
+                ).map_err(|_| "PRIVATE_API_FINANCE_OWNERSHIP_EDITION_COMMAND_CONFIGURATION_INVALID")?,
+            );
+        }
+
         if !finance_business_contract_workspace_targets.is_empty() {
             let origin_policy = if config.environment == "development" {
                 erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceOriginPolicy::NonProduction

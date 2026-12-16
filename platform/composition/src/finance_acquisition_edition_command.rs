@@ -164,7 +164,7 @@ async fn inspect_acquisition_scopes(
     .map_err(acquisition_edition)?;
     actor_inspection
         .require_allowed()
-        .map_err(acquisition_edition)?;
+        ?;
     purchased &= actor_inspection
         .access
         .iter()
@@ -191,7 +191,7 @@ async fn inspect_acquisition_scopes(
         )
         .await
         .map_err(acquisition_edition)?;
-        inspection.require_allowed().map_err(acquisition_edition)?;
+        inspection.require_allowed()?;
         purchased &= inspection.access.iter().all(|access| access.allowed_by_mode);
         witnesses.push((source_company, inspection.witness));
     }
@@ -387,6 +387,13 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                     Vec::new(),
                                 )
                             } else {
+                                let companies = acquisition_prepare_purchase_companies(
+                                    c,
+                                    &holding,
+                                    &company,
+                                    &input.ownership_id,
+                                )
+                                .await?;
                                 let (purchased, witnesses) = inspect_acquisition_scopes(
                                     c,
                                     holding.clone(),
@@ -394,13 +401,7 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                     mode,
                                     &clock,
                                     company.clone(),
-                                    acquisition_prepare_purchase_companies(
-                                        c,
-                                        &holding,
-                                        &company,
-                                        &input.ownership_id,
-                                    )
-                                    .await?,
+                                    companies,
                                     CapabilityPurpose::NewWork,
                                 )
                                 .await?;
@@ -528,6 +529,8 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                     Vec::new(),
                                 )
                             } else {
+                                let companies =
+                                    acquisition_decide_purchase_companies(c, &holding, &company, &acquisition_id).await?;
                                 let (purchased, witnesses) = inspect_acquisition_scopes(
                                     c,
                                     holding.clone(),
@@ -535,7 +538,7 @@ impl erpx_finance_server::public::finance_acquisition_edition_command_http::Fina
                                     mode,
                                     &clock,
                                     company.clone(),
-                                    acquisition_decide_purchase_companies(c, &holding, &company, &acquisition_id).await?,
+                                    companies,
                                     CapabilityPurpose::SettleExisting,
                                 )
                                 .await?;
