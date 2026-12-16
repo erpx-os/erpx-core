@@ -499,7 +499,12 @@
     {
       "id": "P05-PEOPLE-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-people.md"
+      ]
     },
     {
       "id": "P05-SALES-01",
@@ -588,7 +593,12 @@
     {
       "id": "P05-SUPPLY-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-supply.md"
+      ]
     },
     {
       "id": "P05-ASSETS-01",
@@ -630,7 +640,12 @@
     {
       "id": "P05-ASSETS-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-assets.md"
+      ]
     },
     {
       "id": "P05-PROJECTS-01",
@@ -672,7 +687,12 @@
     {
       "id": "P05-PROJECTS-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-projects.md"
+      ]
     },
     {
       "id": "P05-RECRUIT-01",
@@ -714,7 +734,12 @@
     {
       "id": "P05-RECRUIT-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-recruit.md"
+      ]
     },
     {
       "id": "P05-LEARN-01",
@@ -1075,7 +1100,7 @@
     {
       "id": "P05-CUSTOMER-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
