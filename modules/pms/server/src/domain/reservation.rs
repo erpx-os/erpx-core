@@ -60,6 +60,7 @@ pub enum PmsReservationOperation {
     Create,
     Change,
     Cancel,
+    NoShow,
 }
 
 impl PmsReservationOperation {
@@ -68,6 +69,7 @@ impl PmsReservationOperation {
             "reservation.create" => Some(Self::Create),
             "reservation.change" => Some(Self::Change),
             "reservation.cancel" => Some(Self::Cancel),
+            "reservation.no_show" => Some(Self::NoShow),
             _ => None,
         }
     }
@@ -77,6 +79,7 @@ impl PmsReservationOperation {
             Self::Create => "reservation.create",
             Self::Change => "reservation.change",
             Self::Cancel => "reservation.cancel",
+            Self::NoShow => "reservation.no_show",
         }
     }
 
@@ -86,6 +89,7 @@ impl PmsReservationOperation {
             Self::Create => "pms.reservation.create",
             Self::Change => "pms.reservation.change",
             Self::Cancel => "pms.reservation.cancel",
+            Self::NoShow => "pms.reservation.no_show",
         }
     }
 
@@ -99,6 +103,7 @@ impl PmsReservationOperation {
             Self::Create => "Reservation confirmed",
             Self::Change => "Reservation changed",
             Self::Cancel => "Reservation cancelled",
+            Self::NoShow => "Reservation no-show",
         }
     }
 }
@@ -176,6 +181,9 @@ pub enum PmsReservationCommandInput {
     Create(PmsReservationCreateInput),
     Change(PmsReservationChangeInput),
     Cancel(PmsReservationCancelInput),
+    /// Retained `reservation.no_show` input. Wire-identical to cancel
+    /// (same engine schema); the planner applies the no-show rules.
+    NoShow(PmsReservationCancelInput),
 }
 
 impl PmsReservationCommandInput {
@@ -184,6 +192,7 @@ impl PmsReservationCommandInput {
             Self::Create(_) => PmsReservationOperation::Create,
             Self::Change(_) => PmsReservationOperation::Change,
             Self::Cancel(_) => PmsReservationOperation::Cancel,
+            Self::NoShow(_) => PmsReservationOperation::NoShow,
         }
     }
 
@@ -193,6 +202,7 @@ impl PmsReservationCommandInput {
             Self::Create(_) => None,
             Self::Change(input) => Some(&input.reservation_id),
             Self::Cancel(input) => Some(&input.reservation_id),
+            Self::NoShow(input) => Some(&input.reservation_id),
         }
     }
 
@@ -248,7 +258,8 @@ impl PmsReservationCommand {
                     .as_deref()
                     .map(|value| ecma_trim(value).to_owned());
             }
-            PmsReservationCommandInput::Cancel(input) => {
+            PmsReservationCommandInput::Cancel(input)
+            | PmsReservationCommandInput::NoShow(input) => {
                 input.reason = ecma_trim(&input.reason).to_owned();
             }
         }
@@ -314,7 +325,8 @@ impl PmsReservationCommand {
                     validate_line(line)?;
                 }
             }
-            PmsReservationCommandInput::Cancel(input) => {
+            PmsReservationCommandInput::Cancel(input)
+            | PmsReservationCommandInput::NoShow(input) => {
                 if !valid_id(&input.reservation_id)
                     || !(1..=MAX_REASON).contains(&cp_len(&input.reason))
                     || cp_len(&input.reason) < 3
@@ -1824,7 +1836,11 @@ pub fn plan_reservation_command(
     }
     match facts.property.state.as_str() {
         "open" => {}
-        "closing" if matches!(command.operation(), PmsReservationOperation::Cancel) => {}
+        "closing"
+            if matches!(
+                command.operation(),
+                PmsReservationOperation::Cancel | PmsReservationOperation::NoShow
+            ) => {}
         "closing" => {
             return Err(conflict(
                 "PMS_DAY_CLOSING",
@@ -1859,7 +1875,24 @@ pub fn plan_reservation_command(
             plan_change(actor, facts, input, now, property_version)
         }
         PmsReservationCommandInput::Cancel(input) => {
-            plan_cancel(actor, facts, input, now, property_version)
+            plan_cancel_terminal(
+                actor,
+                facts,
+                input,
+                PmsReservationOperation::Cancel,
+                now,
+                property_version,
+            )
+        }
+        PmsReservationCommandInput::NoShow(input) => {
+            plan_cancel_terminal(
+                actor,
+                facts,
+                input,
+                PmsReservationOperation::NoShow,
+                now,
+                property_version,
+            )
         }
     }
 }
@@ -2208,10 +2241,11 @@ fn plan_change(
     })
 }
 
-fn plan_cancel(
+fn plan_cancel_terminal(
     actor: &PmsReservationActor,
     facts: &PmsReservationFacts,
     input: &PmsReservationCancelInput,
+    operation: PmsReservationOperation,
     now: i64,
     property_version: i64,
 ) -> Result<PmsReservationPlan, BusinessError> {
@@ -2239,19 +2273,33 @@ fn plan_cancel(
             "Handle the checked-in stay first",
         ));
     }
+    let cancelled = operation == PmsReservationOperation::Cancel;
+    let state = if cancelled { "cancelled" } else { "no_show" };
+    if !cancelled {
+        // Retained engine guard: a no-show cannot be recorded before
+        // the stay date arrives (pms-engine.ts reservation.no_show).
+        for stay in &stays {
+            if text(&stay.data, "arrival")? > facts.property.business_date {
+                return Err(conflict(
+                    "PMS_TOO_EARLY",
+                    "The stay date has not arrived",
+                ));
+            }
+        }
+    }
     for stay in &mut stays {
         object(&stay.data)?;
-        stay.data["state"] = Value::String("cancelled".to_owned());
+        stay.data["state"] = Value::String(state.to_owned());
         touch(stay, now);
     }
     let notes = optional_text(&reservation.data, "notes").unwrap_or_default();
     reservation.data["notes"] = Value::String(format!("{notes}\n{}", input.reason));
-    reservation.data["state"] = Value::String("cancelled".to_owned());
+    reservation.data["state"] = Value::String(state.to_owned());
     let mut entries = history(&reservation)?;
     entries.push(serde_json::json!({
         "at": now,
         "actor": actor.board.user_id,
-        "action": PmsReservationOperation::Cancel.history_action(),
+        "action": operation.history_action(),
         "reason": input.reason
     }));
     reservation.data["history"] = Value::Array(entries);

@@ -255,6 +255,13 @@ pub fn reservation_request_hash(
             reason: &'a str,
             fee: i64,
         },
+        #[serde(rename = "reservation.no_show")]
+        NoShow {
+            reservation_id: &'a str,
+            expected_reservation_version: Option<i64>,
+            reason: &'a str,
+            fee: i64,
+        },
     }
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -317,6 +324,12 @@ pub fn reservation_request_hash(
             rooms: lines(&input.rooms),
         },
         PmsReservationCommandInput::Cancel(input) => Input::Cancel {
+            reservation_id: &input.reservation_id,
+            expected_reservation_version: input.expected_reservation_version,
+            reason: &input.reason,
+            fee: input.fee,
+        },
+        PmsReservationCommandInput::NoShow(input) => Input::NoShow {
             reservation_id: &input.reservation_id,
             expected_reservation_version: input.expected_reservation_version,
             reason: &input.reason,

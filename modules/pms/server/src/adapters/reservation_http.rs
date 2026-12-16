@@ -430,7 +430,7 @@ fn decode_command(value: serde_json::Value) -> Result<PmsReservationCommand, Bus
         {
             return Err(command_invalid());
         }
-        PmsReservationOperation::Cancel
+        PmsReservationOperation::Cancel | PmsReservationOperation::NoShow
             if !body.rooms.is_empty()
                 || body.source.is_some()
                 || body.guest.is_some()
@@ -491,6 +491,14 @@ fn decode_command(value: serde_json::Value) -> Result<PmsReservationCommand, Bus
         }
         PmsReservationOperation::Cancel => {
             PmsReservationCommandInput::Cancel(PmsReservationCancelInput {
+                reservation_id: body.reservation_id.ok_or_else(command_invalid)?,
+                expected_reservation_version: body.expected_reservation_version,
+                reason: body.reason,
+                fee: body.fee,
+            })
+        }
+        PmsReservationOperation::NoShow => {
+            PmsReservationCommandInput::NoShow(PmsReservationCancelInput {
                 reservation_id: body.reservation_id.ok_or_else(command_invalid)?,
                 expected_reservation_version: body.expected_reservation_version,
                 reason: body.reason,

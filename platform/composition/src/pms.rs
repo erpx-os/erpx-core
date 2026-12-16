@@ -2124,6 +2124,7 @@ fn pms_workspace_purchase_scopes(operation: &str) -> Vec<(&'static str, bool)> {
         || matches!(
             operation,
             "reservation.cancel"
+                | "reservation.no_show"
                 | "block.release"
                 | "stay.assign"
                 | "charge.reverse"
@@ -6835,7 +6836,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
             }
             let key = CommandKey::new(request.idempotency_key)?;
             let reply = match request.operation {
-                "reservation.create" | "reservation.change" | "reservation.cancel" => {
+                "reservation.create" | "reservation.change" | "reservation.cancel"
+                | "reservation.no_show" => {
                     let command =
                         workspace_reservation_command(&request.command, request.operation)?;
                     let reply = self
@@ -7614,6 +7616,17 @@ fn workspace_reservation_command(
                 reason: opt_text(input, "reason")?,
                 // TS engine defaults fee to 0 and posts a fee charge for
                 // fee != 0; the owner refuses fee > 0 (decision D1).
+                fee: opt_int(input, "fee")?.unwrap_or(0),
+            })
+        }
+        PmsReservationOperation::NoShow => {
+            PmsReservationCommandInput::NoShow(PmsReservationCancelInput {
+                reservation_id: req_str(input, "id")
+                    .or_else(|_| req_str(input, "reservationId"))?,
+                expected_reservation_version: opt_int(input, "expectedReservationVersion")?,
+                reason: opt_text(input, "reason")?,
+                // Same fee refusal as cancel (decision N2 inherits D1):
+                // the owner never posts a no-show fee charge.
                 fee: opt_int(input, "fee")?.unwrap_or(0),
             })
         }

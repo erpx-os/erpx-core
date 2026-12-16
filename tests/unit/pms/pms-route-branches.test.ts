@@ -511,7 +511,6 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'refund.pay',
       'refund.reject',
       'refund.request',
-      'reservation.no_show',
       'shift.close',
       'shift.open',
       'shift.review',
@@ -557,6 +556,8 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     for (const code of ['PMS_CURRENCY_SETUP_REQUIRED', 'MANUAL_RATE_REQUIRED', 'PMS_CAMPAIGN_UNKNOWN'])
       expect(guards, code).toContain(code);
     const reservationDomain = read('modules/pms/server/src/domain/reservation.rs');
+    expect(reservationDomain).toContain('"reservation.no_show" => Some(Self::NoShow)');
+    expect(read('platform/composition/src/pms.rs')).toContain('"reservation.no_show"');
     for (const token of ['PMS_QUOTE_CHANGED', 'payment_pending', 'bookingPolicy'])
       expect(reservationDomain, token).toContain(token);
     const reservationHttp = read('modules/pms/server/src/adapters/reservation_http.rs');

@@ -806,7 +806,8 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
                     facts.party_rates_valid =
                         party_rates_valid(self.connection, &property, &facts.rates).await?;
                 }
-                PmsReservationCommandInput::Cancel(input) => {
+                PmsReservationCommandInput::Cancel(input)
+                | PmsReservationCommandInput::NoShow(input) => {
                     let reservation = required_record(
                         self.connection,
                         &property.id,
