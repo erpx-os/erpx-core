@@ -191564,6 +191564,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "people.rust-people-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "files": [
+        "tests/integration/people_payroll/rust-people-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "People EXIT step-4 live read proof: payroll summary, payroll run list (full and payment-only, presence-honest payment-batch net), payroll run detail and people-directory list reads return seeded rows for scoped actors, deny foreign and unauthenticated contexts with the ports' real codes, report missing records honestly, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "people_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/people-payroll-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
