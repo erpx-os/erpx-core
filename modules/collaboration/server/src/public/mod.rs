@@ -392,3 +392,4 @@ pub mod social_text_suggestions;
 pub mod daily_plan_http;
 
 pub mod executive_report_http;
+#[path = "../adapters/pair_outcome_inbox.rs"] pub mod pair_outcome_inbox;

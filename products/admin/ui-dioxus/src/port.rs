@@ -420,14 +420,14 @@ fn data_of(body: &str) -> Result<Value, AdminError> {
 
 fn text(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && !value
             .chars()
             .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
 }
 
 fn message_text(value: &str) -> bool {
-    value.len() <= 2000
+    value.chars().count() <= 2000
         && !value.chars().any(|c| {
             matches!(
                 c,
@@ -472,7 +472,7 @@ fn opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
 
 fn digest(row: &Value, key: &str) -> Option<String> {
     let value = row.get(key)?.as_str()?;
-    (value.len() == 64
+    (value.chars().count() == 64
         && value
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))

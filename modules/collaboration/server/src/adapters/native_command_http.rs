@@ -273,7 +273,7 @@ async fn command_plan(
         }
         target
             .backend
-            .plan(NativeCommandHttpRequest {
+            .execute(NativeCommandHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
@@ -315,7 +315,7 @@ async fn company_command_plan(
             return Ok(reply.value());
         }
         backend
-            .plan(NativeCommandHttpRequest {
+            .execute(NativeCommandHttpRequest {
                 host: "",
                 holding_slug: "",
                 headers: &headers,
@@ -588,7 +588,10 @@ mod tests {
             &'a self,
             request: NativeCommandHttpRequest<'a>,
         ) -> NativeCommandHttpFuture<'a> {
-            self.seen.lock().unwrap().push(request.command.kind.clone());
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("execute:{}", request.command.kind));
             Box::pin(async {
                 Ok(NativeCommandHttpResponse {
                     data: json!({"id":"ok"}),
@@ -601,7 +604,10 @@ mod tests {
             &'a self,
             request: NativeCommandHttpRequest<'a>,
         ) -> NativeCommandHttpFuture<'a> {
-            self.seen.lock().unwrap().push(request.command.kind.clone());
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("plan:{}", request.command.kind));
             Box::pin(async {
                 Ok(NativeCommandHttpResponse {
                     data: json!({
@@ -849,7 +855,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_default_unavailable_exact() {
+    async fn plan_route_without_executor_executes_exact() {
         let probe = Arc::new(Probe::default());
         let response = command_plan(
             State(holding_state(probe.clone())),
@@ -863,15 +869,16 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(response.status(), Code::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), Code::OK);
         assert_eq!(
             body_text(response).await,
-            "{\"error\":{\"code\":\"COLLABORATION_NATIVE_PLAN_UNAVAILABLE\",\"message\":\"This backend does not admit caller-transaction plans.\"}}"
+            "{\"context\":{\"companyId\":\"c-1\"},\"data\":{\"id\":\"ok\"}}"
         );
+        assert_eq!(*probe.seen.lock().unwrap(), vec!["msg_room_insert"]);
     }
 
     #[tokio::test]
-    async fn plan_forwarding_exact_envelope() {
+    async fn plan_route_executes_instead_of_planning_exact_envelope() {
         let probe = Arc::new(PlanProbe {
             seen: Mutex::new(Vec::new()),
         });
@@ -894,9 +901,12 @@ mod tests {
         );
         assert_eq!(
             body_text(response).await,
-            "{\"context\":{\"companyId\":\"c-1\"},\"data\":{\"receiptIndex\":0,\"result\":{\"id\":\"ok\"},\"statements\":[{\"sql\":\"SELECT ?\",\"values\":[\"a\"]}]}}"
+            "{\"context\":{\"companyId\":\"c-1\"},\"data\":{\"id\":\"ok\"}}"
         );
-        assert_eq!(*probe.seen.lock().unwrap(), vec!["msg_room_insert"]);
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec!["execute:msg_room_insert"]
+        );
     }
 
     fn configured(
@@ -1191,7 +1201,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_without_executor_keeps_refusing_backend() {
+    async fn command_plan_without_executor_executes_via_backend() {
         let probe = Arc::new(Probe::default());
         let state = holding_state(probe.clone() as Arc<dyn NativeCommandHttpBackend>);
         let body = json!({"kind": "msg_room_insert", "values": ["a", "b", "c", "d", "e", "f", "g"]})
@@ -1207,11 +1217,46 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(response.status(), Code::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), Code::OK);
         let value: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
-        assert_eq!(
-            value["error"]["code"],
-            json!("COLLABORATION_NATIVE_PLAN_UNAVAILABLE")
-        );
+        assert_eq!(value["data"]["id"], json!("ok"));
+        assert_eq!(*probe.seen.lock().unwrap(), vec!["msg_room_insert"]);
+    }
+
+    #[tokio::test]
+    async fn company_command_plan_without_executor_executes_and_miss_is_not_found() {
+        let probe = Arc::new(Probe::default());
+        let state = company_state(probe.clone() as Arc<dyn NativeCommandHttpBackend>);
+        let body = json!({"kind": "msg_room_insert", "values": ["a", "b", "c", "d", "e", "f", "g"]})
+            .to_string();
+        let missing = company_command_plan(
+            State(state.clone()),
+            Path("unknown-company".into()),
+            post_request(
+                &body,
+                "acme.example.test",
+                "https://acme.example.test",
+                Some("collab-key-0001"),
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), Code::NOT_FOUND);
+        assert_eq!(body_text(missing).await, NOT_FOUND_BODY);
+        assert!(probe.seen.lock().unwrap().is_empty());
+        let response = company_command_plan(
+            State(state),
+            Path("company-1".into()),
+            post_request(
+                &body,
+                "acme.example.test",
+                "https://acme.example.test",
+                Some("collab-key-0001"),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), Code::OK);
+        let value: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(value["data"]["id"], json!("ok"));
+        assert_eq!(*probe.seen.lock().unwrap(), vec!["msg_room_insert"]);
     }
 }

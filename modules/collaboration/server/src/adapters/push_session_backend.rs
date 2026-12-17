@@ -808,7 +808,7 @@ pub struct PushQueuedAuthorityFacts {
 }
 
 fn valid_queued_fact(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 256 && value.chars().all(|c| !c.is_control())
+    !value.is_empty() && value.chars().count() <= 256 && value.chars().all(|c| !c.is_control())
 }
 
 /// Real preferences witness: re-runs the retained queued permission
@@ -1888,6 +1888,13 @@ mod tests {
             );
         }
         assert!(QueuedPushPreferenceAuthority::with_system_clock(queued_facts()).is_ok());
+    }
+
+    #[test]
+    fn queued_fact_bound_counts_unicode_scalars() {
+        assert!(valid_queued_fact(&"é".repeat(256)));
+        assert!(!valid_queued_fact(&"é".repeat(257)));
+        assert!(!valid_queued_fact(""));
     }
 
     #[tokio::test]

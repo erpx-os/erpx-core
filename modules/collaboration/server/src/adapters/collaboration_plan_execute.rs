@@ -1,5 +1,13 @@
 use crate::adapters::notification_statement::{
-    NotificationStatement, NotificationStatementInput, plan_values_statement,
+    NotificationStatement, NotificationStatementInput, beta_expire_upload_statement,
+    collaboration_org_room_statement, collaboration_org_team_statement,
+    expense_draft_write_statement, legal_deadline_notice_statement,
+    legal_envelope_expire_statement, legal_escalation_notice_statement,
+    legal_feature_notice_statement, legal_sla_notice_statement,
+    organization_change_notification_statement, plan_attachment_access_event_statement,
+    plan_customer_portal_action_statement, plan_customer_portal_notification_statement,
+    plan_roster_coverage_statement, plan_values_statement, plan_workflow_notification_statement,
+    workflow_command_assertion_clear_statement,
 };
 use crate::adapters::notification_statement_http::{
     StatementBackend, StatementExecuteFuture, StatementFuture, StatementRequest,
@@ -18,6 +26,29 @@ use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, AssertSqlSafe, Column, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 5000;
+
+pub const DEDICATED_NOTIFICATION_KINDS: [&str; 16] = [
+    "workflow_command_assertion_clear",
+    "roster_coverage",
+    "customer_portal",
+    "attachment_access_event",
+    "customer_portal_action",
+    "workflow_notification",
+    "collaboration_org_team",
+    "collaboration_org_room",
+    "expense_draft_write",
+    "organization_change",
+    "legal_feature",
+    "legal_sla",
+    "legal_escalation",
+    "legal_deadline",
+    "legal_envelope_expire",
+    "beta_expire_upload",
+];
+
+pub fn is_dedicated_notification_kind(kind: &str) -> bool {
+    DEDICATED_NOTIFICATION_KINDS.contains(&kind)
+}
 
 pub struct PgCollaborationPlanExecutor {
     pool: DatabasePool,
@@ -336,11 +367,99 @@ async fn build_notification(
         .await
         .map_err(business)?;
     if let Some(kind) = input.kind.as_deref() {
-        return match plan_values_statement(kind, input) {
-            Some(Ok(statement)) => Ok(Some(statement)),
-            Some(Err(error)) => Err(error),
-            None => Ok(None),
-        };
+        match kind {
+            "workflow_command_assertion_clear" => {
+                return workflow_command_assertion_clear_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "roster_coverage" => {
+                return plan_roster_coverage_statement(&company, input).map(Some);
+            }
+            "customer_portal" => {
+                return plan_customer_portal_notification_statement(&company, input).map(Some);
+            }
+            "attachment_access_event" => {
+                return plan_attachment_access_event_statement(&company, input).map(Some);
+            }
+            "customer_portal_action" => {
+                return Ok(Some(plan_customer_portal_action_statement(&company, input)));
+            }
+            "workflow_notification" => {
+                return plan_workflow_notification_statement(&company, input).map(Some);
+            }
+            "collaboration_org_team" => {
+                return collaboration_org_team_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "collaboration_org_room" => {
+                return collaboration_org_room_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "expense_draft_write" => {
+                return expense_draft_write_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "organization_change" => {
+                return organization_change_notification_statement(
+                    connection,
+                    &company,
+                    input.record_id.as_str(),
+                    &input.idempotency_key,
+                    input.event.as_deref().unwrap_or("submitted"),
+                )
+                .await
+                .map(Some)
+                .map_err(business);
+            }
+            "legal_feature" => {
+                return legal_feature_notice_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "legal_sla" => {
+                return legal_sla_notice_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "legal_escalation" => {
+                return legal_escalation_notice_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "legal_deadline" => {
+                return legal_deadline_notice_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "legal_envelope_expire" => {
+                return legal_envelope_expire_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            "beta_expire_upload" => {
+                return beta_expire_upload_statement(connection, &company, input)
+                    .await
+                    .map(Some)
+                    .map_err(business);
+            }
+            _ => {}
+        }
+        if let Some(planned) = plan_values_statement(kind, input) {
+            return planned.map(Some);
+        }
     }
     crate::adapters::notification_statement::notification_statement(connection, &company, input)
         .await
@@ -466,6 +585,20 @@ mod tests {
         ));
         assert!(!PgCollaborationPlanExecutor::resolves_owner_write(""));
         assert!(system_supported(SOCIAL_POST_VERSION_STEP));
+    }
+
+    #[test]
+    fn dedicated_notification_kinds_resolve_for_execution() {
+        assert_eq!(DEDICATED_NOTIFICATION_KINDS.len(), 16);
+        for kind in DEDICATED_NOTIFICATION_KINDS {
+            assert!(is_dedicated_notification_kind(kind), "{kind}");
+            assert!(PgCollaborationPlanExecutor::resolves_owner_write(
+                SOCIAL_POST_VERSION_STEP
+            ));
+        }
+        assert!(!is_dedicated_notification_kind("bogus"));
+        assert!(!is_dedicated_notification_kind(""));
+        assert!(!is_dedicated_notification_kind("customer_portal_action_extra"));
     }
 
     #[test]

@@ -506,3 +506,103 @@ fn invocation_token_total_saturates_instead_of_overflowing() {
     partial.input_tokens = Some(7);
     assert_eq!(invocation_row(&partial).amount, "7 tok");
 }
+
+#[test]
+fn css_fallbacks_are_canonical_horizon_pulse_values() {
+    let css = include_str!("../src/admin.css");
+    for want in [
+        "var(--ui-brand,#2f69f5)",
+        "var(--ui-brand-strong,#2457d6)",
+        "var(--ui-brand-soft,#eaf0ff)",
+        "var(--ui-ink-strong,#182534)",
+        "var(--ui-muted,#586577)",
+        "var(--ui-line,#dce2e9)",
+        "var(--ui-line-strong,#b9c4d1)",
+        "var(--ui-red,#a43f39)",
+        "var(--ui-radius-md,9px)",
+        "var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))",
+    ] {
+        assert!(css.contains(want), "{want}");
+    }
+    for legacy in [
+        "#1d5fb8", "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#eef4fc", "#b3261e",
+    ] {
+        assert!(!css.contains(legacy), "{legacy}");
+    }
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+    assert!(css.contains(":focus-visible"));
+}
+
+#[test]
+fn text_bounds_count_unicode_scalars_not_bytes() {
+    let wide_user = INVOCATION_BODY.replace(
+        r#""user_id":"u1""#,
+        &format!(r#""user_id":"{}""#, "é".repeat(200)),
+    );
+    let port = http(Rec::new(200, &wide_user));
+    let row = run(port.get_invocation("ai-1"))
+        .expect("200-scalar multibyte user id must parse")
+        .expect("some invocation");
+    assert_eq!(row.user_id, "é".repeat(200));
+    let over_user = INVOCATION_BODY.replace(
+        r#""user_id":"u1""#,
+        &format!(r#""user_id":"{}""#, "é".repeat(201)),
+    );
+    let port = http(Rec::new(200, &over_user));
+    let err = run(port.get_invocation("ai-1")).expect_err("201-scalar user id must fail");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("malformed invocation row".into())
+    );
+    let wide_version = INVOCATION_BODY.replace(
+        r#""agent_version_id":"v1""#,
+        &format!(r#""agent_version_id":"{}""#, "é".repeat(200)),
+    );
+    let port = http(Rec::new(200, &wide_version));
+    let row = run(port.get_invocation("ai-1"))
+        .expect("200-scalar multibyte version id must parse")
+        .expect("some invocation");
+    assert_eq!(row.agent_version_id, Some("é".repeat(200)));
+    let wide_error = INVOCATION_BODY.replace(
+        r#""error":null"#,
+        &format!(r#""error":"{}""#, "é".repeat(2000)),
+    );
+    let port = http(Rec::new(200, &wide_error));
+    let row = run(port.get_invocation("ai-1"))
+        .expect("2000-scalar multibyte error must parse")
+        .expect("some invocation");
+    assert_eq!(row.error, Some("é".repeat(2000)));
+    let over_error = INVOCATION_BODY.replace(
+        r#""error":null"#,
+        &format!(r#""error":"{}""#, "é".repeat(2001)),
+    );
+    let port = http(Rec::new(200, &over_error));
+    let err = run(port.get_invocation("ai-1")).expect_err("2001-scalar error must fail");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("malformed invocation row".into())
+    );
+    let wide_hold = SESSION_BODY
+        .replace(r#""legal_hold":false"#, r#""legal_hold":true"#)
+        .replace(
+            r#""hold_reason":null"#,
+            &format!(r#""hold_reason":"{}""#, "é".repeat(2000)),
+        );
+    let port = http(Rec::new(200, &wide_hold));
+    let row = run(port.get_session("s-1"))
+        .expect("2000-scalar multibyte hold reason must parse")
+        .expect("some session");
+    assert_eq!(row.hold_reason, Some("é".repeat(2000)));
+    let over_hold = SESSION_BODY
+        .replace(r#""legal_hold":false"#, r#""legal_hold":true"#)
+        .replace(
+            r#""hold_reason":null"#,
+            &format!(r#""hold_reason":"{}""#, "é".repeat(2001)),
+        );
+    let port = http(Rec::new(200, &over_hold));
+    let err = run(port.get_session("s-1")).expect_err("2001-scalar hold reason must fail");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("malformed session row".into())
+    );
+}

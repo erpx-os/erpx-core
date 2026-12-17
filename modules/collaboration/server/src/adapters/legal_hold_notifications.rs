@@ -21,6 +21,10 @@ fn invalid() -> Error {
     PersistenceError::new("LEGAL_HOLD_NOTIFICATION_INVALID").into()
 }
 
+fn message_valid(message: &str) -> bool {
+    !message.is_empty() && message.chars().count() <= 400
+}
+
 /// Insert the bounded set of preservation notices created by the Legal owner.
 /// Existing ids and unique tuples are idempotent no-ops, matching the retained
 /// Legal notifier.
@@ -38,8 +42,7 @@ pub async fn stage_legal_hold_notifications(
             || f.item_version < 1
             || f.user_id.is_empty()
             || f.notified_at < 0
-            || f.message.is_empty()
-            || f.message.len() > 400
+            || !message_valid(&f.message)
         {
             return Err(BusinessError::new(
                 FailureKind::InvalidInput,
@@ -63,4 +66,17 @@ pub async fn stage_legal_hold_notifications(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_bound_counts_unicode_scalars() {
+        assert!(message_valid("Preservation notice"));
+        assert!(message_valid(&"é".repeat(400)));
+        assert!(!message_valid(&"é".repeat(401)));
+        assert!(!message_valid(""));
+    }
 }
