@@ -192376,6 +192376,66 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "it.rust-it-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "it",
+      "modules": [
+        "it"
+      ],
+      "files": [
+        "tests/integration/it/rust-it-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "IT EXIT step-4 live read proof: people-access entries and entry detail reads and the IAM assignment workspace read return seeded rows for scoped actors, deny empty-permission, expired, revoked and ghost contexts with the ports' real codes, report missing nodes/objects honestly, derive the picked assignment from the list, and re-read equal after live updates."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "it_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/identity-access-server",
+        "@erpx/organization-server",
+        "@erpx/people-payroll-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
