@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_code, error_message, escape};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -30,6 +30,40 @@ pub struct SharedFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseControls {
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+    pub identity_revision: String,
+}
+
+impl PurchaseControls {
+    pub fn open(&self) -> bool {
+        self.history && self.settle_existing
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordReceipt {
+    pub id: String,
+    pub binding_id: String,
+    pub order_id: String,
+    pub action: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketAckReceipt {
+    pub id: String,
+    pub binding_id: String,
+    pub response_id: String,
+    pub response_version: i64,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalRecord {
     pub binding_id: String,
     pub binding_version: i64,
@@ -43,7 +77,7 @@ pub struct PortalRecord {
     pub fulfillments: Vec<Fulfillment>,
     pub actions: Vec<RecordAction>,
     pub shared_files: Vec<SharedFile>,
-    pub purchase: Option<Value>,
+    pub purchase: Option<PurchaseControls>,
     pub support_threads: Option<Value>,
 }
 
@@ -130,6 +164,7 @@ pub struct TicketProjection {
 pub enum PortalError {
     Unauthorized,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -139,6 +174,7 @@ impl fmt::Display for PortalError {
         match self {
             PortalError::Unauthorized => write!(f, "unauthorized"),
             PortalError::NotFound => write!(f, "not found"),
+            PortalError::Conflict(message) => write!(f, "conflict: {message}"),
             PortalError::Unavailable(message) => write!(f, "unavailable: {message}"),
             PortalError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -155,6 +191,72 @@ pub trait PortalPort: Send + Sync {
     fn list_support_threads<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<Vec<Thread>>>;
     fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess>;
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection>;
+
+    fn submit_record_action<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _action: &'a str,
+        _note: &'a str,
+        _attachment_set_ids: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, RecordReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Customer document actions are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn acknowledge_ticket<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, TicketAckReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Ticket acknowledgements are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn save_quick_access<'a>(
+        &'a self,
+        _pinned_ids: Option<&'a [String]>,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Quick access saving is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn enroll_signup<'a>(
+        &'a self,
+        _token: &'a str,
+        _name: &'a str,
+        _password: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Portal enrollment is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn enroll_accept<'a>(&'a self, _token: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Portal enrollment is not available in this workspace.".into(),
+            ))
+        })
+    }
 
     fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketItem>> {
         Box::pin(async move {
@@ -237,6 +339,42 @@ impl<T: Transport> HttpPortalPort<T> {
         }
     }
 
+    fn post(
+        &self,
+        url: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, PortalError> {
+        let mut headers = self.send_headers();
+        headers.extend(extra.iter().cloned());
+        let reply = self
+            .transport
+            .post(url, &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn enroll_url(&self) -> String {
+        format!("{}/api/customer-portal/enroll", self.base)
+    }
+
+    fn check_slug(&self) -> Result<(), PortalError> {
+        if self.slug.is_empty() {
+            return Err(PortalError::Invalid("holding slug is required".into()));
+        }
+        Ok(())
+    }
+
     fn check_record(&self, id: &str) -> Result<(), PortalError> {
         if !valid_id(id) {
             return Err(PortalError::Invalid("binding id is required".into()));
@@ -296,6 +434,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => PortalError::Unauthorized,
                 404 => PortalError::NotFound,
+                409 => PortalError::Conflict(message),
                 400 | 422 => PortalError::Invalid(message),
                 _ => PortalError::Unavailable(message),
             },
@@ -395,6 +534,27 @@ fn shared_files_of(row: &Value, key: &str) -> Option<Vec<SharedFile>> {
     }
 }
 
+fn loose_text(row: &Value, key: &str) -> Option<String> {
+    let value = req_text(row, key)?;
+    if value.chars().count() <= 300 && !value.chars().any(char::is_control) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn purchase_of(row: &Value) -> Option<Option<PurchaseControls>> {
+    match row.get("purchase") {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(PurchaseControls {
+            settle_existing: req_bool(value, "settleExisting")?,
+            history: req_bool(value, "history")?,
+            revision: loose_text(value, "revision")?,
+            identity_revision: loose_text(value, "identityRevision")?,
+        })),
+    }
+}
+
 fn opaque_of(row: &Value, key: &str) -> Option<Option<Value>> {
     match row.get(key) {
         None | Some(Value::Null) => Some(None),
@@ -446,7 +606,7 @@ fn record_of(row: &Value) -> Option<PortalRecord> {
         fulfillments,
         actions,
         shared_files: shared_files_of(row, "sharedFiles")?,
-        purchase: opaque_of(row, "purchase")?,
+        purchase: purchase_of(row)?,
         support_threads: opaque_of(row, "supportThreads")?,
     })
 }
@@ -632,6 +792,91 @@ fn ticket_projection_of(data: &Value) -> Result<TicketProjection, PortalError> {
     })
 }
 
+fn version_ok(value: i64, min: i64) -> bool {
+    (min..=MAX_SAFE).contains(&value)
+}
+
+fn trimmed_note(note: &str) -> Result<String, PortalError> {
+    let note = note.trim();
+    if note.encode_utf16().count() > 500 || note.chars().any(char::is_control) {
+        return Err(PortalError::Invalid(
+            "Record a note of at most 500 characters.".into(),
+        ));
+    }
+    Ok(note.to_owned())
+}
+
+fn key_ok(key: &str) -> Result<(), PortalError> {
+    if valid_command_key(key) {
+        Ok(())
+    } else {
+        Err(PortalError::Invalid("idempotency key is required".into()))
+    }
+}
+
+fn command_headers(key: &str) -> Vec<(String, String)> {
+    vec![
+        ("content-type".to_owned(), "application/json".to_owned()),
+        ("idempotency-key".to_owned(), key.to_owned()),
+    ]
+}
+
+fn record_receipt_of(
+    data: &Value,
+    binding_id: &str,
+    action: &str,
+) -> Result<RecordReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed customer action receipt".into());
+    let receipt = RecordReceipt {
+        id: req_text(data, "id").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        order_id: req_text(data, "orderId").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        action: req_text(data, "action").ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| bounded(value, 64)).ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt").filter(|value| *value >= 0).ok_or_else(malformed)?,
+    };
+    if receipt.binding_id != binding_id || receipt.action != action {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
+fn ticket_ack_of(
+    data: &Value,
+    binding_id: &str,
+    response_id: &str,
+    response_version: i64,
+    key: &str,
+) -> Result<TicketAckReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed ticket acknowledgement".into());
+    let receipt = TicketAckReceipt {
+        id: req_text(data, "id").ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        response_id: req_text(data, "responseId").ok_or_else(malformed)?,
+        response_version: req_int(data, "responseVersion").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt").filter(|value| *value >= 0).ok_or_else(malformed)?,
+    };
+    if receipt.id != format!("support-portal-ack-{key}")
+        || receipt.binding_id != binding_id
+        || receipt.response_id != response_id
+        || receipt.response_version != response_version
+        || receipt.status != "acknowledged"
+    {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
+fn enroll_token(token: &str) -> Result<(), PortalError> {
+    if token.is_empty() || token.chars().count() > 2048 {
+        return Err(PortalError::Invalid(
+            "Open the complete invitation link from your email.".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
     fn list_records<'a>(&'a self) -> Fut<'a, PortalPage> {
         Box::pin(async move {
@@ -695,6 +940,178 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             let reply = self.get(&self.portal_url("/tickets"))?;
             let data = data_of(&reply.body)?;
             ticket_projection_of(&data)
+        })
+    }
+
+    fn submit_record_action<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        action: &'a str,
+        note: &'a str,
+        attachment_set_ids: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, RecordReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before continuing.".into(),
+                ));
+            }
+            if action != "acknowledge_delivery" && action != "request_support" {
+                return Err(PortalError::Invalid("Choose a valid customer action.".into()));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            if attachment_set_ids.len() > 20 {
+                return Err(PortalError::Invalid("attach at most 20 evidence sets".into()));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for id in attachment_set_ids {
+                if !bounded(id, 180) || !seen.insert(id.clone()) {
+                    return Err(PortalError::Invalid("invalid evidence set".into()));
+                }
+            }
+            let body = serde_json::json!({
+                "bindingId": binding_id,
+                "expectedBindingVersion": expected_version,
+                "action": action,
+                "note": note,
+                "attachmentSetIds": attachment_set_ids,
+            });
+            let reply = self.post(&self.portal_url(""), &body.to_string(), &command_headers(key))?;
+            record_receipt_of(&data_of(&reply.body)?, binding_id, action)
+        })
+    }
+
+    fn acknowledge_ticket<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        response_id: &'a str,
+        response_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, TicketAckReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !valid_id(response_id) {
+                return Err(PortalError::Invalid("Choose a valid response.".into()));
+            }
+            if !version_ok(expected_version, 1) || !version_ok(response_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the ticket before acknowledging this response.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            let body = serde_json::json!({
+                "expectedBindingVersion": expected_version,
+                "responseId": response_id,
+                "responseVersion": response_version,
+                "note": note,
+            });
+            let url = format!(
+                "{}/acknowledgements",
+                self.portal_url(&format!("/tickets/{}", escape(binding_id)))
+            );
+            let reply = self.post(&url, &body.to_string(), &command_headers(key))?;
+            ticket_ack_of(&data_of(&reply.body)?, binding_id, response_id, response_version, key)
+        })
+    }
+
+    fn save_quick_access<'a>(
+        &'a self,
+        pinned_ids: Option<&'a [String]>,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !version_ok(expected_version, 0) {
+                return Err(PortalError::Invalid("Reload quick access before saving.".into()));
+            }
+            key_ok(key)?;
+            if let Some(ids) = pinned_ids {
+                if ids.len() > 6 {
+                    return Err(PortalError::Invalid("Choose up to six shortcuts.".into()));
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for id in ids {
+                    if id.is_empty() || id.encode_utf16().count() > 200 || !seen.insert(id.clone()) {
+                        return Err(PortalError::Invalid("Choose up to six shortcuts.".into()));
+                    }
+                }
+            }
+            let body = serde_json::json!({
+                "pinnedIds": pinned_ids,
+                "expectedVersion": expected_version,
+            });
+            let reply = self.post(
+                &self.portal_url("/quick-access"),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            quick_access_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn enroll_signup<'a>(
+        &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            enroll_token(token)?;
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 100 {
+                return Err(PortalError::Invalid("Enter your name (up to 100 characters).".into()));
+            }
+            if !(12..=200).contains(&password.chars().count()) {
+                return Err(PortalError::Invalid(
+                    "Choose a password of 12 to 200 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": "signup",
+                "token": token,
+                "name": name,
+                "password": password,
+            });
+            let reply = self.post(
+                &self.enroll_url(),
+                &body.to_string(),
+                &[("content-type".to_owned(), "application/json".to_owned())],
+            )?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| PortalError::Unavailable(error.to_string()))?;
+            if root.get("user").is_some_and(Value::is_object) {
+                Ok(())
+            } else {
+                Err(PortalError::Unavailable("malformed enrollment reply".into()))
+            }
+        })
+    }
+
+    fn enroll_accept<'a>(&'a self, token: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            enroll_token(token)?;
+            let body = serde_json::json!({"action": "accept", "token": token});
+            let reply = self.post(
+                &self.enroll_url(),
+                &body.to_string(),
+                &[("content-type".to_owned(), "application/json".to_owned())],
+            )?;
+            let data = data_of(&reply.body)?;
+            let url = req_text(&data, "portalUrl")
+                .filter(|value| !value.is_empty() && value.chars().count() <= 2048)
+                .filter(|value| value.starts_with('/') || value.starts_with("https://"))
+                .ok_or_else(|| PortalError::Unavailable("malformed enrollment reply".into()))?;
+            Ok(url)
         })
     }
 }

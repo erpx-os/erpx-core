@@ -617,7 +617,7 @@ fn begin_reservation(
         return;
     }
     let reason_text = res_reason.read().trim().to_owned();
-    if !(3..=500).contains(&reason_text.len()) {
+    if !(3..=500).contains(&reason_text.chars().count()) {
         fail("Add a reservation reason of 3 to 500 characters.".to_owned());
         return;
     }

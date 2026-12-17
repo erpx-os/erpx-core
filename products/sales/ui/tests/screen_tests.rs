@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_sales_product_ui::port::{Doc, DocPage, Fut, HttpSalesPort, SalesError, SalesPort};
+use erpx_sales_product_ui::port::{
+    Doc, DocPage, Fut, HttpSalesPort, ReserveAction, SalesError, SalesPort,
+};
 use erpx_sales_product_ui::screens::{doc_rows, error_line, held_retry, money, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -72,6 +74,48 @@ impl Transport for Rec {
             headers.to_vec(),
         ));
         Err("post is not used by reads".to_owned())
+    }
+}
+
+#[derive(Clone)]
+struct PostRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<(u16, String)>,
+}
+
+impl PostRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new((status, body.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for PostRec {
+    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        Err("get is not used by commands".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(TransportResponse {
+            status: self.reply.0,
+            body: self.reply.1.clone(),
+        })
     }
 }
 
@@ -702,6 +746,78 @@ fn http_detail_not_found_denied_and_transport_semantics() {
         run(port.get_quote_detail("q9")).expect_err("generic 404 must fail"),
         SalesError::NotFound
     );
+}
+
+fn http_post(transport: PostRec) -> HttpSalesPort<PostRec> {
+    HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+#[test]
+fn http_reservation_reason_counts_scalars() {
+    let receipt = r#"{"data":{"id":"o1","version":3},"context":{}}"#;
+    let rec = PostRec::new(200, receipt);
+    let port = http_post(rec.clone());
+    let reason = "é".repeat(500);
+    let got = run(port.change_reservation(
+        "o1",
+        ReserveAction::Reserve,
+        2,
+        "l1",
+        1000,
+        Some(1_767_225_600_000),
+        &reason,
+        "sales-stock-o1-reserve-v2-abcdef0123456789",
+    ))
+    .expect("reservation");
+    assert_eq!(got.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/reservations"
+    );
+    let rec = PostRec::new(200, receipt);
+    let port = http_post(rec.clone());
+    let err = run(port.change_reservation(
+        "o1",
+        ReserveAction::Reserve,
+        2,
+        "l1",
+        1000,
+        Some(1_767_225_600_000),
+        &"é".repeat(501),
+        "sales-stock-o1-reserve-v2-abcdef0123456789",
+    ))
+    .expect_err("overlong reason must fail locally");
+    assert_eq!(
+        err,
+        SalesError::Invalid("Add a reservation reason of 3 to 500 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = PostRec::new(200, receipt);
+    let port = http_post(rec.clone());
+    let err = run(port.change_reservation(
+        "o1",
+        ReserveAction::Reserve,
+        2,
+        "l1",
+        1000,
+        Some(1_767_225_600_000),
+        "éé",
+        "sales-stock-o1-reserve-v2-abcdef0123456789",
+    ))
+    .expect_err("short reason must fail locally");
+    assert_eq!(
+        err,
+        SalesError::Invalid("Add a reservation reason of 3 to 500 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]

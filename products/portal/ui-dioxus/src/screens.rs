@@ -1,12 +1,15 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
+use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, PortalError, PortalPage, PortalPort, PortalRecord, Thread, TicketItem,
-    TicketProjection,
+    BindingScope, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread,
+    TicketItem, TicketProjection,
 };
 
+const CSS: &str = include_str!("portal.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
 
@@ -16,6 +19,32 @@ pub struct Row {
     pub title: String,
     pub sub: String,
     pub amount: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordAttempt {
+    pub binding_id: String,
+    pub version: i64,
+    pub action: String,
+    pub note: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketAttempt {
+    pub item_id: String,
+    pub version: i64,
+    pub response_id: String,
+    pub response_version: i64,
+    pub note: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickAttempt {
+    pub pinned_ids: Option<Vec<String>>,
+    pub expected_version: i64,
+    pub key: String,
 }
 
 pub enum View<'a, T> {
@@ -36,6 +65,7 @@ pub fn error_line(error: &PortalError) -> String {
     match error {
         PortalError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         PortalError::NotFound => "That record was not found.".to_owned(),
+        PortalError::Conflict(message) => message.clone(),
         PortalError::Unavailable(message) => message.clone(),
         PortalError::Invalid(message) => message.clone(),
     }
@@ -93,21 +123,262 @@ pub fn thread_rows(threads: &[Thread]) -> Vec<Row> {
     threads.iter().map(thread_row).collect()
 }
 
+pub fn note_ok(note: &str) -> bool {
+    let note = note.trim();
+    note.encode_utf16().count() <= 500 && !note.chars().any(char::is_control)
+}
+
+pub fn name_ok(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name.chars().count() <= 100
+}
+
+pub fn password_ok(password: &str) -> bool {
+    (12..=200).contains(&password.chars().count())
+}
+
+pub fn signup_ok(token: &str, name: &str, password: &str) -> bool {
+    !token.is_empty()
+        && token.chars().count() <= 2048
+        && name_ok(name)
+        && password_ok(password)
+}
+
+pub fn record_open(record: &PortalRecord) -> bool {
+    record.purchase.as_ref().map(|purchase| purchase.open()).unwrap_or(true)
+}
+
+pub fn action_done(record: &PortalRecord, action: &str) -> bool {
+    record.actions.iter().any(|done| done.action == action)
+}
+
+pub fn shared_file_href(slug: &str, link_id: &str) -> String {
+    format!(
+        "/api/customer-portal/{}/attachments/shared/{}/content",
+        escape(slug),
+        escape(link_id)
+    )
+}
+
+pub fn ticket_file_href(slug: &str, item_id: &str, link_id: &str) -> String {
+    format!(
+        "/api/customer-portal/{}/tickets/{}/files/{}/content",
+        escape(slug),
+        escape(item_id),
+        escape(link_id)
+    )
+}
+
+pub fn record_action_key(binding_id: &str, version: i64, action: &str, note: &str) -> String {
+    command_key(
+        "customer-portal-action",
+        &[binding_id, &version.to_string(), action, note.trim()],
+    )
+}
+
+pub fn ticket_ack_key(
+    item_id: &str,
+    response_id: &str,
+    response_version: i64,
+    note: &str,
+) -> String {
+    command_key(
+        "customer-portal-ticket-ack",
+        &[item_id, response_id, &response_version.to_string(), note.trim()],
+    )
+}
+
+pub fn quick_access_key(pinned_ids: Option<&[String]>, expected_version: i64) -> String {
+    let mut parts = vec![expected_version.to_string()];
+    match pinned_ids {
+        None => parts.push("none".to_owned()),
+        Some(ids) => parts.extend(ids.iter().cloned()),
+    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    command_key("customer-portal-quick-access", &refs)
+}
+
+pub fn receipt_text(receipt: &RecordReceipt) -> String {
+    if receipt.action == "request_support" {
+        "Support request sent to the company.".to_owned()
+    } else {
+        "Delivery acknowledgement recorded.".to_owned()
+    }
+}
+
+fn head(title: &str, slug: &str) -> Element {
+    rsx! {
+        div { class: "ptl-head",
+            p { class: "ptl-eyebrow", "Customer portal · {slug}" }
+            h1 { class: "ptl-title", "{title}" }
+        }
+    }
+}
+
+fn fail_block(error: &PortalError, retry: Callback<()>) -> Element {
+    if *error == PortalError::Unauthorized {
+        rsx! {
+            div { class: "ptl-signin", role: "alert",
+                p { class: "ptl-signin-title", "Sign-in required" }
+                p { class: "ptl-muted", "{SIGN_IN_TEXT}" }
+                button {
+                    class: "ptl-btn ptl-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "ptl-load-error", role: "alert",
+                p { class: "ptl-error", "{error_line(error)}" }
+                if retryable(error) {
+                    button {
+                        class: "ptl-btn ptl-btn-ghost",
+                        onclick: move |_| retry.call(()),
+                        "Try again"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
-pub fn RecordDetail(scope: Option<BindingScope>, threads: Vec<Thread>) -> Element {
-    let threads = thread_rows(&threads);
+pub fn RecordDetail(
+    slug: String,
+    record: PortalRecord,
+    scope: Option<BindingScope>,
+    threads: Vec<Thread>,
+    threads_loading: bool,
+    threads_error: Option<PortalError>,
+    mut note: Signal<String>,
+    attempt: Option<RecordAttempt>,
+    failed: Option<PortalError>,
+    notice: Option<String>,
+    on_ack: Callback<()>,
+    on_support: Callback<()>,
+    on_retry: Callback<()>,
+    on_retry_threads: Callback<()>,
+) -> Element {
+    let thread_rows = thread_rows(&threads);
     let scope_line = match &scope {
         Some(scope) => format!("Company {} · version {}", scope.company_id, scope.version),
         None => "This document is not available to your account.".to_owned(),
     };
+    let acknowledged = action_done(&record, "acknowledge_delivery");
+    let support_requested = action_done(&record, "request_support");
+    let open = record_open(&record);
+    let busy = attempt.is_some();
+    let held = busy && failed.as_ref().is_some_and(retryable);
+    let note_value = note.read().clone();
+    let files: Vec<(String, String)> = record
+        .shared_files
+        .iter()
+        .map(|file| (file.link_id.clone(), file.label.clone()))
+        .collect();
     rsx! {
-        section { class: "portal-record-detail",
-            p { class: "portal-record-scope", "{scope_line}" }
-            if threads.is_empty() {
-                p { "No support threads yet." }
+        section { class: "ptl-card", aria_label: "Document {record.number}",
+            h2 { class: "ptl-h2", "{record.number}" }
+            dl { class: "ptl-fields",
+                div { class: "ptl-field", dt { "Kind" } dd { "{record.kind}" } }
+                div { class: "ptl-field", dt { "State" } dd { "{record.state}" } }
+                div { class: "ptl-field", dt { "Due" } dd { "{record.due_date} · {record.currency}" } }
+                div { class: "ptl-field", dt { "Binding version" } dd { "{record.binding_version}" } }
+            }
+            p { class: "ptl-muted", "{scope_line}" }
+            h3 { class: "ptl-h3", "Deliveries" }
+            if record.fulfillments.is_empty() {
+                p { class: "ptl-muted", "No deliveries recorded yet." }
+            } else {
+                for fulfillment in &record.fulfillments {
+                    p { "{fulfillment.number} · recorded {fulfillment.created_at}" }
+                }
+            }
+            if acknowledged {
+                p { class: "ptl-muted", role: "status", "Delivery acknowledged." }
+            }
+            if support_requested {
+                p { class: "ptl-muted", role: "status", "Support requested." }
+            }
+            if !open {
+                p { class: "ptl-muted", role: "status", "This document is retained for history. New actions are unavailable." }
+            }
+            if !files.is_empty() {
+                h3 { class: "ptl-h3", "Files shared by the company" }
+                for (link_id, label) in &files {
+                    a {
+                        class: "ptl-file",
+                        href: "{shared_file_href(&slug, link_id)}",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        "{label}"
+                    }
+                }
+            }
+            h3 { class: "ptl-h3", "Next action" }
+            form {
+                onsubmit: move |event| event.prevent_default(),
+                label { class: "ptl-label", r#for: "ptl-support-note", "Message to the company (optional for support)" }
+                textarea {
+                    id: "ptl-support-note",
+                    class: "ptl-input",
+                    maxlength: "500",
+                    rows: "3",
+                    placeholder: "Describe what you need help with",
+                    value: "{note_value}",
+                    disabled: busy || support_requested || !open,
+                    oninput: move |event| note.set(event.value()),
+                }
+                div { class: "ptl-action-row",
+                    button {
+                        class: "ptl-btn",
+                        type: "button",
+                        disabled: busy || support_requested || !open,
+                        onclick: move |_| on_support.call(()),
+                        if support_requested { "Support requested" } else if busy { "Sending…" } else { "Send support request" }
+                    }
+                    button {
+                        class: "ptl-btn ptl-btn-ghost",
+                        type: "button",
+                        disabled: busy || acknowledged || !open,
+                        onclick: move |_| on_ack.call(()),
+                        if acknowledged { "Delivery acknowledged" } else { "Acknowledge delivery" }
+                    }
+                    if held {
+                        button {
+                            class: "ptl-btn ptl-btn-ghost",
+                            type: "button",
+                            disabled: busy && failed.is_none(),
+                            onclick: move |_| on_retry.call(()),
+                            "Retry submitted action"
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &notice {
+                p { class: "ptl-notice", role: "status", "{message}" }
+            }
+            if let Some(error) = &failed {
+                p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+            }
+            h3 { class: "ptl-h3", "Support threads" }
+            if threads_loading {
+                p { class: "ptl-muted", "Loading support threads…" }
+            } else if let Some(error) = &threads_error {
+                div { role: "alert",
+                    p { class: "ptl-error", "{error_line(error)}" }
+                    button {
+                        class: "ptl-btn ptl-btn-ghost",
+                        onclick: move |_| on_retry_threads.call(()),
+                        "Try again"
+                    }
+                }
+            } else if thread_rows.is_empty() {
+                p { class: "ptl-muted", "No support threads yet." }
             } else {
                 ul {
-                    for row in threads {
+                    for row in thread_rows {
                         li { key: "{row.id}",
                             span { "{row.title}" }
                             span { " · {row.sub}" }
@@ -119,8 +390,28 @@ pub fn RecordDetail(scope: Option<BindingScope>, threads: Vec<Thread>) -> Elemen
     }
 }
 
+fn arm_record(
+    attempt: &mut Signal<Option<RecordAttempt>>,
+    failed: &mut Signal<Option<PortalError>>,
+    notice: &mut Signal<Option<String>>,
+    record: &PortalRecord,
+    action: &str,
+    note: String,
+) {
+    attempt.set(Some(RecordAttempt {
+        binding_id: record.binding_id.clone(),
+        version: record.binding_version,
+        action: action.to_owned(),
+        key: record_action_key(&record.binding_id, record.binding_version, action, &note),
+        note,
+    }));
+    failed.set(None);
+    notice.set(None);
+}
+
 #[allow(non_snake_case)]
-pub fn PortalHome(port: Arc<dyn PortalPort>) -> Element {
+pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
+    let slug = holding_slug.clone();
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -131,8 +422,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>) -> Element {
     let scope = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
+            match picked.read().clone() {
                 Some(id) => p.get_record_scope(&id).await,
                 None => Ok(None),
             }
@@ -142,55 +432,362 @@ pub fn PortalHome(port: Arc<dyn PortalPort>) -> Element {
     let threads = use_resource(move || {
         let p = third.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
+            match picked.read().clone() {
                 Some(id) => p.list_support_threads(&id).await,
                 None => Ok(None),
             }
         }
     });
-    let page = list.read();
-    match view(page.as_ref()) {
-        View::Wait => rsx! { p { "Loading your documents…" } },
-        View::Fail(error) => rsx! { p { class: "portal-error", "{error_line(error)}" } },
-        View::Ready(page) => {
-            let rows = record_rows(page);
-            let scope_value = scope.read();
-            let threads_value = threads.read();
-            let detail = match view(scope_value.as_ref()) {
-                View::Ready(scope) => {
-                    let picked_threads = match view(threads_value.as_ref()) {
-                        View::Ready(threads) => threads.clone().unwrap_or_default(),
-                        _ => Vec::new(),
-                    };
-                    rsx! {
-                        RecordDetail {
-                            scope: scope.clone(),
-                            threads: picked_threads,
-                        }
-                    }
+    let fourth = port.clone();
+    let quick = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.get_quick_access().await }
+    });
+    let note = use_signal(String::new);
+    let attempt = use_signal(|| None::<RecordAttempt>);
+    let failed = use_signal(|| None::<PortalError>);
+    let notice = use_signal(|| None::<String>);
+    let quick_attempt = use_signal(|| None::<QuickAttempt>);
+    let quick_failed = use_signal(|| None::<PortalError>);
+    let quick_notice = use_signal(|| None::<String>);
+    let pins = use_signal(|| None::<Vec<String>>);
+    let pick_seen = use_signal(|| None::<String>);
+    use_effect(move || {
+        let now = picked.read().clone();
+        if now == pick_seen.read().clone() {
+            return;
+        }
+        let mut seen = pick_seen;
+        seen.set(now);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut n = note;
+        n.set(String::new());
+    });
+    use_effect(move || {
+        if pins.read().is_some() {
+            return;
+        }
+        let pref = match (*quick.read()).clone() {
+            Some(Ok(pref)) => pref,
+            _ => return,
+        };
+        let draft = match pref.pinned_ids.clone() {
+            Some(ids) => ids,
+            None => match (*list.read()).clone() {
+                Some(Ok(page)) => page.pin_ids().into_iter().take(6).collect(),
+                _ => return,
+            },
+        };
+        let mut p = pins;
+        p.set(Some(draft));
+    });
+    let fifth = port.clone();
+    let run = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.submit_record_action(&a.binding_id, a.version, &a.action, &a.note, &[], &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if picked.read().as_deref() != Some(current.binding_id.as_str()) {
+            let mut a = attempt;
+            a.set(None);
+            let mut f = failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut m = notice;
+                m.set(Some(receipt_text(&receipt)));
+                if receipt.action == "request_support" && note.read().trim() == current.note {
+                    let mut n = note;
+                    n.set(String::new());
                 }
-                _ => rsx! {},
-            };
-            rsx! {
-                main { class: "portal-home",
-                    h1 { "Customer documents" }
-                    p { "Only documents explicitly approved for your verified account are shown." }
-                    if rows.is_empty() {
-                        p { "No approved documents yet" }
-                    } else {
-                        ul { class: "portal-record-list",
-                            for row in rows {
-                                li { key: "{row.id}",
-                                    button {
-                                        onclick: move |_| picked.set(Some(row.id.clone())),
-                                        "{row.title} · {row.sub} · {row.amount}"
+                let mut lst = list;
+                lst.restart();
+                let mut sc = scope;
+                sc.restart();
+                let mut th = threads;
+                th.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let sixth = port.clone();
+    let quick_run = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match quick_attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.save_quick_access(a.pinned_ids.as_deref(), a.expected_version, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = quick_attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*quick_run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = quick_attempt;
+                a.set(None);
+                let mut m = quick_notice;
+                m.set(Some("Quick access saved.".to_owned()));
+                let mut p = pins;
+                p.set(None);
+                let mut q = quick;
+                q.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = quick_attempt;
+                    a.set(None);
+                }
+                let mut f = quick_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let page_value = list.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let retry_scope = Callback::new(move |_: ()| {
+        let mut s = scope;
+        s.restart();
+    });
+    let retry_threads = Callback::new(move |_: ()| {
+        let mut t = threads;
+        t.restart();
+    });
+    let retry_quick = Callback::new(move |_: ()| {
+        let mut q = quick;
+        q.restart();
+    });
+    let slug_now = slug.clone();
+    rsx! {
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            {head("Customer documents", &slug)}
+            p { class: "ptl-muted", "Only documents explicitly approved for your verified account are shown. Each view is recorded in the access audit." }
+            a { href: "/customer-portal/{escape(&slug)}/tickets", "Support tickets" }
+            match view(page_value.as_ref()) {
+                View::Wait => rsx! { p { class: "ptl-muted", "Loading your documents…" } },
+                View::Fail(error) => fail_block(error, retry_list),
+                View::Ready(page) => {
+                    let rows = record_rows(page);
+                    let picked_id = picked.read().clone();
+                    let picked_record = page.items.iter().find(|record| Some(&record.binding_id) == picked_id.as_ref()).cloned();
+                    let scope_value = scope.read();
+                    let threads_value = threads.read();
+                    let quick_value = quick.read();
+                    let pins_now = pins.read().clone();
+                    let quick_busy = quick_attempt.read().is_some();
+                    let quick_held = quick_busy && quick_failed.read().as_ref().is_some_and(retryable);
+                    let detail = match (&picked_record, picked_id.is_some()) {
+                        (Some(record), _) => {
+                            let record_ack = record.clone();
+                            let mut att_ack = attempt;
+                            let mut fail_ack = failed;
+                            let mut notice_ack = notice;
+                            let on_ack = Callback::new(move |_: ()| {
+                                arm_record(&mut att_ack, &mut fail_ack, &mut notice_ack, &record_ack, "acknowledge_delivery", String::new());
+                            });
+                            let record_note = record.clone();
+                            let mut att_sup = attempt;
+                            let mut fail_sup = failed;
+                            let mut notice_sup = notice;
+                            let note_now = note.read().clone();
+                            let on_support = Callback::new(move |_: ()| {
+                                if note_ok(&note_now) {
+                                    arm_record(&mut att_sup, &mut fail_sup, &mut notice_sup, &record_note, "request_support", note_now.trim().to_owned());
+                                }
+                            });
+                            let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value.as_ref()) {
+                                View::Wait => (None, rsx! { p { class: "ptl-muted", "Opening document…" } }),
+                                View::Fail(error) => (None, fail_block(error, retry_scope)),
+                                View::Ready(scope) => (scope.clone(), rsx! {}),
+                            };
+                            let (thread_list, threads_loading, threads_error) = match view(threads_value.as_ref()) {
+                                View::Wait => (Vec::new(), true, None),
+                                View::Fail(error) => (Vec::new(), false, Some(error.clone())),
+                                View::Ready(threads) => (threads.clone().unwrap_or_default(), false, None),
+                            };
+                            rsx! {
+                                {scope_node}
+                                if scope_value.is_some() || matches!(view(scope_value.as_ref()), View::Ready(_)) {
+                                    RecordDetail {
+                                        slug: slug_now.clone(),
+                                        record: record.clone(),
+                                        scope: scope_opt,
+                                        threads: thread_list,
+                                        threads_loading,
+                                        threads_error,
+                                        note,
+                                        attempt: attempt.read().clone(),
+                                        failed: failed.read().clone(),
+                                        notice: notice.read().clone(),
+                                        on_ack,
+                                        on_support,
+                                        on_retry: Callback::new(move |_: ()| { let mut r = run; r.restart(); }),
+                                        on_retry_threads: retry_threads,
                                     }
                                 }
                             }
                         }
+                        _ => rsx! {},
+                    };
+                    rsx! {
+                        section { class: "ptl-card", aria_label: "Quick access",
+                            h2 { class: "ptl-h2", "Quick access" }
+                            match view(quick_value.as_ref()) {
+                                View::Wait => rsx! { p { class: "ptl-muted", "Loading quick access…" } },
+                                View::Fail(error) => fail_block(error, retry_quick),
+                                View::Ready(pref) => {
+                                    let draft = pins_now.clone().unwrap_or_default();
+                                    let expected = pref.version;
+                                    rsx! {
+                                        div { class: "ptl-pins",
+                                            for record in &page.items {
+                                                {
+                                                    let pin_id = record.pin_id();
+                                                    let pressed = draft.contains(&pin_id);
+                                                    let full = !pressed && draft.len() >= 6;
+                                                    rsx! {
+                                                        button {
+                                                            key: "pin-{pin_id}",
+                                                            class: "ptl-pin",
+                                                            aria_pressed: "{pressed}",
+                                                            disabled: quick_busy || full,
+                                                            onclick: move |_| {
+                                                                let mut cur = pins;
+                                                                let now = cur.read().clone().unwrap_or_default();
+                                                                let next = if now.contains(&pin_id) {
+                                                                    now.iter().filter(|id| *id != &pin_id).cloned().collect::<Vec<String>>()
+                                                                } else if now.len() < 6 {
+                                                                    let mut grown = now.clone();
+                                                                    grown.push(pin_id.clone());
+                                                                    grown
+                                                                } else {
+                                                                    now.clone()
+                                                                };
+                                                                cur.set(Some(next));
+                                                                let mut n = quick_notice;
+                                                                n.set(None);
+                                                            },
+                                                            "{record.number}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ptl-action-row",
+                                            button {
+                                                class: "ptl-btn",
+                                                disabled: quick_busy || pins_now.is_none(),
+                                                onclick: move |_| {
+                                                    let mut a = quick_attempt;
+                                                    a.set(Some(QuickAttempt {
+                                                        pinned_ids: pins_now.clone(),
+                                                        expected_version: expected,
+                                                        key: quick_access_key(pins_now.as_deref(), expected),
+                                                    }));
+                                                    let mut f = quick_failed;
+                                                    f.set(None);
+                                                    let mut n = quick_notice;
+                                                    n.set(None);
+                                                },
+                                                if quick_busy { "Saving…" } else { "Save quick access" }
+                                            }
+                                            if quick_held {
+                                                button {
+                                                    class: "ptl-btn ptl-btn-ghost",
+                                                    onclick: move |_| { let mut r = quick_run; r.restart(); },
+                                                    "Retry save"
+                                                }
+                                            }
+                                        }
+                                        if let Some(message) = quick_notice.read().as_ref() {
+                                            p { class: "ptl-notice", role: "status", "{message}" }
+                                        }
+                                        if let Some(error) = quick_failed.read().as_ref() {
+                                            p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        main { id: "ptl-records",
+                            if rows.is_empty() {
+                                div { class: "ptl-empty",
+                                    p { class: "ptl-empty-title", "No approved documents yet" }
+                                    p { class: "ptl-muted", "Documents approved for your verified account will appear here." }
+                                }
+                            } else {
+                                ul { class: "ptl-rows",
+                                    for row in rows {
+                                        li { key: "{row.id}",
+                                            button {
+                                                class: if picked_id.as_deref() == Some(row.id.as_str()) { "ptl-row ptl-row-active" } else { "ptl-row" },
+                                                aria_current: if picked_id.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
+                                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                                span {
+                                                    span { class: "ptl-row-title", "{row.title}" }
+                                                    span { class: "ptl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ptl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            {detail}
+                        }
                     }
-                    {detail}
                 }
             }
         }
@@ -198,30 +795,416 @@ pub fn PortalHome(port: Arc<dyn PortalPort>) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn TicketList(port: Arc<dyn PortalPort>) -> Element {
+pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
+    let slug = holding_slug.clone();
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move { p.list_tickets().await }
     });
-    let page = list.read();
-    match view(page.as_ref()) {
-        View::Wait => rsx! { p { "Loading your tickets…" } },
-        View::Fail(error) => rsx! { p { class: "portal-error", "{error_line(error)}" } },
-        View::Ready(projection) => {
-            let rows = ticket_rows(projection);
-            rsx! {
-                main { class: "portal-tickets",
-                    h1 { "Support tickets" }
-                    if rows.is_empty() {
-                        p { "No support tickets yet." }
-                    } else {
-                        ul { class: "portal-ticket-list",
-                            for row in rows {
-                                li { key: "{row.id}", "{row.title} · {row.sub} · v{row.amount}" }
+    let attempt = use_signal(|| None::<TicketAttempt>);
+    let failed = use_signal(|| None::<PortalError>);
+    let failed_for = use_signal(|| None::<String>);
+    let notice_for = use_signal(|| None::<String>);
+    let notes = use_signal(HashMap::<String, String>::new);
+    let second = port.clone();
+    let run = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut ff = failed_for;
+                ff.set(None);
+                let mut n = notice_for;
+                n.set(Some(current.item_id.clone()));
+                let mut notes_now = notes;
+                let mut next = (*notes_now.read()).clone();
+                next.remove(&current.item_id);
+                notes_now.set(next);
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut ff = failed_for;
+                ff.set(Some(current.item_id.clone()));
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let page_value = list.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let slug_now = slug.clone();
+    rsx! {
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            {head("Support tickets", &slug)}
+            p { class: "ptl-muted", "Only the public case summary and responses explicitly approved for your verified account appear here. Staff notes and original private files are not shared." }
+            a { href: "/customer-portal/{escape(&slug_now)}", "Customer documents" }
+            match view(page_value.as_ref()) {
+                View::Wait => rsx! { p { class: "ptl-muted", "Loading your tickets…" } },
+                View::Fail(error) => fail_block(error, retry_list),
+                View::Ready(projection) => {
+                    let busy = attempt.read().is_some();
+                    rsx! {
+                        if !projection.schema_available {
+                            p { class: "ptl-muted", role: "status", "Support ticket access is not ready. Contact your administrator to finish setup." }
+                        }
+                        if projection.items.is_empty() {
+                            if projection.schema_available {
+                                p { class: "ptl-muted", "No support tickets have been approved for this verified account." }
+                            }
+                        } else {
+                            for item in &projection.items {
+                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy)}
                             }
                         }
                     }
+                }
+            }
+            if attempt.read().is_some() {
+                p { class: "ptl-muted", role: "status", "Sending acknowledgement…" }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ticket_card(
+    item: &TicketItem,
+    slug: &str,
+    notes: Signal<HashMap<String, String>>,
+    mut attempt: Signal<Option<TicketAttempt>>,
+    failed: Option<PortalError>,
+    failed_for: Option<String>,
+    notice_for: Option<String>,
+    busy: bool,
+) -> Element {
+    let acknowledged = item.acknowledged_at.is_some() || notice_for.as_deref() == Some(item.id.as_str());
+    let item_id = item.id.clone();
+    let note_value = notes.read().get(&item_id).cloned().unwrap_or_default();
+    let show_error = failed_for.as_deref() == Some(item.id.as_str());
+    let mine = attempt.read().as_ref().is_some_and(|held_attempt| held_attempt.item_id == item.id);
+    let held = show_error && mine;
+    let other_busy = busy && !mine;
+    let response = item.response.clone();
+    let files: Vec<(String, String)> = item
+        .shared_files
+        .iter()
+        .map(|file| (file.link_id.clone(), file.label.clone()))
+        .collect();
+    rsx! {
+        article { class: "ptl-card", aria_label: "Ticket {item.ticket_id}",
+            h2 { class: "ptl-h2", "{item.subject}" }
+            p { class: "ptl-muted", "{item.customer_name} · {item.ticket_id} · v{item.version}" }
+            p { class: "ptl-pre", "{item.summary}" }
+            dl { class: "ptl-fields",
+                div { class: "ptl-field", dt { "Access expires" } dd { "{item.expires_at}" } }
+            }
+            if !files.is_empty() {
+                h3 { class: "ptl-h3", "Approved file previews" }
+                for (link_id, label) in &files {
+                    a {
+                        class: "ptl-file",
+                        href: "{ticket_file_href(slug, &item.id, link_id)}",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        "{label} · sanitized preview"
+                    }
+                }
+            }
+            match &response {
+                Some(response) => {
+                    let ack_id = item.id.clone();
+                    let ack_version = item.version;
+                    let ack_response_id = response.id.clone();
+                    let ack_response_version = response.version;
+                    rsx! {
+                    h3 { class: "ptl-h3", "Company response · revision {response.version}" }
+                    p { class: "ptl-pre", "{response.message}" }
+                    p { class: "ptl-muted", "Published {response.published_at}" }
+                    if let Some(at) = item.acknowledged_at {
+                        p { class: "ptl-muted", role: "status", "Acknowledged {at}" }
+                    }
+                    form {
+                        onsubmit: move |event| event.prevent_default(),
+                        label { class: "ptl-label", r#for: "ptl-ack-note-{item.id}", "Optional acknowledgement note" }
+                        textarea {
+                            id: "ptl-ack-note-{item.id}",
+                            class: "ptl-input",
+                            maxlength: "500",
+                            rows: "3",
+                            value: "{note_value}",
+                            disabled: busy || acknowledged,
+                            oninput: move |event| {
+                                let mut map = notes;
+                                let mut next = (*map.read()).clone();
+                                next.insert(item_id.clone(), event.value());
+                                map.set(next);
+                            },
+                        }
+                        div { class: "ptl-action-row",
+                            button {
+                                class: "ptl-btn",
+                                type: "button",
+                                disabled: other_busy || acknowledged,
+                                onclick: move |_| {
+                                    let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
+                                    if note_ok(&note_text) {
+                                        attempt.set(Some(TicketAttempt {
+                                            item_id: ack_id.clone(),
+                                            version: ack_version,
+                                            response_id: ack_response_id.clone(),
+                                            response_version: ack_response_version,
+                                            key: ticket_ack_key(&ack_id, &ack_response_id, ack_response_version, &note_text),
+                                            note: note_text,
+                                        }));
+                                    }
+                                },
+                                if acknowledged { "Acknowledged" } else if held { "Retry acknowledgement" } else { "Acknowledge this response" }
+                            }
+                        }
+                    }
+                    }
+                },
+                None => rsx! { p { class: "ptl-muted", "The company has not published a response yet." } },
+            }
+            if acknowledged && notice_for.as_deref() == Some(item.id.as_str()) {
+                p { class: "ptl-notice", role: "status", "Your acknowledgement was recorded." }
+            }
+            if show_error {
+                if let Some(error) = &failed {
+                    p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                }
+                if held {
+                    p { class: "ptl-muted", "The original acknowledgement has no confirmed result. Retry it exactly as submitted." }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SignupIntent {
+    token: String,
+    name: String,
+    password: String,
+}
+
+impl std::fmt::Debug for SignupIntent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignupIntent")
+            .field("token", &"<redacted>")
+            .field("name", &self.name)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+enum EnrollView {
+    Idle,
+    Sending,
+    Failed(PortalError),
+    SignedUp,
+    Accepted(String),
+}
+
+fn enroll_view(intent: &Option<SignupIntent>, signup: &Option<Result<(), PortalError>>, accept: &Option<Result<String, PortalError>>, accept_armed: bool) -> EnrollView {
+    if let Some(Ok(url)) = accept {
+        return EnrollView::Accepted(url.clone());
+    }
+    if accept_armed && accept.is_none() {
+        return EnrollView::Sending;
+    }
+    if let Some(Err(error)) = accept {
+        return EnrollView::Failed(error.clone());
+    }
+    match (intent, signup) {
+        (_, Some(Ok(()))) => EnrollView::SignedUp,
+        (_, Some(Err(error))) => EnrollView::Failed(error.clone()),
+        (Some(_), None) => EnrollView::Sending,
+        _ => EnrollView::Idle,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Element {
+    let mut name = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let intent = use_signal(|| None::<SignupIntent>);
+    let accept_token = use_signal(|| None::<String>);
+    let first = port.clone();
+    let signup_run = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match intent.read().clone() {
+                Some(current) => Some(p.enroll_signup(&current.token, &current.name, &current.password).await),
+                None => None,
+            }
+        }
+    });
+    let second = port.clone();
+    let accept_run = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match accept_token.read().clone() {
+                Some(current) => Some(p.enroll_accept(&current).await),
+                None => None,
+            }
+        }
+    });
+    let signup_value = (*signup_run.read()).clone().flatten();
+    let accept_value = (*accept_run.read()).clone().flatten();
+    let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_token.read().is_some());
+    let name_now = name.read().clone();
+    let password_now = password.read().clone();
+    let name_error = if name_now.trim().is_empty() || name_ok(&name_now) { None } else { Some("Enter your name (up to 100 characters).") };
+    let password_error = if password_now.is_empty() || password_ok(&password_now) { None } else { Some("Choose a password of 12 to 200 characters.") };
+    let armed = signup_ok(&token, &name_now, &password_now);
+    let token_submit = token.clone();
+    let on_signup = Callback::new(move |_: ()| {
+        let candidate = SignupIntent {
+            token: token_submit.clone(),
+            name: name.read().trim().to_owned(),
+            password: password.read().clone(),
+        };
+        if signup_ok(&candidate.token, &candidate.name, &candidate.password) {
+            let mut it = intent;
+            it.set(Some(candidate));
+            let mut pw = password;
+            pw.set(String::new());
+        }
+    });
+    let token_accept = token.clone();
+    let on_accept = Callback::new(move |_: ()| {
+        if !token_accept.is_empty() && token_accept.chars().count() <= 2048 {
+            let mut t = accept_token;
+            t.set(Some(token_accept.clone()));
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut s = signup_run;
+        s.restart();
+        let mut a = accept_run;
+        a.restart();
+    });
+    rsx! {
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            {head("Accept Customer Portal invitation", "")}
+            if token.is_empty() {
+                div { class: "ptl-empty", role: "alert",
+                    p { class: "ptl-empty-title", "Invitation link required" }
+                    p { class: "ptl-muted", "Open the complete private invitation link from your email. The link is removed from the address bar after it is read." }
+                }
+            } else {
+                match &view {
+                    EnrollView::Accepted(url) => rsx! {
+                        div { class: "ptl-card", role: "status",
+                            p { class: "ptl-empty-title", "Invitation accepted" }
+                            p { class: "ptl-muted", "You can now open the Customer Portal for this approved document." }
+                            a { href: "{url}", "Open Customer Portal" }
+                        }
+                    },
+                    EnrollView::Sending => rsx! {
+                        p { class: "ptl-muted", role: "status", "Working…" }
+                    },
+                    EnrollView::Idle | EnrollView::Failed(_) | EnrollView::SignedUp => rsx! {
+                        if verified {
+                            p { class: "ptl-muted", role: "status", "Your email verification step is complete. Sign in with the invited account, then accept the invitation." }
+                        }
+                        if let EnrollView::Failed(error) = &view {
+                            {fail_block(error, retry)}
+                        }
+                        if let EnrollView::SignedUp = &view {
+                            p { class: "ptl-notice", role: "status", "Check the invited email address and verify your account. Then reopen this invitation link and sign in to accept it." }
+                        }
+                        section { class: "ptl-card", aria_label: "Create the invited account",
+                            h2 { class: "ptl-h2", "Create the invited account" }
+                            p { class: "ptl-muted", "The account email is fixed to the address that received this invitation. After email verification, reopen the invitation and sign in before accepting." }
+                            form {
+                                onsubmit: move |event| event.prevent_default(),
+                                label { class: "ptl-label", r#for: "ptl-enroll-name", "Your name" }
+                                input {
+                                    id: "ptl-enroll-name",
+                                    class: "ptl-input",
+                                    autocomplete: "name",
+                                    maxlength: "100",
+                                    value: "{name_now}",
+                                    oninput: move |event| name.set(event.value()),
+                                }
+                                if let Some(message) = name_error {
+                                    p { class: "ptl-error", role: "alert", "{message}" }
+                                }
+                                label { class: "ptl-label", r#for: "ptl-enroll-password", "Choose a password" }
+                                input {
+                                    id: "ptl-enroll-password",
+                                    class: "ptl-input",
+                                    type: "password",
+                                    autocomplete: "new-password",
+                                    value: "{password_now}",
+                                    oninput: move |event| password.set(event.value()),
+                                }
+                                if let Some(message) = password_error {
+                                    p { class: "ptl-error", role: "alert", "{message}" }
+                                }
+                                div { class: "ptl-action-row",
+                                    button {
+                                        class: "ptl-btn",
+                                        type: "button",
+                                        disabled: !armed,
+                                        onclick: move |_| on_signup.call(()),
+                                        "Create invited account"
+                                    }
+                                }
+                            }
+                        }
+                        section { class: "ptl-card", aria_label: "Already have an account",
+                            h2 { class: "ptl-h2", "Already have an account?" }
+                            p { class: "ptl-muted", "Sign in with the invited email address, then accept this invitation." }
+                            a { href: "/login", "Sign in to ERPX Account" }
+                            div { class: "ptl-action-row",
+                                button {
+                                    class: "ptl-btn ptl-btn-ghost",
+                                    type: "button",
+                                    disabled: accept_token.read().is_some(),
+                                    onclick: move |_| on_accept.call(()),
+                                    "Accept while signed in"
+                                }
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -231,12 +1214,15 @@ pub fn TicketList(port: Arc<dyn PortalPort>) -> Element {
 #[allow(non_snake_case)]
 pub fn EnrollNotice(verified: bool) -> Element {
     rsx! {
-        main { class: "portal-enroll",
-            h1 { "Accept Customer Portal invitation" }
-            if verified {
-                p { "Your email is verified. Continue to accept the invitation." }
-            } else {
-                p { "Verify your email, then continue to accept the invitation." }
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            main { class: "ptl-enroll",
+                h1 { "Accept Customer Portal invitation" }
+                if verified {
+                    p { "Your email is verified. Continue to accept the invitation." }
+                } else {
+                    p { "Verify your email, then continue to accept the invitation." }
+                }
             }
         }
     }

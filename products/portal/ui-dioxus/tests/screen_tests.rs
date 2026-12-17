@@ -4,11 +4,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
-    HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord, QuickAccess,
-    TicketProjection,
+    HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls,
+    QuickAccess, TicketProjection,
 };
 use erpx_portal_product_ui::screens::{
-    error_line, record_rows, retryable, thread_rows, ticket_rows,
+    action_done, error_line, name_ok, note_ok, password_ok, quick_access_key, record_action_key,
+    record_open, record_rows, retryable, signup_ok, thread_rows, ticket_ack_key, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -23,12 +24,13 @@ fn run<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-type Call = (String, String, Vec<(String, String)>);
+type Call = (String, String, Vec<(String, String)>, String);
 
 #[derive(Clone)]
 struct Rec {
     log: Arc<Mutex<Vec<Call>>>,
     reply: Arc<Result<(u16, String), String>>,
+    post_reply: Arc<Result<(u16, String), String>>,
 }
 
 impl Rec {
@@ -36,6 +38,15 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            post_reply: Arc::new(Err("unexpected post".to_owned())),
+        }
+    }
+
+    fn posting(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((200, String::new()))),
+            post_reply: Arc::new(Ok((status, body.to_owned()))),
         }
     }
 
@@ -43,6 +54,7 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            post_reply: Arc::new(Err("unexpected post".to_owned())),
         }
     }
 
@@ -57,6 +69,7 @@ impl Transport for Rec {
             "GET".to_owned(),
             url.to_owned(),
             headers.to_vec(),
+            String::new(),
         ));
         match self.reply.as_ref() {
             Ok((status, body)) => Ok(TransportResponse {
@@ -71,14 +84,21 @@ impl Transport for Rec {
         &self,
         url: &str,
         headers: &[(String, String)],
-        _body: &str,
+        body: &str,
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             "POST".to_owned(),
             url.to_owned(),
             headers.to_vec(),
+            body.to_owned(),
         ));
-        Err("unexpected post".to_owned())
+        match self.post_reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -98,7 +118,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-const RECORD_BODY: &str = r#"{"data":{"items":[{"binding_id":"binding-1","binding_version":3,"order_id":"order-1","number":"SO-1","kind":"sales","state":"confirmed","due_date":"2026-02-01","currency":"THB","updated_at":10,"fulfillments":[{"number":"DN-1","createdAt":9,"recorded":true}],"actions":[{"action":"request_support","createdAt":8}],"sharedFiles":[{"linkId":"link-1","label":"Invoice","previewAvailable":true}],"purchase":{"mode":"enforced"}},{"binding_id":"binding-2","binding_version":1,"order_id":"order-2","number":"SO-2","kind":"quote","state":"converted","due_date":"2026-03-01","currency":"USD","updated_at":11,"fulfillments":[],"actions":[],"sharedFiles":[]}],"projectionVersion":"customer-order-v1"},"context":{}}"#;
+const RECORD_BODY: &str = r#"{"data":{"items":[{"binding_id":"binding-1","binding_version":3,"order_id":"order-1","number":"SO-1","kind":"sales","state":"confirmed","due_date":"2026-02-01","currency":"THB","updated_at":10,"fulfillments":[{"number":"DN-1","createdAt":9,"recorded":true}],"actions":[{"action":"request_support","createdAt":8}],"sharedFiles":[{"linkId":"link-1","label":"Invoice","previewAvailable":true}],"purchase":{"settleExisting":true,"history":true,"revision":"rev-1","identityRevision":"id-1"}},{"binding_id":"binding-2","binding_version":1,"order_id":"order-2","number":"SO-2","kind":"quote","state":"converted","due_date":"2026-03-01","currency":"USD","updated_at":11,"fulfillments":[],"actions":[],"sharedFiles":[]}],"projectionVersion":"customer-order-v1"},"context":{}}"#;
 
 const SCOPE_BODY: &str = r#"{"data":{"id":"binding-1","company_id":"co1","branch_id":"bkk","department_id":null,"version":3},"context":{}}"#;
 
@@ -199,7 +219,10 @@ fn http_list_records_parse_page_and_url() {
     assert_eq!(first.actions[0].action, "request_support");
     assert_eq!(first.shared_files[0].link_id, "link-1");
     assert!(first.shared_files[0].preview_available);
-    assert!(first.purchase.is_some());
+    let purchase = first.purchase.as_ref().expect("purchase");
+    assert!(purchase.open());
+    assert_eq!(purchase.revision, "rev-1");
+    assert_eq!(purchase.identity_revision, "id-1");
     assert!(first.support_threads.is_none());
     assert_eq!(page.pin_ids()[1], "order:binding-2");
     let calls = rec.calls();
@@ -455,6 +478,226 @@ fn http_malformed_rows_are_unavailable_not_partial() {
     let port = http(Rec::new(200, r#"{"data":[{"requestId":"r1"}]}"#));
     let err = run(port.list_support_threads("binding-1")).expect_err("malformed thread");
     assert!(matches!(err, PortalError::Unavailable(_)));
+}
+
+#[test]
+fn http_submit_record_action_posts_and_parses_receipt() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"customer-portal-action-1","bindingId":"binding-1","orderId":"order-1","action":"request_support","status":"recorded","createdAt":42}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.submit_record_action(
+        "binding-1",
+        3,
+        "request_support",
+        "  help please  ",
+        &[],
+        "portal-key-0001",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "customer-portal-action-1");
+    assert_eq!(receipt.binding_id, "binding-1");
+    assert_eq!(receipt.order_id, "order-1");
+    assert_eq!(receipt.action, "request_support");
+    assert_eq!(receipt.status, "recorded");
+    assert_eq!(receipt.created_at, 42);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/customer-portal/acme");
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("portal-key-0001"));
+    assert!(calls[0].3.contains(r#""bindingId":"binding-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""expectedBindingVersion":3"#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""action":"request_support""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""note":"help please""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""attachmentSetIds":[]"#), "{}", calls[0].3);
+}
+
+#[test]
+fn http_submit_record_action_rejects_bad_inputs_without_call() {
+    let rec = Rec::posting(200, "{}");
+    let port = http(rec.clone());
+    let long_note = "x".repeat(501);
+    for result in [
+        run(port.submit_record_action("binding-1", 3, "delete_everything", "", &[], "portal-key-0001")),
+        run(port.submit_record_action("binding-1", 0, "acknowledge_delivery", "", &[], "portal-key-0001")),
+        run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "short")),
+        run(port.submit_record_action("binding-1", 3, "request_support", &long_note, &[], "portal-key-0001")),
+        run(port.submit_record_action("binding-1", 3, "request_support", "", &["set-1".to_owned(), "set-1".to_owned()], "portal-key-0001")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_submit_record_action_conflict_and_mismatch() {
+    let port = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"CUSTOMER_PORTAL_BINDING_CHANGED","message":"Reload this document."}}"#,
+    ));
+    assert_eq!(
+        run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "portal-key-0001"))
+            .expect_err("conflict"),
+        PortalError::Conflict("Reload this document.".to_owned())
+    );
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"x1","bindingId":"binding-2","orderId":"order-1","action":"acknowledge_delivery","status":"recorded","createdAt":1}}"#,
+    ));
+    let err = run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "portal-key-0001"))
+        .expect_err("mismatch");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_acknowledge_ticket_posts_and_verifies_receipt() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"support-portal-ack-ack-key-0001","bindingId":"tb1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":77}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.acknowledge_ticket("tb1", 2, "resp-1", 1, "thanks", "ack-key-0001"))
+        .expect("receipt");
+    assert_eq!(receipt.binding_id, "tb1");
+    assert_eq!(receipt.response_id, "resp-1");
+    assert_eq!(receipt.response_version, 1);
+    assert_eq!(receipt.status, "acknowledged");
+    assert_eq!(receipt.created_at, 77);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/tickets/tb1/acknowledgements"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("ack-key-0001"));
+    assert!(calls[0].3.contains(r#""expectedBindingVersion":2"#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""responseId":"resp-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""responseVersion":1"#), "{}", calls[0].3);
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"support-portal-ack-other","bindingId":"tb1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":77}}"#,
+    ));
+    let err = run(port.acknowledge_ticket("tb1", 2, "resp-1", 1, "", "ack-key-0001")).expect_err("id mismatch");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn http_save_quick_access_posts_and_validates() {
+    let rec = Rec::posting(200, QUICK_BODY);
+    let port = http(rec.clone());
+    let quick = run(port.save_quick_access(Some(&["order:binding-1".to_owned()]), 2, "quick-key-0001"))
+        .expect("quick");
+    assert_eq!(quick.pinned_ids, Some(vec!["order:binding-1".to_owned()]));
+    assert_eq!(quick.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/quick-access"
+    );
+    assert!(calls[0].3.contains(r#""pinnedIds":["order:binding-1"]"#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""expectedVersion":2"#), "{}", calls[0].3);
+    let rec = Rec::posting(200, QUICK_BODY);
+    let port = http(rec.clone());
+    let seven: Vec<String> = (0..7).map(|index| format!("order:b{index}")).collect();
+    let err = run(port.save_quick_access(Some(&seven), 0, "quick-key-0001")).expect_err("seven pins");
+    assert!(matches!(err, PortalError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_enroll_signup_accept_and_validation() {
+    let rec = Rec::posting(200, r#"{"token":null,"user":{"id":"user-1"}}"#);
+    let port = http(rec.clone());
+    run(port.enroll_signup("invite-token", "  Ada  ", "correct-horse-12"))
+        .expect("signup");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/customer-portal/enroll");
+    assert!(calls[0].3.contains(r#""action":"signup""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""name":"Ada""#), "{}", calls[0].3);
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"}}"#,
+    );
+    let port = http(rec.clone());
+    let url = run(port.enroll_accept("invite-token")).expect("accept");
+    assert_eq!(url, "/customer-portal/acme");
+    assert!(rec.calls()[0].3.contains(r#""action":"accept""#));
+    let rec = Rec::posting(200, "{}");
+    let port = http(rec.clone());
+    for result in [
+        run(port.enroll_signup("", "Ada", "correct-horse-12")),
+        run(port.enroll_signup("tok", "   ", "correct-horse-12")),
+        run(port.enroll_signup("tok", "Ada", "short")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(matches!(
+        run(port.enroll_accept("")),
+        Err(PortalError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn validators_keys_and_purchase_gates() {
+    assert!(note_ok(""));
+    assert!(note_ok(&"x".repeat(500)));
+    assert!(!note_ok(&"x".repeat(501)));
+    assert!(!note_ok("a\u{0007}b"));
+    assert!(name_ok("Ada"));
+    assert!(!name_ok("  "));
+    assert!(!name_ok(&"x".repeat(101)));
+    assert!(password_ok("correct-horse-12"));
+    assert!(!password_ok("short"));
+    assert!(signup_ok("tok", "Ada", "correct-horse-12"));
+    assert!(!signup_ok("", "Ada", "correct-horse-12"));
+    let first = record_action_key("binding-1", 3, "request_support", "help");
+    assert_eq!(first, record_action_key("binding-1", 3, "request_support", " help "));
+    assert_ne!(first, record_action_key("binding-1", 3, "request_support", "other"));
+    assert!(erpx_client::wire::valid_command_key(&first));
+    assert!(erpx_client::wire::valid_command_key(&ticket_ack_key("tb1", "resp-1", 1, "")));
+    assert!(erpx_client::wire::valid_command_key(&quick_access_key(Some(&["order:a".to_owned()]), 0)));
+    assert!(erpx_client::wire::valid_command_key(&quick_access_key(None, 0)));
+    let mut record = sample_page().items[0].clone();
+    assert!(record_open(&record));
+    assert!(!action_done(&record, "acknowledge_delivery"));
+    record.purchase = Some(PurchaseControls {
+        settle_existing: true,
+        history: false,
+        revision: "rev".to_owned(),
+        identity_revision: "id".to_owned(),
+    });
+    assert!(!record_open(&record));
+    record.purchase = Some(PurchaseControls {
+        settle_existing: false,
+        history: true,
+        revision: "rev".to_owned(),
+        identity_revision: "id".to_owned(),
+    });
+    assert!(!record_open(&record));
+    assert_eq!(
+        error_line(&PortalError::Conflict("changed".to_owned())),
+        "changed"
+    );
+    assert!(!retryable(&PortalError::Conflict("changed".to_owned())));
+}
+
+#[test]
+fn http_malformed_purchase_is_unavailable_not_partial() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"binding_id":"binding-1","binding_version":1,"order_id":"order-1","number":"SO-1","kind":"sales","state":"confirmed","due_date":"2026-02-01","currency":"THB","updated_at":10,"fulfillments":[],"actions":[],"sharedFiles":[],"purchase":{"mode":"enforced"}}],"projectionVersion":"customer-order-v1"}}"#,
+    ));
+    let err = run(port.list_records()).expect_err("malformed purchase");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
 }
 
 #[test]

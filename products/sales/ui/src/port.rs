@@ -1009,7 +1009,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let reason = reason.trim();
-            if !(3..=500).contains(&reason.len()) {
+            if !(3..=500).contains(&reason.chars().count()) {
                 return Err(SalesError::Invalid(
                     "Add a reservation reason of 3 to 500 characters.".into(),
                 ));
