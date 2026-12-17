@@ -869,7 +869,7 @@ fn progress_bar(progress: &Progress) -> Element {
     let text = progress_text(progress);
     rsx! {
         div { class: "lrn-progress",
-            div { class: "lrn-bar", role: "progressbar", aria_label: "Course progress",
+            div { class: "lrn-bar", role: "progressbar", aria_label: "Course progress", aria_valuenow: "{pct}", aria_valuemin: "0", aria_valuemax: "100",
                 div { class: "lrn-bar-fill", style: "width: {pct}%;" }
             }
             p { class: "lrn-muted lrn-progress-text", "{text}" }
