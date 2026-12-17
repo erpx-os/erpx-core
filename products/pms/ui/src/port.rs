@@ -663,6 +663,24 @@ impl<T: Transport> HttpPmsPort<T> {
         }
     }
 
+    fn detail_body(&self, id: &str) -> Result<Value, PmsError> {
+        let suffix = format!("?view=detail&id={}", escape(id));
+        let reply = self.get(&suffix)?;
+        data_of(&reply.body)
+    }
+
+    fn detail_opt(&self, id: &str) -> Result<Option<Value>, PmsError> {
+        let suffix = format!("?view=detail&id={}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["PMS_RECORD_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        match snapshot_of(&data)? {
+            Some(_) => Ok(Some(data)),
+            None => Ok(None),
+        }
+    }
+
     fn post(
         &self,
         suffix: &str,
@@ -697,11 +715,7 @@ impl<T: Transport> HttpPmsPort<T> {
     }
 
     fn stay_facts(&self, id: &str) -> Result<(String, i64, i64), PmsError> {
-        let suffix = format!("/front-desk?selectedId={}", escape(id));
-        let Some(reply) = self.get_opt(&suffix, &[])? else {
-            return Err(PmsError::NotFound);
-        };
-        let data = data_of(&reply.body)?;
+        let data = self.detail_body(id)?;
         let Some(snapshot) = snapshot_of(&data)? else {
             return Err(bad("missing snapshot in PMS response"));
         };
@@ -779,7 +793,6 @@ struct Meta {
     ids: Vec<String>,
     page: u32,
     has_next: bool,
-    selected_id: Option<String>,
 }
 
 fn snapshot_of(data: &Value) -> Result<Option<&Value>, PmsError> {
@@ -825,16 +838,10 @@ fn meta_of(snapshot: &Value) -> Result<Meta, PmsError> {
         .get("hasNext")
         .and_then(Value::as_bool)
         .ok_or_else(|| bad("missing hasNext in PMS response"))?;
-    let selected_id = match meta.get("selectedId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
-        Some(_) => return Err(bad("malformed selectedId in PMS response")),
-    };
     Ok(Meta {
         ids,
         page,
         has_next,
-        selected_id,
     })
 }
 
@@ -853,6 +860,12 @@ fn records_of(snapshot: &Value) -> Result<&Vec<Value>, PmsError> {
         .get("records")
         .and_then(Value::as_array)
         .ok_or_else(|| bad("missing records in PMS response"))
+}
+
+fn row_by_id<'a>(snapshot: &'a Value, id: &str) -> Result<Option<&'a Value>, PmsError> {
+    Ok(records_of(snapshot)?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id)))
 }
 
 fn row_kind(row: &Value) -> Result<&str, PmsError> {
@@ -1268,26 +1281,19 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if id.is_empty() {
                 return Err(PmsError::Invalid("room id is required".into()));
             }
-            let suffix = format!("/rooms?selectedId={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &[])? else {
+            let Some(data) = self.detail_opt(id)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
             let Some(snapshot) = snapshot_of(&data)? else {
                 return Ok(None);
             };
-            let meta = meta_of(snapshot)?;
-            let rooms = rooms_of(snapshot)?;
-            match rooms.iter().find(|room| room.id == id) {
-                Some(room) => Ok(Some(room.clone())),
-                None => {
-                    if meta.selected_id.as_deref() == Some(id) {
-                        Err(bad("selected room missing from PMS response"))
-                    } else {
-                        Ok(None)
-                    }
-                }
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected room missing from PMS response"));
+            };
+            if row_kind(row)? != "room" {
+                return Ok(None);
             }
+            Ok(Some(room_of(row)?))
         })
     }
 
@@ -1316,26 +1322,21 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if id.is_empty() {
                 return Err(PmsError::Invalid("stay id is required".into()));
             }
-            let suffix = format!("/front-desk?selectedId={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &[])? else {
+            let Some(data) = self.detail_opt(id)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
             let Some(snapshot) = snapshot_of(&data)? else {
                 return Ok(None);
             };
-            let meta = meta_of(snapshot)?;
-            let stays = stays_of(snapshot)?;
-            match stays.iter().find(|stay| stay.id == id) {
-                Some(stay) => Ok(Some(stay.clone())),
-                None => {
-                    if meta.selected_id.as_deref() == Some(id) {
-                        Err(bad("selected stay missing from PMS response"))
-                    } else {
-                        Ok(None)
-                    }
-                }
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected stay missing from PMS response"));
+            };
+            if row_kind(row)? != "stay" {
+                return Ok(None);
             }
+            let currency =
+                currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
+            Ok(Some(stay_of(row, &currency)?))
         })
     }
 
@@ -1344,20 +1345,16 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if stay_id.is_empty() {
                 return Err(PmsError::Invalid("stay id is required".into()));
             }
-            let suffix = format!("/front-desk?selectedId={}", escape(stay_id));
-            let Some(reply) = self.get_opt(&suffix, &[])? else {
+            let Some(data) = self.detail_opt(stay_id)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
             let Some(snapshot) = snapshot_of(&data)? else {
                 return Ok(None);
             };
-            let meta = meta_of(snapshot)?;
-            let stays = stays_of(snapshot)?;
-            if !stays.iter().any(|stay| stay.id == stay_id) {
-                if meta.selected_id.as_deref() == Some(stay_id) {
-                    return Err(bad("selected stay missing from PMS response"));
-                }
+            let Some(row) = row_by_id(snapshot, stay_id)? else {
+                return Err(bad("selected stay missing from PMS response"));
+            };
+            if row_kind(row)? != "stay" {
                 return Ok(None);
             }
             folio_of(snapshot, &data, stay_id)
@@ -1369,22 +1366,29 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             if stay_id.is_empty() {
                 return Err(PmsError::Invalid("stay id is required".into()));
             }
-            let suffix = format!("/front-desk?selectedId={}", escape(stay_id));
-            let Some(reply) = self.get_opt(&suffix, &[])? else {
+            let Some(data) = self.detail_opt(stay_id)? else {
                 return Ok(Vec::new());
             };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(Vec::new());
+            };
+            let Some(row) = row_by_id(snapshot, stay_id)? else {
+                return Err(bad("selected stay missing from PMS response"));
+            };
+            if row_kind(row)? != "stay" {
+                return Ok(Vec::new());
+            }
+            let guest_id = req_text(req_data(row)?, &["guestId"], true, "guest")?.to_owned();
+            let mut suffix = "?view=choices&kind=guest".to_owned();
+            if guest_id.chars().count() <= 128 {
+                suffix.push_str("&selectedId=");
+                suffix.push_str(&escape(&guest_id));
+            }
+            let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
             let Some(snapshot) = snapshot_of(&data)? else {
                 return Ok(Vec::new());
             };
-            let meta = meta_of(snapshot)?;
-            let stays = stays_of(snapshot)?;
-            if !stays.iter().any(|stay| stay.id == stay_id) {
-                if meta.selected_id.as_deref() == Some(stay_id) {
-                    return Err(bad("selected stay missing from PMS response"));
-                }
-                return Ok(Vec::new());
-            }
             guests_of(snapshot)
         })
     }

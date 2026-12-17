@@ -4,7 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    Fut, HttpPmsPort, PmsError, PmsPort, Room, RoomPage, Stay, StayPage,
+    Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomPage, Stay, StayAction, StayIntent,
+    StayPage,
 };
 use erpx_pms_product_ui::screens::{
     Pick, error_line, find_room, find_stay, money, pick_room, pick_stay, retryable, room_rows,
@@ -281,6 +282,87 @@ fn http(transport: Rec) -> HttpPmsPort<Rec> {
     .with_context(ctx())
 }
 
+type Calls = Vec<(String, String, Vec<(String, String)>)>;
+type Reply = Result<(u16, String), String>;
+type Gets = Vec<(String, Reply)>;
+
+#[derive(Clone)]
+struct RouteRec {
+    log: Arc<Mutex<Calls>>,
+    gets: Gets,
+    post_reply: Reply,
+}
+
+impl RouteRec {
+    fn new(gets: Gets, post_reply: Reply) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            gets,
+            post_reply,
+        }
+    }
+
+    fn calls(&self) -> Calls {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for RouteRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        for (needle, reply) in &self.gets {
+            if url.contains(needle.as_str()) {
+                return match reply {
+                    Ok((status, body)) => Ok(TransportResponse {
+                        status: *status,
+                        body: body.clone(),
+                    }),
+                    Err(message) => Err(message.clone()),
+                };
+            }
+        }
+        Err(format!("no route for {url}"))
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match &self.post_reply {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
+fn route_http(transport: RouteRec) -> HttpPmsPort<RouteRec> {
+    HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn ok(status: u16, body: &str) -> Reply {
+    Ok((status, body.to_owned()))
+}
+
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -375,10 +457,10 @@ fn http_list_stays_parse_page() {
 }
 
 #[test]
-fn http_get_room_parse_selected() {
+fn http_get_room_parse_detail() {
     let rec = Rec::new(
         200,
-        r##"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"r1","kind":"room","version":1,"updatedAt":100,"data":{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean","dnd":false}}],"listMeta":{"section":"rooms","kind":"room","ids":["r1"],"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":false,"selectedId":"r1"}},"defaultDate":"2026-01-01"},"context":{}}"##,
+        r##"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"r1","kind":"room","version":1,"updatedAt":100,"data":{"number":"101","typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean","dnd":false}}]},"defaultDate":"2026-01-01","permissions":[],"userId":"u1"},"context":{}}"##,
     );
     let port = http(rec.clone());
     let got = run(port.get_room("r1")).expect("room");
@@ -386,18 +468,38 @@ fn http_get_room_parse_selected() {
     assert_eq!(room.number, "101");
     assert_eq!(room.cleanliness, "clean");
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/rooms?selectedId=r1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
+    );
+    let rec = Rec::new(
+        200,
+        &detail_body(&format!("[{}]", room_row("r/1", room_data())), "[]"),
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_room("r/1")).expect("room");
+    assert_eq!(got.map(|room| room.id), Some("r/1".to_owned()));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r%2F1"
     );
 }
 
 #[test]
-fn http_get_stay_parse_selected() {
-    let rec = Rec::new(
-        200,
-        r##"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"s1","kind":"stay","version":2,"updatedAt":200,"data":{"reservationId":"res1","guestId":"g1","typeId":"deluxe","rateId":"rate1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","guestAccountId":"ga1","prices":[{"date":"2026-01-01","net":170000,"service":17000,"tax":11900,"total":198900}],"segments":[]}}],"listMeta":{"section":"front-desk","kind":"stay","ids":[],"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":false,"selectedId":"s1"}},"defaultDate":"2026-01-01"},"context":{}}"##,
+fn http_get_stay_parse_detail() {
+    let body = detail_body(
+        &format!(
+            "[{}]",
+            stay_row(
+                "s1",
+                r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","guestAccountId":"ga1","prices":[{"date":"2026-01-01","net":170000,"service":17000,"tax":11900,"total":198900}]}"#
+            )
+        ),
+        "[]",
     );
+    let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let got = run(port.get_stay("s1")).expect("stay");
     let stay = got.expect("some stay");
@@ -405,9 +507,10 @@ fn http_get_stay_parse_selected() {
     assert_eq!(stay.currency, "THB");
     assert_eq!(stay.guest_id, "g1");
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/front-desk?selectedId=s1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=s1"
     );
 }
 
@@ -458,7 +561,7 @@ fn http_not_found_is_error_not_none() {
         r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
     ));
     assert_eq!(
-        run(port.get_stay("s9")).expect_err("read must fail"),
+        run(port.list_stays(None)).expect_err("list read must fail"),
         PmsError::NotFound
     );
     let port = http(Rec::new(
@@ -511,6 +614,19 @@ fn http_validation_errors_stay_local() {
     );
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
+    let err = run(port.get_folio("")).expect_err("empty folio id must fail");
+    assert_eq!(
+        err,
+        PmsError::Invalid("stay id is required".to_owned())
+    );
+    let err = run(port.list_guests("")).expect_err("empty guest stay must fail");
+    assert_eq!(
+        err,
+        PmsError::Invalid("stay id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
     let err = run(port.list_stays(Some("nope"))).expect_err("bad cursor must fail");
     assert_eq!(
         err,
@@ -544,6 +660,22 @@ fn stay_data() -> &'static str {
 fn meta(ids: &str, has_next: bool) -> String {
     format!(
         r##"{{"section":"rooms","kind":"room","ids":{ids},"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":{has_next}}}"##
+    )
+}
+
+fn detail_body(records: &str, permissions: &str) -> String {
+    format!(
+        r##"{{"data":{{"properties":[],"snapshot":{{"property":{{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{{"currency":"THB"}}}} ,"records":{records}}},"defaultDate":"2026-01-01","permissions":{permissions},"userId":"u1"}},"context":{{}}}}"##
+    )
+}
+
+fn account_row(id: &str, data: &str) -> String {
+    format!(r##"{{"id":"{id}","kind":"guest_account","version":1,"updatedAt":100,"data":{data}}}"##)
+}
+
+fn guest_row(id: &str, name: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"guest","version":1,"updatedAt":100,"data":{{"name":"{name}"}}}}"##
     )
 }
 
@@ -648,18 +780,23 @@ fn http_list_rooms_empty_ids_page_is_empty() {
 }
 
 #[test]
-fn http_get_room_absent_and_selected_rules() {
-    let body = board(
-        &format!("[{}]", room_row("r1", room_data())),
-        &meta(r#"["r1"]"#, false),
-    );
-    let port = http(Rec::new(200, &body));
+fn http_detail_absent_kind_and_shape_rules() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
+    ));
     assert_eq!(run(port.get_room("r9")).expect("read"), None);
-    let selected = board(
-        &format!("[{}]", room_row("r1", room_data())),
-        r#"{"section":"rooms","kind":"room","ids":["r1"],"page":0,"hasNext":false,"selectedId":"r9"}"#,
-    );
-    let port = http(Rec::new(200, &selected));
+    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
+    assert_eq!(run(port.get_folio("s9")).expect("read"), None);
+    let body = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_room("s1")).expect("read"), None);
+    let body = detail_body(&format!("[{}]", room_row("r1", room_data())), "[]");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_stay("r1")).expect("read"), None);
+    assert_eq!(run(port.get_folio("r1")).expect("read"), None);
+    assert!(run(port.list_guests("r1")).expect("read").is_empty());
+    let port = http(Rec::new(200, &body));
     assert!(matches!(
         unavailable(run(port.get_room("r9"))),
         PmsError::Unavailable(_)
@@ -670,7 +807,9 @@ fn http_get_room_absent_and_selected_rules() {
     ));
     assert_eq!(run(port.get_room("r9")).expect("read"), None);
     assert_eq!(run(port.get_stay("s9")).expect("read"), None);
-    let bad = board(
+    assert_eq!(run(port.get_folio("s9")).expect("read"), None);
+    assert!(run(port.list_guests("s9")).expect("read").is_empty());
+    let bad = detail_body(
         &format!(
             "[{}]",
             room_row(
@@ -678,7 +817,7 @@ fn http_get_room_absent_and_selected_rules() {
                 r#"{"typeId":"deluxe","building":"A","floor":"1","active":true,"cleanliness":"clean"}"#
             )
         ),
-        &meta(r#"["r1"]"#, false),
+        "[]",
     );
     let port = http(Rec::new(200, &bad));
     assert!(matches!(
@@ -751,16 +890,22 @@ fn http_list_stays_price_derivation_and_redaction() {
 }
 
 #[test]
-fn http_get_stay_absent_is_none() {
-    let body = board(
-        &format!("[{}]", stay_row("s1", stay_data())),
-        &meta(r#"["s1"]"#, false),
-    );
-    let port = http(Rec::new(200, &body));
-    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
+fn http_get_stay_detail_found_and_missing() {
+    let body = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
     let found = run(port.get_stay("s1")).expect("read").expect("stay");
     assert_eq!(found.total_minor, 117);
     assert_eq!(found.currency, "THB");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=s1"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_stay("s9")).expect("read"), None);
 }
 
 #[test]
@@ -786,4 +931,174 @@ fn http_detail_denied_and_transport_fail() {
         unavailable(run(port.get_stay("s1"))),
         PmsError::Unavailable("The hotel front desk could not be read.".to_owned())
     );
+}
+
+#[test]
+fn http_get_folio_detail_reads() {
+    let records = format!(
+        "[{},{}]",
+        stay_row(
+            "s1",
+            r#"{"guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","guestAccountId":"ga1","prices":[]}"#
+        ),
+        account_row(
+            "ga1",
+            r#"{"state":"open","due":1500,"advance":500,"deposit":200}"#
+        )
+    );
+    let rec = Rec::new(200, &detail_body(&records, r#"["pms.cashier"]"#));
+    let port = http(rec.clone());
+    let folio = run(port.get_folio("s1")).expect("folio").expect("some folio");
+    assert_eq!(folio.account_id, "ga1");
+    assert_eq!(folio.state, "open");
+    assert_eq!(folio.due_minor, Some(1500));
+    assert_eq!(folio.advance_minor, Some(500));
+    assert_eq!(folio.deposit_minor, Some(200));
+    assert_eq!(folio.currency, "THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=s1"
+    );
+    let port = http(Rec::new(200, &detail_body(&records, "[]")));
+    let folio = run(port.get_folio("s1")).expect("folio").expect("some folio");
+    assert_eq!(folio.account_id, "ga1");
+    assert_eq!(folio.due_minor, None);
+    assert_eq!(folio.advance_minor, None);
+    assert_eq!(folio.deposit_minor, None);
+    let linked = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let port = http(Rec::new(200, &linked));
+    assert_eq!(run(port.get_folio("s1")).expect("folio"), None);
+}
+
+#[test]
+fn http_list_guests_choices_reads() {
+    let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let choices = detail_body(
+        &format!(
+            "[{},{},{},{}]",
+            guest_row("g2", "Bob"),
+            guest_row("g1", "Ada"),
+            guest_row("g2", "Bob"),
+            guest_row("g3", "Cid")
+        ),
+        "[]",
+    );
+    let rec = RouteRec::new(
+        vec![
+            ("view=detail".to_owned(), ok(200, &detail)),
+            ("view=choices".to_owned(), ok(200, &choices)),
+        ],
+        Err("post is not used by reads".to_owned()),
+    );
+    let port = route_http(rec.clone());
+    let guests = run(port.list_guests("s1")).expect("guests");
+    assert_eq!(
+        guests,
+        vec![
+            GuestOption {
+                id: "g1".to_owned(),
+                name: "Ada".to_owned(),
+            },
+            GuestOption {
+                id: "g2".to_owned(),
+                name: "Bob".to_owned(),
+            },
+            GuestOption {
+                id: "g3".to_owned(),
+                name: "Cid".to_owned(),
+            },
+        ]
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=s1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=choices&kind=guest&selectedId=g1"
+    );
+    let rec = RouteRec::new(
+        vec![(
+            "view=detail".to_owned(),
+            ok(
+                404,
+                r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
+            ),
+        )],
+        Err("post is not used by reads".to_owned()),
+    );
+    let port = route_http(rec.clone());
+    assert!(run(port.list_guests("s9")).expect("guests").is_empty());
+    assert_eq!(rec.calls().len(), 1);
+    let rec = RouteRec::new(
+        vec![
+            ("view=detail".to_owned(), ok(200, &detail)),
+            (
+                "view=choices".to_owned(),
+                ok(
+                    403,
+                    r#"{"error":{"code":"PMS_CHOICES_FORBIDDEN","message":"Guest and allocation choices require hotel operation permission."}}"#,
+                ),
+            ),
+        ],
+        Err("post is not used by reads".to_owned()),
+    );
+    let port = route_http(rec);
+    assert_eq!(
+        run(port.list_guests("s1")).expect_err("must be unauthorized"),
+        PmsError::Unauthorized
+    );
+}
+
+#[test]
+fn http_stay_action_uses_detail_facts() {
+    let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = StayIntent {
+        stay_id: "s1".to_owned(),
+        action: StayAction::CheckIn,
+        key: "key-12345678".to_owned(),
+    };
+    let data = run(port.stay_action(&intent)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=s1"
+    );
+    assert!(calls[1].0.starts_with("POST {"), "post call: {}", calls[1].0);
+    assert!(calls[1].0.contains(r#""operation":"stay.check_in""#));
+    assert!(calls[1].0.contains(r#""propertyId":"prop1""#));
+    assert!(calls[1].0.contains(r#""expectedVersion":1"#));
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms"
+    );
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let rec = RouteRec::new(
+        vec![(
+            "view=detail".to_owned(),
+            ok(
+                404,
+                r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
+            ),
+        )],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    assert_eq!(
+        run(port.stay_action(&intent)).expect_err("must be not found"),
+        PmsError::NotFound
+    );
+    assert_eq!(rec.calls().len(), 1);
 }

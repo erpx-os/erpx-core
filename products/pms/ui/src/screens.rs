@@ -964,7 +964,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             }
             if guest_ok {
                 div { class: "pms-action-form",
-                    p { class: "pms-muted", "Changing the guest reassigns this stay from {stay.guest_id}. Only guests linked to stays on this page are listed; the hotel confirms the new guest exists before saving." }
+                    p { class: "pms-muted", "Changing the guest reassigns this stay from {stay.guest_id}. Guests from this hotel are listed by name; the hotel confirms the new guest exists before saving." }
                     if guests_waiting {
                         p { class: "pms-muted", "Loading guests…" }
                     }
