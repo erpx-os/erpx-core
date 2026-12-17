@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 20/95 | 0 | 0 | 1 | 70 | 4 |
+| P05 | 22/95 | 0 | 0 | 1 | 68 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
 | P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
@@ -86,7 +86,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-FINANCE-01 · [done](delivery/p05-finance.md) · Define scope
 - [ ] P05-FINANCE-02 · [review](delivery/p05-finance.md) · Standalone use
 - [ ] P05-FINANCE-03 · [review](delivery/p05-finance.md) · Open in ERPX
-- [ ] P05-FINANCE-04 · [review](delivery/p05-finance.md) · Verify correctness
+- [x] P05-FINANCE-04 · [done](delivery/p05-finance.md) · Verify correctness
 - [ ] P05-FINANCE-05 · [review](delivery/p05-finance.md) · Submit for release review
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [review](delivery/p05-people.md) · Standalone use
@@ -156,7 +156,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-CUSTOMER-01 · [done](delivery/p05-customer.md) · Define scope
 - [ ] P05-CUSTOMER-02 · [review](delivery/p05-customer.md) · Standalone use
 - [ ] P05-CUSTOMER-03 · [review](delivery/p05-customer.md) · Open in ERPX
-- [ ] P05-CUSTOMER-04 · [review](delivery/p05-customer.md) · Verify correctness
+- [x] P05-CUSTOMER-04 · [done](delivery/p05-customer.md) · Verify correctness
 - [ ] P05-CUSTOMER-05 · [review](delivery/p05-customer.md) · Submit for release review
 - [ ] P05-EXIT-NEXT-MAP · [in_progress](delivery/p05-exit-next.md) · Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement
 - [ ] P05-EXIT-NEXT-RUNTIME · planned · Remove active Next.js and React runtimes after replacements are proven

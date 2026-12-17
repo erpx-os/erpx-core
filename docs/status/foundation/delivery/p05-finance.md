@@ -268,3 +268,7 @@ Blockers that keep Finance itself out of release and keep every legacy Finance r
 5. No Shell-integration, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 entry-criteria gate above was not re-evaluated by this submission.
 
 Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no Finance journey may be retired per §4.
+
+## 2026-12-17 lead acceptance update
+
+REV-FINANCE-04 tokenized the stylesheet and added the reduced-motion guard (committed 3571ad297d34) and REV-FINANCE-05 independently passed every acceptance criterion: 88 unit + 28 integration passed, 0 failed (erpx-finance-product-ui, container, CARGO_BUILD_JOBS=2). P05-FINANCE-04 (Verify correctness) is done for the implemented slice. P05-FINANCE-05 stays in review. Design note: a read-only user still sees write buttons and is rejected on submit (server-authoritative, fail closed); client-side role hiding is a separate cross-cutting change. The 18 pre-existing server runtime failures remain tracked separately and are not covered by this UI acceptance.

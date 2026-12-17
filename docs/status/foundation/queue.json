@@ -493,7 +493,7 @@
     {
       "id": "P05-FINANCE-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-finance.md",
       "resources": [
@@ -1151,7 +1151,7 @@
     {
       "id": "P05-CUSTOMER-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [

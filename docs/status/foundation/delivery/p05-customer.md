@@ -285,3 +285,7 @@ Blockers to family certification (all currently open):
 
 
 
+
+## 2026-12-17 lead acceptance update
+
+REV-CUSTOMER-04 fixed the scoped stylesheet gap (committed bbe6c8ed74) and REV-CUSTOMER-05 independently passed every acceptance criterion: 53 unit + 23 integration passed, 0 failed (erpx-customer-product-ui, container, CARGO_BUILD_JOBS=2). P05-CUSTOMER-04 (Verify correctness) is done for the implemented slice. P05-CUSTOMER-05 stays in review pending the live round trip. Minor residual: standalone hex fallbacks differ slightly from foundation token values, a fleet-wide convention to align later.
