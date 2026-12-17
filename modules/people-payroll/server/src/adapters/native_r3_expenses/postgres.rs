@@ -78,26 +78,22 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .map_err(|_| unavailable())?
                 .map(Value::String),
         )),
-        "INT8" | "INT4" | "INT2" | "OID" => {
-            let value = row
-                .try_get::<Option<i64>, _>(index)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<i32>, _>(index)
-                        .ok()
-                        .flatten()
-                        .map(i64::from)
-                });
-            match value {
-                Some(number) => Ok(json!(number)),
-                None => {
-                    row.try_get::<Option<i64>, _>(index)
-                        .map_err(|_| unavailable())?;
-                    Ok(Value::Null)
-                }
-            }
-        }
+        "INT8" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
+        "INT4" => match row.try_get::<Option<i32>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "INT2" => match row.try_get::<Option<i16>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "OID" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
         "FLOAT8" | "FLOAT4" => Ok(null(
             row.try_get::<Option<f64>, _>(index)
                 .map_err(|_| unavailable())?
