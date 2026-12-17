@@ -207,6 +207,21 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
                 "Publish a supplementary menu only after a published version exists to classify against.",
             )
         })?;
+    let pending = ports.pending_review(&draft.id, &draft.company_id).await?;
+    let draft = match pending {
+        Some((stored, _)) => {
+            if stored != draft {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "MENU_PUBLISH_STORED_DRAFT_MISMATCH",
+                    "Publish only the exact stored pending draft; the submitted draft does not match the version under review.",
+                )
+                .into());
+            }
+            stored
+        }
+        None => draft,
+    };
     let assessment = classify_menu_impact(&published, &draft);
     let record = assessment.clone().decide(
         input.decision,
@@ -1291,5 +1306,123 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    fn medium_draft() -> MenuDefinition {
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields.push(extra_field());
+        draft
+    }
+
+    async fn land_pending(fake: &mut Fake, draft: &MenuDefinition) -> MenuPublishGate {
+        let gate = publish_menu_definition(
+            fake,
+            &publish_input(
+                draft,
+                MenuHumanDecision::Pending,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        gate
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_forged_body_fails_closed_and_persists_nothing() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending_before.0, stored);
+        let mut forged_title = stored.clone();
+        forged_title.title = "Forged title".to_owned();
+        let mut forged_version = stored.clone();
+        forged_version.version = 3;
+        for forged in [forged_title, forged_version] {
+            let error = publish_menu_definition(
+                &mut fake,
+                &publish_input(
+                    &forged,
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "MENU_PUBLISH_STORED_DRAFT_MISMATCH");
+        }
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.title, "Shift record");
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_identical_body_publishes_stored_draft() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(gate.assessment.published_version, 1);
+        assert_eq!(gate.assessment.draft_version, 2);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Medium);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, stored.version);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.title, stored.title);
+        assert_eq!(saved.storage, stored.storage);
+        assert_eq!(saved.fields, stored.fields);
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.draft_version, 2);
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_denied_decision_leaves_pending_intact() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishDenied,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.title, "Shift record");
+        assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
+        assert!(fake.published_gate.is_none());
     }
 }
