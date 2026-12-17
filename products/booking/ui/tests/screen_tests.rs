@@ -3,14 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_booking_product_ui::port::{
-    BookingError, BookingPort, DocumentEntry, DocumentRow, Fut, Guest, GuestDocument, Hotel,
-    HotelImage, HotelRecord, HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night,
-    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice,
-    RoomContent, SearchInput, reserve_key, valid_checkout_url,
+    BookingError, BookingPort, ChangeItem, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
+    DocumentRow, EditRoom, Fut, Guest, GuestDocument, Hotel, HotelImage, HotelRecord,
+    HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases,
+    Quote, QuoteGrant, QuoteLine, Receipt, RefundRow, ReserveIn, RoomChoice, RoomContent,
+    SearchInput, reserve_key, uuid_key, valid_checkout_url,
 };
 use erpx_booking_product_ui::screens::{
-    Pick, child_ages_of, entry_row, error_line, find_hotel, hotel_rows, manage_href, money,
-    offer_row, pick_hotel, purchase_label, retryable, room_row, search_of,
+    Pick, child_ages_of, edit_of, entry_row, error_line, find_hotel, guest_of, hotel_rows,
+    manage_href, money, offer_row, pick_hotel, purchase_label, retryable, room_of, room_row,
+    search_of,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
@@ -516,7 +518,7 @@ fn managed_json() -> Value {
         "paymentState": "received",
         "currency": "THB",
         "total": 300000,
-        "rooms": [{"id": "room-1", "roomName": "Deluxe Sea View", "arrival": "2026-11-01", "departure": "2026-11-03", "state": "reserved"}],
+        "rooms": [{"id": "room-1", "typeId": "deluxe", "rateId": "flex", "roomName": "Deluxe Sea View", "arrival": "2026-11-01", "departure": "2026-11-03", "adults": 2, "childAges": [7], "state": "reserved"}],
         "purchases": {"newWork": true, "settleExisting": false, "history": true},
         "editableRates": [{"id": "flex", "typeId": "deluxe", "name": "Flexible", "roomName": "Deluxe Sea View"}],
         "refundState": null,
@@ -536,6 +538,10 @@ fn http_manage_by_token_request_and_parse() {
     assert_eq!(found.guest_email, "ada@example.com");
     assert_eq!(found.total, 300000);
     assert_eq!(found.rooms[0].room_name, "Deluxe Sea View");
+    assert_eq!(found.rooms[0].type_id, "deluxe");
+    assert_eq!(found.rooms[0].rate_id, "flex");
+    assert_eq!(found.rooms[0].adults, 2);
+    assert_eq!(found.rooms[0].child_ages, vec![7]);
     assert!(found.purchases.new_work);
     assert!(!found.purchases.settle_existing);
     assert!(found.purchases.history);
@@ -818,9 +824,13 @@ impl Mock {
                 payment_state: "received".to_owned(),
                 rooms: vec![ManagedRoom {
                     id: "room-1".to_owned(),
+                    type_id: "deluxe".to_owned(),
+                    rate_id: "flex".to_owned(),
                     room_name: "Deluxe Sea View".to_owned(),
                     arrival: "2026-11-01".to_owned(),
                     departure: "2026-11-03".to_owned(),
+                    adults: 2,
+                    child_ages: vec![7],
                     state: "reserved".to_owned(),
                 }],
                 purchases: Purchases {
@@ -998,6 +1008,78 @@ impl BookingPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(receipt),
+            }
+        })
+    }
+
+    fn change_quote<'a>(
+        &'a self,
+        token: &'a str,
+        kind: ChangeKind,
+        items: &'a [EditRoom],
+    ) -> Fut<'a, ChangeQuote> {
+        let found = (token == "mgmt-1").then(|| {
+            let change = kind == ChangeKind::Change;
+            let mut due_now = 0;
+            let mut rows = Vec::new();
+            for edit in items {
+                if change {
+                    due_now += 300000;
+                }
+                rows.push(ChangeItem {
+                    stay_id: edit.stay_id.clone(),
+                    old_total: 300000,
+                    new_total: if change { 300000 } else { 0 },
+                    fee: 0,
+                    due_at_hotel: 0,
+                    due_now: if change { 300000 } else { 0 },
+                    refund: 0,
+                    quote: if change { Some(sample_quote()) } else { None },
+                });
+            }
+            ChangeQuote {
+                token: "prop-1.sig".to_owned(),
+                kind,
+                reservation_id: "res-1".to_owned(),
+                version: 2,
+                expires_at: 1793500000,
+                due_now,
+                refund: 0,
+                fee: 0,
+                items: rows,
+            }
+        });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or_else(|| BookingError::Unauthorized),
+            }
+        })
+    }
+
+    fn change_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        _kind: ChangeKind,
+        _proposal_token: &'a str,
+        _key: &'a str,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        let found = (token == "mgmt-1").then(|| ChangeReceipt {
+            id: booking_id.to_owned(),
+            number: booking_number.to_owned(),
+            state: "confirmed".to_owned(),
+            checkout_url: None,
+            attempt_token: None,
+            expires_at: None,
+        });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or_else(|| BookingError::Unauthorized),
             }
         })
     }
@@ -1313,6 +1395,18 @@ fn http_reserve_receipt_rejections_are_unavailable() {
         Box::new(|data| {
             data["paymentState"] = json!("unknown");
         }),
+        Box::new(|data| {
+            data["guest"]["name"] = json!("Bob");
+        }),
+        Box::new(|data| {
+            data["managementToken"] = json!("");
+        }),
+        Box::new(|data| {
+            data["total"] = json!(-1);
+        }),
+        Box::new(|data| {
+            data["expiresAt"] = json!(0);
+        }),
     ];
     for mutate in mutations {
         let mut data = receipt_json();
@@ -1480,4 +1574,524 @@ fn mock_quote_and_reserve_records() {
     let receipt = run(mock.reserve(&reserve_in(), "res-key-1")).expect("reserve");
     assert_eq!(receipt.number, "BKG-1");
     assert_eq!(receipt.guest_name, " Ada ");
+}
+
+fn edit_room() -> EditRoom {
+    EditRoom {
+        stay_id: "room-1".to_owned(),
+        room: Some(room_choice()),
+    }
+}
+
+fn change_quote_json(kind: &str) -> Value {
+    json!({
+        "token": "prop-1.sig",
+        "proposal": {
+            "reservationId": "res-1",
+            "version": 2,
+            "kind": kind,
+            "expiresAt": 1793500000,
+            "dueNow": 300000,
+            "refund": 0,
+            "fee": 0,
+            "items": [{
+                "stayId": "room-1",
+                "oldTotal": 300000,
+                "newTotal": 300000,
+                "fee": 0,
+                "dueAtHotel": 0,
+                "dueNow": 300000,
+                "refund": 0,
+                "quote": quote_json("hotel-1")
+            }]
+        }
+    })
+}
+
+#[test]
+fn http_change_quote_request_shape_and_parse() {
+    let rec = Rec::new(200, &data_body(change_quote_json("change")));
+    let grant = run(port(rec.clone()).change_quote("mgmt-1", ChangeKind::Change, &[edit_room()]))
+        .expect("change quote");
+    assert_eq!(grant.token, "prop-1.sig");
+    assert_eq!(grant.kind, ChangeKind::Change);
+    assert_eq!(grant.reservation_id, "res-1");
+    assert_eq!(grant.version, 2);
+    assert_eq!(grant.expires_at, 1793500000);
+    assert_eq!(grant.due_now, 300000);
+    assert_eq!(grant.items[0].stay_id, "room-1");
+    assert_eq!(grant.items[0].quote.as_ref().expect("item quote").total, 300000);
+    assert!(!format!("{grant:?}").contains("prop-1.sig"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/change-quote"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(
+        sent,
+        json!({
+            "items": [{
+                "stayId": "room-1",
+                "room": {
+                    "typeId": "deluxe", "rateId": "flex",
+                    "arrival": "2026-11-01", "departure": "2026-11-03",
+                    "adults": 2, "childAges": [7], "quantity": 1
+                }
+            }]
+        })
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer mgmt-1"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+}
+
+#[test]
+fn http_cancel_quote_and_confirm_shapes() {
+    let cancel_body = data_body(json!({
+        "token": "prop-2.sig",
+        "proposal": {
+            "reservationId": "res-1", "version": 2, "kind": "cancel",
+            "expiresAt": 1793500000, "dueNow": 0, "refund": 295000, "fee": 5000,
+            "items": [{
+                "stayId": "room-1", "oldTotal": 300000, "newTotal": 5000,
+                "fee": 5000, "dueAtHotel": 0, "dueNow": 0, "refund": 295000
+            }]
+        }
+    }));
+    let rec = Rec::new(200, &cancel_body);
+    let items = [EditRoom {
+        stay_id: "room-1".to_owned(),
+        room: None,
+    }];
+    let grant = run(port(rec.clone()).change_quote("mgmt-1", ChangeKind::Cancel, &items))
+        .expect("cancel quote");
+    assert_eq!(grant.kind, ChangeKind::Cancel);
+    assert_eq!(grant.fee, 5000);
+    assert_eq!(grant.refund, 295000);
+    assert_eq!(grant.items[0].quote, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/cancel-quote"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent, json!({"items": [{"stayId": "room-1"}]}));
+    let confirm_body = data_body(json!({
+        "id": "res-1", "number": "BKG-1", "state": "payment_pending",
+        "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_2",
+        "attemptToken": "pay-9.sig", "expiresAt": 1793600000
+    }));
+    let rec = Rec::new(200, &confirm_body);
+    let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
+    let receipt = run(port(rec.clone()).change_confirm(
+        "mgmt-1",
+        ChangeKind::Cancel,
+        "prop-2.sig",
+        &key,
+        "res-1",
+        "BKG-1",
+    ))
+    .expect("change confirm");
+    assert_eq!(receipt.id, "res-1");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.state, "payment_pending");
+    assert_eq!(
+        receipt.checkout_url.as_deref(),
+        Some("https://checkout.stripe.com/c/pay/cs_2")
+    );
+    assert_eq!(receipt.expires_at, Some(1793600000));
+    assert!(!format!("{receipt:?}").contains("pay-9.sig"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/cancel-confirm"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer mgmt-1"));
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent, json!({"proposalToken": "prop-2.sig"}));
+}
+
+#[test]
+fn http_change_validation_stays_local() {
+    let rec = Rec::new(200, &data_body(change_quote_json("change")));
+    let p = port(rec.clone());
+    assert!(matches!(
+        run(p.change_quote("has space", ChangeKind::Change, &[edit_room()])),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.change_quote("mgmt-1", ChangeKind::Change, &[])),
+        Err(BookingError::Invalid(_))
+    ));
+    let many: Vec<EditRoom> = (0..21).map(|_| edit_room()).collect();
+    assert!(matches!(
+        run(p.change_quote("mgmt-1", ChangeKind::Change, &many)),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.change_quote(
+            "mgmt-1",
+            ChangeKind::Change,
+            &[edit_room(), edit_room()]
+        )),
+        Err(BookingError::Invalid(_))
+    ));
+    let no_room = EditRoom {
+        stay_id: "room-1".to_owned(),
+        room: None,
+    };
+    assert!(matches!(
+        run(p.change_quote("mgmt-1", ChangeKind::Change, &[no_room])),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut two = room_choice();
+    two.quantity = 2;
+    let bulk = EditRoom {
+        stay_id: "room-1".to_owned(),
+        room: Some(two),
+    };
+    assert!(matches!(
+        run(p.change_quote("mgmt-1", ChangeKind::Change, &[bulk])),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.change_quote("mgmt-1", ChangeKind::Cancel, &[edit_room()])),
+        Err(BookingError::Invalid(_))
+    ));
+    for (proposal, key, booking_id) in [
+        ("", "key-1", "res-1"),
+        ("prop-1.sig", "", "res-1"),
+        ("prop-1.sig", "key-1", ""),
+    ] {
+        assert!(matches!(
+            run(p.change_confirm(
+                "mgmt-1",
+                ChangeKind::Change,
+                proposal,
+                key,
+                booking_id,
+                "BKG-1"
+            )),
+            Err(BookingError::Invalid(_))
+        ));
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_response_rejections_are_unavailable() {
+    let wrong_kind = Rec::new(200, &data_body(change_quote_json("cancel")));
+    assert_eq!(
+        run(port(wrong_kind).change_quote("mgmt-1", ChangeKind::Change, &[edit_room()])),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let mut empty_token = change_quote_json("change");
+    empty_token["token"] = json!("");
+    let rec = Rec::new(200, &data_body(empty_token));
+    assert_eq!(
+        run(port(rec).change_quote("mgmt-1", ChangeKind::Change, &[edit_room()])),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let mut mismatch = change_quote_json("change");
+    mismatch["proposal"]["dueNow"] = json!(1);
+    let rec = Rec::new(200, &data_body(mismatch));
+    assert_eq!(
+        run(port(rec).change_quote("mgmt-1", ChangeKind::Change, &[edit_room()])),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let wrong_id = Rec::new(
+        200,
+        &data_body(json!({"id": "res-2", "number": "BKG-1", "state": "confirmed"})),
+    );
+    assert_eq!(
+        run(port(wrong_id).change_confirm(
+            "mgmt-1",
+            ChangeKind::Change,
+            "prop-1.sig",
+            "key-1",
+            "res-1",
+            "BKG-1"
+        )),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let evil = Rec::new(
+        200,
+        &data_body(json!({
+            "id": "res-1", "number": "BKG-1", "state": "payment_pending",
+            "checkoutUrl": "https://pay.example/x"
+        })),
+    );
+    assert_eq!(
+        run(port(evil).change_confirm(
+            "mgmt-1",
+            ChangeKind::Change,
+            "prop-1.sig",
+            "key-1",
+            "res-1",
+            "BKG-1"
+        )),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn uuid_key_rules() {
+    let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
+    assert_eq!(key, "01234567-89ab-4def-a123-456789abcdef");
+    assert_eq!(key.len(), 36);
+    assert_eq!(uuid_key("0123456789abcdef0123456789abcdef"), Some(key));
+    assert_eq!(uuid_key("short"), None);
+    assert_eq!(uuid_key("0123456789abcdef0123456789abcdeg"), None);
+    assert!(uuid_key("0123456789ABCDEF0123456789ABCDEF").is_some());
+}
+
+#[test]
+fn form_helpers_room_guest_edit() {
+    let line = sample_quote().lines[0].clone();
+    let room = room_of(&line, "2026-12-01", "2026-12-03", "3", "4, 9", "2").expect("room");
+    assert_eq!(room.type_id, "deluxe");
+    assert_eq!(room.rate_id, "flex");
+    assert_eq!(room.adults, 3);
+    assert_eq!(room.child_ages, vec![4, 9]);
+    assert_eq!(room.quantity, 2);
+    for (arrival, departure, adults, children, quantity) in [
+        ("2026-12-01", "2026-12-03", "3", "4", "201"),
+        ("2026-12-01", "2026-12-03", "x", "4", "1"),
+        ("2026-12-01", "2026-12-01", "3", "4", "1"),
+        ("2026-12-01", "2026-12-03", "3", "18", "1"),
+    ] {
+        assert!(
+            matches!(
+                room_of(&line, arrival, departure, adults, children, quantity),
+                Err(BookingError::Invalid(_))
+            ),
+            "{arrival} {departure} {adults} {children} {quantity}"
+        );
+    }
+    let (guest, guest_notes) =
+        guest_of(" Ada ", "ada@example.com", " +66 1 000 ", " Late arrival ").expect("guest");
+    assert_eq!(guest.name, "Ada");
+    assert_eq!(guest.email, "ada@example.com");
+    assert_eq!(guest_notes, "Late arrival");
+    assert!(matches!(
+        guest_of("Ada", "ada.example.com", "+66 1", ""),
+        Err(BookingError::Invalid(_))
+    ));
+    let long_notes = "x".repeat(2001);
+    assert!(matches!(
+        guest_of("Ada", "ada@example.com", "+66 1", &long_notes),
+        Err(BookingError::Invalid(_))
+    ));
+    let managed = Mock::sample().managed;
+    let edit = edit_of(
+        &managed.rooms[0],
+        &managed.editable_rates[0],
+        "2026-12-01",
+        "2026-12-02",
+    )
+    .expect("edit");
+    assert_eq!(edit.stay_id, "room-1");
+    let choice = edit.room.expect("edit room");
+    assert_eq!(choice.type_id, "deluxe");
+    assert_eq!(choice.rate_id, "flex");
+    assert_eq!(choice.quantity, 1);
+    assert_eq!(choice.adults, 2);
+    assert_eq!(choice.child_ages, vec![7]);
+    assert!(matches!(
+        edit_of(
+            &managed.rooms[0],
+            &managed.editable_rates[0],
+            "2026-12-02",
+            "2026-12-01"
+        ),
+        Err(BookingError::Invalid(_))
+    ));
+}
+
+#[test]
+fn mock_change_quote_and_confirm_records() {
+    let mock = Mock::sample();
+    let grant = run(mock.change_quote("mgmt-1", ChangeKind::Change, &[edit_room()]))
+        .expect("change quote");
+    assert_eq!(grant.token, "prop-1.sig");
+    assert_eq!(grant.items[0].quote.as_ref().expect("quote").total, 300000);
+    let cancel = run(mock.change_quote(
+        "mgmt-1",
+        ChangeKind::Cancel,
+        &[EditRoom {
+            stay_id: "room-1".to_owned(),
+            room: None,
+        }],
+    ))
+    .expect("cancel quote");
+    assert_eq!(cancel.items[0].quote, None);
+    assert_eq!(
+        run(mock.change_quote("other", ChangeKind::Change, &[edit_room()])),
+        Err(BookingError::Unauthorized)
+    );
+    let receipt = run(mock.change_confirm(
+        "mgmt-1",
+        ChangeKind::Change,
+        "prop-1.sig",
+        "key-1",
+        "res-1",
+        "BKG-1",
+    ))
+    .expect("change confirm");
+    assert_eq!(receipt.id, "res-1");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.state, "confirmed");
+    assert_eq!(
+        run(mock.change_confirm(
+            "other",
+            ChangeKind::Change,
+            "prop-1.sig",
+            "key-1",
+            "res-1",
+            "BKG-1"
+        )),
+        Err(BookingError::Unauthorized)
+    );
+}
+
+#[test]
+fn form_helpers_unicode_scalar_bounds() {
+    let name200 = "🏨".repeat(200);
+    let (guest, _) = guest_of(&name200, "ada@example.com", "+66 1", "").expect("guest");
+    assert_eq!(guest.name.chars().count(), 200);
+    assert!(matches!(
+        guest_of(&"🏨".repeat(201), "ada@example.com", "+66 1", ""),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(guest_of("Ada", "ada@example.com", "+66 1", &"🏨".repeat(2000)).is_ok());
+    assert!(matches!(
+        guest_of("Ada", "ada@example.com", "+66 1", &"🏨".repeat(2001)),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(guest_of("Ada", "ada@example.com", &"🏨".repeat(80), "").is_ok());
+    assert!(matches!(
+        guest_of("Ada", "ada@example.com", &"🏨".repeat(81), ""),
+        Err(BookingError::Invalid(_))
+    ));
+    let local64 = format!("{}@example.com", "🏨".repeat(64));
+    assert!(guest_of("Ada", &local64, "+66 1", "").is_ok());
+    let local65 = format!("{}@example.com", "🏨".repeat(65));
+    assert!(matches!(
+        guest_of("Ada", &local65, "+66 1", ""),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut line = sample_quote().lines[0].clone();
+    line.type_id = "🏨".repeat(128);
+    assert!(room_of(&line, "2026-12-01", "2026-12-03", "2", "", "1").is_ok());
+    line.type_id = "🏨".repeat(129);
+    assert!(matches!(
+        room_of(&line, "2026-12-01", "2026-12-03", "2", "", "1"),
+        Err(BookingError::Invalid(_))
+    ));
+}
+
+#[derive(Clone)]
+struct Seq {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    queue: Arc<Mutex<Vec<(u16, String)>>>,
+}
+
+impl Seq {
+    fn new(replies: Vec<(u16, String)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            queue: Arc::new(Mutex::new(replies)),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next(&self) -> TransportResponse {
+        let mut queue = self.queue.lock().expect("queue lock");
+        let (status, body) = if queue.is_empty() {
+            (500, String::new())
+        } else {
+            queue.remove(0)
+        };
+        TransportResponse { status, body }
+    }
+}
+
+impl Transport for Seq {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
+        Ok(self.next())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(self.next())
+    }
+}
+
+#[test]
+fn http_quote_then_reserve_sequence_uses_grant_and_key() {
+    let quote_body = data_body(json!({"token": "quote-9.sig", "quote": quote_json("hotel-1")}));
+    let seq = Seq::new(vec![(200, quote_body), (200, data_body(receipt_json()))]);
+    let p = HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale_headers(),
+        seq.clone(),
+    )
+    .expect("port");
+    let grant = run(p.quote("hotel-1", &[room_choice()])).expect("quote");
+    let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
+    let mut input = reserve_in();
+    input.quote_token = grant.token.clone();
+    let receipt = run(p.reserve(&input, &key)).expect("reserve");
+    assert_eq!(receipt.number, "BKG-1");
+    assert_eq!(receipt.state, "payment_pending");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST");
+    assert!(calls[0].1.ends_with("/quote"));
+    assert_eq!(calls[1].0, "POST");
+    assert!(calls[1].1.ends_with("/reservations"));
+    let sent: Value = serde_json::from_str(&calls[1].3).expect("sent json");
+    assert_eq!(sent["quoteToken"], json!("quote-9.sig"));
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_public_headers(&calls[1].2);
+    assert_eq!(header(&calls[1].2, "authorization"), None);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(key.as_str()));
 }

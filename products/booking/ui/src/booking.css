@@ -30,5 +30,10 @@
 .bk-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px}
 .bk-label{display:block;font-size:13px;color:var(--ui-muted,#62748a);margin:0 0 4px}
 .bk-input{display:block;width:100%;box-sizing:border-box;min-height:var(--ui-control-height,44px);padding:9px 10px;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);font-size:14px;background:var(--ui-card,#fff);color:var(--ui-ink-strong,#17202b)}
-.bk-root button:focus-visible,.bk-root a:focus-visible,.bk-root input:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
+.bk-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+.bk-check{display:flex;gap:10px;align-items:flex-start}
+.bk-check input{min-height:auto;margin-top:4px}
+.bk-fieldset{border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-md,8px);margin:12px 0;padding:12px;min-width:0}
+.bk-fieldset legend{font-weight:600;font-size:14px;padding:0 6px}
+.bk-root button:focus-visible,.bk-root a:focus-visible,.bk-root input:focus-visible,.bk-root select:focus-visible,.bk-root textarea:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.bk-root *,.bk-root *::before,.bk-root *::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

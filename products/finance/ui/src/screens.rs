@@ -702,6 +702,26 @@ pub fn build_reverse(
     })
 }
 
+pub fn period_date_block(
+    periods: &[PeriodRef],
+    period_id: &str,
+    entry_date: &str,
+) -> Option<String> {
+    let period = periods.iter().find(|item| item.id == period_id.trim())?;
+    let wanted = entry_date.trim();
+    if !valid_date(period.start_date.trim())
+        || !valid_date(period.end_date.trim())
+        || wanted < period.start_date.trim()
+        || wanted > period.end_date.trim()
+    {
+        return Some(format!(
+            "Choose an entry date inside the selected period ({} to {}).",
+            period.start_date, period.end_date
+        ));
+    }
+    None
+}
+
 pub fn reverse_notice(
     reversed: &ReversedJournal,
     number: &str,
@@ -1696,6 +1716,8 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
     });
     let accounts_known = accounts_now.clone();
     let base_for_prepare = base_now.clone();
+    let chart_for_prepare = effective_chart.clone();
+    let periods_for_prepare = periods_now.clone();
     let prepare_cb = Callback::new(move |_: ()| {
         let held_now = prepared.read().clone();
         let failed_now = failed.read().clone();
@@ -1707,7 +1729,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
             }
             return;
         }
-        let chart_v = chart_sel.read().clone();
+        let chart_v = chart_for_prepare.clone();
         let period_v = period_sel.read().clone();
         let entry_v = entry_date.read().clone();
         let currency_v = currency_in.read().clone();
@@ -1739,7 +1761,12 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                     .iter()
                     .map(|account| account.id.clone())
                     .collect();
-                if input
+                if let Some(message) =
+                    period_date_block(&periods_for_prepare, &input.period_id, &input.entry_date)
+                {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                } else if input
                     .lines
                     .iter()
                     .any(|line| !known.contains(&line.account_id))
@@ -1804,6 +1831,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         failed.set(None);
         receipt.set(None);
     });
+    let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
     rsx! {
         section { class: "fin-card", aria_label: "New manual journal",
             h2 { class: "fin-h2", "New manual journal" }
@@ -2075,6 +2103,12 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                                     prep_error.set(None);
                                     failed.set(None);
                                     notice.set(None); receipt.set(None);
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Enter) && can_prepare {
+                                        event.prevent_default();
+                                        prepare_cb.call(());
+                                    }
                                 },
                             }
                         }
@@ -2463,6 +2497,7 @@ fn JournalCorrectionForm(
     let basis_chart = basis.chart_id.clone();
     let basis_currency = basis.currency.clone();
     let basis_version = basis.version;
+    let periods_for_prepare = periods_now.clone();
     let prepare_cb = Callback::new(move |_: ()| {
         let held_now = prepared.read().clone();
         let failed_now = failed.read().clone();
@@ -2498,6 +2533,13 @@ fn JournalCorrectionForm(
                     &basis_currency,
                     &reason_v,
                     basis_version,
+                ) {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                } else if let Some(message) = period_date_block(
+                    &periods_for_prepare,
+                    &input.period_id,
+                    &input.entry_date,
                 ) {
                     prep_error.set(Some(message));
                     prepared.set(None);
@@ -2570,6 +2612,7 @@ fn JournalCorrectionForm(
         prep_error.set(None);
         failed.set(None);
     });
+    let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Correct this draft journal" }
@@ -2633,6 +2676,12 @@ fn JournalCorrectionForm(
                             prepared.set(None);
                             prep_error.set(None);
                             failed.set(None);
+                        },
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) && can_prepare {
+                                event.prevent_default();
+                                prepare_cb.call(());
+                            }
                         },
                     }
                     p { class: "fin-muted", "Why are you correcting this journal? At least 10 characters." }
@@ -4327,8 +4376,12 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                         View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
-                            {invoice_detail(detail)}
-                            InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
+                            if detail.invoice.id == *id {
+                                {invoice_detail(detail)}
+                                InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
+                            } else {
+                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            }
                         },
                         View::Ready(None) => not_found("Invoice not found"),
                     }
@@ -4469,7 +4522,13 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                        View::Ready(Some(detail)) => rsx! {
+                            if detail.journal.id == *id {
+                                div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } }
+                            } else {
+                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            }
+                        },
                         View::Ready(None) => not_found("Journal not found"),
                     }
                 }
@@ -5458,6 +5517,22 @@ mod review_tests {
         assert!(build_reverse(&detail, &periods, " ", "2026-01-15", "").is_err());
         let draft_detail = full_detail("draft", "manual", None, false, 3, balanced_lines());
         assert!(build_reverse(&draft_detail, &periods, "period-1", "2026-01-15", "").is_err());
+    }
+
+    #[test]
+    fn period_date_block_only_blocks_dates_outside_the_period() {
+        let periods = open_periods();
+        assert_eq!(period_date_block(&periods, "period-1", "2026-01-01"), None);
+        assert_eq!(period_date_block(&periods, " period-1 ", "2026-01-31"), None);
+        assert_eq!(period_date_block(&periods, "period-2", "2026-02-28"), None);
+        let before = period_date_block(&periods, "period-1", "2025-12-31")
+            .expect("before period must block");
+        assert!(before.contains("inside the selected period"), "{before}");
+        let after = period_date_block(&periods, "period-1", "2026-02-01")
+            .expect("after period must block");
+        assert!(after.contains("2026-01-01 to 2026-01-31"), "{after}");
+        assert_eq!(period_date_block(&periods, "period-9", "2026-01-15"), None);
+        assert_eq!(period_date_block(&periods, "", "2026-01-15"), None);
     }
 
     #[test]

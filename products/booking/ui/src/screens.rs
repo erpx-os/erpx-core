@@ -4,9 +4,13 @@ use dioxus::prelude::*;
 
 use erpx_client::wire::escape;
 
+use erpx_client::new_intent_nonce;
+
 use crate::port::{
-    BookingError, BookingPort, DocumentEntry, DocumentRow, GuestDocument, Hotel, HotelRecord,
-    ManagedBooking, ManagedRoom, PaymentStatus, Purchases, Quote, SearchInput, validate_search,
+    BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
+    EditRoom, Guest, GuestDocument, Hotel, HotelRecord, ManageRate, ManagedBooking, ManagedRoom,
+    PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice,
+    SearchInput, check_room, uuid_key, validate_guest, validate_search,
 };
 
 const CSS: &str = include_str!("booking.css");
@@ -199,6 +203,76 @@ pub fn search_of(
     Ok(input)
 }
 
+pub fn room_of(
+    line: &QuoteLine,
+    arrival: &str,
+    departure: &str,
+    adults: &str,
+    children: &str,
+    quantity: &str,
+) -> Result<RoomChoice, BookingError> {
+    let whole = |text: &str, message: &str| {
+        text.trim()
+            .parse::<i64>()
+            .map_err(|_| BookingError::Invalid(message.to_owned()))
+    };
+    let room = RoomChoice {
+        type_id: line.type_id.clone(),
+        rate_id: line.rate_id.clone(),
+        arrival: arrival.trim().to_owned(),
+        departure: departure.trim().to_owned(),
+        adults: whole(adults, "Adults per room must be a whole number.")?,
+        child_ages: child_ages_of(children).ok_or_else(|| {
+            BookingError::Invalid("Child ages must be whole years from 0 to 17.".to_owned())
+        })?,
+        quantity: whole(quantity, "Rooms per selection must be a whole number.")?,
+    };
+    check_room(&room)?;
+    Ok(room)
+}
+
+pub fn guest_of(
+    name: &str,
+    email: &str,
+    phone: &str,
+    notes: &str,
+) -> Result<(Guest, String), BookingError> {
+    let guest = validate_guest(&Guest {
+        name: name.to_owned(),
+        email: email.to_owned(),
+        phone: phone.to_owned(),
+    })?;
+    let notes = notes.trim().to_owned();
+    if notes.chars().count() > 2000 {
+        return Err(BookingError::Invalid(
+            "Special requests must be 2000 characters or less.".to_owned(),
+        ));
+    }
+    Ok((guest, notes))
+}
+
+pub fn edit_of(
+    room: &ManagedRoom,
+    rate: &ManageRate,
+    arrival: &str,
+    departure: &str,
+) -> Result<EditRoom, BookingError> {
+    let choice = RoomChoice {
+        type_id: rate.type_id.clone(),
+        rate_id: rate.id.clone(),
+        arrival: arrival.trim().to_owned(),
+        departure: departure.trim().to_owned(),
+        adults: room.adults,
+        child_ages: room.child_ages.clone(),
+        quantity: 1,
+    };
+    check_room(&choice)?;
+    Ok(EditRoom {
+        stay_id: room.id.clone(),
+        room: Some(choice),
+    })
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         div { class: "bk-head",
@@ -246,7 +320,7 @@ fn not_found(title: &str) -> Element {
     }
 }
 
-fn hotel_record_view(record: &HotelRecord) -> Element {
+fn hotel_view(record: &HotelRecord) -> Element {
     let hotel = &record.hotel;
     let check = join_bits(&[&hotel.check_in, &hotel.check_out, &hotel.timezone]);
     rsx! {
@@ -269,16 +343,6 @@ fn hotel_record_view(record: &HotelRecord) -> Element {
                     }
                 }
             }
-            h3 { class: "bk-h3", "Offers" }
-            if record.offers.is_empty() {
-                p { class: "bk-muted", "No offers for these dates." }
-            } else {
-                div { class: "bk-rows",
-                    for quote in &record.offers {
-                        {offer_row_view(quote)}
-                    }
-                }
-            }
         }
     }
 }
@@ -292,6 +356,80 @@ fn offer_row_view(quote: &Quote) -> Element {
                 div { class: "bk-row-sub", "{row.sub}" }
             }
             div { class: "bk-row-amount", "{row.amount}" }
+        }
+    }
+}
+
+fn quote_view(quote: &Quote) -> Element {
+    rsx! {
+        div {
+            for line in &quote.lines {
+                div { class: "bk-row-static",
+                    div {
+                        div { class: "bk-row-title", "{line.room_name} · {line.rate_name}" }
+                        div { class: "bk-row-sub", "{line.arrival} to {line.departure} · {line.quantity} room(s)" }
+                        if !line.inclusions.is_empty() {
+                            div { class: "bk-row-sub", "{line.inclusions}" }
+                        }
+                    }
+                    div { class: "bk-row-amount", "{money(line.total, &quote.currency)}" }
+                }
+                div { class: "bk-rows",
+                    for night in &line.nights {
+                        div { class: "bk-row-static",
+                            div { div { class: "bk-row-sub", "{night.date} · Net {money(night.net, &quote.currency)} · Service {money(night.service, &quote.currency)} · Tax {money(night.tax, &quote.currency)}" } }
+                            div { class: "bk-row-amount", "{money(night.total, &quote.currency)}" }
+                        }
+                    }
+                }
+            }
+            dl { class: "bk-fields",
+                div { class: "bk-field", dt { "Total" } dd { "{money(quote.total, &quote.currency)}" } }
+                div { class: "bk-field", dt { "Pay now" } dd { "{money(quote.due_now, &quote.currency)}" } }
+                div { class: "bk-field", dt { "Pay at hotel" } dd { "{money(quote.due_at_hotel, &quote.currency)}" } }
+            }
+            if let Some(policy) = &quote.policy_text {
+                p { class: "bk-muted", "{policy}" }
+            }
+        }
+    }
+}
+
+fn receipt_view(receipt: &Receipt, slug: &str) -> Element {
+    let title = match receipt.state.as_str() {
+        "payment_pending" => "Waiting for payment",
+        "confirmed" => "Booking confirmed",
+        "expired" => "Payment period expired",
+        "refund_review" => "Payment needs review",
+        _ => "Booking cancelled",
+    };
+    let note = match receipt.state.as_str() {
+        "payment_pending" => "Your room is held for 30 minutes. Complete payment in Stripe Checkout.",
+        "confirmed" if receipt.payment_state == "received" => "Payment confirmed. A confirmation email is on the way.",
+        "confirmed" => "Your room is reserved. Pay the balance at the hotel.",
+        _ => "The reservation is no longer held. Contact the hotel for help.",
+    };
+    rsx! {
+        div {
+            h3 { class: "bk-h3", "{title} · {receipt.number}" }
+            dl { class: "bk-fields",
+                div { class: "bk-field", dt { "Hotel" } dd { "{receipt.hotel_name}" } }
+                div { class: "bk-field", dt { "Guest" } dd { "{receipt.guest_name} · {receipt.guest_email}" } }
+                div { class: "bk-field", dt { "State" } dd { "{receipt.state} · {receipt.payment_state}" } }
+                div { class: "bk-field", dt { "Total" } dd { "{money(receipt.total, &receipt.currency)}" } }
+                if let Some(refund) = &receipt.refund_state {
+                    div { class: "bk-field", dt { "Refund" } dd { "{refund}" } }
+                }
+            }
+            p { class: "bk-muted", "{note}" }
+            div { class: "bk-actions",
+                if let Some(url) = &receipt.checkout_url {
+                    a { class: "bk-btn", href: "{url}", "Continue to secure payment" }
+                }
+                if !receipt.management_token.is_empty() {
+                    a { class: "bk-btn bk-btn-ghost", href: "{manage_href(slug, &receipt.management_token)}", "Manage booking" }
+                }
+            }
         }
     }
 }
@@ -317,7 +455,304 @@ fn payment_view(status: &PaymentStatus, slug: &str) -> Element {
     }
 }
 
-fn managed_view(booking: &ManagedBooking, open_doc: Callback<String>) -> Element {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditDraft {
+    stay_id: String,
+    arrival: String,
+    departure: String,
+    rate_id: String,
+    type_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ConfirmCall {
+    kind: ChangeKind,
+    proposal_token: String,
+    key: String,
+    booking_id: String,
+    booking_number: String,
+    refund: i64,
+}
+
+fn drafts_for(booking: &ManagedBooking, selected: &[String]) -> Vec<EditDraft> {
+    let mut drafts = Vec::new();
+    for room in &booking.rooms {
+        if !selected.contains(&room.id) {
+            continue;
+        }
+        let rate = booking
+            .editable_rates
+            .iter()
+            .find(|seen| seen.id == room.rate_id)
+            .or_else(|| booking.editable_rates.first());
+        drafts.push(EditDraft {
+            stay_id: room.id.clone(),
+            arrival: room.arrival.clone(),
+            departure: room.departure.clone(),
+            rate_id: rate.map(|seen| seen.id.clone()).unwrap_or_else(|| room.rate_id.clone()),
+            type_id: rate
+                .map(|seen| seen.type_id.clone())
+                .unwrap_or_else(|| room.type_id.clone()),
+        });
+    }
+    drafts
+}
+
+#[derive(Clone)]
+struct BookPort(Arc<dyn BookingPort>);
+
+impl PartialEq for BookPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn ManagePanel(
+    port: BookPort,
+    token: String,
+    booking: ManagedBooking,
+    refresh: Callback<()>,
+    open_doc: Callback<String>,
+) -> Element {
+    ManageDetail(port.0, token, booking, refresh, open_doc)
+}
+
+#[allow(non_snake_case)]
+fn ManageDetail(
+    port: Arc<dyn BookingPort>,
+    token: String,
+    booking: ManagedBooking,
+    refresh: Callback<()>,
+    open_doc: Callback<String>,
+) -> Element {
+    let mut selected = use_signal(Vec::<String>::new);
+    let mut editor = use_signal(|| None::<ChangeKind>);
+    let mut drafts = use_signal(Vec::<EditDraft>::new);
+    let mut local_error = use_signal(|| None::<String>);
+    let mut quote_intent = use_signal(|| None::<(ChangeKind, Vec<EditRoom>)>);
+    let quote_port = port.clone();
+    let quote_token = token.clone();
+    let quote_res = use_resource(move || {
+        let p = quote_port.clone();
+        let quote_token = quote_token.clone();
+        async move {
+            match quote_intent.read().clone() {
+                Some((kind, items)) => Some(p.change_quote(&quote_token, kind, &items).await),
+                None => None,
+            }
+        }
+    });
+    let mut confirm_intent = use_signal(|| None::<ConfirmCall>);
+    let mut confirm_pending = use_signal(|| None::<ConfirmCall>);
+    let confirm_port = port.clone();
+    let confirm_token = token.clone();
+    let confirm_res = use_resource(move || {
+        let p = confirm_port.clone();
+        let confirm_token = confirm_token.clone();
+        async move {
+            match confirm_intent.read().clone() {
+                Some(call) => Some(
+                    p.change_confirm(
+                        &confirm_token,
+                        call.kind,
+                        &call.proposal_token,
+                        &call.key,
+                        &call.booking_id,
+                        &call.booking_number,
+                    )
+                    .await,
+                ),
+                None => None,
+            }
+        }
+    });
+    let quote_got = quote_res.read();
+    let quote_state: Option<Option<Result<ChangeQuote, BookingError>>> = (*quote_got).clone();
+    let confirm_got = confirm_res.read();
+    let confirm_state: Option<Option<Result<ChangeReceipt, BookingError>>> = (*confirm_got).clone();
+    let proposal: Option<ChangeQuote> = match &quote_state {
+        Some(Some(Ok(quoted))) => Some(quoted.clone()),
+        _ => None,
+    };
+    let receipt: Option<ChangeReceipt> = match &confirm_state {
+        Some(Some(Ok(done))) => Some(done.clone()),
+        _ => None,
+    };
+    let quote_error: Option<BookingError> = match &quote_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let confirm_error: Option<BookingError> = match &confirm_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let pending_call = confirm_pending.read().clone();
+    let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
+    let confirm_waiting = confirm_intent.read().is_some() && confirm_state.is_none();
+    let busy = quote_waiting || confirm_waiting;
+    let editor_now = editor.read().clone();
+    let toggle = Callback::new(move |id: String| {
+        let mut next = selected.read().clone();
+        if next.contains(&id) {
+            next.retain(|seen| seen != &id);
+        } else {
+            next.push(id);
+        }
+        selected.set(next);
+        local_error.set(None);
+    });
+    let booking_for_open = booking.clone();
+    let on_open_change = Callback::new(move |_: ()| {
+        drafts.set(drafts_for(&booking_for_open, &selected.read()));
+        editor.set(Some(ChangeKind::Change));
+        quote_intent.set(None);
+        local_error.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let booking_for_cancel = booking.clone();
+    let on_open_cancel = Callback::new(move |_: ()| {
+        drafts.set(drafts_for(&booking_for_cancel, &selected.read()));
+        editor.set(Some(ChangeKind::Cancel));
+        quote_intent.set(None);
+        local_error.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let booking_for_review = booking.clone();
+    let on_review = Callback::new(move |_: ()| {
+        let Some(kind) = editor_now else {
+            return;
+        };
+        let mut items: Vec<EditRoom> = Vec::new();
+        for draft in drafts.read().iter() {
+            if kind == ChangeKind::Cancel {
+                items.push(EditRoom {
+                    stay_id: draft.stay_id.clone(),
+                    room: None,
+                });
+                continue;
+            }
+            let room = booking_for_review.rooms.iter().find(|seen| seen.id == draft.stay_id);
+            let rate = booking_for_review.editable_rates.iter().find(|seen| seen.id == draft.rate_id);
+            let (Some(room), Some(rate)) = (room, rate) else {
+                local_error.set(Some("Choose a room and rate from the offers.".to_owned()));
+                return;
+            };
+            match edit_of(room, rate, &draft.arrival, &draft.departure) {
+                Ok(edit) => items.push(edit),
+                Err(error) => {
+                    local_error.set(Some(error_line(&error)));
+                    return;
+                }
+            }
+        }
+        if items.is_empty() {
+            local_error.set(Some("Choose a room and rate from the offers.".to_owned()));
+            return;
+        }
+        local_error.set(None);
+        quote_intent.set(Some((kind, items)));
+        let mut r = quote_res;
+        r.restart();
+    });
+    let proposal_for_confirm = proposal.clone();
+    let booking_for_confirm = booking.clone();
+    let on_confirm = Callback::new(move |_: ()| {
+        let Some(quoted) = proposal_for_confirm.clone() else {
+            local_error.set(Some("Review a new proposal.".to_owned()));
+            return;
+        };
+        let call = match confirm_pending.read().clone() {
+            Some(existing) => {
+                if existing.kind != quoted.kind
+                    || existing.proposal_token != quoted.token
+                    || existing.booking_id != booking_for_confirm.id
+                    || existing.booking_number != booking_for_confirm.number
+                {
+                    local_error.set(Some(
+                        "Recover the original booking action before confirming different changes."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+                existing
+            }
+            None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
+                Some(key) => ConfirmCall {
+                    kind: quoted.kind,
+                    proposal_token: quoted.token.clone(),
+                    key,
+                    booking_id: booking_for_confirm.id.clone(),
+                    booking_number: booking_for_confirm.number.clone(),
+                    refund: quoted.refund,
+                },
+                None => {
+                    local_error.set(Some(
+                        "Secure request key is unavailable. Reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        local_error.set(None);
+        confirm_pending.set(Some(call.clone()));
+        confirm_intent.set(Some(call));
+        let mut r = confirm_res;
+        r.restart();
+    });
+    let on_recover_confirm = Callback::new(move |_: ()| {
+        let Some(call) = confirm_pending.read().clone() else {
+            return;
+        };
+        local_error.set(None);
+        confirm_intent.set(Some(call));
+        let mut r = confirm_res;
+        r.restart();
+    });
+    let on_discard_confirm = Callback::new(move |_: ()| {
+        confirm_pending.set(None);
+        confirm_intent.set(None);
+        local_error.set(None);
+        let mut r = confirm_res;
+        r.restart();
+    });
+    let on_back = Callback::new(move |_: ()| {
+        quote_intent.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let on_close_editor = Callback::new(move |_: ()| {
+        editor.set(None);
+        drafts.set(Vec::new());
+        quote_intent.set(None);
+        local_error.set(None);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let on_refresh_close = Callback::new(move |_: ()| {
+        confirm_pending.set(None);
+        confirm_intent.set(None);
+        quote_intent.set(None);
+        editor.set(None);
+        drafts.set(Vec::new());
+        selected.set(Vec::new());
+        local_error.set(None);
+        let mut a = confirm_res;
+        a.restart();
+        let mut b = quote_res;
+        b.restart();
+        refresh.call(());
+    });
+    let selected_now = selected.read().clone();
+    let drafts_now = drafts.read().clone();
+    let error_now = local_error.read().clone();
+    let can_change = !booking.editable_rates.is_empty()
+        && (booking.purchases.new_work || booking.purchases.settle_existing);
+    let can_cancel = booking.purchases.settle_existing;
+    let blocked = busy || pending_call.is_some() || booking.pending_change.is_some();
     rsx! {
         div {
             h2 { class: "bk-h2", "{booking.number} · {booking.hotel_name}" }
@@ -337,10 +772,234 @@ fn managed_view(booking: &ManagedBooking, open_doc: Callback<String>) -> Element
                     div { class: "bk-field", dt { "Refund" } dd { "{refund}" } }
                 }
             }
+            if let Some(done) = &receipt {
+                div { class: "bk-notice", role: "status",
+                    if let Some(url) = &done.checkout_url {
+                        p { "Complete the additional payment to apply your change. Your original booking remains confirmed." }
+                        a { class: "bk-btn", href: "{url}", "Continue to additional payment" }
+                    } else if pending_call.as_ref().is_some_and(|call| call.refund > 0) {
+                        p { "Your booking has been updated. The refund request is awaiting independent approval." }
+                    } else {
+                        p { "Your booking has been updated." }
+                    }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        onclick: move |_| on_refresh_close.call(()),
+                        "Refresh booking"
+                    }
+                }
+            }
+            if pending_call.is_some() && receipt.is_none() {
+                div { class: "bk-notice", role: "alert",
+                    p { "The result of your original confirmation is uncertain. Recover it before making other changes." }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        disabled: confirm_waiting,
+                        onclick: move |_| on_recover_confirm.call(()),
+                        "Recover original confirmation"
+                    }
+                }
+            }
+            if let Some(message) = &error_now {
+                p { class: "bk-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &confirm_error {
+                div {
+                    p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    if matches!(error, BookingError::Invalid(_)) {
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            onclick: move |_| on_discard_confirm.call(()),
+                            "Discard and start over"
+                        }
+                    }
+                }
+            }
             h3 { class: "bk-h3", "Rooms" }
             div { class: "bk-rows",
                 for room in &booking.rooms {
-                    {room_row_view(room)}
+                    div { class: "bk-row-static",
+                        div { class: "bk-check",
+                            input {
+                                r#type: "checkbox",
+                                aria_label: "Select {room.room_name}",
+                                checked: selected_now.contains(&room.id),
+                                disabled: room.state != "reserved" || booking.pending_change.is_some() || pending_call.is_some(),
+                                onchange: {
+                                    let id = room.id.clone();
+                                    move |_| toggle.call(id.clone())
+                                },
+                            }
+                            div {
+                                div { class: "bk-row-title", "{room.room_name}" }
+                                div { class: "bk-row-sub", "{room.arrival} to {room.departure} · {room.state}" }
+                                div { class: "bk-row-sub", "{room.adults} adult(s) · {room.child_ages.len()} child(ren)" }
+                            }
+                        }
+                    }
+                }
+            }
+            if editor_now.is_none() && receipt.is_none() {
+                div { class: "bk-actions",
+                    button {
+                        class: "bk-btn",
+                        disabled: blocked || selected_now.is_empty() || !can_change,
+                        onclick: move |_| on_open_change.call(()),
+                        "Change selected rooms"
+                    }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        disabled: blocked || selected_now.is_empty() || !can_cancel,
+                        onclick: move |_| on_open_cancel.call(()),
+                        "Cancel selected rooms"
+                    }
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        disabled: busy,
+                        onclick: move |_| refresh.call(()),
+                        "Refresh booking"
+                    }
+                }
+            }
+            if editor_now.is_some() && receipt.is_none() {
+                if let Some(quoted) = &proposal {
+                    p { class: "bk-muted", "Review the changes before confirming. Your original booking remains confirmed until any additional payment succeeds." }
+                    for item in &quoted.items {
+                        div { key: "{item.stay_id}",
+                            h4 { class: "bk-h3", "{booking.rooms.iter().find(|seen| seen.id == item.stay_id).map(|seen| seen.room_name.as_str()).unwrap_or(item.stay_id.as_str())}" }
+                            if let Some(line_quote) = &item.quote {
+                                {quote_view(line_quote)}
+                            } else {
+                                p { class: "bk-muted", "Cancel room · {money(item.old_total, &booking.currency)}" }
+                            }
+                        }
+                    }
+                    dl { class: "bk-fields",
+                        div { class: "bk-field", dt { "Cancellation fee" } dd { "{money(quoted.fee, &booking.currency)}" } }
+                        div { class: "bk-field", dt { "Pay at hotel after this change" } dd { "{money(quoted.items.iter().map(|item| item.due_at_hotel).sum::<i64>(), &booking.currency)}" } }
+                        div { class: "bk-field", dt { "Additional payment" } dd { "{money(quoted.due_now, &booking.currency)}" } }
+                        div { class: "bk-field", dt { "Refund to request" } dd { "{money(quoted.refund, &booking.currency)}" } }
+                    }
+                    p { class: "bk-muted", "Refunds need independent approval. Cancelled rooms are released immediately." }
+                    if let Some(error) = &quote_error {
+                        p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    }
+                    div { class: "bk-actions",
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: confirm_waiting || pending_call.is_some(),
+                            onclick: move |_| on_back.call(()),
+                            "Back"
+                        }
+                        button {
+                            class: "bk-btn",
+                            disabled: confirm_waiting || pending_call.is_some(),
+                            onclick: move |_| on_confirm.call(()),
+                            if confirm_waiting {
+                                "Confirming…"
+                            } else {
+                                "Confirm changes"
+                            }
+                        }
+                    }
+                } else {
+                    if quote_waiting {
+                        p { class: "bk-muted", role: "status", "Loading…" }
+                    }
+                    if let Some(error) = &quote_error {
+                        p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    }
+                    for (index, draft) in drafts_now.iter().enumerate() {
+                        fieldset { class: "bk-fieldset", key: "{draft.stay_id}",
+                            legend { "{booking.rooms.iter().find(|seen| seen.id == draft.stay_id).map(|seen| seen.room_name.as_str()).unwrap_or(draft.stay_id.as_str())}" }
+                            if editor_now == Some(ChangeKind::Change) {
+                                div { class: "bk-form",
+                                    div {
+                                        label { class: "bk-label", r#for: "bk-ca-{draft.stay_id}", "Check-in" }
+                                        input {
+                                            id: "bk-ca-{draft.stay_id}",
+                                            class: "bk-input",
+                                            r#type: "date",
+                                            required: true,
+                                            disabled: busy || pending_call.is_some(),
+                                            value: "{draft.arrival}",
+                                            oninput: move |event| {
+                                                let mut next = drafts.read().clone();
+                                                if let Some(seen) = next.get_mut(index) {
+                                                    seen.arrival = event.value();
+                                                }
+                                                drafts.set(next);
+                                                local_error.set(None);
+                                            },
+                                        }
+                                    }
+                                    div {
+                                        label { class: "bk-label", r#for: "bk-cd-{draft.stay_id}", "Check-out" }
+                                        input {
+                                            id: "bk-cd-{draft.stay_id}",
+                                            class: "bk-input",
+                                            r#type: "date",
+                                            required: true,
+                                            disabled: busy || pending_call.is_some(),
+                                            value: "{draft.departure}",
+                                            oninput: move |event| {
+                                                let mut next = drafts.read().clone();
+                                                if let Some(seen) = next.get_mut(index) {
+                                                    seen.departure = event.value();
+                                                }
+                                                drafts.set(next);
+                                                local_error.set(None);
+                                            },
+                                        }
+                                    }
+                                    div {
+                                        label { class: "bk-label", r#for: "bk-cr-{draft.stay_id}", "Room and rate" }
+                                        select {
+                                            id: "bk-cr-{draft.stay_id}",
+                                            class: "bk-input",
+                                            required: true,
+                                            disabled: !booking.purchases.new_work || busy || pending_call.is_some(),
+                                            onchange: {
+                                                let rates = booking.editable_rates.clone();
+                                                move |event| {
+                                                    let chosen = event.value();
+                                                    let mut next = drafts.read().clone();
+                                                    if let Some(rate) = rates.iter().find(|seen| seen.id == chosen) {
+                                                        if let Some(seen) = next.get_mut(index) {
+                                                            seen.rate_id = rate.id.clone();
+                                                            seen.type_id = rate.type_id.clone();
+                                                        }
+                                                    }
+                                                    drafts.set(next);
+                                                    local_error.set(None);
+                                                }
+                                            },
+                                            for rate in &booking.editable_rates {
+                                                option { value: "{rate.id}", selected: draft.rate_id == rate.id, "{rate.room_name} · {rate.name}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                p { class: "bk-muted", "{booking.rooms.iter().find(|seen| seen.id == draft.stay_id).map(|seen| seen.adults).unwrap_or(0)} adult(s) · {booking.rooms.iter().find(|seen| seen.id == draft.stay_id).map(|seen| seen.child_ages.len()).unwrap_or(0)} child(ren)" }
+                            } else {
+                                p { class: "bk-muted", "This room will be cancelled according to its accepted cancellation terms." }
+                            }
+                        }
+                    }
+                    div { class: "bk-actions",
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: busy || pending_call.is_some(),
+                            onclick: move |_| on_close_editor.call(()),
+                            "Close"
+                        }
+                        button {
+                            class: "bk-btn",
+                            disabled: quote_waiting || pending_call.is_some(),
+                            onclick: move |_| on_review.call(()),
+                            "Review price and terms"
+                        }
+                    }
                 }
             }
             if !booking.editable_rates.is_empty() {
@@ -397,18 +1056,6 @@ fn document_row_view(document: &DocumentRow, open_doc: Callback<String>) -> Elem
     }
 }
 
-fn room_row_view(room: &ManagedRoom) -> Element {
-    let row = room_row(room);
-    rsx! {
-        div { class: "bk-row-static",
-            div {
-                div { class: "bk-row-title", "{row.title}" }
-                div { class: "bk-row-sub", "{row.sub}" }
-            }
-        }
-    }
-}
-
 fn document_view(document: &GuestDocument) -> Element {
     rsx! {
         div {
@@ -442,6 +1089,461 @@ fn entry_row_view(entry: &DocumentEntry) -> Element {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ReserveCall {
+    input: ReserveIn,
+    key: String,
+}
+
+#[component]
+fn OfferPanel(
+    port: BookPort,
+    slug: String,
+    property_id: String,
+    offer: Quote,
+) -> Element {
+    OfferForm(port.0, slug, property_id, offer)
+}
+
+#[allow(non_snake_case)]
+fn OfferForm(port: Arc<dyn BookingPort>, slug: String, property_id: String, offer: Quote) -> Element {
+    let line = offer.lines.first().cloned();
+    let mut arrival = use_signal(|| line.as_ref().map(|seen| seen.arrival.clone()).unwrap_or_default());
+    let mut departure = use_signal(|| line.as_ref().map(|seen| seen.departure.clone()).unwrap_or_default());
+    let mut adults = use_signal(|| line.as_ref().map(|seen| seen.adults.to_string()).unwrap_or_default());
+    let mut children = use_signal(|| {
+        line.as_ref()
+            .map(|seen| seen.child_ages.iter().map(|age| age.to_string()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default()
+    });
+    let mut quantity = use_signal(|| line.as_ref().map(|seen| seen.quantity.to_string()).unwrap_or_default());
+    let mut guest_name = use_signal(String::new);
+    let mut guest_email = use_signal(String::new);
+    let mut guest_phone = use_signal(String::new);
+    let mut notes = use_signal(String::new);
+    let mut agreed = use_signal(|| false);
+    let mut local_error = use_signal(|| None::<String>);
+    let mut quote_intent = use_signal(|| None::<RoomChoice>);
+    let quote_port = port.clone();
+    let quote_property = property_id.clone();
+    let quote_res = use_resource(move || {
+        let p = quote_port.clone();
+        let quote_property = quote_property.clone();
+        async move {
+            match quote_intent.read().clone() {
+                Some(room) => Some(p.quote(&quote_property, &[room]).await),
+                None => None,
+            }
+        }
+    });
+    let mut reserve_intent = use_signal(|| None::<ReserveCall>);
+    let mut reserve_pending = use_signal(|| None::<ReserveCall>);
+    let reserve_port = port.clone();
+    let reserve_res = use_resource(move || {
+        let p = reserve_port.clone();
+        async move {
+            match reserve_intent.read().clone() {
+                Some(call) => Some(p.reserve(&call.input, &call.key).await),
+                None => None,
+            }
+        }
+    });
+    let quote_got = quote_res.read();
+    let quote_state: Option<Option<Result<QuoteGrant, BookingError>>> = (*quote_got).clone();
+    let reserve_got = reserve_res.read();
+    let reserve_state: Option<Option<Result<Receipt, BookingError>>> = (*reserve_got).clone();
+    let quoted: Option<QuoteGrant> = match &quote_state {
+        Some(Some(Ok(grant))) => Some(grant.clone()),
+        _ => None,
+    };
+    let receipt: Option<Receipt> = match &reserve_state {
+        Some(Some(Ok(receipt))) => Some(receipt.clone()),
+        _ => None,
+    };
+    let quote_error: Option<BookingError> = match &quote_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let reserve_error: Option<BookingError> = match &reserve_state {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let pending = reserve_pending.read().clone();
+    let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
+    let reserve_waiting = reserve_intent.read().is_some() && reserve_state.is_none();
+    let busy = quote_waiting || reserve_waiting;
+    let locked = pending.is_some() || busy;
+    let line_for_review = line.clone();
+    let on_review = Callback::new(move |_: ()| {
+        if reserve_pending.read().is_some() {
+            local_error.set(Some("Recover the original reservation before requesting a fresh quote.".to_owned()));
+            return;
+        }
+        let Some(line_now) = line_for_review.clone() else {
+            local_error.set(Some("That room is no longer available. Search again.".to_owned()));
+            return;
+        };
+        match room_of(&line_now, &arrival.read(), &departure.read(), &adults.read(), &children.read(), &quantity.read()) {
+            Ok(room) => {
+                local_error.set(None);
+                agreed.set(false);
+                quote_intent.set(Some(room));
+                let mut r = quote_res;
+                r.restart();
+            }
+            Err(error) => local_error.set(Some(error_line(&error))),
+        }
+    });
+    let quoted_for_reserve = quoted.clone();
+    let property_for_reserve = property_id.clone();
+    let on_reserve = Callback::new(move |_: ()| {
+        if !*agreed.read() {
+            local_error.set(Some("Review the dates, full price and cancellation terms first.".to_owned()));
+            return;
+        }
+        let Some(grant) = quoted_for_reserve.clone() else {
+            local_error.set(Some("Review the original price first.".to_owned()));
+            return;
+        };
+        let (guest, guest_notes) = match guest_of(&guest_name.read(), &guest_email.read(), &guest_phone.read(), &notes.read()) {
+            Ok(pair) => pair,
+            Err(error) => {
+                local_error.set(Some(error_line(&error)));
+                return;
+            }
+        };
+        let want = ReserveIn {
+            property_id: property_for_reserve.clone(),
+            guest,
+            notes: guest_notes,
+            quote_token: grant.token.clone(),
+        };
+        let call = match reserve_pending.read().clone() {
+            Some(existing) => {
+                if existing.input != want {
+                    local_error.set(Some("Recover the original reservation first. Your newer details are retained.".to_owned()));
+                    return;
+                }
+                existing
+            }
+            None => match new_intent_nonce().and_then(|nonce| uuid_key(&nonce)) {
+                Some(key) => ReserveCall { input: want, key },
+                None => {
+                    local_error.set(Some("Secure request key is unavailable. Reload the page, then try again.".to_owned()));
+                    return;
+                }
+            },
+        };
+        local_error.set(None);
+        reserve_pending.set(Some(call.clone()));
+        reserve_intent.set(Some(call));
+        let mut r = reserve_res;
+        r.restart();
+    });
+    let on_recover = Callback::new(move |_: ()| {
+        let Some(call) = reserve_pending.read().clone() else {
+            return;
+        };
+        local_error.set(None);
+        reserve_intent.set(Some(call));
+        let mut r = reserve_res;
+        r.restart();
+    });
+    let on_discard = Callback::new(move |_: ()| {
+        reserve_pending.set(None);
+        reserve_intent.set(None);
+        local_error.set(None);
+        let mut r = reserve_res;
+        r.restart();
+    });
+    let on_back = Callback::new(move |_: ()| {
+        quote_intent.set(None);
+        agreed.set(false);
+        let mut r = quote_res;
+        r.restart();
+    });
+    let on_new = Callback::new(move |_: ()| {
+        reserve_pending.set(None);
+        reserve_intent.set(None);
+        quote_intent.set(None);
+        agreed.set(false);
+        local_error.set(None);
+        let mut a = reserve_res;
+        a.restart();
+        let mut b = quote_res;
+        b.restart();
+    });
+    let arrival_now = arrival.read().clone();
+    let departure_now = departure.read().clone();
+    let adults_now = adults.read().clone();
+    let children_now = children.read().clone();
+    let quantity_now = quantity.read().clone();
+    let name_now = guest_name.read().clone();
+    let email_now = guest_email.read().clone();
+    let phone_now = guest_phone.read().clone();
+    let notes_now = notes.read().clone();
+    let agreed_now = *agreed.read();
+    let error_now = local_error.read().clone();
+    let rate_key = line.as_ref().map(|seen| seen.rate_id.clone()).unwrap_or_default();
+    rsx! {
+        div {
+            {offer_row_view(&offer)}
+            if let Some(receipt_now) = &receipt {
+                {receipt_view(receipt_now, &slug)}
+                div { class: "bk-actions",
+                    button {
+                        class: "bk-btn bk-btn-ghost",
+                        onclick: move |_| on_new.call(()),
+                        "Book another stay"
+                    }
+                }
+            } else {
+                if pending.is_some() {
+                    div { class: "bk-notice", role: "alert",
+                        p { "The result of your original reservation is uncertain. Recover it before starting another request. Your newer details are retained." }
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: reserve_waiting,
+                            onclick: move |_| on_recover.call(()),
+                            "Recover original reservation"
+                        }
+                    }
+                }
+                if let Some(message) = &error_now {
+                    p { class: "bk-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &reserve_error {
+                    div {
+                        p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                        if matches!(error, BookingError::Invalid(_)) {
+                            button {
+                                class: "bk-btn bk-btn-ghost",
+                                onclick: move |_| on_discard.call(()),
+                                "Discard and start over"
+                            }
+                        }
+                    }
+                }
+                div { class: "bk-form",
+                    div {
+                        label { class: "bk-label", r#for: "bk-ar-{rate_key}", "Check-in" }
+                        input {
+                            id: "bk-ar-{rate_key}",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            disabled: locked,
+                            value: "{arrival_now}",
+                            oninput: move |event| {
+                                arrival.set(event.value());
+                                local_error.set(None);
+                                agreed.set(false);
+                                quote_intent.set(None);
+                                let mut r = quote_res;
+                                r.restart();
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-de-{rate_key}", "Check-out" }
+                        input {
+                            id: "bk-de-{rate_key}",
+                            class: "bk-input",
+                            r#type: "date",
+                            required: true,
+                            disabled: locked,
+                            value: "{departure_now}",
+                            oninput: move |event| {
+                                departure.set(event.value());
+                                local_error.set(None);
+                                agreed.set(false);
+                                quote_intent.set(None);
+                                let mut r = quote_res;
+                                r.restart();
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-ad-{rate_key}", "Adults per room" }
+                        input {
+                            id: "bk-ad-{rate_key}",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "50",
+                            required: true,
+                            disabled: locked,
+                            value: "{adults_now}",
+                            oninput: move |event| {
+                                adults.set(event.value());
+                                local_error.set(None);
+                                agreed.set(false);
+                                quote_intent.set(None);
+                                let mut r = quote_res;
+                                r.restart();
+                            },
+                        }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-ch-{rate_key}", "Child ages per room" }
+                        input {
+                            id: "bk-ch-{rate_key}",
+                            class: "bk-input",
+                            placeholder: "e.g. 4, 9",
+                            disabled: locked,
+                            value: "{children_now}",
+                            oninput: move |event| {
+                                children.set(event.value());
+                                local_error.set(None);
+                                agreed.set(false);
+                                quote_intent.set(None);
+                                let mut r = quote_res;
+                                r.restart();
+                            },
+                        }
+                        p { class: "bk-muted", "Leave child ages blank for adults only. Every guest counts toward room capacity." }
+                    }
+                    div {
+                        label { class: "bk-label", r#for: "bk-qu-{rate_key}", "Rooms per selection" }
+                        input {
+                            id: "bk-qu-{rate_key}",
+                            class: "bk-input",
+                            r#type: "number",
+                            min: "1",
+                            max: "200",
+                            required: true,
+                            disabled: locked,
+                            value: "{quantity_now}",
+                            oninput: move |event| {
+                                quantity.set(event.value());
+                                local_error.set(None);
+                                agreed.set(false);
+                                quote_intent.set(None);
+                                let mut r = quote_res;
+                                r.restart();
+                            },
+                        }
+                    }
+                }
+                if quote_waiting {
+                    p { class: "bk-muted", role: "status", "Loading…" }
+                }
+                if let Some(error) = &quote_error {
+                    p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(grant) = &quoted {
+                    {quote_view(&grant.quote)}
+                    div { class: "bk-form",
+                        div {
+                            label { class: "bk-label", r#for: "bk-gn-{rate_key}", "Full name" }
+                            input {
+                                id: "bk-gn-{rate_key}",
+                                class: "bk-input",
+                                r#type: "text",
+                                required: true,
+                                autocomplete: "name",
+                                disabled: locked,
+                                value: "{name_now}",
+                                oninput: move |event| {
+                                    guest_name.set(event.value());
+                                    local_error.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "bk-label", r#for: "bk-ge-{rate_key}", "Email" }
+                            input {
+                                id: "bk-ge-{rate_key}",
+                                class: "bk-input",
+                                r#type: "email",
+                                required: true,
+                                autocomplete: "email",
+                                disabled: locked,
+                                value: "{email_now}",
+                                oninput: move |event| {
+                                    guest_email.set(event.value());
+                                    local_error.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "bk-label", r#for: "bk-gp-{rate_key}", "Phone" }
+                            input {
+                                id: "bk-gp-{rate_key}",
+                                class: "bk-input",
+                                r#type: "tel",
+                                required: true,
+                                autocomplete: "tel",
+                                disabled: locked,
+                                value: "{phone_now}",
+                                oninput: move |event| {
+                                    guest_phone.set(event.value());
+                                    local_error.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "bk-label", r#for: "bk-no-{rate_key}", "Special requests" }
+                            textarea {
+                                id: "bk-no-{rate_key}",
+                                class: "bk-input",
+                                rows: "3",
+                                disabled: locked,
+                                value: "{notes_now}",
+                                oninput: move |event| {
+                                    notes.set(event.value());
+                                    local_error.set(None);
+                                },
+                            }
+                        }
+                    }
+                    div { class: "bk-check",
+                        input {
+                            id: "bk-ok-{rate_key}",
+                            r#type: "checkbox",
+                            required: true,
+                            checked: agreed_now,
+                            disabled: locked,
+                            onchange: move |_| {
+                                let current = *agreed.read();
+                                agreed.set(!current);
+                            },
+                        }
+                        label { r#for: "bk-ok-{rate_key}", "I have reviewed the dates, full price and cancellation terms." }
+                    }
+                    div { class: "bk-actions",
+                        button {
+                            class: "bk-btn bk-btn-ghost",
+                            disabled: pending.is_some() || reserve_waiting,
+                            onclick: move |_| on_back.call(()),
+                            "Back / refresh quote"
+                        }
+                        button {
+                            class: "bk-btn",
+                            disabled: reserve_waiting || pending.is_some(),
+                            onclick: move |_| on_reserve.call(()),
+                            if reserve_waiting {
+                                "Preparing booking…"
+                            } else if grant.quote.due_now > 0 {
+                                "Continue to secure payment"
+                            } else {
+                                "Confirm reservation"
+                            }
+                        }
+                    }
+                } else if quote_error.is_none() && !quote_waiting {
+                    button {
+                        class: "bk-btn",
+                        disabled: busy || pending.is_some(),
+                        onclick: move |_| on_review.call(()),
+                        "Review price and policy"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn HotelRecord(
     port: Arc<dyn BookingPort>,
@@ -470,7 +1572,17 @@ pub fn HotelRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(record)) => hotel_record_view(record),
+                    View::Ready(Some(record)) => rsx! {
+                        {hotel_view(record)}
+                        h3 { class: "bk-h3", "Offers" }
+                        if record.offers.is_empty() {
+                            p { class: "bk-muted", "No offers for these dates." }
+                        } else {
+                            for (index, quote) in record.offers.iter().enumerate() {
+                                OfferPanel { key: "{index}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone() }
+                            }
+                        }
+                    },
                     View::Ready(None) => not_found("Hotel not found"),
                 }
             }
@@ -698,7 +1810,17 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(record)) => hotel_record_view(record),
+                        View::Ready(Some(record)) => rsx! {
+                            {hotel_view(record)}
+                            h3 { class: "bk-h3", "Offers" }
+                            if record.offers.is_empty() {
+                                p { class: "bk-muted", "No offers for these dates." }
+                            } else {
+                                for (index, quote) in record.offers.iter().enumerate() {
+                                    OfferPanel { key: "{index}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone() }
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found("Hotel not found"),
                     }
                 }
@@ -779,6 +1901,10 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
     let open_doc = Callback::new(move |id: String| {
         opened.set(Some(id));
     });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     let want_document = opened.read().clone();
     rsx! {
         div { class: "bk-root",
@@ -788,7 +1914,9 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(booking) => managed_view(booking, open_doc),
+                    View::Ready(booking) => rsx! {
+                        ManagePanel { port: BookPort(port.clone()), token: token.clone(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
+                    },
                 }
             }
             if want_document.is_some() {

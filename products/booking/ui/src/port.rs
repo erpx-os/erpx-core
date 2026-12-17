@@ -163,9 +163,13 @@ impl fmt::Debug for PaymentStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedRoom {
     pub id: String,
+    pub type_id: String,
+    pub rate_id: String,
     pub room_name: String,
     pub arrival: String,
     pub departure: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
     pub state: String,
 }
 
@@ -202,6 +206,99 @@ impl fmt::Debug for PendingChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingChange")
             .field("attempt_token", &"***")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Change,
+    Cancel,
+}
+
+impl ChangeKind {
+    fn word(self) -> &'static str {
+        match self {
+            ChangeKind::Change => "change",
+            ChangeKind::Cancel => "cancel",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditRoom {
+    pub stay_id: String,
+    pub room: Option<RoomChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeItem {
+    pub stay_id: String,
+    pub old_total: i64,
+    pub new_total: i64,
+    pub fee: i64,
+    pub due_at_hotel: i64,
+    pub due_now: i64,
+    pub refund: i64,
+    pub quote: Option<Quote>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChangeQuote {
+    pub token: String,
+    pub kind: ChangeKind,
+    pub reservation_id: String,
+    pub version: i64,
+    pub expires_at: i64,
+    pub due_now: i64,
+    pub refund: i64,
+    pub fee: i64,
+    pub items: Vec<ChangeItem>,
+}
+
+impl fmt::Debug for ChangeQuote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = if self.token.is_empty() {
+            ""
+        } else {
+            "***"
+        };
+        f.debug_struct("ChangeQuote")
+            .field("token", &shown)
+            .field("kind", &self.kind)
+            .field("reservation_id", &self.reservation_id)
+            .field("version", &self.version)
+            .field("expires_at", &self.expires_at)
+            .field("due_now", &self.due_now)
+            .field("refund", &self.refund)
+            .field("fee", &self.fee)
+            .field("items", &self.items)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChangeReceipt {
+    pub id: String,
+    pub number: String,
+    pub state: String,
+    pub checkout_url: Option<String>,
+    pub attempt_token: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+impl fmt::Debug for ChangeReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangeReceipt")
+            .field("id", &self.id)
+            .field("number", &self.number)
+            .field("state", &self.state)
+            .field("checkout_url", &self.checkout_url)
+            .field(
+                "attempt_token",
+                &self.attempt_token.as_ref().map(|_| "***"),
+            )
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -545,6 +642,47 @@ pub fn check_room(room: &RoomChoice) -> Result<(), BookingError> {
     Ok(())
 }
 
+fn check_edits(kind: ChangeKind, items: &[EditRoom]) -> Result<(), BookingError> {
+    if !(1..=20).contains(&items.len()) {
+        return Err(invalid(
+            "Choose one available room with current dates and authorized rates.",
+        ));
+    }
+    for (index, item) in items.iter().enumerate() {
+        if item.stay_id.is_empty() || item.stay_id.chars().count() > 128 {
+            return Err(invalid(
+                "Choose one available room with current dates and authorized rates.",
+            ));
+        }
+        if items[..index].iter().any(|seen| seen.stay_id == item.stay_id) {
+            return Err(invalid("Choose each room once."));
+        }
+        match kind {
+            ChangeKind::Change => {
+                let room = item.room.as_ref().ok_or_else(|| {
+                    invalid(
+                        "Choose one available room with current dates and authorized rates.",
+                    )
+                })?;
+                check_room(room)?;
+                if room.quantity != 1 {
+                    return Err(invalid(
+                        "Choose one available room with current dates and authorized rates.",
+                    ));
+                }
+            }
+            ChangeKind::Cancel => {
+                if item.room.is_some() {
+                    return Err(invalid(
+                        "Choose one available room with current dates and authorized rates.",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_reserve(input: &ReserveIn) -> Result<Guest, BookingError> {
     if !valid_property_id(&input.property_id) {
         return Err(invalid("property id is required"));
@@ -570,6 +708,20 @@ pub fn reserve_key(nonce: &str) -> Option<String> {
         return None;
     }
     Some(command_key("booking-reservation-create", &[nonce]))
+}
+
+pub fn uuid_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-4{}-a{}-{}",
+        &nonce[0..8],
+        &nonce[8..12],
+        &nonce[13..16],
+        &nonce[17..20],
+        &nonce[20..32]
+    ))
 }
 
 fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -770,11 +922,24 @@ fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
         .as_array()
         .ok_or_else(bad)?
     {
+        let mut child_ages = Vec::new();
+        for age in room
+            .get("childAges")
+            .ok_or_else(bad)?
+            .as_array()
+            .ok_or_else(bad)?
+        {
+            child_ages.push(age.as_i64().ok_or_else(bad)?);
+        }
         rooms.push(ManagedRoom {
             id: text_of(room, "id").ok_or_else(bad)?.to_owned(),
+            type_id: text_of(room, "typeId").ok_or_else(bad)?.to_owned(),
+            rate_id: text_of(room, "rateId").ok_or_else(bad)?.to_owned(),
             room_name: text_of(room, "roomName").ok_or_else(bad)?.to_owned(),
             arrival: text_of(room, "arrival").ok_or_else(bad)?.to_owned(),
             departure: text_of(room, "departure").ok_or_else(bad)?.to_owned(),
+            adults: amount_of(room, "adults").ok_or_else(bad)?,
+            child_ages,
             state: text_of(room, "state").ok_or_else(bad)?.to_owned(),
         });
     }
@@ -983,6 +1148,126 @@ fn receipt_of(
     })
 }
 
+fn change_quote_of(
+    data: &Value,
+    kind: ChangeKind,
+    items: &[EditRoom],
+) -> Result<ChangeQuote, BookingError> {
+    let token = text_of(data, "token")
+        .filter(|token| !token.is_empty())
+        .ok_or_else(bad)?.to_owned();
+    let proposal = data.get("proposal").ok_or_else(bad)?;
+    if text_of(proposal, "kind").ok_or_else(bad)? != kind.word() {
+        return Err(bad());
+    }
+    let reservation_id = text_of(proposal, "reservationId")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?.to_owned();
+    let version = amount_of(proposal, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(bad)?;
+    let expires_at = amount_of(proposal, "expiresAt")
+        .filter(|value| *value > 0)
+        .ok_or_else(bad)?;
+    let due_now = amount_of(proposal, "dueNow").ok_or_else(bad)?;
+    let refund = amount_of(proposal, "refund").ok_or_else(bad)?;
+    let fee = amount_of(proposal, "fee").ok_or_else(bad)?;
+    let rows = proposal
+        .get("items")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?;
+    if rows.is_empty() || rows.len() != items.len() {
+        return Err(bad());
+    }
+    let mut parsed = Vec::new();
+    let mut sum_now: i64 = 0;
+    let mut sum_refund: i64 = 0;
+    let mut sum_fee: i64 = 0;
+    for row in rows {
+        let stay_id = text_of(row, "stayId")
+            .filter(|text| !text.is_empty())
+            .ok_or_else(bad)?.to_owned();
+        if !items.iter().any(|seen| seen.stay_id == stay_id)
+            || parsed.iter().any(|seen: &ChangeItem| seen.stay_id == stay_id)
+        {
+            return Err(bad());
+        }
+        let quote = match (kind, row.get("quote")) {
+            (ChangeKind::Change, Some(value)) => Some(quote_of(value).ok_or_else(bad)?),
+            (ChangeKind::Cancel, None | Some(Value::Null)) => None,
+            _ => return Err(bad()),
+        };
+        let item = ChangeItem {
+            stay_id,
+            old_total: amount_of(row, "oldTotal").ok_or_else(bad)?,
+            new_total: amount_of(row, "newTotal").ok_or_else(bad)?,
+            fee: amount_of(row, "fee").ok_or_else(bad)?,
+            due_at_hotel: amount_of(row, "dueAtHotel").ok_or_else(bad)?,
+            due_now: amount_of(row, "dueNow").ok_or_else(bad)?,
+            refund: amount_of(row, "refund").ok_or_else(bad)?,
+            quote,
+        };
+        sum_now = sum_now.checked_add(item.due_now).ok_or_else(bad)?;
+        sum_refund = sum_refund.checked_add(item.refund).ok_or_else(bad)?;
+        sum_fee = sum_fee.checked_add(item.fee).ok_or_else(bad)?;
+        parsed.push(item);
+    }
+    if sum_now != due_now || sum_refund != refund || sum_fee != fee {
+        return Err(bad());
+    }
+    Ok(ChangeQuote {
+        token,
+        kind,
+        reservation_id,
+        version,
+        expires_at,
+        due_now,
+        refund,
+        fee,
+        items: parsed,
+    })
+}
+
+fn change_receipt_of(
+    data: &Value,
+    booking_id: &str,
+    booking_number: &str,
+) -> Result<ChangeReceipt, BookingError> {
+    if text_of(data, "id").ok_or_else(bad)? != booking_id
+        || text_of(data, "number").ok_or_else(bad)? != booking_number
+    {
+        return Err(bad());
+    }
+    let state = text_of(data, "state")
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?.to_owned();
+    let checkout_url = opt_text_of(data, "checkoutUrl")?;
+    if checkout_url
+        .as_deref()
+        .is_some_and(|url| !valid_checkout_url(url))
+    {
+        return Err(bad());
+    }
+    let attempt_token = match opt_text_of(data, "attemptToken")? {
+        Some(token) if token.is_empty() => return Err(bad()),
+        other => other,
+    };
+    let expires_at = match data.get("expiresAt") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(_)) => Some(amount_of(data, "expiresAt").ok_or_else(bad)?),
+        Some(_) => return Err(bad()),
+    };
+    Ok(ChangeReceipt {
+        id: booking_id.to_owned(),
+        number: booking_number.to_owned(),
+        state,
+        checkout_url,
+        attempt_token,
+        expires_at,
+    })
+}
+
 pub trait BookingPort: Send + Sync {
     fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>>;
     fn get_hotel<'a>(
@@ -1007,6 +1292,21 @@ pub trait BookingPort: Send + Sync {
         rooms: &'a [RoomChoice],
     ) -> Fut<'a, QuoteGrant>;
     fn reserve<'a>(&'a self, input: &'a ReserveIn, key: &'a str) -> Fut<'a, Receipt>;
+    fn change_quote<'a>(
+        &'a self,
+        token: &'a str,
+        kind: ChangeKind,
+        items: &'a [EditRoom],
+    ) -> Fut<'a, ChangeQuote>;
+    fn change_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        kind: ChangeKind,
+        proposal_token: &'a str,
+        key: &'a str,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt>;
 }
 
 const BLOCKED_HEADERS: [&str; 11] = [
@@ -1343,6 +1643,89 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 .post("reservations", &body.to_string(), None, Some(key), None)?
                 .ok_or_else(bad)?;
             receipt_of(&data_of(&reply.body)?, &input.property_id, &guest)
+        })
+    }
+
+    fn change_quote<'a>(
+        &'a self,
+        token: &'a str,
+        kind: ChangeKind,
+        items: &'a [EditRoom],
+    ) -> Fut<'a, ChangeQuote> {
+        Box::pin(async move {
+            if !valid_link(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            check_edits(kind, items)?;
+            let body = serde_json::json!({
+                "items": items.iter().map(|item| {
+                    let mut row = serde_json::json!({ "stayId": item.stay_id });
+                    if let Some(room) = &item.room {
+                        row["room"] = serde_json::json!({
+                            "typeId": room.type_id,
+                            "rateId": room.rate_id,
+                            "arrival": room.arrival,
+                            "departure": room.departure,
+                            "adults": room.adults,
+                            "childAges": room.child_ages,
+                            "quantity": room.quantity
+                        });
+                    }
+                    row
+                }).collect::<Vec<_>>()
+            });
+            let action = match kind {
+                ChangeKind::Change => "change-quote",
+                ChangeKind::Cancel => "cancel-quote",
+            };
+            let reply = self
+                .post(action, &body.to_string(), Some(token), None, None)?
+                .ok_or_else(bad)?;
+            change_quote_of(&data_of(&reply.body)?, kind, items)
+        })
+    }
+
+    fn change_confirm<'a>(
+        &'a self,
+        token: &'a str,
+        kind: ChangeKind,
+        proposal_token: &'a str,
+        key: &'a str,
+        booking_id: &'a str,
+        booking_number: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        Box::pin(async move {
+            if !valid_link(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            if proposal_token.is_empty()
+                || proposal_token.chars().count() > 100_000
+                || proposal_token
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(invalid("Review a new proposal."));
+            }
+            if key.is_empty()
+                || key.len() > 200
+                || key
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(invalid("a valid confirmation key is required"));
+            }
+            if booking_id.is_empty() || booking_number.is_empty() {
+                return Err(invalid("booking reference is required"));
+            }
+            let body = serde_json::json!({ "proposalToken": proposal_token });
+            let action = match kind {
+                ChangeKind::Change => "change-confirm",
+                ChangeKind::Cancel => "cancel-confirm",
+            };
+            let reply = self
+                .post(action, &body.to_string(), Some(token), Some(key), None)?
+                .ok_or_else(bad)?;
+            change_receipt_of(&data_of(&reply.body)?, booking_id, booking_number)
         })
     }
 }
