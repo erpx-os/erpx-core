@@ -110,7 +110,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -303,5 +303,13 @@ mod tests {
         );
         assert_eq!(status(FailureKind::Forbidden), StatusCode::FORBIDDEN);
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn origin_port_bound_counts_unicode_scalars() {
+        assert!(valid_origin("https://acme.example.test:8443"));
+        assert!(!valid_origin("https://acme.example.test:844330"));
+        assert!(!valid_origin("https://acme.example.test:😀😀😀😀😀😀"));
+        assert!(!valid_origin("https://acme.example.test:0"));
     }
 }

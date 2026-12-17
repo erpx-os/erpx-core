@@ -776,35 +776,34 @@ pub async fn list_brand_profiles<P: BrandingPresentationPorts>(
     ports.authorize().await?;
     let actor = ports.actor().clone();
     let branches = ports.branches().await?;
-    let profiles = ports.profiles().await?;
+    let holding_profile = ports
+        .profile(BrandScopeKind::Holding, &actor.holding_id)
+        .await?;
+    let mut branch_rows = Vec::with_capacity(branches.len());
+    for branch in &branches {
+        let profile = ports.profile(BrandScopeKind::Branch, &branch.id).await?;
+        let profile =
+            profile.filter(|row| row.company_id.as_deref() == Some(actor.company_id()));
+        branch_rows.push(brand_presentation(
+            BrandScopeKind::Branch,
+            &branch.id,
+            &branch.display_name,
+            profile.as_ref(),
+            context.media(),
+            context.legacy_media_readable(),
+        ));
+    }
     let storefront = ports.storefront().await?.ok_or_else(company_required)?;
     let published = ports.active_identity().await?;
-    let find = |kind: BrandScopeKind, id: &str| {
-        profiles
-            .iter()
-            .find(|row| row.scope_kind == kind.as_str() && row.scope_id == id)
-    };
     let holding = brand_presentation(
         BrandScopeKind::Holding,
         &actor.holding_id,
         context.holding_name(),
-        find(BrandScopeKind::Holding, &actor.holding_id),
+        holding_profile.as_ref(),
         context.media(),
         context.legacy_media_readable(),
     );
-    let branches = branches
-        .iter()
-        .map(|branch| {
-            brand_presentation(
-                BrandScopeKind::Branch,
-                &branch.id,
-                &branch.display_name,
-                find(BrandScopeKind::Branch, &branch.id),
-                context.media(),
-                context.legacy_media_readable(),
-            )
-        })
-        .collect();
+    let branches = branch_rows;
     Ok(BrandingProfiles {
         holding,
         branches,
@@ -972,6 +971,7 @@ mod tests {
         fail_authorize: bool,
         fail_workspace: bool,
         calls: Vec<&'static str>,
+        profile_calls: Vec<String>,
         all_profiles: Vec<BrandingProfile>,
         branches: Vec<BrandingBranch>,
         storefront: Option<BrandingStorefront>,
@@ -987,6 +987,7 @@ mod tests {
                 fail_authorize: false,
                 fail_workspace: false,
                 calls: Vec::new(),
+                profile_calls: Vec::new(),
                 all_profiles: vec![
                     profile("holding", "h001", "holding"),
                     profile("branch", "br-1", "both"),
@@ -1035,9 +1036,11 @@ mod tests {
             kind: BrandScopeKind,
             id: &str,
         ) -> Result<Option<BrandingProfile>, BusinessError> {
+            self.profile_calls.push(format!("{}:{id}", kind.as_str()));
             Ok(self.find(kind, id))
         }
         async fn profiles(&mut self) -> Result<Vec<BrandingProfile>, BusinessError> {
+            self.calls.push("profiles_list");
             Ok(self.all_profiles.clone())
         }
         async fn branch(&mut self, id: &str) -> Result<Option<BrandingBranch>, BusinessError> {
@@ -1162,6 +1165,33 @@ mod tests {
         assert_eq!(profiles.storefront.short_name, "Published");
         assert_eq!(profiles.storefront.accent_color, "#445566");
         assert_eq!(profiles.storefront.identity_revision, Some(5));
+    }
+
+    #[tokio::test]
+    async fn profiles_fetch_details_by_id_not_from_the_list() {
+        let mut ports = FakePresentation::new(actor_with_branch(None));
+        let profiles = list_brand_profiles(&mut ports, &context(false)).await.unwrap();
+        assert_eq!(profiles.branches.len(), 1);
+        assert_eq!(profiles.branches[0].document_mode, "both");
+        assert_eq!(
+            ports.profile_calls,
+            vec!["holding:h001".to_owned(), "branch:br-1".to_owned()]
+        );
+        assert!(!ports.calls.contains(&"profiles_list"));
+    }
+
+    #[tokio::test]
+    async fn profiles_branch_detail_from_another_company_stays_unprofiled() {
+        let mut ports = FakePresentation::new(actor_with_branch(None));
+        for row in &mut ports.all_profiles {
+            if row.scope_kind == "branch" {
+                row.company_id = Some("other-co".into());
+            }
+        }
+        let profiles = list_brand_profiles(&mut ports, &context(false)).await.unwrap();
+        assert_eq!(profiles.branches.len(), 1);
+        assert_eq!(profiles.branches[0].document_mode, "branch");
+        assert_eq!(profiles.branches[0].primary_url, None);
     }
 
     #[tokio::test]

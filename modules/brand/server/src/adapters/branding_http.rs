@@ -358,7 +358,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -733,6 +733,14 @@ mod tests {
         assert!(presentation_text(&"ก".repeat(200), 200, "X").is_ok());
         assert!(presentation_text(&"😀".repeat(200), 200, "X").is_ok());
         assert!(presentation_text(&"ก".repeat(201), 200, "X").is_err());
+    }
+
+    #[test]
+    fn origin_port_bound_counts_unicode_scalars() {
+        assert!(valid_origin("https://acme.example.test:8443"));
+        assert!(!valid_origin("https://acme.example.test:844330"));
+        assert!(!valid_origin("https://acme.example.test:😀😀😀😀😀😀"));
+        assert!(!valid_origin("https://acme.example.test:0"));
     }
 
     #[test]

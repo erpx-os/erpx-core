@@ -116,7 +116,7 @@ impl BrandIdentity {
             .get("accentColor")
             .ok_or_else(|| validation("Provide a Brand accent color."))?;
         let accent_color = text(accent_color, "Provide a Brand accent color.")?;
-        if accent_color.len() != 7
+        if cp_len(accent_color) != 7
             || !accent_color.starts_with('#')
             || !accent_color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -569,5 +569,25 @@ mod tests {
         assert!(draft(&"ก".repeat(3)).is_ok());
         assert!(draft(&"😀".repeat(4000)).is_ok());
         assert!(draft(&"ก".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn accent_bound_counts_unicode_scalars() {
+        let with_accent = |accent: &str| {
+            BrandIdentity::parse(&json!({
+                "identity": {"shortName": "Acme", "tagline": ""},
+                "visual": {"accentColor": accent, "logoPublicationId": null}
+            }))
+        };
+        assert!(with_accent("#224488").is_ok());
+        assert_eq!(
+            with_accent("#22448ก").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            with_accent("#😀😀😀😀😀😀").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert!(with_accent("#2244880").is_err());
     }
 }
