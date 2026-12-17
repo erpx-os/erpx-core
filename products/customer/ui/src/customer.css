@@ -44,3 +44,10 @@
 .cus-input:disabled{opacity:.6}
 .cus-evidence{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:8px 0;cursor:pointer}
 .cus-evidence input{margin-top:3px}
+.cus-nav{margin:8px 0 16px}
+.cus-nav-list{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:12px}
+.cus-nav-list a:focus-visible,.cus-nav-list a:hover{text-decoration:underline}
+.cus-legal{margin-top:24px}
+.cus-home-section{margin:24px 0;scroll-margin-top:16px}
+.cus-home-section .cus-root{padding:0}
+.cus-nav-list{row-gap:8px;column-gap:16px}

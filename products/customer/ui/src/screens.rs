@@ -2,11 +2,18 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use crate::booking::{BookingPanel, BookingPort};
+use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
+use crate::legal_portal::{
+    LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
+};
+use crate::public_route::PublicRoute;
 use crate::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
     OrgList, OrgSwitch, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
     stale_org_error,
 };
+use crate::tickets::{TicketList, TicketPort};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -1186,8 +1193,82 @@ fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Eleme
     }
 }
 
+#[derive(Clone)]
+pub struct HomePorts {
+    pub legal: Option<Arc<dyn LegalPortalPort>>,
+    pub tickets: Option<Arc<dyn TicketPort>>,
+    pub booking: Option<Arc<dyn BookingPort>>,
+    pub forms: Option<Arc<dyn PublicFormPort>>,
+    pub form_config: Option<PublicFormConfig>,
+}
+
+impl HomePorts {
+    pub fn none() -> Self {
+        Self {
+            legal: None,
+            tickets: None,
+            booking: None,
+            forms: None,
+            form_config: None,
+        }
+    }
+
+    pub fn with_legal(legal: Arc<dyn LegalPortalPort>) -> Self {
+        Self {
+            legal: Some(legal),
+            tickets: None,
+            booking: None,
+            forms: None,
+            form_config: None,
+        }
+    }
+
+    pub fn with_tickets(mut self, tickets: Arc<dyn TicketPort>) -> Self {
+        self.tickets = Some(tickets);
+        self
+    }
+
+    pub fn with_booking(mut self, booking: Arc<dyn BookingPort>) -> Self {
+        self.booking = Some(booking);
+        self
+    }
+
+    pub fn with_form(mut self, forms: Arc<dyn PublicFormPort>, config: PublicFormConfig) -> Self {
+        self.forms = Some(forms);
+        self.form_config = Some(config);
+        self
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn CustomerHome(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
+    home_body(port, HomePorts::none(), holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerHomeWithPorts(
+    port: Arc<dyn CustomerPort>,
+    ports: HomePorts,
+    holding_slug: String,
+) -> Element {
+    home_body(port, ports, holding_slug)
+}
+
+fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String) -> Element {
+    let legal_arg = ports.legal.clone();
+    let legal_source = port.clone();
+    let legal_memo = use_signal(move || legal_arg.or_else(|| legal_source.legal_port()));
+    let tickets_arg = ports.tickets.clone();
+    let tickets_source = port.clone();
+    let tickets_memo = use_signal(move || tickets_arg.or_else(|| tickets_source.ticket_port()));
+    let booking_arg = ports.booking.clone();
+    let booking_source = port.clone();
+    let booking_memo = use_signal(move || booking_arg.or_else(|| booking_source.booking_port()));
+    let forms_arg = ports.forms.clone();
+    let forms_source = port.clone();
+    let forms_memo = use_signal(move || forms_arg.or_else(|| forms_source.form_port()));
+    let form_config = ports.form_config.clone();
+    let stamp = port.scope_stamp();
     let first = port.clone();
     let customers = use_resource(move || {
         let p = first.clone();
@@ -1234,6 +1315,22 @@ pub fn CustomerHome(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
             style { "{CSS}" }
             {head("Customer home", &holding_slug)}
             {org_switcher(port.clone(), reset_org)}
+            nav { class: "cus-nav", aria_label: "Customer portal sections",
+                ul { class: "cus-nav-list",
+                    li {
+                        a { class: "cus-link", href: "/legal", "Shared legal documents" }
+                    }
+                    li {
+                        a { class: "cus-link", href: "#customer-support-tickets", "Support tickets" }
+                    }
+                    li {
+                        a { class: "cus-link", href: "#customer-booking", "Book a stay" }
+                    }
+                    li {
+                        a { class: "cus-link", href: "#customer-public-form", "Contact form" }
+                    }
+                }
+            }
             section { class: "cus-tiles", aria_label: "Customer summary",
                 div { class: "cus-tile",
                     span { class: "cus-tile-label", "Customers" }
@@ -1246,7 +1343,223 @@ pub fn CustomerHome(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                     span { class: "cus-tile-caption", "{doc_caption}" }
                 }
             }
+            section { id: "customer-legal", class: "cus-legal cus-home-section", aria_label: "Legal portal",
+                h2 { class: "cus-h2", "Legal portal" }
+                if let Some(legal) = legal_memo.read().clone() {
+                    div { key: "legal-{stamp}",
+                        { LegalPortalHome(legal, holding_slug.clone()) }
+                    }
+                } else {
+                    p { class: "cus-note", "Shared legal documents open in the legal portal for this workspace, signed in with your account." }
+                }
+            }
+            section { id: "customer-support-tickets", class: "cus-home-section", aria_label: "Support tickets",
+                h2 { class: "cus-h2", "Support tickets" }
+                if let Some(tickets) = tickets_memo.read().clone() {
+                    div { key: "tickets-{stamp}",
+                        { TicketList(tickets, holding_slug.clone()) }
+                    }
+                } else {
+                    p { class: "cus-note", "Support tickets open here after you sign in for this workspace." }
+                }
+            }
+            section { id: "customer-booking", class: "cus-home-section", aria_label: "Hotel booking",
+                h2 { class: "cus-h2", "Book a stay" }
+                if let Some(booking) = booking_memo.read().clone() {
+                    div { key: "booking-{stamp}",
+                        { BookingPanel(booking, holding_slug.clone(), None) }
+                    }
+                } else {
+                    p { class: "cus-note", "Online booking opens on the hotel site for this workspace; no sign-in is needed there." }
+                }
+            }
+            section { id: "customer-public-form", class: "cus-home-section", aria_label: "Public contact form",
+                h2 { class: "cus-h2", "Contact form" }
+                if let (Some(forms), Some(config)) = (forms_memo.read().clone(), form_config.clone()) {
+                    div { key: "form-{holding_slug}:{config.form_id}",
+                        { PublicCustomerForm(forms, config) }
+                    }
+                } else {
+                    p { class: "cus-note", "The public contact form opens from its direct holding link; no sign-in is needed there." }
+                }
+            }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerRouteUnavailable() -> Element {
+    rsx! {
+        div { class: "cus-root",
+            style { "{CSS}" }
+            div { class: "cus-empty",
+                p { class: "cus-empty-title", "This link is not available for this workspace." }
+                p { class: "cus-muted", "Open the customer portal from your workspace sign-in, or use the link exactly as it was sent to you." }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerPublicRoute(
+    port: Arc<dyn CustomerPort>,
+    ports: HomePorts,
+    holding_slug: String,
+    route: PublicRoute,
+) -> Element {
+    if !route.scoped_to(&holding_slug) {
+        return CustomerRouteUnavailable();
+    }
+    let stamp = port.scope_stamp();
+    match &route {
+        PublicRoute::PublicForm {
+            holding_slug: slug,
+            form_id,
+        } => {
+            let forms = ports.forms.clone().or_else(|| port.form_port());
+            let config = ports
+                .form_config
+                .clone()
+                .filter(|config| config.holding_slug == *slug && config.form_id == *form_id);
+            match (forms, config) {
+                (Some(forms), Some(config)) => rsx! {
+                    div { class: "cus-root",
+                        style { "{CSS}" }
+                        {head("Contact form", slug)}
+                        section { class: "cus-home-section", aria_label: "Public contact form",
+                            h2 { class: "cus-h2", "Contact form" }
+                            div { key: "form-{slug}:{form_id}",
+                                { PublicCustomerForm(forms, config) }
+                            }
+                        }
+                    }
+                },
+                _ => CustomerRouteUnavailable(),
+            }
+        }
+        PublicRoute::BookingCatalog { holding_slug: slug } => {
+            booking_route(&port, &ports, slug, None, &stamp)
+        }
+        PublicRoute::BookingProperty {
+            holding_slug: slug,
+            property_id,
+            ..
+        } => booking_route(&port, &ports, slug, Some(property_id.clone()), &stamp),
+        PublicRoute::BookingManage { holding_slug: slug } => {
+            booking_route(&port, &ports, slug, None, &stamp)
+        }
+        PublicRoute::TicketList { holding_slug: slug } => {
+            let tickets = ports.tickets.clone().or_else(|| port.ticket_port());
+            match tickets {
+                Some(tickets) => rsx! {
+                    div { class: "cus-root",
+                        style { "{CSS}" }
+                        {head("Support tickets", slug)}
+                        section { class: "cus-home-section", aria_label: "Support tickets",
+                            h2 { class: "cus-h2", "Support tickets" }
+                            div { key: "tickets-{stamp}",
+                                { TicketList(tickets, slug.clone()) }
+                            }
+                        }
+                    }
+                },
+                None => rsx! {
+                    div { class: "cus-root",
+                        style { "{CSS}" }
+                        {head("Support tickets", slug)}
+                        p { class: "cus-note", "Support tickets open here after you sign in for this workspace." }
+                    }
+                },
+            }
+        }
+        PublicRoute::LegalPortal {
+            holding_slug: slug,
+            share_id,
+        } => {
+            let legal = ports.legal.clone().or_else(|| port.legal_port());
+            match legal {
+                Some(legal) => {
+                    let share_key = share_id.as_deref().unwrap_or("-");
+                    rsx! {
+                        div { class: "cus-root",
+                            style { "{CSS}" }
+                            {head("Legal portal", slug)}
+                            section { id: "customer-legal", class: "cus-home-section", aria_label: "Legal portal",
+                                h2 { class: "cus-h2", "Legal portal" }
+                                div { key: "legal-{stamp}-{share_key}",
+                                    { LegalPortalHomePreselected(legal, slug.clone(), share_id.clone()) }
+                                }
+                            }
+                        }
+                    }
+                },
+                None => CustomerRouteUnavailable(),
+            }
+        }
+        PublicRoute::LegalEnroll { token } => {
+            let legal = ports.legal.clone();
+            match (legal, token) {
+                (Some(legal), Some(token)) => {
+                    let token = token.as_str().to_owned();
+                    rsx! {
+                        div { class: "cus-root",
+                            style { "{CSS}" }
+                            {head("Legal portal enrolment", &holding_slug)}
+                            section { class: "cus-home-section", aria_label: "Legal portal enrolment",
+                                h2 { class: "cus-h2", "Legal portal enrolment" }
+                                { LegalEnrollForm(legal, token) }
+                            }
+                        }
+                    }
+                }
+                (Some(_), None) => rsx! {
+                    div { class: "cus-root",
+                        style { "{CSS}" }
+                        {head("Legal portal enrolment", &holding_slug)}
+                        p { class: "cus-note", "Open this page from the invitation link sent to you to enrol." }
+                    }
+                },
+                _ => CustomerRouteUnavailable(),
+            }
+        }
+        PublicRoute::LegalContinue { .. } => rsx! {
+            div { class: "cus-root",
+                style { "{CSS}" }
+                {head("Legal portal", &holding_slug)}
+                p { class: "cus-note", "Continue through your account sign-in, then open the shared document from the legal portal for this workspace." }
+            }
+        },
+    }
+}
+
+fn booking_route(
+    port: &Arc<dyn CustomerPort>,
+    ports: &HomePorts,
+    slug: &str,
+    property_id: Option<String>,
+    stamp: &str,
+) -> Element {
+    let booking = ports.booking.clone().or_else(|| port.booking_port());
+    match booking {
+        Some(booking) => rsx! {
+            div { class: "cus-root",
+                style { "{CSS}" }
+                {head("Book a stay", slug)}
+                section { id: "customer-booking", class: "cus-home-section", aria_label: "Hotel booking",
+                    h2 { class: "cus-h2", "Book a stay" }
+                    div { key: "booking-{stamp}",
+                        { BookingPanel(booking, slug.to_owned(), property_id) }
+                    }
+                }
+            }
+        },
+        None => rsx! {
+            div { class: "cus-root",
+                style { "{CSS}" }
+                {head("Book a stay", slug)}
+                p { class: "cus-note", "Online booking opens on the hotel site for this workspace; no sign-in is needed there." }
+            }
+        },
     }
 }
 

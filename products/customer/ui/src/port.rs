@@ -1,11 +1,16 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{cursor_suffix, error_message, escape};
+use erpx_client::wire::{cursor_suffix, error_message, escape, valid_command_key};
 use serde_json::Value;
+
+use crate::booking::{BookingPort, HttpBookingPort};
+use crate::forms::{HttpPublicFormPort, PublicFormPort};
+use crate::legal_portal::{HttpLegalPortalPort, LegalPortalPort};
+use crate::tickets::{HttpTicketPort, TicketPort};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Customer {
@@ -220,6 +225,21 @@ pub trait CustomerPort: Send + Sync {
     fn active_organization(&self) -> Option<String> {
         None
     }
+    fn scope_stamp(&self) -> String {
+        self.active_organization().unwrap_or_default()
+    }
+    fn legal_port(&self) -> Option<Arc<dyn LegalPortalPort>> {
+        None
+    }
+    fn ticket_port(&self) -> Option<Arc<dyn TicketPort>> {
+        None
+    }
+    fn booking_port(&self) -> Option<Arc<dyn BookingPort>> {
+        None
+    }
+    fn form_port(&self) -> Option<Arc<dyn PublicFormPort>> {
+        None
+    }
     fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
         let _ = (org_id, key);
         Box::pin(async move {
@@ -230,7 +250,7 @@ pub trait CustomerPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+pub(crate) const CTX_HEADERS: [&str; 6] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -239,13 +259,93 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+pub(crate) fn scoped_headers(
+    headers: &[(String, String)],
+    context: Option<&Context>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            !CTX_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .collect();
+    if let Some(context) = context {
+        out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
+        out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
+        out.push((
+            CTX_HEADERS[2].to_owned(),
+            context.revision().to_string(),
+        ));
+        out.push((
+            CTX_HEADERS[3].to_owned(),
+            context.assignment_version().to_string(),
+        ));
+        if let Some(branch) = context.branch() {
+            out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
+        }
+        if let Some(department) = context.department() {
+            out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
+        }
+    }
+    if !out
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+    {
+        out.push(("accept".to_owned(), "application/json".to_owned()));
+    }
+    out
+}
+
+pub(crate) fn command_headers(
+    source: Vec<(String, String)>,
+    key: &str,
+) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut seen_origin = false;
+    for (name, value) in source {
+        if name.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("origin") {
+            if seen_origin {
+                continue;
+            }
+            seen_origin = true;
+        }
+        headers.push((name, value));
+    }
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    headers.push(("idempotency-key".to_owned(), key.to_owned()));
+    headers
+}
+
+pub struct Shared<T>(Arc<T>);
+
+impl<T: Transport> Transport for Shared<T> {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.0.get(url, headers)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.0.post(url, headers, body)
+    }
+}
+
 pub struct HttpCustomerPort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
-    context: Mutex<Option<Context>>,
-    generation: Mutex<u64>,
-    transport: T,
+    context: Arc<Mutex<Option<Context>>>,
+    generation: Arc<Mutex<u64>>,
+    transport: Shared<T>,
 }
 
 impl<T: Transport> HttpCustomerPort<T> {
@@ -259,15 +359,15 @@ impl<T: Transport> HttpCustomerPort<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
-            context: Mutex::new(None),
-            generation: Mutex::new(0),
-            transport,
+            context: Arc::new(Mutex::new(None)),
+            generation: Arc::new(Mutex::new(0)),
+            transport: Shared(Arc::new(transport)),
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Mutex::new(Some(context));
-        self.generation = Mutex::new(0);
+        self.context = Arc::new(Mutex::new(Some(context)));
+        self.generation = Arc::new(Mutex::new(0));
         self
     }
 
@@ -312,53 +412,11 @@ impl<T: Transport> HttpCustomerPort<T> {
     }
 
     fn base_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        scoped_headers(&self.headers, None)
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out = self.base_headers();
-        let held = self.held_context();
-        if let Some(context) = held.as_ref() {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        scoped_headers(&self.headers, self.held_context().as_ref())
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -377,6 +435,46 @@ impl<T: Transport> HttpCustomerPort<T> {
             escape(&self.slug),
             suffix
         )
+    }
+
+    fn booking_origin(&self) -> Option<String> {
+        let mut origins: Vec<String> = Vec::new();
+        for (name, value) in &self.headers {
+            if name.eq_ignore_ascii_case("origin")
+                && !value.trim().is_empty()
+                && !origins.contains(value)
+            {
+                origins.push(value.clone());
+            }
+        }
+        if origins.len() > 1 {
+            return None;
+        }
+        if let Some(origin) = origins.into_iter().next() {
+            return Some(origin);
+        }
+        let base = self.base.trim_end_matches('/');
+        if let Some(rest) = base.strip_prefix("https://") {
+            if !rest.is_empty() && !rest.contains(['/', '?', '#', '@']) {
+                return Some(base.to_owned());
+            }
+            if let Some(authority) = rest.split('/').next().filter(|a| !a.is_empty()) {
+                return Some(format!("https://{authority}"));
+            }
+        }
+        let mut hosts: Vec<String> = Vec::new();
+        for (name, value) in &self.headers {
+            if name.eq_ignore_ascii_case("host")
+                && !value.trim().is_empty()
+                && !hosts.contains(value)
+            {
+                hosts.push(value.clone());
+            }
+        }
+        if hosts.len() == 1 && self.base.starts_with("https://") {
+            return Some(format!("https://{}", hosts[0]));
+        }
+        None
     }
 
     fn check(&self, id: &str, message: &str) -> Result<(), CustomerError> {
@@ -467,22 +565,7 @@ impl<T: Transport> HttpCustomerPort<T> {
         } else {
             self.base_headers()
         };
-        let mut headers: Vec<(String, String)> = Vec::new();
-        let mut seen_origin = false;
-        for (name, value) in source {
-            if name.eq_ignore_ascii_case("content-type") {
-                continue;
-            }
-            if name.eq_ignore_ascii_case("origin") {
-                if seen_origin {
-                    continue;
-                }
-                seen_origin = true;
-            }
-            headers.push((name, value));
-        }
-        headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let headers = command_headers(source, key);
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -506,7 +589,7 @@ impl<T: Transport> HttpCustomerPort<T> {
                     .into(),
             ));
         }
-        if !valid_ack_key(key) {
+        if !valid_command_key(key) {
             return Err(CustomerError::Invalid(
                 "Use a valid Idempotency-Key for this action.".into(),
             ));
@@ -572,7 +655,7 @@ fn map_status(status: u16, body: &str) -> CustomerError {
     }
 }
 
-fn map_command_status(status: u16, body: &str) -> CustomerError {
+pub(crate) fn map_command_status(status: u16, body: &str) -> CustomerError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
         401 | 403 => CustomerError::Unauthorized,
@@ -581,13 +664,6 @@ fn map_command_status(status: u16, body: &str) -> CustomerError {
         400 | 422 => CustomerError::Invalid(message),
         _ => CustomerError::Unavailable(message),
     }
-}
-
-fn valid_ack_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
 }
 
 fn portal_outcome_of(
@@ -946,7 +1022,7 @@ fn docs_of(data: &Value) -> Result<Vec<Doc>, CustomerError> {
     Ok(docs)
 }
 
-fn data_of(body: &str) -> Result<Value, CustomerError> {
+pub(crate) fn data_of(body: &str) -> Result<Value, CustomerError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| CustomerError::Unavailable(error.to_string()))?;
     root.get("data")
@@ -954,7 +1030,7 @@ fn data_of(body: &str) -> Result<Value, CustomerError> {
         .ok_or_else(|| CustomerError::Unavailable("missing data envelope".into()))
 }
 
-impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
+impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> {
     fn list_customers<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
         Box::pin(async move {
             let suffix = format!("/customers{}", cursor_suffix(cursor));
@@ -1048,7 +1124,7 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
                         .into(),
                 ));
             }
-            if !valid_ack_key(key) {
+            if !valid_command_key(key) {
                 return Err(CustomerError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
@@ -1129,6 +1205,85 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
         self.held_context().map(|context| context.company().to_owned())
     }
 
+    fn scope_stamp(&self) -> String {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company()).unwrap_or("");
+        let assignment = held
+            .as_ref()
+            .map(|context| context.assignment())
+            .unwrap_or("");
+        let revision = held
+            .as_ref()
+            .map(|context| context.revision())
+            .unwrap_or(0);
+        let version = held
+            .as_ref()
+            .map(|context| context.assignment_version())
+            .unwrap_or(0);
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.slug,
+            company,
+            assignment,
+            revision,
+            version,
+            self.generation()
+        )
+    }
+
+    fn legal_port(&self) -> Option<Arc<dyn LegalPortalPort>> {
+        let port = HttpLegalPortalPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            Shared(self.transport.0.clone()),
+        )
+        .with_live(self.generation.clone());
+        Some(Arc::new(port))
+    }
+
+    fn ticket_port(&self) -> Option<Arc<dyn TicketPort>> {
+        let port = HttpTicketPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            Shared(self.transport.0.clone()),
+        )
+        .with_live(self.context.clone(), self.generation.clone());
+        Some(Arc::new(port))
+    }
+
+    fn booking_port(&self) -> Option<Arc<dyn BookingPort>> {
+        let origin = self.booking_origin()?;
+        let base = if self.base.is_empty() {
+            origin.clone()
+        } else {
+            self.base.clone()
+        };
+        let headers = self
+            .base_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !name.eq_ignore_ascii_case("cookie") && !name.eq_ignore_ascii_case("authorization")
+            })
+            .collect();
+        let port = HttpBookingPort::new(
+            base,
+            self.slug.clone(),
+            origin,
+            headers,
+            Shared(self.transport.0.clone()),
+        )
+        .ok()?;
+        Some(Arc::new(port))
+    }
+
+    fn form_port(&self) -> Option<Arc<dyn PublicFormPort>> {
+        Some(Arc::new(HttpPublicFormPort::new(Shared(
+            self.transport.0.clone(),
+        ))))
+    }
+
     fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
         Box::pin(async move {
             self.check(org_id, "organization id is required")?;
@@ -1137,7 +1292,7 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
                     "organization id is required".into(),
                 ));
             }
-            if !valid_ack_key(key) {
+            if !valid_command_key(key) {
                 return Err(CustomerError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
