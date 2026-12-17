@@ -111,7 +111,7 @@ impl SaveLevelInput {
         self.code = self.code.trim().to_uppercase();
         self.name = self.name.trim().to_owned();
         if self.code.is_empty()
-            || self.code.len() > 30
+            || self.code.chars().count() > 30
             || !self
                 .code
                 .bytes()
@@ -119,7 +119,7 @@ impl SaveLevelInput {
         {
             return Err(invalid("LEVEL_INPUT_INVALID", "Review the staff level code."));
         }
-        if self.name.is_empty() || self.name.len() > 100 {
+        if self.name.is_empty() || self.name.chars().count() > 100 {
             return Err(invalid("LEVEL_INPUT_INVALID", "Review the staff level name."));
         }
         if !(-10000..=10000).contains(&self.rank) {
@@ -147,10 +147,10 @@ impl AssignLevelInput {
     fn validate(&mut self) -> Result<(), BusinessError> {
         self.reason = self.reason.trim().to_owned();
         if self.level_id.is_empty()
-            || self.level_id.len() > 180
+            || self.level_id.chars().count() > 180
             || self.expected_version < 1
-            || self.reason.len() < 3
-            || self.reason.len() > 1000
+            || self.reason.chars().count() < 3
+            || self.reason.chars().count() > 1000
         {
             return Err(invalid("LEVEL_ASSIGNMENT_INVALID", "Review the level assignment."));
         }
@@ -170,10 +170,10 @@ impl HeadInput {
     fn validate(&mut self) -> Result<(), BusinessError> {
         self.reason = self.reason.trim().to_owned();
         if self.person_id.is_empty()
-            || self.person_id.len() > 180
+            || self.person_id.chars().count() > 180
             || self.expected_version < 0
-            || self.reason.len() < 3
-            || self.reason.len() > 1000
+            || self.reason.chars().count() < 3
+            || self.reason.chars().count() > 1000
         {
             return Err(invalid("HEAD_INPUT_INVALID", "Review the department head change."));
         }
@@ -521,5 +521,31 @@ mod tests {
         };
         assert_eq!(update.operation(), "staff.level.update");
         assert_eq!(update.record_id(key), "l1");
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars_not_bytes() {
+        let named = |name: String| {
+            serde_json::from_value::<SaveLevelInput>(
+                json!({"code":"L1","name":name,"rank":1}),
+            )
+            .unwrap()
+            .validate()
+            .is_ok()
+        };
+        assert!(named("é".repeat(100)));
+        assert!(!named("é".repeat(101)));
+        let assigned = |reason: String| {
+            serde_json::from_value::<AssignLevelInput>(
+                json!({"levelId":"l1","expectedVersion":1,"reason":reason}),
+            )
+            .unwrap()
+            .validate()
+            .is_ok()
+        };
+        assert!(!assigned("éé".to_owned()));
+        assert!(assigned("ééé".to_owned()));
+        assert!(assigned("漢".repeat(1000)));
+        assert!(!assigned("漢".repeat(1001)));
     }
 }

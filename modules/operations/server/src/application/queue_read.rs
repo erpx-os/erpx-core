@@ -237,7 +237,9 @@ fn people(mut rows: Vec<PersonOption>) -> Result<Vec<PersonOption>, BusinessErro
     rows.dedup_by(|left, right| left.id == right.id);
     if rows
         .iter()
-        .any(|row| row.id.is_empty() || row.id.len() > 200 || row.name.len() > 400)
+        .any(|row| {
+            row.id.is_empty() || row.id.chars().count() > 200 || row.name.chars().count() > 400
+        })
     {
         return Err(read_limit(
             "The Operations recipient list contains an invalid value.",
@@ -330,4 +332,18 @@ where
         row,
         history,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_bounds_count_unicode_scalars_not_bytes() {
+        let person = |id: String, name: String| PersonOption { id, name };
+        assert!(people(vec![person("u1".into(), "é".repeat(400))]).is_ok());
+        assert!(people(vec![person("u1".into(), "é".repeat(401))]).is_err());
+        assert!(people(vec![person("é".repeat(200), "Ann".into())]).is_ok());
+        assert!(people(vec![person("é".repeat(201), "Ann".into())]).is_err());
+    }
 }

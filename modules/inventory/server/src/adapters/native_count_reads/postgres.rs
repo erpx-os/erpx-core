@@ -234,6 +234,7 @@ impl CountOptionsReadPort for PgCountOptionsReadPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::marked_count_authority::PgMarkedCountAuthorityPort;
     use sha2::{Digest, Sha256};
 
     fn hash(value: &str) -> String {

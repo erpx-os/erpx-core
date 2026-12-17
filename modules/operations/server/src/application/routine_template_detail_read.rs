@@ -69,7 +69,7 @@ impl TemplateDetailHandler {
             validate_template_id(&id)?;
             let scope = self.scope.fragment(actor);
             if scope.predicate.is_empty()
-                || scope.predicate.len() > 4096
+                || scope.predicate.chars().count() > 4096
                 || !scope
                     .predicate
                     .bytes()

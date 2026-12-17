@@ -175,7 +175,7 @@ const EXCEPTION_CHANGE_STATUSES: &[(&str, &[&str])] = &[
 
 fn identifier(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
-    if text.is_empty() || text.len() > 200 {
+    if text.is_empty() || text.chars().count() > 200 {
         return None;
     }
     Some(text.to_owned())
@@ -188,7 +188,7 @@ fn positive_integer(value: Option<&Value>) -> Option<i64> {
 
 fn non_empty_reason(value: Option<&Value>) -> bool {
     match value.and_then(Value::as_str) {
-        Some(text) => text.trim().len() >= 3 && text.len() <= 4000,
+        Some(text) => text.trim().chars().count() >= 3 && text.chars().count() <= 4000,
         None => false,
     }
 }
@@ -251,10 +251,10 @@ pub fn expected_receipt(input: &Value, key: &str) -> Option<ReceiptExpectation> 
                 && identifier(input.get("policyId")).is_some()
                 && positive_integer(input.get("policyVersion")).is_some()
                 && identifier(input.get("ownerId")).is_some()
-                && title.trim().len() >= 3
-                && title.len() <= 160
-                && issue.trim().len() >= 3
-                && issue.len() <= 4000;
+                && title.trim().chars().count() >= 3
+                && title.chars().count() <= 160
+                && issue.trim().chars().count() >= 3
+                && issue.chars().count() <= 4000;
             return valid.then(|| ReceiptExpectation {
                 id: format!("operations-exception-{key}"),
                 statuses: vec!["open"],
@@ -742,5 +742,27 @@ mod tests {
         assert!(valid_field_detail_read(&detail, "company-1", "e1"));
         assert!(!valid_field_detail_read(&detail, "company-1", "e2"));
         assert!(!valid_field_detail_read(&detail, "company-2", "e1"));
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars_not_bytes() {
+        let wide = "é".repeat(200);
+        assert_eq!(identifier(Some(&json!(wide))), Some(wide.clone()));
+        assert_eq!(identifier(Some(&json!("é".repeat(201)))), None);
+        let reason = |text: String| non_empty_reason(Some(&json!(text)));
+        assert!(!reason("éé".to_owned()));
+        assert!(reason("ééé".to_owned()));
+        assert!(reason("漢".repeat(4000)));
+        assert!(!reason("漢".repeat(4001)));
+        let open = |title: String| {
+            expected_receipt(
+                &json!({"entity":"exception","source":{"kind":"staff_task","id":"t1","version":1},"policyId":"p1","policyVersion":1,"ownerId":"u1","title":title,"issue":"It is late"}),
+                "k",
+            )
+            .is_some()
+        };
+        assert!(!open("éé".to_owned()));
+        assert!(open("漢".repeat(160)));
+        assert!(!open("漢".repeat(161)));
     }
 }

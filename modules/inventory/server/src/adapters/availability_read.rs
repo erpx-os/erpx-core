@@ -1,7 +1,7 @@
 //! Current, bounded stock-availability read for one authorized Company and
 //! optional branch. Every fact comes from Inventory-owned relations; the caller
 //! supplies the already-authorized scope and the owning transaction.
-use crate::domain::availability::{AvailabilityRow, MAX_ROWS, validate_row};
+use crate::domain::availability::{AvailabilityRow, MAX_ROWS, valid_company, validate_row};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection};
@@ -82,7 +82,7 @@ pub async fn read_availability(
     branch: Option<&str>,
 ) -> Result<Vec<AvailabilityRow>, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if !valid_company(company) {
         return Err(invalid());
     }
     let rows: Vec<Row> = sqlx::query_as(AVAILABILITY)
