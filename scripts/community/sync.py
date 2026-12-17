@@ -164,9 +164,16 @@ def tid_of(body):
     return hit.group(1) if hit else None
 
 
-def rate(t):
+def transient(t):
     s = t.lower()
-    return "rate limit" in s or "secondary rate" in s or "429" in s or ("403" in s and "abuse" in s)
+    if "rate limit" in s or "secondary rate" in s or "429" in s:
+        return True
+    if "403" in s and "abuse" in s:
+        return True
+    if re.search(r"\b5\d\d\b", s):
+        return True
+    words = ("bad gateway", "service unavailable", "gateway timeout", "internal server error", "timeout", "connection reset", "connection closed", "try again", "temporar", "broken pipe", "no such host", "name resolution", "tls handshake", "server closed", "unexpected eof")
+    return any(w in s for w in words)
 
 
 def wait(t, d):
@@ -203,7 +210,7 @@ class Gh:
                 return r.stdout
             txt = (r.stderr or "") + "\n" + (r.stdout or "")
             last = line(r.stderr or r.stdout)
-            if not rate(txt):
+            if not transient(txt):
                 break
             if n + 1 < self.retries:
                 time.sleep(wait(txt, self.base * (2 ** n)))
@@ -588,11 +595,25 @@ def cmd_sync(a):
     return 1 if fails else 0
 
 
+def fetch(a, m, g):
+    with Lock(a.lock):
+        if a.offline:
+            return None, "offline flag set"
+        return strict_remote(g, m["repository"]), ""
+
+
+def split(pl):
+    drift = [p for p in pl if p["action"] != "SKIP"]
+    ok = [p for p in pl if p["action"] == "SKIP"]
+    return drift, ok
+
+
 def cmd_report(a):
     m = get(a)
     g = Gh(a.gh, a.retries, a.backoff)
-    rem, note = try_remote(g, m["repository"], a.offline)
+    rem, note = fetch(a, m, g)
     pl = mkplan(m, rem)
+    drift, ok = split(pl)
     dup = {}
     orph = []
     if rem is not None:
@@ -612,7 +633,8 @@ def cmd_report(a):
         "mapping_milestones": len(m["milestones"]), "mapping_issues": len(m["issues"]),
         "remote_issues": len(rem["issues"]) if rem else None,
         "remote_milestones": len(rem["milestones"]) if rem else None,
-        "plan_summary": counts(pl), "duplicate_task_ids": dup, "orphan_task_ids": orph,
+        "plan_summary": counts(pl), "verified": ok, "drift": drift, "in_sync": rem is not None and not drift,
+        "duplicate_task_ids": dup, "orphan_task_ids": orph,
         "project": {"owner": m["project"]["owner"], "title": m["project"]["title"], "number": m["project"].get("number")},
     }
     if a.json:
@@ -622,6 +644,7 @@ def cmd_report(a):
         print(f"mapping: {rep['mapping_milestones']} milestone(s), {rep['mapping_issues']} issue(s)")
         print(f"remote: available={str(rem is not None).lower()} issues={rep['remote_issues']} milestones={rep['remote_milestones']}")
         print(f"plan: {rep['plan_summary']}")
+        print(f"verified: {len(ok)} item(s) unchanged")
         print(f"duplicate remote task IDs: {dup or 'none'}")
         print(f"orphan remote task IDs: {[o['task_id'] for o in orph] or 'none'}")
         if note:
@@ -632,35 +655,19 @@ def cmd_report(a):
 def cmd_reconcile(a):
     m = get(a)
     g = Gh(a.gh, a.retries, a.backoff)
-    rem, note = try_remote(g, m["repository"], a.offline)
+    rem, note = fetch(a, m, g)
     pl = mkplan(m, rem)
-    drift = [p for p in pl if p["action"] != "SKIP"]
-    if a.json and not a.apply:
-        print(json.dumps({"remote_available": rem is not None, "note": note, "drift": drift, "summary": counts(pl)}, indent=2))
+    drift, ok = split(pl)
+    if a.json:
+        print(json.dumps({"remote_available": rem is not None, "note": note, "drift": drift, "verified": ok, "in_sync": rem is not None and not drift, "summary": counts(pl)}, indent=2))
     else:
         for p in drift:
             print(f"drift {p['action']:<9} {p['kind']:<9} {p['id']}  {p['reason']}")
+        print(f"verified: {len(ok)} item(s) unchanged")
         print(f"summary: {len(drift)} drift item(s)")
         if note:
             print(f"note: {note}")
-    if not drift:
-        return 0
-    if not a.apply:
-        return 1
-    fails = []
-    bad = []
-    with Lock(a.lock):
-        rem2 = strict_remote(g, m["repository"])
-        pl2 = mkplan(m, rem2)
-        bad = [p for p in pl2 if p["action"] in ("CONFLICT", "ORPHAN")]
-        for p in bad:
-            print(f"warning: {p['action']} {p['kind']} {p['id']}: {p['reason']}")
-        done, fails = apply(g, m, rem2, pl2)
-        for d in done:
-            print(f"done: {d}")
-        for f in fails:
-            print(f"error: {f}", file=sys.stderr)
-    return 1 if fails or bad else 0
+    return 1 if drift else 0
 
 
 def main():
@@ -684,7 +691,6 @@ def main():
     q = s.add_parser("reconcile")
     q.add_argument("--json", action="store_true")
     q.add_argument("--offline", action="store_true")
-    q.add_argument("--apply", action="store_true")
     a = p.parse_args()
     fn = {"validate": cmd_validate, "status": cmd_status, "plan": cmd_plan, "sync": cmd_sync, "report": cmd_report, "reconcile": cmd_reconcile}[a.cmd]
     return fn(a)

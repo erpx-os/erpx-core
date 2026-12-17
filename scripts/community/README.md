@@ -14,12 +14,12 @@ python3 scripts/community/sync.py sync --dry-run
 python3 scripts/community/sync.py sync
 python3 scripts/community/sync.py report
 python3 scripts/community/sync.py reconcile
-python3 scripts/community/sync.py reconcile --apply
+python3 scripts/community/sync.py reconcile
 ```
 
 Global options come before the subcommand: `--mapping PATH` (default `docs/community/mapping.json`), `--lock PATH` (default `.scratch/dev/community-sync.lock`), `--gh PATH`, `--retries N`, and `--backoff SECONDS`. `plan`, `sync`, `report`, and `reconcile` accept `--offline` and `--json`. Exit codes are `0` success, `1` sync or drift failure, `2` mapping validation failure, `3` lock held, and `4` `gh` unavailable or unauthenticated.
 
-`status`, `validate`, `plan`, `sync --dry-run`, `report`, and `reconcile` without `--apply` do not mutate GitHub. `sync` and `reconcile --apply` require an authenticated `gh` and hold the lock file for the whole run.
+`status`, `validate`, `plan`, `sync --dry-run`, `report`, and `reconcile` without `--apply` do not mutate GitHub. `sync` and `reconcile` require an authenticated `gh` and hold the lock file for the whole run.
 
 ## Mapping
 
