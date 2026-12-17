@@ -190,10 +190,12 @@ fn invalid(message: &str) -> CustomerError {
 }
 
 pub fn money_text(currency: &str, amount_minor: i64) -> String {
+    let sign = if amount_minor < 0 { "-" } else { "" };
+    let magnitude = amount_minor.unsigned_abs();
     format!(
-        "{currency} {}.{:02}",
-        amount_minor / 100,
-        amount_minor % 100
+        "{currency} {sign}{}.{:02}",
+        magnitude / 100,
+        magnitude % 100
     )
 }
 
@@ -867,7 +869,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                     departure: room.departure.clone(),
                     adults: room.adults,
                     child_ages: room.child_ages.clone(),
-                    quantity: room.quantity.min(20),
+                    quantity: room.quantity,
                 };
                 validate_search(&selection)?;
                 if room.type_id.is_empty()
@@ -1269,6 +1271,13 @@ pub fn BookingPanel(
         if !rooms.read().is_empty() && !picked.is_empty() && picked != hotel_id {
             local_error.set(Some(
                 "A reservation belongs to one hotel. Remove selected rooms to switch hotels."
+                    .to_owned(),
+            ));
+            return;
+        }
+        if rooms.read().len() >= 10 {
+            local_error.set(Some(
+                "A reservation can include at most 10 room selections. Remove a room to add another."
                     .to_owned(),
             ));
             return;
@@ -2219,5 +2228,52 @@ mod tests {
         assert!(!rendered.contains("attempt-secret"), "{rendered}");
         assert_eq!(receipt.management_token, "manage-secret");
         assert_eq!(receipt.attempt_token.as_deref(), Some("attempt-secret"));
+    }
+
+    #[test]
+    fn money_text_negative_amounts() {
+        assert_eq!(money_text("THB", -321_050), "THB -3210.50");
+        assert_eq!(money_text("THB", -100), "THB -1.00");
+        assert_eq!(money_text("THB", -1), "THB -0.01");
+        assert_eq!(money_text("THB", 150), "THB 1.50");
+        assert_eq!(money_text("THB", 0), "THB 0.00");
+        assert_eq!(money_text("THB", i64::MIN), "THB -92233720368547758.08");
+    }
+
+    #[test]
+    fn quote_validates_real_quantity() {
+        let room = |quantity| RoomSelection {
+            type_id: "type-1".into(),
+            rate_id: "rate-1".into(),
+            arrival: "2026-11-01".into(),
+            departure: "2026-11-03".into(),
+            adults: 2,
+            child_ages: Vec::new(),
+            quantity,
+        };
+        let reply = serde_json::json!({"data": {"quote": quote_json(), "token": "tok-1"}}).to_string();
+        for quantity in [0, 21] {
+            let fake = Fake::default();
+            fake.respond(200, &reply);
+            let port = port(fake);
+            let err = futures_block(port.quote("hotel-1", &[room(quantity)])).unwrap_err();
+            assert!(
+                matches!(err, CustomerError::Invalid(_)),
+                "{quantity}: {err:?}"
+            );
+            assert!(
+                port.transport.calls().is_empty(),
+                "{quantity} must not reach transport"
+            );
+        }
+        let fake = Fake::default();
+        fake.respond(200, &reply);
+        let port = port(fake);
+        let quoted = futures_block(port.quote("hotel-1", &[room(3)])).unwrap();
+        assert_eq!(quoted.token, "tok-1");
+        let calls = port.transport.calls();
+        assert_eq!(calls.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(body["rooms"][0]["quantity"], serde_json::json!(3));
     }
 }
