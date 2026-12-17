@@ -171,6 +171,55 @@ pub enum SharingDecision {
     ShareMasked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldDisposition {
+    Locked,
+    Ranged { min: i64, max: i64 },
+    Delegated { min: i64, max: i64 },
+}
+
+impl FieldDisposition {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Locked => "locked",
+            Self::Ranged { .. } => "ranged",
+            Self::Delegated { .. } => "delegated",
+        }
+    }
+
+    pub fn contains(&self, value: i64) -> bool {
+        match self {
+            Self::Locked => false,
+            Self::Ranged { min, max } | Self::Delegated { min, max } => {
+                *min <= value && value <= *max
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldAccess {
+    pub disposition: FieldDisposition,
+    pub can_read: bool,
+    pub can_write: bool,
+    pub can_export: bool,
+}
+
+impl FieldAccess {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        match self.disposition {
+            FieldDisposition::Locked => Ok(()),
+            FieldDisposition::Ranged { min, max } | FieldDisposition::Delegated { min, max } => {
+                if min <= max {
+                    Ok(())
+                } else {
+                    Err(field_disposition_invalid())
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProposePair {
     pub id: RecordId,
@@ -426,6 +475,79 @@ pub fn decide_field_sharing(
         }
         SharingDisposition::NotShareable => Err(field_not_shareable()),
     }
+}
+
+fn field_access_gate(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    if policy.pair_id != pair.id {
+        return Err(field_not_registered());
+    }
+    if policy.grant_revision != pair.grant_revision || policy.grant_revision != grant_revision {
+        return Err(field_policy_stale());
+    }
+    if policy.effective_at > now {
+        return Err(field_policy_not_effective());
+    }
+    if policy.fresh_until.is_some_and(|until| now >= until) {
+        return Err(field_policy_expired());
+    }
+    Ok(())
+}
+
+pub fn admit_field_write(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    access: &FieldAccess,
+    value: i64,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    access.validate()?;
+    field_access_gate(pair, policy, grant_revision, now)?;
+    if !access.can_write {
+        return Err(field_write_denied());
+    }
+    match access.disposition {
+        FieldDisposition::Locked => Err(field_locked()),
+        disposition if disposition.contains(value) => Ok(()),
+        _ => Err(field_value_out_of_range()),
+    }
+}
+
+pub fn admit_field_read(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    access: &FieldAccess,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    field_access_gate(pair, policy, grant_revision, now)?;
+    if !access.can_read {
+        return Err(field_read_denied());
+    }
+    Ok(())
+}
+
+pub fn admit_field_export(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    access: &FieldAccess,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    field_access_gate(pair, policy, grant_revision, now)?;
+    if !access.can_export {
+        return Err(field_export_denied());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -884,6 +1006,61 @@ pub fn field_policy_invalid() -> BusinessError {
     BusinessError::invalid(
         "FIELD_SHARING_POLICY_INVALID",
         "Review the field sharing policy and try again.",
+    )
+}
+
+pub fn field_disposition_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FIELD_DISPOSITION_INVALID",
+        "Review the field disposition and try again.",
+    )
+}
+
+pub fn field_policy_expired() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "FIELD_SHARING_POLICY_EXPIRED",
+        "This field permission expired. Reconnect to request fresh permission.",
+    )
+}
+
+pub fn field_locked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_SHARING_LOCKED",
+        "This field is locked and rejects every write.",
+    )
+}
+
+pub fn field_value_out_of_range() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_SHARING_VALUE_OUT_OF_RANGE",
+        "This value is outside the most recent fresh permission range for this field.",
+    )
+}
+
+pub fn field_read_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_SHARING_READ_DENIED",
+        "This field may not be read under its current permission.",
+    )
+}
+
+pub fn field_write_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_SHARING_WRITE_DENIED",
+        "This field may not be written under its current permission.",
+    )
+}
+
+pub fn field_export_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_SHARING_EXPORT_DENIED",
+        "This field may not be exported under its current permission.",
     )
 }
 
@@ -2855,5 +3032,289 @@ mod tests {
         let mut changed = input.clone();
         changed.changes[0] = upsert("crm", &[PairDirection::Transact], 0);
         assert_ne!(app_grant_batch_digest(&changed).unwrap(), digest);
+    }
+
+    fn fresh_policy(until: i64) -> FieldSharingPolicy {
+        let mut row = policy(SharingDisposition::Shareable, "customer.phone");
+        row.fresh_until = Some(until);
+        row
+    }
+
+    fn access(
+        disposition: FieldDisposition,
+        can_read: bool,
+        can_write: bool,
+        can_export: bool,
+    ) -> FieldAccess {
+        FieldAccess {
+            disposition,
+            can_read,
+            can_write,
+            can_export,
+        }
+    }
+
+    fn ranged(min: i64, max: i64) -> FieldAccess {
+        access(FieldDisposition::Ranged { min, max }, true, true, true)
+    }
+
+    #[test]
+    fn locked_field_rejects_every_write() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        let locked = access(FieldDisposition::Locked, true, true, true);
+        for value in [2_100, 2_500, 0, -1] {
+            assert_eq!(
+                code(
+                    &admit_field_write(&pair, &row, &locked, value, &revision(), 200).unwrap_err()
+                ),
+                "FIELD_SHARING_LOCKED"
+            );
+        }
+        admit_field_read(&pair, &row, &locked, &revision(), 200).unwrap();
+        admit_field_export(&pair, &row, &locked, &revision(), 200).unwrap();
+    }
+
+    #[test]
+    fn ranged_field_admits_only_in_range_values() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        let rule = ranged(2_000, 3_000);
+        for value in [2_000, 2_500, 3_000] {
+            admit_field_write(&pair, &row, &rule, value, &revision(), 200).unwrap();
+        }
+        for value in [1_999, 3_001, 3_500] {
+            assert_eq!(
+                code(&admit_field_write(&pair, &row, &rule, value, &revision(), 200).unwrap_err()),
+                "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+            );
+        }
+    }
+
+    #[test]
+    fn delegated_field_admits_only_in_range_at_the_current_revision() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        let rule = access(
+            FieldDisposition::Delegated {
+                min: 2_000,
+                max: 3_000,
+            },
+            true,
+            true,
+            true,
+        );
+        admit_field_write(&pair, &row, &rule, 2_500, &revision(), 200).unwrap();
+        assert_eq!(
+            code(&admit_field_write(&pair, &row, &rule, 2_500, &"d".repeat(64), 200).unwrap_err()),
+            "FIELD_SHARING_POLICY_STALE"
+        );
+        let mut superseded = fresh_policy(2_000);
+        superseded.grant_revision = "d".repeat(64);
+        assert_eq!(
+            code(
+                &admit_field_write(&pair, &superseded, &rule, 2_500, &"d".repeat(64), 200)
+                    .unwrap_err()
+            ),
+            "FIELD_SHARING_POLICY_STALE"
+        );
+        assert_eq!(
+            code(&admit_field_write(&pair, &row, &rule, 3_500, &revision(), 200).unwrap_err()),
+            "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+        );
+    }
+
+    #[test]
+    fn inverted_range_is_an_invalid_disposition() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        for rule in [
+            ranged(3_000, 2_000),
+            access(
+                FieldDisposition::Delegated {
+                    min: 3_000,
+                    max: 2_000,
+                },
+                true,
+                true,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                code(&rule.validate().unwrap_err()),
+                "FIELD_DISPOSITION_INVALID"
+            );
+            assert_eq!(
+                code(&admit_field_write(&pair, &row, &rule, 2_500, &revision(), 200).unwrap_err()),
+                "FIELD_DISPOSITION_INVALID"
+            );
+        }
+        assert_eq!(FieldDisposition::Locked.as_str(), "locked");
+        assert_eq!(
+            FieldDisposition::Ranged { min: 0, max: 1 }.as_str(),
+            "ranged"
+        );
+        assert_eq!(
+            FieldDisposition::Delegated { min: 0, max: 1 }.as_str(),
+            "delegated"
+        );
+    }
+
+    #[test]
+    fn read_write_export_flags_are_never_inferred_from_each_other() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        for can_read in [false, true] {
+            for can_write in [false, true] {
+                for can_export in [false, true] {
+                    let rule = access(
+                        FieldDisposition::Ranged {
+                            min: 2_000,
+                            max: 3_000,
+                        },
+                        can_read,
+                        can_write,
+                        can_export,
+                    );
+                    let read = admit_field_read(&pair, &row, &rule, &revision(), 200);
+                    assert_eq!(read.is_ok(), can_read);
+                    if !can_read {
+                        assert_eq!(code(&read.unwrap_err()), "FIELD_SHARING_READ_DENIED");
+                    }
+                    let write = admit_field_write(&pair, &row, &rule, 2_500, &revision(), 200);
+                    assert_eq!(write.is_ok(), can_write);
+                    if !can_write {
+                        assert_eq!(code(&write.unwrap_err()), "FIELD_SHARING_WRITE_DENIED");
+                    }
+                    let export = admit_field_export(&pair, &row, &rule, &revision(), 200);
+                    assert_eq!(export.is_ok(), can_export);
+                    if !can_export {
+                        assert_eq!(code(&export.unwrap_err()), "FIELD_SHARING_EXPORT_DENIED");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn t1_write_in_range_under_the_then_fresh_range_stands() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        admit_field_write(
+            &pair,
+            &row,
+            &ranged(2_000, 3_000),
+            2_100,
+            &revision(),
+            1_010,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn t2_known_out_of_range_write_is_rejected_immediately() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        assert_eq!(
+            code(
+                &admit_field_write(
+                    &pair,
+                    &row,
+                    &ranged(2_300, 3_000),
+                    2_100,
+                    &revision(),
+                    1_030
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_VALUE_OUT_OF_RANGE"
+        );
+    }
+
+    #[test]
+    fn t2_unknown_new_range_is_decided_on_the_most_recent_fresh_range() {
+        let pair = active();
+        let row = fresh_policy(2_000);
+        admit_field_write(
+            &pair,
+            &row,
+            &ranged(2_000, 3_000),
+            2_100,
+            &revision(),
+            1_030,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn expired_fresh_until_stops_writes_reads_and_exports() {
+        let pair = active();
+        let row = fresh_policy(500);
+        let rule = ranged(2_000, 3_000);
+        admit_field_write(&pair, &row, &rule, 2_500, &revision(), 499).unwrap();
+        admit_field_read(&pair, &row, &rule, &revision(), 499).unwrap();
+        admit_field_export(&pair, &row, &rule, &revision(), 499).unwrap();
+        for now in [500, 501] {
+            assert_eq!(
+                code(&admit_field_write(&pair, &row, &rule, 2_500, &revision(), now).unwrap_err()),
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                code(&admit_field_read(&pair, &row, &rule, &revision(), now).unwrap_err()),
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                code(&admit_field_export(&pair, &row, &rule, &revision(), now).unwrap_err()),
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluators_inherit_active_and_same_company_pair_checks() {
+        let row = fresh_policy(2_000);
+        let rule = ranged(2_000, 3_000);
+        assert_eq!(
+            code(
+                &admit_field_write(&proposed(), &row, &rule, 2_500, &revision(), 200).unwrap_err()
+            ),
+            "INSTALLATION_PAIR_NOT_ACTIVE"
+        );
+        let mut pair = active();
+        pair.suspend(2).unwrap();
+        assert_eq!(
+            code(&admit_field_read(&pair, &row, &rule, &revision(), 200).unwrap_err()),
+            "INSTALLATION_PAIR_SUSPENDED"
+        );
+        let mut pair = active();
+        pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(&admit_field_write(&pair, &row, &rule, 2_500, &revision(), 200).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+        assert_eq!(
+            code(&admit_field_read(&pair, &row, &rule, &revision(), 200).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+        assert_eq!(
+            code(&admit_field_export(&pair, &row, &rule, &revision(), 200).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn evaluators_refuse_policies_of_another_pair() {
+        let pair = active();
+        let mut foreign = fresh_policy(2_000);
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        let rule = ranged(2_000, 3_000);
+        assert_eq!(
+            code(&admit_field_write(&pair, &foreign, &rule, 2_500, &revision(), 200).unwrap_err()),
+            "FIELD_SHARING_NOT_REGISTERED"
+        );
+        assert_eq!(
+            code(&admit_field_read(&pair, &foreign, &rule, &revision(), 200).unwrap_err()),
+            "FIELD_SHARING_NOT_REGISTERED"
+        );
     }
 }
