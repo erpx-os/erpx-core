@@ -261,3 +261,33 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | --- | --- |
 | Browser SSO to Account login | Pass: holding root → validated authorize redirect → Account login form with transaction/state/challenge; device initialize 200. |
 | Email sign-in endpoint | Fail (upstream wiring): `POST /api/auth/sign-in/email` → 404 in the dev profile; form shows \"Sign in failed / Could not connect to Account\"; no session/product cookie issued. Cookie replay and logout through the edge remain unproven. Unblock lane dispatched for sign-in endpoint reachability. |
+
+### P01–P08 batch addendum — 2026-12-17 (bounded worker handoff; base `70f30863dc`)
+
+| Gate | Result |
+| --- | --- |
+| P01 docs drift (`checkP01`) | PASS, docs-only: `boundaries.md` corrected (`erpx-client`/`erpx-ui` exist); TOC unchanged, 18/18 links resolve. No build run, so no compile claim. |
+| P02 contracts (`checkP02`) | PARTIAL: catalog ownership, schema/unknown-field, entrypoint, migration-id-only, proven-vs-unproven split verified; F1–F3 wording fixes remain (L2 future tense, `context sender` term, empty-companies clause). No builds run. |
+| P03-CAT conformance (`checkP03`) | PARTIAL: install/enable/open/persistence/revocation trace correct by reading; tamper command-id and frozen-anchor gaps, post-revocation launch contract needs lead decision. Checker ran no Cargo; pre-existing `trust.rs` fmt failure outside the diff. |
+| P04 Local + native C9 (`checkP04`, `native`) | PARTIAL: native build pass after one-line E0271 fix; Local 22/22, first-admin lib 4 + CLI 8, jobs 5, IT gate 2. Disposable C9 live-proved first-admin create/refusals, schema 475, restart listen; gates `scanner,jobs,session` degraded (no ClamAV socket; sign-in 400 body deleted by runner, cause unproven). Cleanup verified, shared 5432 untouched. |
+| P05 EXIT §27 (`checkP05`) | PARTIAL: 1,681-case validation, 18/18 sections/tests/registrations and step-5 census reproduced; material stale count (253→173 unassigned) and `validate_p05.py` reproducer gaps remain before acceptance as counted-at-HEAD. |
+| P06 expiry (`checkP06`, `tests.md`) | PASS executed: 4 focused expiry tests, `field_sharing` 98/98, composition pair-command 12/12, agent all-targets check pass. Pre-existing warnings outside granted paths only. |
+| P07 menu hash (`checkP07`, `tests.md`) | PARTIAL executed: agent lib 196/196 including all named P07 filters; F1 caller wording, F2 success/legacy pending tests, F3 unkeyed-hash/legacy-skip hardening remain for lead. |
+| P08 notes (`checkP08`) | PARTIAL: draft-only, no release claim, 34/34 links resolve; stale 2/9 rescore (now 3 proven/8 partial), pinning text, untracked-evidence links, ephemeral container name, missing TOC consumer remain. |
+| Members purchase gate (`membersFinal`) | PARTIAL: fix verified by inspection + parse-check only; no Cargo/DB run, DB legs never executed. Compile + leased DB run still owed. |
+| Jobs heartbeat (`jobsFinal`) | PARTIAL: E0308 compile fix verified (native check pass, `jobs::tests` 6/6, single-writer fail-closed); no live DB loop proof, supervisor-stall residual and TS dual-writer untouched. |
+
+Native verification for this batch is complete with the outcomes above; it is not still running. Unproven work stays unproven: live trust keys, running-Shell catalog launch, C9 scanner/session closure, Projects live DB proof, and the P02/P05/P07/P08 precise fixes listed per lane.
+
+### Live-evidence correction — 2026-12-17 (integrator, base `70f30863dc`)
+
+| Gate | Latest result (supersedes the stale row above) |
+| --- | --- |
+| P02 contracts | F1–F3 cleared in tree by grep (planNext); core corrections stand. |
+| P03-CAT conformance | Tamper leg fixed; `external_product` 3/3 pass (regress). Running-host trust/Shell launch proof still owed; stays `review`. |
+| P04 Local + native C9 | r3 PASS receipt-verified (proofReview); rNF2 PASS on rebuilt `private-field-api` binary, disposable PG18 (nativeFinal). C9–C11 partial; `P04-LOCAL`/`P04-READY` stay `review`. |
+| P05 EXIT §27 | Counts recomputed at HEAD stand (docverify); CRM/PROJECTS verbatim re-run blocks still owed; `P05-EXIT-NEXT-MAP` stays `in_progress`. |
+| Members purchase gate | Live legs executed: purchase 11/11 and exit 4/4 on disposable PG18 (nativeFinal); files preserved uncommitted pending separate integration. |
+| Jobs heartbeat | Compile fix + `jobs::tests` 6/6 stand (jobsFinal/independent); disposable live loop proof and supervisor-stall residual still owed. |
+
+Queue: only `P08-NOTES` planned to `review` with `delivery/p08-notes.md` evidence. No other status changes; pending review is not complete. Final CI remains deferred to the final gate.
