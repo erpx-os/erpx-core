@@ -10,6 +10,8 @@ use crate::domain::supplementary_menu::{
 };
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -166,6 +168,51 @@ pub struct MenuSubmissionRecord {
     pub idempotency_key: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuPublishedSummary {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+}
+
+pub const MENU_PUBLISHED_PAGE_SIZE: usize = 20;
+pub const MENU_PUBLISHED_RAW_BATCH: usize = 50;
+pub const MENU_PUBLISHED_MAX_BATCHES: usize = 100;
+
+fn menu_cursor_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_PUBLISHED_CURSOR_INVALID",
+        "Restart the supplementary menu list with a fresh cursor.",
+    )
+}
+
+fn list_published_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPLEMENTARY_MENU_UNAVAILABLE",
+        "The native supplementary menu service is unavailable.",
+    )
+}
+
+pub fn encode_menu_cursor(menu_id: &str) -> String {
+    URL_SAFE_NO_PAD.encode(format!("v1:{menu_id}").as_bytes())
+}
+
+pub fn decode_menu_cursor(token: &str) -> Result<String, BusinessError> {
+    if token.is_empty() || token.len() > 512 {
+        return Err(menu_cursor_invalid());
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|_| menu_cursor_invalid())?;
+    let text = std::str::from_utf8(&decoded).map_err(|_| menu_cursor_invalid())?;
+    let menu_id = text.strip_prefix("v1:").ok_or_else(menu_cursor_invalid)?;
+    if menu_id.trim().is_empty() || menu_id.len() > 180 || menu_id.chars().any(char::is_control) {
+        return Err(menu_cursor_invalid());
+    }
+    Ok(menu_id.to_owned())
+}
+
 pub trait SupplementaryMenuPorts {
     type Error: From<BusinessError> + Send;
 
@@ -174,6 +221,16 @@ pub trait SupplementaryMenuPorts {
         menu_id: &str,
         company_id: &str,
     ) -> impl Future<Output = Result<Option<MenuDefinition>, Self::Error>> + Send;
+
+    fn list_published(
+        &mut self,
+        company_id: &str,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<MenuDefinition>, Self::Error>> + Send {
+        let _ = (company_id, after_id, limit);
+        std::future::ready(Err(list_published_unavailable().into()))
+    }
 
     fn pending_review(
         &mut self,
@@ -869,6 +926,16 @@ mod tests {
         MenuHumanDecision::PublishDenied,
         MenuHumanDecision::SentForReview,
     ];
+
+    #[test]
+    fn menu_cursor_roundtrips_only_the_encoded_visible_id() {
+        let token = encode_menu_cursor("menu-shift-record");
+        assert_eq!(decode_menu_cursor(&token).unwrap(), "menu-shift-record");
+        assert!(decode_menu_cursor("").is_err());
+        assert!(decode_menu_cursor("!!!").is_err());
+        assert!(decode_menu_cursor("aGVsbG8").is_err());
+        assert!(decode_menu_cursor(&"A".repeat(513)).is_err());
+    }
 
     #[test]
     fn gate_high_always_denied() {

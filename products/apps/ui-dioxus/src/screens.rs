@@ -8,7 +8,7 @@ use crate::calendar::CalendarView;
 use crate::compose::{PostCompose, shared_feed_revision};
 use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post,
-    PostComment, PostPage, PublishedMenu,
+    PostComment, PostPage, PublishedMenu, PublishedMenuPage, PublishedMenuSummary,
 };
 
 const CSS: &str = include_str!("apps.css");
@@ -921,21 +921,17 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let post_detail_ready = opened_post_id.is_some()
-        && matches!(
-            view((*got_post_record).as_ref()),
-            View::Ready(Some(_))
-        );
-    let status_text = if browse_cleared(post_error.as_ref())
-        || browse_cleared(notice_error.as_ref())
-    {
-        String::new()
-    } else if waiting {
-        "Loading…".to_owned()
-    } else if let Some(launch) = &opened_now {
-        format!("Opened {} {}", launch.tag(), launch.id())
-    } else {
-        showing_line(hits.len(), scoped_total, "result", "results")
-    };
+        && matches!(view((*got_post_record).as_ref()), View::Ready(Some(_)));
+    let status_text =
+        if browse_cleared(post_error.as_ref()) || browse_cleared(notice_error.as_ref()) {
+            String::new()
+        } else if waiting {
+            "Loading…".to_owned()
+        } else if let Some(launch) = &opened_now {
+            format!("Opened {} {}", launch.tag(), launch.id())
+        } else {
+            showing_line(hits.len(), scoped_total, "result", "results")
+        };
     rsx! {
         div { class: "app-root",
             onkeydown: move |evt| {
@@ -1584,7 +1580,10 @@ pub fn PostComments(
     };
     let busy = (*got_comments).is_none();
     let waiting = shown_page.is_none() && busy;
-    let loaded_comments = shown_page.as_ref().map(|page| page.items.len()).unwrap_or(0);
+    let loaded_comments = shown_page
+        .as_ref()
+        .map(|page| page.items.len())
+        .unwrap_or(0);
     let comments_more = shown_page
         .as_ref()
         .map(|page| page.next_cursor.is_some())
@@ -2023,6 +2022,84 @@ pub fn browse_cleared(error: Option<&AppsError>) -> bool {
     matches!(error, Some(AppsError::Unauthorized))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuChoice {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub scope: String,
+}
+
+pub fn menu_choice(summary: &PublishedMenuSummary, scope: &str) -> MenuChoice {
+    MenuChoice {
+        id: summary.id.clone(),
+        title: summary.title.clone(),
+        version: summary.version,
+        scope: scope.to_owned(),
+    }
+}
+
+pub fn menu_choice_row(choice: &MenuChoice) -> Row {
+    Row {
+        id: choice.id.clone(),
+        title: choice.title.clone(),
+        sub: format!("version {}", choice.version),
+        meta: choice.id.clone(),
+    }
+}
+
+pub fn scoped_choices(list: &[MenuChoice], stamp: &str) -> Vec<MenuChoice> {
+    list.iter()
+        .filter(|choice| choice.scope == stamp)
+        .cloned()
+        .collect()
+}
+
+pub fn choice_hits(list: &[MenuChoice], query: &str) -> Vec<MenuChoice> {
+    list.iter()
+        .filter(|choice| finds(&menu_choice_row(choice), query))
+        .cloned()
+        .collect()
+}
+
+pub fn without_choice(list: Vec<MenuChoice>, id: &str) -> Vec<MenuChoice> {
+    list.into_iter().filter(|choice| choice.id != id).collect()
+}
+
+pub fn choice_in_scope(list: &[MenuChoice], stamp: &str, id: &str) -> bool {
+    list.iter()
+        .any(|choice| choice.id == id && choice.scope == stamp)
+}
+
+pub fn choice_cleared(error: Option<&AppsError>) -> bool {
+    matches!(
+        error,
+        Some(
+            AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::NotFound
+        )
+    )
+}
+
+pub fn join_choice_pages(pages: Vec<PublishedMenuPage>) -> PublishedMenuPage {
+    let mut items: Vec<PublishedMenuSummary> = Vec::new();
+    let mut next_cursor: Option<String> = None;
+    for page in pages {
+        next_cursor = page.next_cursor;
+        for summary in page.items {
+            if !items.iter().any(|seen| seen.id == summary.id) {
+                items.push(summary);
+            }
+        }
+    }
+    PublishedMenuPage { items, next_cursor }
+}
+
+pub fn choices_cursor(current: Option<&str>, page: &PublishedMenuPage) -> Option<String> {
+    page.next_cursor
+        .clone()
+        .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
+}
+
 fn menu_field_row(
     field: MenuFieldDef,
     texts_now: BTreeMap<String, String>,
@@ -2198,7 +2275,12 @@ pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> 
     }
     match error {
         Some(AppsError::Unavailable(_)) => true,
-        Some(AppsError::Invalid(_) | AppsError::Conflict(_) | AppsError::Forbidden(_) | AppsError::NotFound) => false,
+        Some(
+            AppsError::Invalid(_)
+            | AppsError::Conflict(_)
+            | AppsError::Forbidden(_)
+            | AppsError::NotFound,
+        ) => false,
         _ => previous,
     }
 }
@@ -2274,6 +2356,9 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut latched = use_signal(|| false);
     let mut seen = use_signal(Vec::<MenuEntry>::new);
     let mut menu_query = use_signal(String::new);
+    let mut want_pages = use_signal(|| 1usize);
+    let mut found = use_signal(Vec::<MenuChoice>::new);
+    let mut found_next = use_signal(|| None::<String>);
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
@@ -2304,6 +2389,63 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     .map(Some)
             }
             None => Ok(None),
+        }
+    });
+    let choices = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = wanted_stamp.read().clone();
+        let want = *want_pages.read();
+        let mut got: Vec<PublishedMenuPage> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..want {
+            match p.list_published_menus(cursor.as_deref()).await {
+                Ok(page) => {
+                    let next = choices_cursor(cursor.as_deref(), &page);
+                    let done = next.is_none();
+                    got.push(page);
+                    cursor = next;
+                    if done {
+                        break;
+                    }
+                }
+                Err(error) => return (stamp, Err(error)),
+            }
+        }
+        let mut joined = join_choice_pages(got);
+        joined.next_cursor = cursor;
+        (stamp, Ok(joined))
+    });
+    use_effect(move || {
+        let got = choices.read();
+        let Some((stamp, result)) = (*got).as_ref() else {
+            return;
+        };
+        if stamp.as_str() != wanted_stamp.read().as_str() {
+            return;
+        }
+        match result {
+            Ok(page) => {
+                let next_found: Vec<MenuChoice> = page
+                    .items
+                    .iter()
+                    .map(|summary| menu_choice(summary, stamp))
+                    .collect();
+                if *found.read() != next_found {
+                    found.set(next_found);
+                }
+                if found_next.read().as_ref() != page.next_cursor.as_ref() {
+                    found_next.set(page.next_cursor.clone());
+                }
+            }
+            Err(error) if choice_cleared(Some(error)) => {
+                if !found.read().is_empty() {
+                    found.set(Vec::new());
+                }
+                if found_next.read().is_some() {
+                    found_next.set(None);
+                }
+            }
+            Err(_) => {}
         }
     });
     use_effect(move || {
@@ -2358,6 +2500,9 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         }
         applied_stamp.set(current);
         seen.set(Vec::new());
+        found.set(Vec::new());
+        found_next.set(None);
+        want_pages.set(1);
         menu_query.set(String::new());
         menu_ref.set(String::new());
         wanted.set(None);
@@ -2372,6 +2517,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         next.restart();
         let mut again = submit;
         again.restart();
+        let mut fresh = choices;
+        fresh.restart();
     });
     use_effect(move || {
         let schema_got = schema.read();
@@ -2420,6 +2567,11 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             let next_seen = without_menu(current.clone(), &id);
             if next_seen != current {
                 seen.set(next_seen);
+            }
+            let current_found = found.read().clone();
+            let next_found = without_choice(current_found.clone(), &id);
+            if next_found != current_found {
+                found.set(next_found);
             }
         }
     });
@@ -2485,8 +2637,26 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         .iter()
         .map(|entry| (entry.clone(), entry.id.clone(), entry.id.clone()))
         .collect();
-    let menu_no_match =
-        !seen_now.is_empty() && !menu_query_now.trim().is_empty() && hits_now.is_empty();
+    let got_choices = choices.read();
+    let choice_error: Option<AppsError> = match (*got_choices).as_ref() {
+        Some((stamp, Err(error))) if stamp.as_str() == current_stamp.as_str() => {
+            Some(error.clone())
+        }
+        _ => None,
+    };
+    let choices_waiting = (*got_choices).is_none();
+    let stored_found = found.read().clone();
+    let found_now = scoped_choices(&stored_found, &current_stamp);
+    let found_next_now = found_next.read().clone();
+    let found_hits_now = choice_hits(&found_now, &menu_query_now);
+    let found_catalog_now: Vec<(MenuChoice, String)> = found_hits_now
+        .iter()
+        .map(|choice| (choice.clone(), choice.id.clone()))
+        .collect();
+    let menu_no_match = !menu_query_now.trim().is_empty()
+        && (!seen_now.is_empty() || !found_now.is_empty())
+        && hits_now.is_empty()
+        && found_hits_now.is_empty();
     let open_menu = Callback::new(move |id: String| {
         validation.set(None);
         intent.set(None);
@@ -2517,6 +2687,34 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             let stamp = wanted_stamp.read().clone();
             let stored = seen.read().clone();
             if restore_entry(&stored, &stamp, &id).is_none() {
+                return;
+            }
+            menu_ref.set(id.clone());
+            open_menu.call(id);
+        })
+    };
+    let refresh_choices = Callback::new(move |_: ()| {
+        want_pages.set(1);
+        found.set(Vec::new());
+        found_next.set(None);
+        let mut next = choices;
+        next.restart();
+    });
+    let more_choices = Callback::new(move |_: ()| {
+        if found_next.read().is_none() {
+            return;
+        }
+        let want = *want_pages.read() + 1;
+        want_pages.set(want);
+        let mut next = choices;
+        next.restart();
+    });
+    let open_choice = {
+        let open_menu = open_menu.clone();
+        Callback::new(move |id: String| {
+            let stamp = wanted_stamp.read().clone();
+            let stored = found.read().clone();
+            if !choice_in_scope(&stored, &stamp, &id) {
                 return;
             }
             menu_ref.set(id.clone());
@@ -2607,6 +2805,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             do_submit.call(());
         })
     };
+    let refresh_top = refresh_choices.clone();
+    let refresh_head = refresh_choices.clone();
     let is_conflict = matches!(&submit_error, Some(AppsError::Conflict(_)));
     let is_invalid = matches!(&submit_error, Some(AppsError::Invalid(_)));
     let schema_line = schema_error
@@ -2645,12 +2845,31 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 }
                 p { class: "app-muted", "Only the currently published version of a form can be loaded and submitted." }
             }
-            if seen_now.is_empty() {
+            if choices_waiting && found_now.is_empty() {
+                p { class: "app-muted", role: "status", "Loading available forms…" }
+            }
+            if let Some(error) = &choice_error {
+                if choice_cleared(Some(error)) {
+                    {fail_block(error, refresh_choices.clone())}
+                }
+                if !choice_cleared(Some(error)) {
+                    div { class: "app-search-row",
+                        p { class: "app-muted", "Available forms are unavailable right now. You can still open a form by reference above." }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: choices_waiting,
+                            onclick: move |_| refresh_top.call(()),
+                            "Refresh"
+                        }
+                    }
+                }
+            }
+            if seen_now.is_empty() && found_now.is_empty() && !choices_waiting && choice_error.is_none() {
                 p { class: "app-muted", "There is no published-form list to browse. Open a form by reference and it will stay here for this session." }
             }
-            if !seen_now.is_empty() {
+            if !seen_now.is_empty() || !found_now.is_empty() {
                 div { class: "app-search",
-                    label { r#for: "app-menu-query", "Forms you opened" }
+                    label { r#for: "app-menu-query", "Published forms" }
                     div { class: "app-search-row",
                         input {
                             id: "app-menu-query",
@@ -2669,7 +2888,6 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                p { class: "app-muted", role: "status", "{showing_line(hits_now.len(), Some(seen_now.len()), \"form\", \"forms\")}" }
                 if menu_no_match {
                     div { class: "app-empty",
                         p { class: "app-empty-title", "No matching forms" }
@@ -2681,25 +2899,69 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                div { class: "app-rows",
-                    for (entry, open_id, forget_id) in catalog_now {
-                        div { class: "app-menu-item", key: "{entry.id}",
-                            button {
-                                class: if wanted_now.as_ref() == Some(&entry.id) { "app-row app-row-active" } else { "app-row" },
-                                aria_pressed: if wanted_now.as_ref() == Some(&entry.id) { "true" } else { "false" },
-                                onclick: move |_| open_entry.call(open_id.clone()),
-                                span {
-                                    span { class: "app-tag", "Form" }
-                                    span { class: "app-row-title", "{entry.title}" }
-                                    span { class: "app-row-sub", "version {entry.version} · {entry.collection}" }
+                if !found_now.is_empty() {
+                    div { class: "app-search-row",
+                        p { class: "app-muted", "Available forms" }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: choices_waiting,
+                            onclick: move |_| refresh_head.call(()),
+                            if choices_waiting { "Loading…" }
+                            if !choices_waiting { "Refresh" }
+                        }
+                    }
+                    if !menu_query_now.trim().is_empty() {
+                        p { class: "app-muted", role: "status", "{showing_line(found_hits_now.len(), Some(found_now.len()), \"form\", \"forms\")}" }
+                    }
+                    div { class: "app-rows",
+                        for (choice, open_id) in found_catalog_now {
+                            div { class: "app-menu-item", key: "{choice.id}",
+                                button {
+                                    class: if wanted_now.as_ref() == Some(&choice.id) { "app-row app-row-active" } else { "app-row" },
+                                    aria_pressed: if wanted_now.as_ref() == Some(&choice.id) { "true" } else { "false" },
+                                    onclick: move |_| open_choice.call(open_id.clone()),
+                                    span {
+                                        span { class: "app-tag", "Form" }
+                                        span { class: "app-row-title", "{choice.title}" }
+                                        span { class: "app-row-sub", "version {choice.version}" }
+                                    }
+                                    span { class: "app-row-amount", "{choice.id}" }
                                 }
-                                span { class: "app-row-amount", "{entry.id}" }
                             }
-                            button {
-                                class: "app-btn app-btn-ghost",
-                                aria_label: "Remove {entry.title}",
-                                onclick: move |_| forget_menu.call(forget_id.clone()),
-                                "Remove"
+                        }
+                    }
+                    if found_next_now.is_some() {
+                        button {
+                            class: "app-btn app-btn-ghost app-more",
+                            disabled: choices_waiting,
+                            onclick: move |_| more_choices.call(()),
+                            if choices_waiting { "Loading…" }
+                            if !choices_waiting { "Load more forms" }
+                        }
+                    }
+                }
+                if !seen_now.is_empty() {
+                    p { class: "app-muted", role: "status", "{showing_line(hits_now.len(), Some(seen_now.len()), \"form\", \"forms\")}" }
+                    div { class: "app-rows",
+                        for (entry, open_id, forget_id) in catalog_now {
+                            div { class: "app-menu-item", key: "{entry.id}",
+                                button {
+                                    class: if wanted_now.as_ref() == Some(&entry.id) { "app-row app-row-active" } else { "app-row" },
+                                    aria_pressed: if wanted_now.as_ref() == Some(&entry.id) { "true" } else { "false" },
+                                    onclick: move |_| open_entry.call(open_id.clone()),
+                                    span {
+                                        span { class: "app-tag", "Form" }
+                                        span { class: "app-row-title", "{entry.title}" }
+                                        span { class: "app-row-sub", "version {entry.version} · {entry.collection}" }
+                                    }
+                                    span { class: "app-row-amount", "{entry.id}" }
+                                }
+                                button {
+                                    class: "app-btn app-btn-ghost",
+                                    aria_label: "Remove {entry.title}",
+                                    onclick: move |_| forget_menu.call(forget_id.clone()),
+                                    "Remove"
+                                }
                             }
                         }
                     }
@@ -2791,6 +3053,14 @@ mod menu_form_tests {
             max_value: None,
             default: None,
             audience: Vec::new(),
+        }
+    }
+
+    fn summary(id: &str, title: &str, version: i64) -> PublishedMenuSummary {
+        PublishedMenuSummary {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            version,
         }
     }
 
@@ -2926,7 +3196,7 @@ mod menu_form_tests {
         let third = seen_menus(second, menu_entry(&other, "scope-a"));
         assert_eq!(third.len(), 2);
         assert_eq!(third[0].id, "leave-record");
-        assert_eq!(menu_hits(&third, "SHIFT").len(), 1);
+        assert_eq!(menu_hits(&third, "Shift record").len(), 1);
         assert_eq!(menu_hits(&third, "leave-record").len(), 1);
         assert_eq!(menu_hits(&third, "").len(), 2);
         assert!(menu_hits(&third, "missing").is_empty());
@@ -2971,6 +3241,54 @@ mod menu_form_tests {
         assert!(!browse_cleared(Some(&AppsError::Invalid("x".to_owned()))));
         assert!(!browse_cleared(Some(&AppsError::Conflict("x".to_owned()))));
         assert!(!browse_cleared(None));
+    }
+
+    #[test]
+    fn choice_pages_join_dedupe_and_stay_in_scope() {
+        let first = PublishedMenuPage {
+            items: vec![
+                summary("shift-record", "Shift record", 2),
+                summary("leave-record", "Leave record", 1),
+            ],
+            next_cursor: Some("cur-2".to_owned()),
+        };
+        assert_eq!(choices_cursor(None, &first), Some("cur-2".to_owned()));
+        assert_eq!(choices_cursor(Some("cur-2"), &first), None);
+        let second = PublishedMenuPage {
+            items: vec![
+                summary("leave-record", "Leave record", 1),
+                summary("pay-record", "Pay record", 3),
+            ],
+            next_cursor: None,
+        };
+        assert_eq!(choices_cursor(Some("cur-2"), &second), None);
+        let joined = join_choice_pages(vec![first, second]);
+        assert_eq!(joined.items.len(), 3);
+        assert_eq!(joined.items[0].id, "shift-record");
+        assert_eq!(joined.items[2].id, "pay-record");
+        assert_eq!(joined.next_cursor, None);
+        let home = menu_choice(&joined.items[0], "acme\u{1f}");
+        let away = menu_choice(
+            &summary("leave-record", "Leave record", 1),
+            "northstar\u{1f}",
+        );
+        let list = vec![home.clone(), away.clone()];
+        assert_eq!(scoped_choices(&list, "acme\u{1f}"), vec![home.clone()]);
+        assert!(choice_in_scope(&list, "acme\u{1f}", "shift-record"));
+        assert!(!choice_in_scope(&list, "acme\u{1f}", "leave-record"));
+        assert!(!choice_in_scope(&list, "northstar\u{1f}", "shift-record"));
+        assert_eq!(menu_choice_row(&home).sub, "version 2");
+        assert_eq!(menu_choice_row(&home).meta, "shift-record");
+        assert_eq!(choice_hits(&list, "SHIFT").len(), 1);
+        assert_eq!(without_choice(list.clone(), "shift-record"), vec![away]);
+        assert_eq!(without_choice(list.clone(), "missing"), list);
+        assert!(choice_cleared(Some(&AppsError::Unauthorized)));
+        assert!(choice_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(choice_cleared(Some(&AppsError::NotFound)));
+        assert!(!choice_cleared(Some(&AppsError::Unavailable(
+            "x".to_owned()
+        ))));
+        assert!(!choice_cleared(None));
     }
 
     #[test]

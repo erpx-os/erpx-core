@@ -295,6 +295,41 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         }
     }
 
+    async fn list_published(
+        &mut self,
+        company_id: &str,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MenuDefinition>, Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(company_id, 180)
+            || !(1..=100).contains(&limit)
+            || after_id.is_some_and(|id| !bounded(id, 180))
+        {
+            return Err(BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a bounded supplementary menu list request.",
+            )
+            .into());
+        }
+        let rows = sqlx::query(
+            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND state='published' AND ($2::text IS NULL OR menu_id > $2) ORDER BY menu_id LIMIT $3",
+        )
+        .bind(company_id)
+        .bind(after_id)
+        .bind(limit as i64)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        let mut definitions = Vec::with_capacity(rows.len());
+        for row in rows {
+            definitions.push(Self::stored(row.try_get("definition_json")?)?);
+        }
+        Ok(definitions)
+    }
+
     async fn pending_review(
         &mut self,
         menu_id: &str,

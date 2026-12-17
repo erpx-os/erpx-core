@@ -3,8 +3,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{cursor_suffix, error_code, error_message, escape};
+use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +164,19 @@ pub struct SubmittedMenu {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedMenuSummary {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedMenuPage {
+    pub items: Vec<PublishedMenuSummary>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppsError {
     Unauthorized,
     NotFound,
@@ -200,6 +213,14 @@ pub trait AppsPort: Send + Sync {
         Box::pin(async move {
             Err(AppsError::Unavailable(
                 "published menu discovery is unavailable".into(),
+            ))
+        })
+    }
+
+    fn list_published_menus<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "published menu list is unavailable".into(),
             ))
         })
     }
@@ -260,9 +281,7 @@ pub trait AppsPort: Send + Sync {
         &'a self,
         _tag: Option<&'a str>,
     ) -> Fut<'a, crate::calendar::CalendarPage> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable("calendar is unavailable".into()))
-        })
+        Box::pin(async move { Err(AppsError::Unavailable("calendar is unavailable".into())) })
     }
 
     fn branch_scoped(&self) -> bool {
@@ -557,7 +576,10 @@ fn key_ok(value: &str) -> bool {
 fn origin_of_base(base: &str) -> Option<String> {
     let (scheme, rest) = base.split_once("://")?;
     let mut scheme_chars = scheme.chars();
-    if !scheme_chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+    if !scheme_chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
+    {
         return None;
     }
     if !scheme
@@ -762,6 +784,52 @@ fn published_of(row: &Value) -> Option<PublishedMenu> {
         collection: collection.to_owned(),
         fields,
     })
+}
+
+fn summary_of(row: &Value) -> Option<PublishedMenuSummary> {
+    let id = row.get("id")?.as_str()?;
+    if !bounded_text(id, 180) {
+        return None;
+    }
+    let title = row.get("title")?.as_str()?;
+    if !bounded_text(title, 200) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    if version < 1 {
+        return None;
+    }
+    Some(PublishedMenuSummary {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        version,
+    })
+}
+
+fn menu_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
+    let next_cursor = match data.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            return Err(AppsError::Unavailable(
+                "malformed published menu cursor".into(),
+            ));
+        }
+    };
+    if next_cursor.as_deref() == Some("") {
+        return Err(AppsError::Unavailable(
+            "malformed published menu cursor".into(),
+        ));
+    }
+    if let Some(has_more) = data.get("hasMore") {
+        let consistent = has_more.as_bool() == Some(next_cursor.is_some());
+        if !consistent {
+            return Err(AppsError::Unavailable(
+                "malformed published menu page".into(),
+            ));
+        }
+    }
+    Ok(next_cursor)
 }
 
 fn submitted_of(row: &Value, menu_id: &str, version: i64) -> Option<SubmittedMenu> {
@@ -989,7 +1057,11 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
     ) -> Fut<'a, CommentPage> {
         Box::pin(async move {
             self.check_record(post_id, "post id is required")?;
-            let suffix = format!("/posts/{}/comments{}", escape(post_id), cursor_suffix(cursor));
+            let suffix = format!(
+                "/posts/{}/comments{}",
+                escape(post_id),
+                cursor_suffix(cursor)
+            );
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
             let rows = data
@@ -1025,9 +1097,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Invalid("comment text is required".into()));
             }
             if !key_ok(idempotency_key) {
-                return Err(AppsError::Invalid(
-                    "a valid posting key is required".into(),
-                ));
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
             }
             let sent = serde_json::json!({ "body": text }).to_string();
             let suffix = format!("/posts/{}/comments", escape(post_id));
@@ -1053,9 +1123,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
             if !key_ok(idempotency_key) {
-                return Err(AppsError::Invalid(
-                    "a valid posting key is required".into(),
-                ));
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
             }
             let sent =
                 serde_json::json!({ "body": text, "audience": audience.as_str() }).to_string();
@@ -1105,6 +1173,45 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Unavailable("published menu id mismatch".into()));
             }
             Ok(Some(menu))
+        })
+    }
+
+    fn list_published_menus<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let suffix = format!(
+                "/agent/supplementary-menus/published{}",
+                cursor_suffix(cursor)
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AppsError::Unavailable("missing published menu items".into()))?;
+            if rows.len() > 200 {
+                return Err(AppsError::Unavailable(
+                    "malformed published menu page".into(),
+                ));
+            }
+            let mut items: Vec<PublishedMenuSummary> = Vec::new();
+            let mut ids: BTreeSet<String> = BTreeSet::new();
+            for row in rows {
+                let summary = summary_of(row)
+                    .ok_or_else(|| AppsError::Unavailable("malformed published menu row".into()))?;
+                if !ids.insert(summary.id.clone()) {
+                    return Err(AppsError::Unavailable(
+                        "malformed published menu row".into(),
+                    ));
+                }
+                items.push(summary);
+            }
+            Ok(PublishedMenuPage {
+                items,
+                next_cursor: menu_cursor_of(&data)?,
+            })
         })
     }
 
@@ -1309,6 +1416,117 @@ mod menu_tests {
     }
 
     #[test]
+    fn published_list_parses_items_cursor_and_url() {
+        let first = r#"{"data":{"items":[{"id":"shift-record","title":"Shift record","version":2,"companyId":"hidden-company","fields":[{"name":"note"}]},{"id":"leave-record","title":"Leave record","version":1}],"nextCursor":"cur:2"}}"#;
+        let second = r#"{"data":{"items":[],"nextCursor":null}}"#;
+        let stub = Stub::new(vec![reply(200, first), reply(200, second)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let page = run(port.list_published_menus(Some("cur:1"))).expect("published list");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "shift-record");
+        assert_eq!(page.items[0].title, "Shift record");
+        assert_eq!(page.items[0].version, 2);
+        assert_eq!(page.items[1].id, "leave-record");
+        assert_eq!(page.next_cursor, Some("cur:2".to_owned()));
+        let end = run(port.list_published_menus(None)).expect("published list end");
+        assert!(end.items.is_empty());
+        assert_eq!(end.next_cursor, None);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 2);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/published?cursor=cur%3A1"
+        );
+        assert_eq!(
+            logged[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/published"
+        );
+    }
+
+    #[test]
+    fn published_list_rejects_bad_rows_cursors_dupes_and_maps_errors() {
+        let bad_version = r#"{"data":{"items":[{"id":"shift-record","title":"Shift record","version":0}],"nextCursor":null}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, bad_version)]),
+        );
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unavailable(
+                "malformed published menu row".into()
+            ))
+        );
+        let dupes = r#"{"data":{"items":[{"id":"shift-record","title":"Shift record","version":2},{"id":"shift-record","title":"Shift record","version":2}],"nextCursor":null}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, dupes)]),
+        );
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unavailable(
+                "malformed published menu row".into()
+            ))
+        );
+        let bad_cursor = r#"{"data":{"items":[],"nextCursor":""}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, bad_cursor)]),
+        );
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unavailable(
+                "malformed published menu cursor".into()
+            ))
+        );
+        let bad_page = r#"{"data":{"items":[],"nextCursor":null,"hasMore":true}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, bad_page)]),
+        );
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unavailable(
+                "malformed published menu page".into()
+            ))
+        );
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"no"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unauthorized)
+        );
+        let gated = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], gated);
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::NotFound)
+        );
+        let slugless = Stub::new(vec![]);
+        let calls = slugless.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "", vec![], slugless);
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Invalid("holding slug is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
     fn submit_posts_typed_values_with_key_and_checks_receipt() {
         let stub = Stub::new(vec![reply(
             200,
@@ -1469,12 +1687,9 @@ mod menu_tests {
         )]);
         let calls = stub.calls.clone();
         let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
-        let done = run(port.publish_post(
-            "  Hello holding  ",
-            PostAudience::Holding,
-            "key-00000001",
-        ))
-        .expect("posted post");
+        let done =
+            run(port.publish_post("  Hello holding  ", PostAudience::Holding, "key-00000001"))
+                .expect("posted post");
         assert_eq!(done.id, "post-1");
         assert_eq!(done.version, 1);
         assert_eq!(done.status, "published");
@@ -1553,15 +1768,8 @@ mod menu_tests {
         let body = r#"{"data":{"milestones":[{"id":"m1","kind":"system","author_name":"Ada","body":"Ship it","audienceLabel":"Everyone in the company","commentCount":2,"created_at":1704153600000}],"sourceOnly":false}}"#;
         let stub = Stub::new(vec![reply(200, body), reply(200, body)]);
         let calls = stub.calls.clone();
-        let ctx = Context::new(
-            "company",
-            "assign",
-            3,
-            1,
-            Some("branch-1".to_owned()),
-            None,
-        )
-        .expect("valid context");
+        let ctx = Context::new("company", "assign", 3, 1, Some("branch-1".to_owned()), None)
+            .expect("valid context");
         let port = HttpAppsPort::new(
             "http://127.0.0.1:4100",
             "acme",

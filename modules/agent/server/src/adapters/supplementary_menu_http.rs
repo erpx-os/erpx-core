@@ -1,8 +1,9 @@
 use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
-    MenuSubmissionInput, MenuSubmissionRecord, SupplementaryMenuPorts, gate_menu_publish,
-    parse_menu_definition, publish_initial_menu_definition, publish_menu_definition,
-    submit_menu_submission, validate_menu_definition, validate_menu_submission,
+    MenuPublishedSummary, MenuSubmissionInput, MenuSubmissionRecord, SupplementaryMenuPorts,
+    decode_menu_cursor, gate_menu_publish, parse_menu_definition,
+    publish_initial_menu_definition, publish_menu_definition, submit_menu_submission,
+    validate_menu_definition, validate_menu_submission,
 };
 use crate::domain::menu_impact::{MenuHumanDecision, classify_menu_impact};
 use crate::domain::supplementary_menu::{
@@ -86,6 +87,19 @@ pub struct SupplementaryMenuPublishedHttpRequest<'a> {
     pub menu_id: &'a str,
 }
 
+pub struct SupplementaryMenuPublishedListHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub after_id: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuPublishedListPage {
+    pub items: Vec<MenuPublishedSummary>,
+    pub next_cursor: Option<String>,
+}
+
 pub struct SupplementaryMenuReviewDecisionHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -124,6 +138,14 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuPublishedHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, Option<MenuDefinition>> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn list_published<'a>(
+        &'a self,
+        request: SupplementaryMenuPublishedListHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, MenuPublishedListPage> {
         let _ = request;
         Box::pin(async move { Err(unavailable()) })
     }
@@ -482,6 +504,30 @@ pub async fn published_http<P: SupplementaryMenuPorts>(
     Ok(found)
 }
 
+pub async fn list_published_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    after_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<MenuDefinition>, P::Error> {
+    require_actor::<P>(context)?;
+    if !(1..=100).contains(&limit) || after_id.is_some_and(|id| !valid_menu_id(id)) {
+        return Err(invalid().into());
+    }
+    let definitions = ports
+        .list_published(&context.company_id, after_id, limit)
+        .await?;
+    for definition in &definitions {
+        if definition.company_id != context.company_id
+            || definition.state != MenuDefinitionState::Published
+        {
+            return Err(unavailable().into());
+        }
+        validate_menu_definition(definition, &context.approved_extension_fields)?;
+    }
+    Ok(definitions)
+}
+
 pub async fn review_decision_http<P: SupplementaryMenuPorts>(
     ports: &mut P,
     context: &MenuPublishContext,
@@ -666,6 +712,10 @@ pub fn supplementary_menu_http_router(
             get(pending_review),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/published",
+            get(published_list),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/published",
             get(published),
         )
@@ -827,6 +877,59 @@ async fn published(
     }
 }
 
+fn parse_list_cursor(query: Option<&str>) -> Result<Option<String>, BusinessError> {
+    let Some(raw) = query else {
+        return Ok(None);
+    };
+    if raw.is_empty() || raw.len() > 512 {
+        return Err(invalid());
+    }
+    let mut cursor = None;
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            return Err(invalid());
+        }
+        let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
+        if name != "cursor" || value.is_empty() || cursor.is_some() {
+            return Err(invalid());
+        }
+        cursor = Some(value.to_owned());
+    }
+    Ok(cursor)
+}
+
+async fn published_list(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        let token = parse_list_cursor(query.as_deref())?;
+        let after_id = token.as_deref().map(decode_menu_cursor).transpose()?;
+        let page = target
+            .backend
+            .list_published(SupplementaryMenuPublishedListHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                after_id: after_id.as_deref(),
+            })
+            .await?;
+        Ok(serde_json::json!({"data": {
+            "items": serde_json::to_value(&page.items).map_err(|_| invalid())?,
+            "nextCursor": page.next_cursor
+        }}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
 async fn decode_review_decision(
     request: Request,
 ) -> Result<MenuReviewDecisionHttpInput, BusinessError> {
@@ -958,6 +1061,7 @@ mod tests {
         draft: Option<MenuDraftRecord>,
         submissions: Vec<MenuSubmissionRecord>,
         deny_submission: bool,
+        published_list: Vec<MenuDefinition>,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -972,6 +1076,27 @@ mod tests {
                 .published
                 .clone()
                 .filter(|value| value.id == menu_id && value.company_id == company_id))
+        }
+
+        async fn list_published(
+            &mut self,
+            company_id: &str,
+            after_id: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<MenuDefinition>, BusinessError> {
+            let mut values: Vec<MenuDefinition> = self
+                .published_list
+                .iter()
+                .filter(|value| {
+                    value.company_id == company_id
+                        && value.state == MenuDefinitionState::Published
+                        && after_id.is_none_or(|after| value.id.as_str() > after)
+                })
+                .cloned()
+                .collect();
+            values.sort_by(|left, right| left.id.cmp(&right.id));
+            values.truncate(limit);
+            Ok(values)
         }
 
         async fn pending_review(
@@ -1082,6 +1207,34 @@ mod tests {
                 let context = self.context.lock().await.clone();
                 let mut store = self.store.lock().await;
                 published_http(&mut *store, &context, request.menu_id).await
+            })
+        }
+
+        fn list_published<'a>(
+            &'a self,
+            request: SupplementaryMenuPublishedListHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, MenuPublishedListPage> {
+            Box::pin(async move {
+                let context = self.context.lock().await.clone();
+                let mut store = self.store.lock().await;
+                let definitions = list_published_http(
+                    &mut *store,
+                    &context,
+                    request.after_id,
+                    crate::application::supplementary_menu::MENU_PUBLISHED_RAW_BATCH,
+                )
+                .await?;
+                Ok(MenuPublishedListPage {
+                    items: definitions
+                        .into_iter()
+                        .map(|definition| MenuPublishedSummary {
+                            id: definition.id,
+                            title: definition.title,
+                            version: definition.version,
+                        })
+                        .collect(),
+                    next_cursor: None,
+                })
             })
         }
 
@@ -1393,6 +1546,93 @@ mod tests {
         assert_eq!(reread_published(&store).await.unwrap().version, 2);
 
         assert_eq!(keys.lock().unwrap().len(), 8);
+        server.abort();
+    }
+
+    fn get_list(suffix: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/agent/supplementary-menus/published{suffix} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn list_definition(id: &str, title: &str, version: i64) -> MenuDefinition {
+        let value = serde_json::json!({
+            "id": id,
+            "companyId": "company",
+            "title": title,
+            "version": version,
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true,
+                 "extensionField": "shift.note"}
+            ]
+        });
+        let mut definition =
+            parse_menu_definition(&value, &context().approved_extension_fields).unwrap();
+        definition.state = MenuDefinitionState::Published;
+        definition
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_list_published_projects_summaries_scoped_by_cursor() {
+        let store = Arc::new(tokio::sync::Mutex::new(Fake {
+            published: None,
+            published_gate: None,
+            pending: None,
+            draft: None,
+            published_list: vec![
+                list_definition("menu-b", "B record", 2),
+                list_definition("menu-a", "A record", 1),
+                list_definition("menu-c", "C record", 3),
+            ],
+            ..Default::default()
+        }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store, ctx, keys).await;
+
+        let (status, body) = http(addr, get_list("")).await;
+        assert_eq!(status, 200);
+        let items = body["data"]["items"].as_array().unwrap();
+        let ids: Vec<&str> = items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["menu-a", "menu-b", "menu-c"]);
+        assert_eq!(items[0]["title"], "A record");
+        assert_eq!(items[0]["version"], 1);
+        for item in items {
+            assert!(item.get("companyId").is_none());
+            assert!(item.get("fields").is_none());
+            assert!(item.get("storage").is_none());
+            assert!(item.get("state").is_none());
+        }
+        assert!(body["data"]["nextCursor"].is_null());
+
+        let cursor = crate::application::supplementary_menu::encode_menu_cursor("menu-a");
+        let (status, body) = http(addr, get_list(&format!("?cursor={cursor}"))).await;
+        assert_eq!(status, 200);
+        let ids: Vec<&str> = body["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["menu-b", "menu-c"]);
+
+        let (status, body) = http(addr, get_list("?foo=1")).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
+
+        let (status, _) = http(addr, get_list("?cursor=!!!")).await;
+        assert_eq!(status, 422);
+
+        let (status, _) = http(
+            addr,
+            get_list(&format!("?cursor={cursor}&cursor={cursor}")),
+        )
+        .await;
+        assert_eq!(status, 422);
         server.abort();
     }
 

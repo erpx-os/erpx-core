@@ -1,15 +1,16 @@
 use erpx_agent_server::public::supplementary_menu::{
-    MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts,
-    ValidatedMenuSubmission,
+    MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH, MenuPublishGate,
+    MenuPublishedSummary, PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts,
+    ValidatedMenuSubmission, encode_menu_cursor,
 };
 use erpx_agent_server::public::supplementary_menu_http::{
-    MenuPublishContext, MenuSubmissionContext, SupplementaryMenuHttpBackend,
+    MenuPublishContext, MenuPublishedListPage, MenuSubmissionContext, SupplementaryMenuHttpBackend,
     SupplementaryMenuHttpFuture, SupplementaryMenuHttpTarget,
     SupplementaryMenuPendingReviewHttpRequest, SupplementaryMenuPublishHttpRequest,
-    SupplementaryMenuPublishedHttpRequest, SupplementaryMenuReviewDecisionHttpRequest,
-    SupplementaryMenuSubmissionHttpRequest, pending_review_http, publish_http,
-    publish_initial_http, published_http, review_decision_http, submit_menu_http,
-    supplementary_menu_http_router,
+    SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
+    SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionHttpRequest,
+    list_published_http, pending_review_http, publish_http, publish_initial_http, published_http,
+    review_decision_http, submit_menu_http, supplementary_menu_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
     MenuDefinition, validate_menu_definition,
@@ -187,6 +188,67 @@ fn redact_published(
         .fields
         .retain(|field| permitted.contains(&field.name));
     Some(definition)
+}
+
+async fn collect_published_page<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    roles: &BTreeSet<String>,
+    after_id: Option<String>,
+) -> Result<MenuPublishedListPage, P::Error> {
+    let mut items: Vec<MenuPublishedSummary> = Vec::new();
+    let mut internal_after = after_id;
+    let mut exhausted = false;
+    let mut batches = 0usize;
+    while items.len() < MENU_PUBLISHED_PAGE_SIZE {
+        if batches >= MENU_PUBLISHED_MAX_BATCHES {
+            break;
+        }
+        batches += 1;
+        let batch = list_published_http(
+            ports,
+            context,
+            internal_after.as_deref(),
+            MENU_PUBLISHED_RAW_BATCH,
+        )
+        .await?;
+        if batch.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let fetched = batch.len();
+        let last_raw = batch.last().map(|definition| definition.id.clone()).unwrap_or_default();
+        for definition in batch {
+            let id = definition.id.clone();
+            if let Some(redacted) = redact_published(definition, &id, &context.company_id, roles) {
+                items.push(MenuPublishedSummary {
+                    id: redacted.id,
+                    title: redacted.title,
+                    version: redacted.version,
+                });
+                if items.len() >= MENU_PUBLISHED_PAGE_SIZE {
+                    break;
+                }
+            }
+        }
+        internal_after = Some(last_raw);
+        if items.len() >= MENU_PUBLISHED_PAGE_SIZE {
+            break;
+        }
+        if fetched < MENU_PUBLISHED_RAW_BATCH {
+            exhausted = true;
+            break;
+        }
+    }
+    if !exhausted && items.is_empty() {
+        return Err(unavailable().into());
+    }
+    let next_cursor = if exhausted {
+        None
+    } else {
+        items.last().map(|item| encode_menu_cursor(&item.id))
+    };
+    Ok(MenuPublishedListPage { items, next_cursor })
 }
 
 fn submission_field_not_permitted() -> BusinessError {
@@ -398,6 +460,34 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
         })
     }
 
+    fn list_published<'a>(
+        &'a self,
+        request: SupplementaryMenuPublishedListHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, MenuPublishedListPage> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let after_id = request.after_id.map(str::to_owned);
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let roles = roles.clone();
+                    let after_id = after_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        collect_published_page(&mut ports, &context, &roles, after_id).await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
     fn review_decision<'a>(
         &'a self,
         request: SupplementaryMenuReviewDecisionHttpRequest<'a>,
@@ -498,12 +588,13 @@ pub fn supplementary_menu_router(
 #[cfg(test)]
 mod submission_context_tests {
     use super::{
-        SupplementaryMenuBackend, authorized_fields, parse_roles, pending_hidden, permitted_fields,
-        redact_published, require_approved,
+        MenuPublishContext, SupplementaryMenuBackend, authorized_fields, collect_published_page,
+        parse_roles, pending_hidden, permitted_fields, redact_published, require_approved,
     };
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
     use erpx_agent_server::public::supplementary_menu::{
-        MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
+        MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuField, MenuFieldKind,
+        MenuPublishGate, MenuStorageBinding, SupplementaryMenuPorts, decode_menu_cursor,
     };
     use std::collections::BTreeSet;
 
@@ -771,5 +862,164 @@ mod submission_context_tests {
             authorized_fields(&definition(), &BTreeSet::new()).unwrap(),
             set(&["note"])
         );
+    }
+
+    struct ListFake {
+        published: Vec<MenuDefinition>,
+    }
+
+    impl SupplementaryMenuPorts for ListFake {
+        type Error = erpx_platform_shared_server::public::BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, Self::Error> {
+            Ok(self
+                .published
+                .iter()
+                .find(|value| value.id == menu_id && value.company_id == company_id)
+                .cloned())
+        }
+
+        async fn list_published(
+            &mut self,
+            company_id: &str,
+            after_id: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<MenuDefinition>, Self::Error> {
+            let mut values: Vec<MenuDefinition> = self
+                .published
+                .iter()
+                .filter(|value| {
+                    value.company_id == company_id
+                        && value.state == MenuDefinitionState::Published
+                        && after_id.is_none_or(|after| value.id.as_str() > after)
+                })
+                .cloned()
+                .collect();
+            values.sort_by(|left, right| left.id.cmp(&right.id));
+            values.truncate(limit);
+            Ok(values)
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            _definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    fn list_context() -> MenuPublishContext {
+        MenuPublishContext {
+            actor_id: Some("u-1".to_owned()),
+            company_id: "co-1".to_owned(),
+            has_publish_permission: false,
+            approved_extension_fields: set(&["menu.note", "menu.hours", "menu.audit"]),
+        }
+    }
+
+    fn named_definition(id: &str, title: &str, restricted: bool) -> MenuDefinition {
+        let mut value = definition();
+        value.id = id.to_owned();
+        value.title = title.to_owned();
+        if restricted {
+            for field in &mut value.fields {
+                field.audience = vec!["managers".to_owned()];
+            }
+        }
+        value
+    }
+
+    #[tokio::test]
+    async fn collect_published_page_filters_denied_and_cursor_encodes_only_visible() {
+        let mut menus = vec![named_definition("menu-00-denied", "Denied", true)];
+        for index in 1..=25 {
+            menus.push(named_definition(
+                &format!("menu-{index:02}"),
+                &format!("Menu {index}"),
+                false,
+            ));
+            if index == 10 {
+                menus.push(named_definition("menu-10x-denied", "Denied mid", true));
+            }
+        }
+        let mut fake = ListFake { published: menus };
+        let context = list_context();
+        let page = collect_published_page(&mut fake, &context, &BTreeSet::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 20);
+        assert!(page.items.iter().all(|item| !item.id.contains("denied")));
+        assert_eq!(page.items.first().unwrap().id, "menu-01");
+        let cursor = page.next_cursor.clone().unwrap();
+        assert_eq!(
+            decode_menu_cursor(&cursor).unwrap(),
+            page.items.last().unwrap().id
+        );
+        assert!(!cursor.contains("denied"));
+
+        let after = decode_menu_cursor(&cursor).unwrap();
+        let page2 = collect_published_page(&mut fake, &context, &BTreeSet::new(), Some(after))
+            .await
+            .unwrap();
+        assert_eq!(page2.items.len(), 5);
+        assert_eq!(page2.items.last().unwrap().id, "menu-25");
+        assert!(page2.next_cursor.is_none());
+    }
+
+    #[tokio::test]
+    async fn collect_published_page_admits_restricted_for_role_and_requires_actor() {
+        let mut fake = ListFake {
+            published: vec![named_definition("menu-1", "One", true)],
+        };
+        let context = list_context();
+        let denied = collect_published_page(&mut fake, &context, &BTreeSet::new(), None)
+            .await
+            .unwrap();
+        assert!(denied.items.is_empty());
+        assert!(denied.next_cursor.is_none());
+        let allowed = collect_published_page(&mut fake, &context, &set(&["managers"]), None)
+            .await
+            .unwrap();
+        assert_eq!(allowed.items.len(), 1);
+        let mut anonymous = list_context();
+        anonymous.actor_id = None;
+        let error =
+            collect_published_page(&mut fake, &anonymous, &BTreeSet::new(), None)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "MENU_PUBLISH_UNAUTHENTICATED");
     }
 }

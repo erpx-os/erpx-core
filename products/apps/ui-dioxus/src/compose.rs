@@ -142,7 +142,10 @@ pub fn PostCompose(
         match (*got).as_ref() {
             Some(Ok(Some(_))) => {
                 draft.set(String::new());
-                notice.set(format!("Post shared with {}.", audience_label(want.audience)));
+                notice.set(format!(
+                    "Post shared with {}.",
+                    audience_label(want.audience)
+                ));
                 intent.set(None);
                 held_key.set(String::new());
                 latched.set(false);
@@ -221,9 +224,8 @@ pub fn PostCompose(
                 Ok(body) => {
                     let audience_pick = *audience.read();
                     if audience_pick == PostAudience::Branch && !branch_ok {
-                        validation.set(
-                            "Branch sharing needs a branch in your work context.".to_owned(),
-                        );
+                        validation
+                            .set("Branch sharing needs a branch in your work context.".to_owned());
                         return;
                     }
                     let same = matches!(intent.read().as_ref(), Some(want) if same_post_intent(want, &body, audience_pick));
@@ -268,8 +270,7 @@ pub fn PostCompose(
                         Some(key) => held_key.set(key),
                         None => {
                             validation.set(
-                                "A secure posting key could not be created. Try again."
-                                    .to_owned(),
+                                "A secure posting key could not be created. Try again.".to_owned(),
                             );
                             return;
                         }
