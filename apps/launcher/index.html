@@ -16,15 +16,43 @@
         (function () {
             var path = window.location.pathname;
             if (path === "/blitz" || path.indexOf("/blitz/") === 0 || path === "/dom" || path.indexOf("/dom/") === 0) return;
+            if (path === "/forgot-password" || path === "/reset-password") return;
             var forced = null;
             try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
             if (forced === "self") return;
             document.documentElement.className += " fx-loading";
             var done = false;
+            function cleanParams(raw) {
+                var text = raw && raw.charAt(0) === "?" ? raw.slice(1) : raw || "";
+                var kept = [];
+                var pairs = text.split("&");
+                for (var i = 0; i < pairs.length; i++) {
+                    var pair = pairs[i];
+                    if (!pair) continue;
+                    var name = pair.split("=")[0];
+                    try { name = decodeURIComponent(name); } catch (e) { }
+                    var lowered = name.toLowerCase();
+                    if (lowered === "token" || lowered === "error") continue;
+                    kept.push(pair);
+                }
+                return kept.length ? "?" + kept.join("&") : "";
+            }
+            function cleanHash(hash) {
+                var q = hash.indexOf("?");
+                if (q < 0) {
+                    var body = hash.charAt(0) === "#" ? hash.slice(1) : hash;
+                    var prefix = body.charAt(0) === "/" ? "/" : "";
+                    var params = prefix ? body.slice(1) : body;
+                    var cleaned = cleanParams(params);
+                    if (cleaned) return "#" + prefix + cleaned.slice(1);
+                    return prefix ? "#" + prefix : "";
+                }
+                return hash.slice(0, q) + cleanParams(hash.slice(q));
+            }
             function go(renderer) {
                 if (done) return;
                 done = true;
-                window.location.replace("/" + renderer + path + window.location.search + window.location.hash);
+                window.location.replace("/" + renderer + path + cleanParams(window.location.search) + cleanHash(window.location.hash));
             }
             if (forced === "blitz" || forced === "dom") { go(forced); return; }
             if (!window.isSecureContext || !navigator.gpu || typeof navigator.gpu.requestAdapter !== "function") { go("dom"); return; }

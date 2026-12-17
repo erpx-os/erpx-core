@@ -1353,6 +1353,28 @@ pub fn live_transport() -> Live {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn account_transport(_origin: &str) -> Live {
+    Live { blocked: None }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn account_transport(origin: &str) -> Live {
+    match live_config() {
+        Ok(config) => match account_pin(
+            origin,
+            &config.anchor,
+            config.fingerprint.as_deref(),
+            config.account_anchor.as_deref(),
+            config.account_fingerprint.as_deref(),
+        ) {
+            Ok(fingerprint) => client_transport(fingerprint),
+            Err(error) => blocked_transport(format!("account trust invalid: {error}")),
+        },
+        Err(error) => blocked_transport(format!("client configuration invalid: {error}")),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn client_transport(fingerprint: Option<String>) -> Live {
     Live {
@@ -2087,6 +2109,8 @@ struct ClientConfig {
     slug: String,
     anchor: String,
     fingerprint: Option<String>,
+    account_anchor: Option<String>,
+    account_fingerprint: Option<String>,
     api_min: i64,
     api_max: i64,
     kind: Kind,
@@ -2098,6 +2122,8 @@ struct ClientFile {
     slug: Option<String>,
     anchor: Option<String>,
     fingerprint: Option<String>,
+    account_anchor: Option<String>,
+    account_fingerprint: Option<String>,
 }
 
 fn parse_port(digits: &str) -> Option<u16> {
@@ -2232,6 +2258,8 @@ fn build_config(
         slug: slug.to_owned(),
         anchor: format!("{}://{}", anchor_parts.0, anchor_parts.2),
         fingerprint,
+        account_anchor: None,
+        account_fingerprint: None,
         api_min,
         api_max,
         kind: transport_kind(),
@@ -2258,15 +2286,111 @@ fn resolve_config(
         .or_else(|| origin_of(&base))
         .or(origin)
         .unwrap_or_default();
+    let account_anchor = file.as_ref().and_then(|item| item.account_anchor.clone());
+    let account_fingerprint = file
+        .as_ref()
+        .and_then(|item| item.account_fingerprint.clone());
     let fingerprint = file.and_then(|item| item.fingerprint);
-    build_config(
+    let mut config = build_config(
         &base,
         &slug,
         &anchor,
         fingerprint.as_deref(),
         erpx_client::CLIENT_MIN_API_VERSION,
         erpx_client::CLIENT_MAX_API_VERSION,
-    )
+    )?;
+    let (account_anchor, account_fingerprint) =
+        account_trust(account_anchor.as_deref(), account_fingerprint.as_deref())?;
+    config.account_anchor = account_anchor;
+    config.account_fingerprint = account_fingerprint;
+    Ok(config)
+}
+
+fn account_trust(
+    anchor: Option<&str>,
+    fingerprint: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let anchor = match anchor {
+        Some(raw) => {
+            let (scheme, host, authority) =
+                origin_parts(raw).ok_or_else(|| "invalid account trust anchor".to_owned())?;
+            if scheme != "https" && !loopback_host(&host) {
+                return Err("account trust anchor requires https".into());
+            }
+            Some(format!("{scheme}://{authority}"))
+        }
+        None => None,
+    };
+    let fingerprint = match fingerprint {
+        Some(raw) => {
+            if anchor.is_none() {
+                return Err(
+                    "account trust anchor fingerprint requires an account trust anchor".into(),
+                );
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = raw;
+                return Err(
+                    "account trust anchor fingerprint requires the native transport".into(),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Some(
+                    erpx_client::normalize_fingerprint(raw)
+                        .ok_or_else(|| "invalid account trust anchor fingerprint".to_owned())?,
+                )
+            }
+        }
+        None => None,
+    };
+    Ok((anchor, fingerprint))
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn account_pin(
+    origin: &str,
+    holding_anchor: &str,
+    holding_fingerprint: Option<&str>,
+    account_anchor: Option<&str>,
+    account_fingerprint: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (scheme, host, authority) =
+        origin_parts(origin).ok_or_else(|| "invalid account origin".to_owned())?;
+    let normalized = format!("{scheme}://{authority}");
+    if scheme == "http" {
+        return if loopback_host(&host) {
+            Ok(None)
+        } else {
+            Err("account origin requires https".into())
+        };
+    }
+    let same_authority = |anchor: &str| origin_of(anchor).as_deref() == Some(normalized.as_str());
+    if let Some(anchor) = account_anchor {
+        if !same_authority(anchor) {
+            return Err("account trust anchor does not match account origin".into());
+        }
+    }
+    if let Some(raw) = account_fingerprint {
+        if account_anchor.is_none() {
+            return Err("account trust anchor fingerprint requires an account trust anchor".into());
+        }
+        return erpx_client::normalize_fingerprint(raw)
+            .map(Some)
+            .ok_or_else(|| "invalid account trust anchor fingerprint".to_owned());
+    }
+    match holding_fingerprint {
+        Some(raw) => {
+            if !same_authority(holding_anchor) {
+                return Err("trust anchor fingerprint does not match account origin".into());
+            }
+            erpx_client::normalize_fingerprint(raw)
+                .map(Some)
+                .ok_or_else(|| "invalid trust anchor fingerprint".to_owned())
+        }
+        None => Ok(None),
+    }
 }
 
 fn probe_line(probe: Option<&erpx_client::ClientProbe>) -> Option<String> {
@@ -2427,6 +2551,8 @@ fn parse_client_file(text: &str) -> Result<ClientFile, String> {
         slug: None,
         anchor: None,
         fingerprint: None,
+        account_anchor: None,
+        account_fingerprint: None,
     };
     parser.ws();
     if parser.peek() == Some('}') {
@@ -2466,6 +2592,18 @@ fn parse_client_file(text: &str) -> Result<ClientFile, String> {
                     let text = file_text(value, "trustAnchorFingerprint")?;
                     if file.fingerprint.replace(text).is_some() {
                         return Err("duplicate trustAnchorFingerprint field".into());
+                    }
+                }
+                "accountTrustAnchor" => {
+                    let text = file_text(value, "accountTrustAnchor")?;
+                    if file.account_anchor.replace(text).is_some() {
+                        return Err("duplicate accountTrustAnchor field".into());
+                    }
+                }
+                "accountTrustAnchorFingerprint" => {
+                    let text = file_text(value, "accountTrustAnchorFingerprint")?;
+                    if file.account_fingerprint.replace(text).is_some() {
+                        return Err("duplicate accountTrustAnchorFingerprint field".into());
                     }
                 }
                 _ => return Err(format!("unknown field {key}")),
@@ -7530,6 +7668,8 @@ mod tests {
             slug: slug.map(str::to_owned),
             anchor: anchor.map(str::to_owned),
             fingerprint: None,
+            account_anchor: None,
+            account_fingerprint: None,
         }
     }
 
@@ -7554,6 +7694,186 @@ mod tests {
         assert_eq!(config.kind, Kind::Native);
         #[cfg(target_arch = "wasm32")]
         assert_eq!(config.kind, Kind::Browser);
+    }
+
+    #[test]
+    fn account_pin_scopes_holding_pin_to_its_authority() {
+        let pin = "AB".repeat(32);
+        assert_eq!(
+            account_pin(
+                "https://acme.example.test",
+                "https://acme.example.test",
+                Some(&pin),
+                None,
+                None
+            ),
+            Ok(Some(pin.clone()))
+        );
+        assert!(
+            account_pin(
+                "https://account.example.test",
+                "https://acme.example.test",
+                Some(&pin),
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://acme.example.test:8443",
+                "https://acme.example.test",
+                Some(&pin),
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://acme.example.test",
+                "https://acme.example.test:8443",
+                Some(&pin),
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn account_pin_uses_explicit_account_trust_only_for_its_authority() {
+        let holding = "AB".repeat(32);
+        let account = "CD".repeat(32);
+        assert_eq!(
+            account_pin(
+                "https://account.example.test",
+                "https://acme.example.test",
+                Some(&holding),
+                Some("https://account.example.test"),
+                Some(&account)
+            ),
+            Ok(Some(account.clone()))
+        );
+        assert!(
+            account_pin(
+                "https://other.example.test",
+                "https://acme.example.test",
+                Some(&holding),
+                Some("https://account.example.test"),
+                Some(&account)
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://account.example.test",
+                "https://acme.example.test",
+                Some(&holding),
+                None,
+                Some(&account)
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://account.example.test",
+                "https://acme.example.test",
+                Some(&holding),
+                Some("https://account.example.test"),
+                Some("zz")
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://other.example.test",
+                "https://acme.example.test",
+                None,
+                Some("https://account.example.test"),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn account_pin_fails_closed_without_required_trust() {
+        assert_eq!(
+            account_pin(
+                "https://account.example.test",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            account_pin(
+                "http://127.0.0.1:3101",
+                "http://127.0.0.1:3100",
+                None,
+                None,
+                None
+            ),
+            Ok(None)
+        );
+        assert!(
+            account_pin(
+                "http://account.example.test",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "https://user@account.example.test",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "ftp://account.example.test",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn account_pin_config_file_fields_stay_independent() {
+        let pin = "CD".repeat(32);
+        let text = format!(
+            "{{\"version\":1,\"accountTrustAnchor\":\"https://account.example.test\",\"accountTrustAnchorFingerprint\":\"{pin}\"}}"
+        );
+        let file = parse_client_file(&text).unwrap();
+        assert_eq!(
+            file.account_anchor.as_deref(),
+            Some("https://account.example.test")
+        );
+        assert_eq!(file.account_fingerprint.as_deref(), Some(pin.as_str()));
+        assert_eq!(
+            account_trust(
+                file.account_anchor.as_deref(),
+                file.account_fingerprint.as_deref()
+            ),
+            Ok((
+                Some("https://account.example.test".to_owned()),
+                Some(pin.clone())
+            ))
+        );
+        assert!(account_trust(None, Some(&pin)).is_err());
     }
 
     #[test]

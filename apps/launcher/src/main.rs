@@ -22,6 +22,7 @@ mod support;
 use dioxus::prelude::*;
 
 static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static RECOVERY: std::sync::OnceLock<select::RecoveryPage> = std::sync::OnceLock::new();
 static PRODUCT_APP: std::sync::OnceLock<fn() -> dioxus::prelude::Element> =
     std::sync::OnceLock::new();
 
@@ -57,12 +58,75 @@ fn reconnect(mut reason: Signal<String>) {
     reason.set("verification passed; restart the launcher to open the product".to_owned());
 }
 
+#[cfg(target_arch = "wasm32")]
+fn scrub_url(url: &str) -> bool {
+    use web_sys::wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let window_value = window.unchecked_ref::<web_sys::wasm_bindgen::JsValue>();
+    let Ok(history) = web_sys::js_sys::Reflect::get(
+        &window_value,
+        &web_sys::wasm_bindgen::JsValue::from("history"),
+    ) else {
+        return false;
+    };
+    if history.is_null() || history.is_undefined() {
+        return false;
+    }
+    let Ok(method) = web_sys::js_sys::Reflect::get(
+        &history,
+        &web_sys::wasm_bindgen::JsValue::from("replaceState"),
+    ) else {
+        return false;
+    };
+    let Ok(method) = method.dyn_into::<web_sys::js_sys::Function>() else {
+        return false;
+    };
+    method
+        .call3(
+            &history,
+            &web_sys::wasm_bindgen::JsValue::NULL,
+            &web_sys::wasm_bindgen::JsValue::from(""),
+            &web_sys::wasm_bindgen::JsValue::from(url),
+        )
+        .is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scrub_link() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let location = window.location();
+    let combined = format!(
+        "{}{}",
+        location.search().unwrap_or_default(),
+        location.hash().unwrap_or_default()
+    );
+    let scrubbed = erpx_ui::scrubbed_search(&combined);
+    if scrubbed == combined {
+        return true;
+    }
+    let url = format!("{}{}", location.pathname().unwrap_or_default(), scrubbed);
+    scrub_url(&url)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scrub_link() -> bool {
+    true
+}
+
 #[component]
 fn CatalogDenied() -> Element {
     let mut reason = use_signal(|| DENIED.get().cloned().unwrap_or_default());
     let mut denied_scoped = use_signal(|| None::<String>);
     let current = reason.read().clone();
     let retry = move |_| {
+        if let select::Selection::Invalid(source) = select::selection() {
+            reason.set(select::invalid_reason(source));
+            return;
+        }
         let scoped = erpx_ui::company_selector();
         let effective = match &scoped {
             Some(value) if denied_scoped.read().as_ref() == Some(value) => None,
@@ -94,6 +158,35 @@ fn CatalogDenied() -> Element {
             }
             { erpx_ui::FoundationScreen() }
         }
+    }
+}
+
+#[component]
+fn RecoveryRoot() -> Element {
+    let page = RECOVERY.get();
+    let port = page
+        .and_then(|page| page.origin.as_deref())
+        .and_then(|origin| erpx_ui::live_recovery(origin));
+    match (page, port) {
+        (Some(page), Some(port)) => match page.route {
+            select::RecoveryRoute::Forgot => rsx! {
+                erpx_ui::ForgotPasswordForm { port: port, redirect_to: None, sign_in_href: None }
+            },
+            select::RecoveryRoute::Reset => rsx! {
+                erpx_ui::ResetPasswordForm {
+                    port: port,
+                    token: page.token.clone(),
+                    invalid_link: Some(page.invalid_link),
+                    forgot_href: None,
+                    sign_in_href: None,
+                }
+            },
+        },
+        _ => rsx! {
+            section { class: "fx-card", role: "alert", aria_label: "Password recovery",
+                p { class: "fx-error", "{erpx_ui::error_copy(erpx_ui::RecoveryError::WrongHost)}" }
+            }
+        },
     }
 }
 
@@ -150,18 +243,52 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
 }
 
 fn start() -> Option<fn() -> dioxus::prelude::Element> {
-    match catalog::open(select::selected()) {
-        Ok(Some(product)) => {
-            let _ = PRODUCT_APP.set(root(product));
-            Some(ProductRoot)
+    if let Some(page) = select::recovery_page() {
+        if !scrub_link() {
+            let _ = DENIED.set(
+                "password reset link could not be secured; request a new password reset link"
+                    .to_owned(),
+            );
+            return None;
         }
-        Ok(None) => None,
-        Err(reason) => {
+        let _ = RECOVERY.set(page);
+        return Some(RecoveryRoot);
+    }
+    match select::selection() {
+        select::Selection::Product(product) => match catalog::open(Some(product)) {
+            Ok(Some(product)) => {
+                let _ = PRODUCT_APP.set(root(product));
+                Some(ProductRoot)
+            }
+            Ok(None) => None,
+            Err(reason) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                eprintln!("erpx launcher: {reason}");
+                let _ = DENIED.set(reason);
+                None
+            }
+        },
+        select::Selection::Saved(product) => match catalog::open(Some(product)) {
+            Ok(Some(product)) => {
+                let _ = PRODUCT_APP.set(root(product));
+                Some(ProductRoot)
+            }
+            Ok(None) => None,
+            Err(reason) => {
+                #[cfg(target_arch = "wasm32")]
+                let _ = &reason;
+                #[cfg(not(target_arch = "wasm32"))]
+                eprintln!("erpx launcher: {reason}");
+                None
+            }
+        },
+        select::Selection::Invalid(source) => {
             #[cfg(not(target_arch = "wasm32"))]
-            eprintln!("erpx launcher: {reason}");
-            let _ = DENIED.set(reason);
+            eprintln!("erpx launcher: {}", select::invalid_reason(source));
+            let _ = DENIED.set(select::invalid_reason(source));
             None
         }
+        select::Selection::None => None,
     }
 }
 

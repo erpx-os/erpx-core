@@ -95,14 +95,36 @@ impl Product {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection {
     Product(Product),
+    Saved(Product),
     Invalid(&'static str),
     None,
 }
 
 pub fn selected() -> Option<Product> {
     match selection() {
-        Selection::Product(product) => Some(product),
+        Selection::Product(product) | Selection::Saved(product) => Some(product),
         Selection::Invalid(_) | Selection::None => None,
+    }
+}
+
+pub fn invalid_reason(source: &str) -> String {
+    format!(
+        "invalid standalone selection ({source}); fix the selection or continue in the Shell below"
+    )
+}
+
+fn resolve(
+    explicit: Result<Option<Product>, &'static str>,
+    saved: Result<Option<Product>, &'static str>,
+) -> Selection {
+    match explicit {
+        Err(source) => Selection::Invalid(source),
+        Ok(Some(product)) => Selection::Product(product),
+        Ok(None) => match saved {
+            Err(source) => Selection::Invalid(source),
+            Ok(Some(product)) => Selection::Saved(product),
+            Ok(None) => Selection::None,
+        },
     }
 }
 
@@ -116,10 +138,13 @@ pub fn selection() -> Selection {
         if !search_has_product(&search) {
             return Selection::None;
         }
-        match product_from_search(&search) {
-            Some(product) => Selection::Product(product),
-            None => Selection::Invalid("?product="),
-        }
+        resolve(
+            match product_from_search(&search) {
+                Some(product) => Ok(Some(product)),
+                None => Err("?product="),
+            },
+            Ok(None),
+        )
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -127,23 +152,25 @@ pub fn selection() -> Selection {
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        if let Some(raw) = arg_product(&args) {
-            return match raw.and_then(|value| Product::from_slug(&value)) {
-                Some(product) => Selection::Product(product),
-                None => Selection::Invalid("--product"),
-            };
-        }
-        if let Some(value) = setting("ERPX_STANDALONE_PRODUCT") {
-            return match Product::from_slug(&value) {
-                Some(product) => Selection::Product(product),
-                None => Selection::Invalid("ERPX_STANDALONE_PRODUCT"),
-            };
-        }
-        match read_saved() {
-            SavedSelection::Product(product) => Selection::Product(product),
-            SavedSelection::Invalid => Selection::Invalid("saved selection"),
-            SavedSelection::Absent => Selection::None,
-        }
+        let explicit = if let Some(raw) = arg_product(&args) {
+            match raw.and_then(|value| Product::from_slug(&value)) {
+                Some(product) => Ok(Some(product)),
+                None => Err("--product"),
+            }
+        } else if let Some(value) = setting("ERPX_STANDALONE_PRODUCT") {
+            match Product::from_slug(&value) {
+                Some(product) => Ok(Some(product)),
+                None => Err("ERPX_STANDALONE_PRODUCT"),
+            }
+        } else {
+            Ok(None)
+        };
+        let saved = match read_saved() {
+            SavedSelection::Product(product) => Ok(Some(product)),
+            SavedSelection::Invalid => Err("saved selection"),
+            SavedSelection::Absent => Ok(None),
+        };
+        resolve(explicit, saved)
     }
 }
 
@@ -223,6 +250,168 @@ pub fn catalog_params() -> (Option<String>, Option<String>, Option<String>) {
         Some(search) => catalog_from_search(&search),
         None => (None, None, None),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryRoute {
+    Forgot,
+    Reset,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecoveryPage {
+    pub route: RecoveryRoute,
+    pub origin: Option<String>,
+    pub token: Option<String>,
+    pub invalid_link: bool,
+}
+
+pub const ACCOUNT_ORIGIN: &str = "https://account-dev-erpx.jesadakorn.com";
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn recovery_route_from_path(path: &str) -> Option<RecoveryRoute> {
+    match path {
+        "/forgot-password" => Some(RecoveryRoute::Forgot),
+        "/reset-password" => Some(RecoveryRoute::Reset),
+        _ => None,
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn recovery_route_from_args(args: &[String]) -> Option<RecoveryRoute> {
+    for arg in args {
+        match arg.as_str() {
+            "--forgot-password" | "/forgot-password" => return Some(RecoveryRoute::Forgot),
+            "--reset-password" | "/reset-password" => return Some(RecoveryRoute::Reset),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn loopback_origin(valid: &str) -> bool {
+    let Some(rest) = valid.split("://").nth(1) else {
+        return false;
+    };
+    let host = if let Some(bracket) = rest.strip_prefix('[') {
+        bracket.split(']').next().unwrap_or_default()
+    } else {
+        rest.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+pub fn account_origin_from(value: &str) -> Option<String> {
+    let valid = erpx_ui::valid_account_origin(value)?;
+    if valid == ACCOUNT_ORIGIN || loopback_origin(&valid) {
+        Some(valid)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn reset_token_from(value: Option<String>) -> Option<String> {
+    value.filter(|item| !item.trim().is_empty())
+}
+
+pub fn recovery_route() -> Option<RecoveryRoute> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let path = web_sys::window()?.location().pathname().ok()?;
+        recovery_route_from_path(&path)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        recovery_route_from_args(&args)
+    }
+}
+
+pub fn account_origin() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let origin = web_sys::window()?.location().origin().ok()?;
+        account_origin_from(&origin)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match setting("ERPX_ACCOUNT_ORIGIN") {
+            Some(value) => account_origin_from(&value),
+            None => Some(ACCOUNT_ORIGIN.to_owned()),
+        }
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn token_count(params: &str) -> usize {
+    params
+        .split("&")
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = pair.split("=").next().unwrap_or(pair);
+            decode_part(key).eq_ignore_ascii_case("token")
+        })
+        .count()
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn reset_link_from(search: &str, hash: &str) -> (Option<String>, bool) {
+    let combined = format!("{search}{hash}");
+    let main = combined.trim_start_matches("?");
+    let (query, fragment) = match main.split_once("#") {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (main, None),
+    };
+    let mut count = token_count(query);
+    if let Some(fragment) = fragment {
+        let params = match fragment.split_once("?") {
+            Some((_, params)) => params,
+            None => fragment.strip_prefix("/").unwrap_or(fragment),
+        };
+        count += token_count(params);
+    }
+    if count > 1 {
+        return (None, true);
+    }
+    erpx_ui::token_from_search(&combined)
+}
+
+pub fn reset_link() -> (Option<String>, bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let search = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        let hash = web_sys::window()
+            .and_then(|window| window.location().hash().ok())
+            .unwrap_or_default();
+        reset_link_from(&search, &hash)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (
+            reset_token_from(setting("ERPX_PASSWORD_RESET_TOKEN")),
+            false,
+        )
+    }
+}
+
+pub fn recovery_page() -> Option<RecoveryPage> {
+    let route = recovery_route()?;
+    let (token, invalid_link) = match route {
+        RecoveryRoute::Reset => reset_link(),
+        RecoveryRoute::Forgot => (None, false),
+    };
+    Some(RecoveryPage {
+        route,
+        origin: account_origin(),
+        token,
+        invalid_link,
+    })
 }
 
 pub fn valid_company_selector(value: &str) -> bool {
@@ -765,10 +954,12 @@ fn build_context(
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextProblem, Product, arg_product, build_context, catalog_from_search, header_value,
-        identity, label_slug, normalize_slug, product_from_saved, product_from_search,
-        product_from_setting, selector_slot, slug_for_host, valid_company_selector, valid_host,
-        valid_slug, visible_ascii,
+        ContextProblem, Product, RecoveryRoute, Selection, account_origin_from, arg_product,
+        build_context, catalog_from_search, header_value, identity, invalid_reason, label_slug,
+        normalize_slug, product_from_saved, product_from_search, product_from_setting,
+        recovery_route_from_args, recovery_route_from_path, reset_link_from, reset_token_from,
+        resolve, selector_slot, slug_for_host, valid_company_selector, valid_host, valid_slug,
+        visible_ascii,
     };
 
     #[test]
@@ -891,6 +1082,141 @@ mod tests {
         assert_eq!(slug_for_host("evil.jesadakorn.com"), None);
         assert_eq!(slug_for_host("localhost"), None);
         assert_eq!(slug_for_host("acme.erpx.localhost"), None);
+    }
+
+    #[test]
+    fn recovery_route_from_path_accepts_only_the_exact_account_paths() {
+        assert_eq!(
+            recovery_route_from_path("/forgot-password"),
+            Some(RecoveryRoute::Forgot)
+        );
+        assert_eq!(
+            recovery_route_from_path("/reset-password"),
+            Some(RecoveryRoute::Reset)
+        );
+        for path in [
+            "",
+            "/",
+            "/forgot-password/",
+            "/reset-password/extra",
+            "//reset-password",
+            "/Forgot-Password",
+            "/front-access/reset-password",
+            "reset-password",
+        ] {
+            assert_eq!(recovery_route_from_path(path), None, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_route_from_args_first_explicit_flag_wins() {
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            recovery_route_from_args(&args(&["--forgot-password"])),
+            Some(RecoveryRoute::Forgot)
+        );
+        assert_eq!(
+            recovery_route_from_args(&args(&["--product", "finance", "/reset-password"])),
+            Some(RecoveryRoute::Reset)
+        );
+        assert_eq!(
+            recovery_route_from_args(&args(&["--reset-password", "--forgot-password"])),
+            Some(RecoveryRoute::Reset)
+        );
+        assert_eq!(
+            recovery_route_from_args(&args(&["--product=finance"])),
+            None
+        );
+        assert_eq!(recovery_route_from_args(&args(&[])), None);
+    }
+
+    #[test]
+    fn account_origin_from_accepts_only_exact_account_or_loopback() {
+        assert_eq!(
+            account_origin_from("https://account-dev-erpx.jesadakorn.com").as_deref(),
+            Some("https://account-dev-erpx.jesadakorn.com")
+        );
+        assert_eq!(
+            account_origin_from("https://ACCOUNT-DEV-ERPX.JESADAKORN.COM:443/").as_deref(),
+            Some("https://account-dev-erpx.jesadakorn.com")
+        );
+        assert_eq!(
+            account_origin_from("http://127.0.0.1:3101").as_deref(),
+            Some("http://127.0.0.1:3101")
+        );
+        assert_eq!(
+            account_origin_from("http://localhost:3100").as_deref(),
+            Some("http://localhost:3100")
+        );
+        assert_eq!(
+            account_origin_from("http://[::1]:3101").as_deref(),
+            Some("http://[::1]:3101")
+        );
+        for origin in [
+            "",
+            "https://evil.example",
+            "https://acme.jesadakorn.com",
+            "http://account-dev-erpx.jesadakorn.com",
+            "https://user@account-dev-erpx.jesadakorn.com",
+            "https://account-dev-erpx.jesadakorn.com/path",
+            "https://account-dev-erpx.jesadakorn.com?next=https://evil.example",
+            "//account-dev-erpx.jesadakorn.com",
+        ] {
+            assert_eq!(account_origin_from(origin), None, "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn reset_token_from_rejects_absent_and_blank_values() {
+        assert_eq!(reset_token_from(None), None);
+        assert_eq!(reset_token_from(Some(String::new())), None);
+        assert_eq!(reset_token_from(Some("   ".to_owned())), None);
+        assert_eq!(
+            reset_token_from(Some("proof-value".to_owned())),
+            Some("proof-value".to_owned())
+        );
+    }
+
+    #[test]
+    fn reset_link_from_reads_fragment_and_rejects_duplicate_tokens() {
+        assert_eq!(
+            reset_link_from("?token=abc", ""),
+            (Some("abc".to_owned()), false)
+        );
+        assert_eq!(
+            reset_link_from("", "#token=frag"),
+            (Some("frag".to_owned()), false)
+        );
+        assert_eq!(
+            reset_link_from("?a=1", "#token=frag&y=2"),
+            (Some("frag".to_owned()), false)
+        );
+        assert_eq!(
+            reset_link_from("?a=1", "#/reset?token=frag"),
+            (Some("frag".to_owned()), false)
+        );
+        assert_eq!(reset_link_from("?token=", ""), (None, false));
+        assert_eq!(reset_link_from("?a=1", "#section"), (None, false));
+        assert_eq!(
+            reset_link_from("?error=E", "#token=t"),
+            (Some("t".to_owned()), true)
+        );
+        assert_eq!(
+            reset_link_from("?tokens=a&token=b", ""),
+            (Some("b".to_owned()), false)
+        );
+        assert_eq!(reset_link_from("?token=a&token=b", ""), (None, true));
+        assert_eq!(reset_link_from("", "#token=a&token=b"), (None, true));
+        assert_eq!(reset_link_from("?token=q", "#token=f"), (None, true));
+        assert_eq!(reset_link_from("?TOKEN=a", "#token=b"), (None, true));
+        assert_eq!(reset_link_from("?%74oken=a", "#token=b"), (None, true));
+        assert_eq!(reset_link_from("?token=&token=b", ""), (None, true));
+        assert_eq!(reset_link_from("?token=a", "#%74oken=b"), (None, true));
     }
 
     #[test]
@@ -1249,6 +1575,31 @@ mod tests {
 
     fn none() -> Option<String> {
         None
+    }
+
+    #[test]
+    fn resolve_prefers_explicit_then_saved_and_keeps_invalid_visible() {
+        assert_eq!(
+            resolve(Ok(Some(Product::Pos)), Ok(Some(Product::Finance))),
+            Selection::Product(Product::Pos)
+        );
+        assert_eq!(
+            resolve(Err("--product"), Ok(Some(Product::Finance))),
+            Selection::Invalid("--product")
+        );
+        assert_eq!(
+            resolve(Ok(None), Ok(Some(Product::Finance))),
+            Selection::Saved(Product::Finance)
+        );
+        assert_eq!(
+            resolve(Ok(None), Err("saved selection")),
+            Selection::Invalid("saved selection")
+        );
+        assert_eq!(resolve(Ok(None), Ok(None)), Selection::None);
+        assert_eq!(
+            invalid_reason("--product"),
+            "invalid standalone selection (--product); fix the selection or continue in the Shell below"
+        );
     }
 
     #[test]
