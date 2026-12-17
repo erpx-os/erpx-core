@@ -55,6 +55,7 @@ pub enum MenuImpactReason {
     CompanyMismatch,
     VersionNotAdvancing,
     MalformedDefinition,
+    InitialPublicationNoBaseline,
 }
 
 impl MenuImpactReason {
@@ -81,6 +82,7 @@ impl MenuImpactReason {
             Self::CompanyMismatch => "company-mismatch",
             Self::VersionNotAdvancing => "version-not-advancing",
             Self::MalformedDefinition => "malformed-definition",
+            Self::InitialPublicationNoBaseline => "initial-publication-no-baseline",
         }
     }
 
@@ -104,6 +106,7 @@ impl MenuImpactReason {
             | Self::MenuMismatch
             | Self::CompanyMismatch
             | Self::VersionNotAdvancing
+            | Self::InitialPublicationNoBaseline
             | Self::MalformedDefinition => MenuImpactLevel::Unknown,
         }
     }
