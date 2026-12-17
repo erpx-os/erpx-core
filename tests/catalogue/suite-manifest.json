@@ -191965,6 +191965,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "projects.rust-projects-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "projects",
+      "modules": [
+        "projects"
+      ],
+      "files": [
+        "tests/integration/projects/rust-projects-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Projects EXIT step-4 live read proof: visible-project list, project detail, milestone list and WBS reads return seeded rows for owner/member actors, deny foreign-company, invisible-project, empty-permission, wrong-module and expired contexts with the ports' real codes, report missing projects honestly, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "projects_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "projects"
+      ],
+      "packages": [
+        "@erpx/projects-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
