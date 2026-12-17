@@ -7,6 +7,7 @@ use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
 use crate::legal_portal::{
     LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
 };
+use crate::notes::CustomerNotes;
 use crate::public_route::PublicRoute;
 use crate::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
@@ -1907,6 +1908,7 @@ pub fn CustomerRecord(
         let mut r = record;
         r.restart();
     });
+    let stamp = port.scope_stamp();
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -1917,6 +1919,12 @@ pub fn CustomerRecord(
                     View::Wait => rsx! { p { class: "cus-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(load) => timeline_section(load, current_source.as_deref(), pick_source, retry, load_more_tl),
+                }
+            }
+            section { class: "cus-card", aria_label: "Contact notes",
+                h2 { class: "cus-h2", "Contact notes" }
+                div { key: "notes-{id}-{stamp}",
+                    { CustomerNotes(port.clone(), id.clone()) }
                 }
             }
         }

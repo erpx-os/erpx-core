@@ -52,4 +52,9 @@
 .cus-home-section{margin:24px 0;scroll-margin-top:16px}
 .cus-home-section .cus-root{padding:0}
 .cus-nav-list{row-gap:8px;column-gap:16px}
+.cus-notes{margin-top:4px}
+.cus-note-item{border-top:1px solid var(--ui-card-2,#e9eef4);padding:14px 0}
+.cus-note-meta{color:var(--ui-muted,#586577);font-size:14px;margin:0 0 6px}
+.cus-note-body{white-space:pre-wrap;margin:0 0 8px;font-size:15px}
+.cus-note-history{padding:10px 0 0 12px;border-left:3px solid var(--ui-card-2,#e9eef4);margin-top:10px}
 @media (prefers-reduced-motion:reduce){.cus-root,.cus-root *,.cus-root *::before,.cus-root *::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

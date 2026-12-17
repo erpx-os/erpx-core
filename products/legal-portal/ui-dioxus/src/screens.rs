@@ -142,6 +142,13 @@ pub fn can_recover(purchase: &Option<PortalPurchase>) -> bool {
     purchase.as_ref().map(|buy| buy.history) != Some(false)
 }
 
+pub fn continue_ready(share_id: &str) -> bool {
+    !share_id.is_empty()
+        && share_id.encode_utf16().count() <= 200
+        && !share_id.contains('/')
+        && !share_id.chars().any(char::is_control)
+}
+
 #[derive(Clone, PartialEq)]
 enum Intent {
     Command {
@@ -749,6 +756,54 @@ pub fn ShareRecord(
 #[allow(non_snake_case)]
 pub fn PortalHome(port: Arc<dyn LegalPortalPort>, holding_slug: String) -> Element {
     portal_home(port, holding_slug, None)
+}
+
+#[allow(non_snake_case)]
+pub fn Continue(port: Arc<dyn LegalPortalPort>, holding_slug: String, share: String) -> Element {
+    let first = port.clone();
+    let want = share.clone();
+    let ready = continue_ready(&want);
+    let target = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if continue_ready(&want) {
+                p.continue_target(&want).await
+            } else {
+                Err(LegalPortalError::Invalid(
+                    "choose a current Legal portal share".into(),
+                ))
+            }
+        }
+    });
+    let got = target.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut t = target;
+        t.restart();
+    });
+    rsx! {
+        div { class: "lp-root",
+            style { "{CSS}" }
+            {head("Legal portal", &holding_slug)}
+            if !ready {
+                div { class: "lp-empty", role: "alert",
+                    p { class: "lp-empty-title", "Shared document not found" }
+                    p { class: "lp-muted", "It may belong to another account, or it may no longer be available." }
+                }
+            } else {
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "lp-muted", "Opening shared document…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(href) => rsx! {
+                        div { class: "lp-card", role: "status",
+                            p { "Your shared document is ready." }
+                            a { href: "{href}", "Open shared document" }
+                        }
+                    },
+                }
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]

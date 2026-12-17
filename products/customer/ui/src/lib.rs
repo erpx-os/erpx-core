@@ -1,6 +1,7 @@
 pub mod booking;
 pub mod forms;
 pub mod legal_portal;
+pub mod notes;
 pub mod port;
 pub mod public_route;
 pub mod screens;
@@ -19,6 +20,10 @@ pub use legal_portal::{
     LegalPortalHome, LegalPortalPort, LegalPreference, LegalPurchase, LegalShare, LegalSnapshot,
     enroll_name_error, enroll_password_error, enroll_view_for, is_pinned, pinned_share_ids,
     valid_enroll_inputs, valid_share_id,
+};
+pub use notes::{
+    CustomerNotes, NoteChangeInput, NoteCreateInput, NoteHistory, NoteOrder, NoteResult, NoteRow,
+    NoteSource, NotesView, occurred_ms,
 };
 pub use port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,

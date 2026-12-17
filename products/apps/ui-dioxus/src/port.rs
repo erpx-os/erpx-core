@@ -86,6 +86,29 @@ pub struct PostedPost {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeAudience {
+    Company,
+    Branch,
+    Department,
+}
+
+impl NoticeAudience {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Company => "company",
+            Self::Branch => "branch",
+            Self::Department => "department",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedNotice {
+    pub id: String,
+    pub recipient_count: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuFieldKind {
     Text,
     Number,
@@ -272,6 +295,31 @@ pub trait AppsPort: Send + Sync {
                 "feed post posting is unavailable".into(),
             ))
         })
+    }
+
+    fn publish_notice<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        _audience: NoticeAudience,
+        _audience_id: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable("notice sending is unavailable".into()))
+        })
+    }
+
+    fn company_audience(&self) -> Option<String> {
+        None
+    }
+
+    fn branch_audience(&self) -> Option<String> {
+        None
+    }
+
+    fn department_audience(&self) -> Option<String> {
+        None
     }
 
     fn list_milestones<'a>(
@@ -490,7 +538,7 @@ impl FetchError {
                 }
                 403 => AppsError::Unauthorized,
                 404 => AppsError::NotFound,
-                409 => AppsError::Conflict(message),
+                409 | 429 => AppsError::Conflict(message),
                 400 | 422 => AppsError::Invalid(message),
                 _ => AppsError::Unavailable(message),
             },

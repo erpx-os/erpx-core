@@ -3433,7 +3433,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         type: "button",
                                         disabled: x_busy,
                                         onclick: move |_| {
-                                            if x_submit_id.is_empty() || o_version_now < 1 {
+                                            if x_submit_id_rework.is_empty() || o_version_now < 1 {
                                                 return;
                                             }
                                             if !reason_ok(&x_r_rework.read()) {
@@ -3445,7 +3445,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             x_problem.set(None);
                                             let prior = x_intent.read().clone();
                                             let wanted = ExecIntent {
-                                                id: x_submit_id.clone(),
+                                                id: x_submit_id_rework.clone(),
                                                 version: o_version_now,
                                                 reason: x_r_rework.read().trim().to_owned(),
                                                 kind: ExecKind::Rework,

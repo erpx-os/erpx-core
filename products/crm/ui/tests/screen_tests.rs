@@ -4,7 +4,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_crm_product_ui::port::{
-    Activity, ActivityPage, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadPage,
+    Activity, ActivityPage, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadPage, LeadQualify,
 };
 use erpx_crm_product_ui::screens::{
     activities_lead, activity_rows, error_line, lead_rows, money, qualified_count, retryable,
@@ -1268,6 +1268,211 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
     }
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(css.contains(":focus-visible"));
+}
+
+#[derive(Clone)]
+struct PostRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl PostRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for PostRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("get is not used by qualify".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, reply)) => Ok(TransportResponse {
+                status: *status,
+                body: reply.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by qualify".to_owned())
+    }
+}
+
+fn http_post(transport: PostRec) -> HttpCrmPort<PostRec> {
+    HttpCrmPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn qual(intent: &str) -> LeadQualify {
+    LeadQualify {
+        customer_id: "customer-1".to_owned(),
+        expected_value: "12500.00".to_owned(),
+        close_date: "2026-12-31".to_owned(),
+        expected_version: 2,
+        reason: "Reviewed customer".to_owned(),
+        intent: intent.to_owned(),
+    }
+}
+
+#[test]
+fn http_qualify_lead_request_shape_and_receipt() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect("qualify receipt");
+    assert_eq!(receipt.id, "lead1");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.opportunity_id, "opportunity-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/changes"
+    );
+    for want in [
+        "\"action\":\"qualify\"",
+        "\"expectedVersion\":2",
+        "\"customerId\":\"customer-1\"",
+        "\"expectedValue\":\"12500.00\"",
+        "\"closeDate\":\"2026-12-31\"",
+        "\"reason\":\"Reviewed customer\"",
+    ] {
+        assert!(calls[0].0.contains(want), "{want}");
+    }
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let key = header(&calls[0].2, "idempotency-key").expect("idempotency key");
+    assert!((8..=180).contains(&key.len()));
+}
+
+#[test]
+fn http_qualify_lead_receipt_mismatch_is_unavailable() {
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":9,"opportunityId":"opportunity-1"},"context":{}}"#,
+    ));
+    let err = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("mismatched version must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
+    );
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"other","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    ));
+    let err = run(port.qualify_lead("lead1", &qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+        .expect_err("mismatched lead must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
+    );
+}
+
+#[test]
+fn http_qualify_lead_denied_and_conflict_map() {
+    let port = http_post(PostRec::new(
+        403,
+        r#"{"error":{"code":"CRM_OWNER_REQUIRED","message":"The assigned salesperson must qualify this lead."}}"#,
+    ));
+    let err = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+        .expect_err("denied must fail");
+    assert_eq!(
+        err,
+        CrmError::Denied("The assigned salesperson must qualify this lead.".to_owned())
+    );
+    let port = http_post(PostRec::new(
+        409,
+        r#"{"error":{"code":"CRM_LEAD_VERSION_CHANGED","message":"The lead changed. Reload and retry."}}"#,
+    ));
+    let err = run(port.qualify_lead("lead1", &qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+        .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        CrmError::Conflict("The lead changed. Reload and retry.".to_owned())
+    );
+}
+
+#[test]
+fn http_qualify_lead_validation_never_calls_transport() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let mut bad_value = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    bad_value.expected_value = "1.234".to_owned();
+    let err = run(port.qualify_lead("lead1", &bad_value)).expect_err("bad value must fail");
+    assert_eq!(err, CrmError::Invalid("Use a valid expected value.".to_owned()));
+    let err = run(port.qualify_lead("lead1", &qual(""))).expect_err("bad intent must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("Use a valid qualification intent.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_opportunity_parse_qualify_context() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"lead1","status":"open","stage":null,"opportunity_id":null,"version":2,"account_customer_id":"customer-1"},"companyCurrency":"THB","canAct":true,"canManage":false,"customers":[{"id":"customer-1","name":"Acme Co"},{"id":"customer-2","name":"Other Co"}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_opportunity("lead1")).expect("opportunity");
+    let opp = got.expect("some opportunity");
+    assert_eq!(opp.opportunity_id, None);
+    assert_eq!(opp.lead_version, Some(2));
+    assert_eq!(opp.account_customer_id.as_deref(), Some("customer-1"));
+    assert_eq!(opp.customers.len(), 2);
+    assert_eq!(opp.customers[0].id, "customer-1");
+    assert_eq!(opp.customers[0].name, "Acme Co");
+    assert_eq!(opp.customers[1].id, "customer-2");
+    assert_eq!(opp.company_currency, "THB");
+    assert_eq!(opp.can_act, Some(true));
 }
 
 #[test]

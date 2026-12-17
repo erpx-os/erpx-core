@@ -2216,3 +2216,130 @@ fn http_quote_then_reserve_sequence_uses_grant_and_key() {
     assert_eq!(header(&calls[1].2, "authorization"), None);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some(key.as_str()));
 }
+
+#[test]
+fn http_recover_request_shape_and_message_parse() {
+    let rec = Rec::new(200, &data_body(json!({"message": RECOVERY_MESSAGE})));
+    let found = run(port(rec.clone()).recover(" BKG-1 ", " ADA@Example.COM "))
+        .expect("recover read");
+    assert_eq!(found, RECOVERY_MESSAGE);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/recover"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent, json!({"number": "BKG-1", "email": "ada@example.com"}));
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+}
+
+#[test]
+fn http_recover_wrong_or_missing_message_is_unavailable() {
+    for body in [
+        data_body(json!({"message": "other"})),
+        data_body(json!({})),
+        data_body(json!({"message": 42})),
+    ] {
+        let rec = Rec::new(200, &body);
+        assert_eq!(
+            run(port(rec).recover("BKG-1", "ada@example.com")),
+            Err(BookingError::Unavailable(
+                "invalid booking response".to_owned()
+            ))
+        );
+    }
+}
+
+#[test]
+fn http_recover_denied_generic404_and_transport_are_errors() {
+    let denied = Rec::new(
+        403,
+        &err_body("ORIGIN_FORBIDDEN", "Use the booking website"),
+    );
+    assert_eq!(
+        run(port(denied).recover("BKG-1", "ada@example.com")),
+        Err(BookingError::Unauthorized)
+    );
+    let generic = Rec::new(404, &err_body("NOT_FOUND", "Not found."));
+    assert_eq!(
+        run(port(generic).recover("BKG-1", "ada@example.com")),
+        Err(BookingError::NotFound)
+    );
+    let down = Rec::down("timeout");
+    assert_eq!(
+        run(port(down).recover("BKG-1", "ada@example.com")),
+        Err(BookingError::Unavailable("timeout".to_owned()))
+    );
+}
+
+#[test]
+fn http_recover_validation_stays_local() {
+    let rec = Rec::new(200, &data_body(json!({"message": RECOVERY_MESSAGE})));
+    let p = port(rec.clone());
+    let long_number = "N".repeat(101);
+    let long_email = format!("{}@b.c", "a".repeat(251));
+    for (number, email) in [
+        ("", "ada@example.com"),
+        ("   ", "ada@example.com"),
+        (long_number.as_str(), "ada@example.com"),
+        ("BKG-1", ""),
+        ("BKG-1", "   "),
+        ("BKG-1", long_email.as_str()),
+        ("BKG-1", "ada.example.com"),
+    ] {
+        assert!(matches!(
+            run(p.recover(number, email)),
+            Err(BookingError::Invalid(_))
+        ));
+    }
+    assert!(rec.calls().is_empty());
+    let max_number = "N".repeat(100);
+    let max_email = format!("{}@b.c", "a".repeat(250));
+    assert_eq!(max_email.chars().count(), 254);
+    assert_eq!(
+        run(p.recover(&max_number, &max_email)).expect("recover read"),
+        RECOVERY_MESSAGE
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn mock_recover_never_reveals_match_and_failure_surfaces() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.recover("BKG-1", "ada@example.com")).expect("recover"),
+        RECOVERY_MESSAGE
+    );
+    assert_eq!(
+        run(mock.recover("BKG-9", "nobody@example.com")).expect("recover"),
+        RECOVERY_MESSAGE
+    );
+    let mut failing = Mock::sample();
+    failing.fail = Some(BookingError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.recover("BKG-1", "ada@example.com")),
+        Err(BookingError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn form_helpers_recover_trims_and_lowercases() {
+    assert_eq!(
+        recover_of(" BK-1 ", " ADA@Example.COM ").expect("recover input"),
+        ("BK-1".to_owned(), "ada@example.com".to_owned())
+    );
+    assert!(matches!(
+        recover_of("", "ada@example.com"),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        recover_of("BK-1", "ada.example.com"),
+        Err(BookingError::Invalid(_))
+    ));
+}

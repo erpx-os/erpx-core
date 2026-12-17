@@ -8,7 +8,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P00 | 4/4 | 0 | 0 | 0 | 0 | 0 |
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
-| P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
+| P03 | 2/5 | 0 | 1 | 1 | 1 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
 | P05 | 34/95 | 0 | 0 | 1 | 56 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
@@ -56,7 +56,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P03-CUT · [done](delivery/p03.md) · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
 - [ ] P03-DEV · [in_progress](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
 - [ ] P03-RENDER · [review](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
-- [ ] P03-CAT · [review](delivery/p03.md) · Prove that a product outside the Core build set can be added
+- [x] P03-CAT · [done](delivery/p03.md) · Prove that a product outside the Core build set can be added
 - [ ] P03-QUALITY · [blocked](delivery/p03-quality.md) · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
 
 ## P04

@@ -9,7 +9,7 @@ pub use port::{
     upload_request_fingerprint, valid_uuid,
 };
 pub use screens::{
-    PortalHome, PortalHomePreselected, QuickItem, ShareRecord, ShareRow, can_recover,
-    can_submit, detail_matches, error_line, expiry_text, pinned_first, quick_items, retryable,
-    share_row, share_rows,
+    Continue, PortalHome, PortalHomePreselected, QuickItem, ShareRecord, ShareRow, can_recover,
+    can_submit, continue_ready, detail_matches, error_line, expiry_text, pinned_first,
+    quick_items, retryable, share_row, share_rows,
 };

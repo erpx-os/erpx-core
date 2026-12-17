@@ -702,15 +702,6 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         next.restart();
     });
     use_effect(move || {
-        let current = menu_stamp(&cal_slug, &cal_port.scope_stamp());
-        if *seen_cal.read() == current {
-            return;
-        }
-        seen_cal.set(current);
-        let mut next = calendar_page;
-        next.restart();
-    });
-    use_effect(move || {
         let got_posts = posts.read();
         let got_notices = notices.read();
         let post_error = match (*got_posts).as_ref() {
@@ -821,16 +812,6 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let mut r = notices;
         r.restart();
     });
-    let retry_calendar = Callback::new(move |_: ()| {
-        let mut r = calendar_page;
-        r.restart();
-    });
-    let cal_stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
-    let got_calendar = calendar_page.read();
-    let calendar_now = match (*got_calendar).as_ref() {
-        Some((stamp, result)) if *stamp == cal_stamp_now => Some(result.clone()),
-        _ => None,
-    };
     let retry_post_record = Callback::new(move |_: ()| {
         let mut r = post_record;
         r.restart();
@@ -928,17 +909,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 { PostCompose(port.clone(), holding_slug.clone(), "home") }
             }
             if shown_posts_now.is_some() {
-                if let Some(Ok(page)) = &calendar_now {
-                    { CalendarView(page.milestones.clone()) }
-                }
-                if let Some(Err(error)) = &calendar_now {
-                    { fail_block(error, retry_calendar) }
-                }
-                if calendar_now.is_none() {
-                    section { class: "app-card", aria_label: "Calendar",
-                        p { class: "app-muted", role: "status", "Loading calendar…" }
-                    }
-                }
+                { Calendar(port.clone(), holding_slug.clone(), 0) }
             }
             section { class: "app-card", aria_label: "Find and open",
                 h2 { class: "app-h2", "Find and open" }

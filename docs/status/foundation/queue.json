@@ -174,7 +174,7 @@
     {
       "id": "P03-CAT",
       "title": "Prove that a product outside the Core build set can be added",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p03.md"
     },
     {

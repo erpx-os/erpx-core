@@ -4,8 +4,7 @@ pub mod port;
 pub mod screens;
 
 pub use calendar::{
-    CalFut, Calendar, CalendarPage, CalendarView, CalendarViewAt, HttpMilestoneSource, Milestone,
-    MilestoneSource, fetch_milestones, parse_page,
+    Calendar, CalendarPage, CalendarView, CalendarViewAt, Milestone, fetch_milestones, parse_page,
 };
 pub use compose::{
     POST_UNCERTAIN_LINE, PostCompose, PostIntent, audience_label, bump_feed_revision,

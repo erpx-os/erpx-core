@@ -918,6 +918,130 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     }
 }
 
+#[allow(non_snake_case)]
+pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id: String) -> Element {
+    let slug = holding_slug.clone();
+    let first = port.clone();
+    let want = binding_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_ticket(&want).await }
+    });
+    let second = port.clone();
+    let list = use_resource(move || {
+        let p = second.clone();
+        async move { p.list_tickets().await }
+    });
+    let attempt = use_signal(|| None::<TicketAttempt>);
+    let failed = use_signal(|| None::<PortalError>);
+    let failed_for = use_signal(|| None::<String>);
+    let notice_for = use_signal(|| None::<String>);
+    let notes = use_signal(HashMap::<String, String>::new);
+    let third = port.clone();
+    let run = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut ff = failed_for;
+                ff.set(None);
+                let mut n = notice_for;
+                n.set(Some(current.item_id.clone()));
+                let mut notes_now = notes;
+                let mut next = (*notes_now.read()).clone();
+                next.remove(&current.item_id);
+                notes_now.set(next);
+                let mut one = record;
+                one.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut ff = failed_for;
+                ff.set(Some(current.item_id.clone()));
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
+    let slug_now = slug.clone();
+    let record_value = record.read();
+    let list_value = list.read();
+    rsx! {
+        div { class: "ptl-root",
+            style { "{CSS}" }
+            {head("Support ticket", &slug)}
+            p { class: "ptl-muted", "Only the public case summary and responses explicitly approved for your verified account appear here. Staff notes and original private files are not shared." }
+            a { href: "/customer-portal/{escape(&slug_now)}/tickets", "Support tickets" }
+            match view(list_value.as_ref()) {
+                View::Wait => rsx! { p { class: "ptl-muted", "Loading your tickets…" } },
+                View::Fail(error) => fail_block(error, retry_list),
+                View::Ready(projection) => {
+                    let busy = attempt.read().is_some();
+                    rsx! {
+                        if !projection.schema_available {
+                            p { class: "ptl-muted", role: "status", "Support ticket access is not ready. Contact your administrator to finish setup." }
+                        }
+                        match view(record_value.as_ref()) {
+                            View::Wait => rsx! { p { class: "ptl-muted", "Loading this ticket…" } },
+                            View::Fail(error) => fail_block(error, retry_record),
+                            View::Ready(Some(item)) => {
+                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, projection.schema_available)}
+                            }
+                            View::Ready(None) => rsx! {
+                                div { class: "ptl-empty", role: "status",
+                                    p { class: "ptl-empty-title", "Ticket not found" }
+                                    p { class: "ptl-muted", "This ticket is not approved for your verified account, or it may belong to another holding." }
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+            if attempt.read().is_some() {
+                p { class: "ptl-muted", role: "status", "Sending acknowledgement…" }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ticket_card(
     item: &TicketItem,
@@ -986,7 +1110,7 @@ fn ticket_card(
                             maxlength: "500",
                             rows: "3",
                             value: "{note_value}",
-                            disabled: busy || acknowledged,
+                            disabled: busy || acknowledged || !schema_available,
                             oninput: move |event| {
                                 let mut map = notes;
                                 let mut next = (*map.read()).clone();
@@ -1001,7 +1125,7 @@ fn ticket_card(
                             button {
                                 class: "ptl-btn",
                                 type: "button",
-                                disabled: other_busy || acknowledged || !note_valid,
+                                disabled: other_busy || acknowledged || !note_valid || !schema_available,
                                 onclick: move |_| {
                                     let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
                                     if note_ok(&note_text) {
