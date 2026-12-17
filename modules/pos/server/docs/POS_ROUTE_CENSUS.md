@@ -24,6 +24,14 @@ Composition mounts are the lead's step and were not touched.
 
 Pinned in crate tests: `modules/pos/server/tests/missing_routes_http.rs` (`pos_missing_routes_http`).
 
+## Hospitality reads (IMPL-POS-SERVER-02)
+
+| Family | Native Rust |
+| --- | --- |
+| `PosHospitalityPort` reads behind `room_charge_reversal.request`, `sale.charge_to_room`, `sale.reverse_room_charge`, refund room-charge gate and hotel-day checks | `hospitality_pg`: `PgPosHospitality` on the caller serializable unit. `hotel_day_open` locks the PMS property day `FOR SHARE` and requires `state='open'` with the exact business date; `room_charge_exists` probes the `pos:{sale}:{sale}` PMS source within the prepared Company; `pms_property` / `pms_source_property` reuse the closed `pms_properties` / `pms_sources` shapes with Company (and Branch) predicates. Guest-account apply/reverse writes stay the PMS-owner composition port (`apply_room_charge` / `reverse_room_charge` defaults fail closed). |
+
+Pinned in crate tests: `hospitality_pg` unit tests (SQL shapes, bind counts, tenant predicates, source-key shape). Composition binding of `PgPosHospitality` is the lead step.
+
 ## Exception commands (second worker)
 
 | Family | Native Rust |

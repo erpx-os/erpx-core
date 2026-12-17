@@ -4,27 +4,27 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    AccountFilter, Folio, Fut, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestOption,
-    HousekeepingPage, HttpPmsPort, MaintenanceBlock, Night, NightAuditPage, PmsError, PmsPort,
-    RateOption, Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
+    AccountFilter, CashierPage, Folio, Fut, GuestAccount, GuestAccountDetail, GuestAccountPage,
+    GuestOption, HousekeepingPage, HttpPmsPort, MaintenanceBlock, Night, NightAuditPage, PmsError,
+    PmsPort, RateOption, Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
     ReservationLineInput, ReservationPage, Room, RoomFilter, RoomPage, RoomTypeOption,
-    SectionAction, SectionIntent, StaffOption, Stay, StayAction, StayFilter, StayIntent, StayPage,
-    Task, TodayView, build_section_command, build_stay_command, can_assign_room,
-    can_charge_add, can_housekeeping, can_inspect, can_maintenance, can_maintenance_close,
-    can_night_resume, can_reservation_cancel, can_reservation_no_show, can_reservations,
-    can_task_assign, can_task_complete, can_task_inspect, can_task_start, can_audit,
-    can_cancel, can_cashier, can_change_guest, can_check_in, can_checkout, can_financial,
-    can_frontdesk, can_move_room, can_no_show, can_route_guest_account, page_no, parse_minor,
-    prev_cursor,
+    SectionAction, SectionIntent, Shift, StaffOption, Stay, StayAction, StayFilter, StayIntent,
+    StayPage, Task, TodayView, build_section_command, build_stay_command, can_approve,
+    can_assign_room, can_charge_add, can_housekeeping, can_inspect, can_maintenance,
+    can_maintenance_close, can_night_resume, can_reservation_cancel, can_reservation_no_show,
+    can_reservations, can_shift_close, can_shift_review, can_task_assign, can_task_complete,
+    can_task_inspect, can_task_start, can_audit, can_cancel, can_cashier, can_change_guest,
+    can_check_in, can_checkout, can_financial, can_frontdesk, can_move_room, can_no_show,
+    can_route_guest_account, page_no, parse_minor, parse_signed_minor, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
-    Pick, account_due_line, active_maintenance, can_start_night, error_line, filter_tasks,
-    find_room, find_stay, folio_due_line,
-    linked_stays, money, next_intent, next_section_intent, pick_account, pick_night,
-    pick_reservation, pick_room, pick_stay, pick_task, rates_for_type, reservation_rows,
-    retryable, room_label, room_rows, route_account_label, route_account_options,
-    section_terms_changed, staff_label, stay_rows, task_kind_label,
-    task_rows, task_state_label, terms_changed, today_counts, today_stays,
+    Pick, account_due_line, active_maintenance, can_open_shift, can_start_night, error_line,
+    filter_tasks, find_room, find_shift, find_stay, folio_due_line, linked_stays, money,
+    next_intent, next_section_intent, own_open_shift, pick_account, pick_night, pick_reservation,
+    pick_room, pick_shift, pick_stay, pick_task, rates_for_type, reservation_rows, retryable,
+    room_label, room_rows, route_account_label, route_account_options, section_terms_changed,
+    shift_rows, shift_state_label, staff_label, stay_rows, task_kind_label, task_rows,
+    task_state_label, terms_changed, today_counts, today_stays,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1851,6 +1851,12 @@ fn task_json(id: &str) -> String {
     )
 }
 
+fn shift_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"shift","version":2,"updatedAt":100,"data":{{"name":"Front till","userId":"u1","date":"2026-01-01","state":"open","opening":50000,"cash":25000,"counted":0,"variance":0,"handover":"","reviewedBy":""}}}}"##
+    )
+}
+
 fn night_json(id: &str) -> String {
     format!(
         r##"{{"id":"{id}","kind":"night","version":1,"updatedAt":100,"data":{{"date":"2025-12-31","state":"completed","message":""}}}}"##
@@ -2577,4 +2583,311 @@ fn http_route_action_posts_guest_account_route() {
     assert!(calls[1].0.contains(r#""guestAccountId":"ga2""#));
     assert!(calls[1].0.contains(r#""id":"s1""#));
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+fn cashier_shift(id: &str, user_id: &str, state: &str) -> Shift {
+    Shift {
+        id: id.to_owned(),
+        name: "Front till".to_owned(),
+        user_id: user_id.to_owned(),
+        date: "2026-01-01".to_owned(),
+        state: state.to_owned(),
+        opening_minor: 50_000,
+        cash_minor: 25_000,
+        counted_minor: 0,
+        variance_minor: 0,
+        handover: String::new(),
+        reviewed_by: String::new(),
+    }
+}
+
+fn cashier_page(items: Vec<Shift>, permissions: Vec<String>, user_id: &str) -> CashierPage {
+    CashierPage {
+        items,
+        next_cursor: None,
+        permissions,
+        user_id: user_id.to_owned(),
+        business_date: "2026-01-01".to_owned(),
+        property_state: "open".to_owned(),
+        currency: "THB".to_owned(),
+        staff: vec![StaffOption {
+            id: "u1".to_owned(),
+            name: "Ada".to_owned(),
+        }],
+    }
+}
+
+#[test]
+fn cashier_gates_follow_role_and_shift_state() {
+    let own_open = cashier_page(
+        vec![cashier_shift("sh1", "u1", "open")],
+        vec!["pms.cashier".to_owned()],
+        "u1",
+    );
+    assert!(own_open_shift(&own_open));
+    assert!(!can_open_shift(&own_open));
+    let others_open = cashier_page(
+        vec![cashier_shift("sh1", "u2", "open")],
+        vec!["pms.cashier".to_owned()],
+        "u1",
+    );
+    assert!(!own_open_shift(&others_open));
+    assert!(can_open_shift(&others_open));
+    let no_perm = cashier_page(
+        vec![cashier_shift("sh1", "u2", "open")],
+        vec!["pms.frontdesk".to_owned()],
+        "u1",
+    );
+    assert!(!can_open_shift(&no_perm));
+    let no_user = cashier_page(vec![cashier_shift("sh1", "u2", "open")], vec!["pms.cashier".to_owned()], "");
+    assert!(!can_open_shift(&no_user));
+    assert!(can_shift_close("open"));
+    assert!(!can_shift_close("closed"));
+    assert!(!can_shift_close("reviewed"));
+    assert!(can_shift_review("closed", "u2", "u1"));
+    assert!(!can_shift_review("closed", "u1", "u1"));
+    assert!(!can_shift_review("open", "u2", "u1"));
+    assert!(!can_shift_review("closed", "u2", ""));
+    assert!(can_approve(&["pms.approve".to_owned()]));
+    assert!(!can_approve(&["pms.cashier".to_owned()]));
+    assert_eq!(shift_state_label("open"), "Open");
+    assert_eq!(shift_state_label("reviewed"), "Reviewed");
+}
+
+#[test]
+fn cashier_rows_and_pick_use_page_facts() {
+    let page = cashier_page(
+        vec![cashier_shift("sh1", "u1", "open")],
+        vec!["pms.cashier".to_owned()],
+        "u1",
+    );
+    let rows = shift_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Front till");
+    assert_eq!(rows[0].sub, "2026-01-01 · Open · Ada");
+    assert_eq!(rows[0].amount, "250.00 THB");
+    assert_eq!(pick_shift(&page, "sh1"), Pick::Show("sh1".to_owned()));
+    assert_eq!(pick_shift(&page, "gone"), Pick::Missing("gone".to_owned()));
+    assert!(find_shift(&page, "sh1").is_some());
+    assert!(find_shift(&page, "gone").is_none());
+}
+
+#[test]
+fn signed_minor_parses_cash_movements() {
+    assert_eq!(parse_signed_minor("-250.50"), Some(-25_050));
+    assert_eq!(parse_signed_minor("250.5"), Some(25_050));
+    assert_eq!(parse_signed_minor("+3"), Some(300));
+    assert_eq!(parse_signed_minor("-0"), Some(0));
+    assert_eq!(parse_signed_minor(""), Some(0));
+    assert_eq!(parse_signed_minor("abc"), None);
+    assert_eq!(parse_signed_minor("1.234"), None);
+    assert_eq!(parse_signed_minor("--5"), None);
+}
+
+#[test]
+fn cashier_section_commands_envelope_and_validation_hold() {
+    let open = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::ShiftOpen {
+                name: " Front till ".to_owned(),
+                opening_minor: 50_000,
+            },
+        ),
+    )
+    .expect("shift open");
+    assert_eq!(open["operation"], "shift.open");
+    assert_eq!(open["input"]["name"], "Front till");
+    assert_eq!(open["input"]["opening"], 50_000);
+    let cash_move = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "sh1",
+            SectionAction::CashMove {
+                shift_id: "sh1".to_owned(),
+                amount_minor: -25_000,
+                reason: " bank deposit ".to_owned(),
+            },
+        ),
+    )
+    .expect("cash move");
+    assert_eq!(cash_move["operation"], "cash.move");
+    assert_eq!(cash_move["input"]["shiftId"], "sh1");
+    assert_eq!(cash_move["input"]["amount"], -25_000);
+    assert_eq!(cash_move["input"]["reason"], "bank deposit");
+    let close = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "sh1",
+            SectionAction::ShiftClose {
+                shift_id: "sh1".to_owned(),
+                counted_minor: 24_900,
+                handover: " till counted ".to_owned(),
+            },
+        ),
+    )
+    .expect("shift close");
+    assert_eq!(close["operation"], "shift.close");
+    assert_eq!(close["input"]["id"], "sh1");
+    assert_eq!(close["input"]["counted"], 24_900);
+    assert_eq!(close["input"]["handover"], "till counted");
+    let review = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent("sh1", SectionAction::ShiftReview { shift_id: "sh1".to_owned() }),
+    )
+    .expect("shift review");
+    assert_eq!(review["operation"], "shift.review");
+    assert_eq!(review["input"]["id"], "sh1");
+    let bad: Vec<(Option<i64>, SectionIntent)> = vec![
+        (None, section_intent("", SectionAction::ShiftOpen { name: " ".to_owned(), opening_minor: 0 })),
+        (None, section_intent("", SectionAction::ShiftOpen { name: "Till".to_owned(), opening_minor: -1 })),
+        (Some(2), section_intent("sh1", SectionAction::CashMove { shift_id: "sh1".to_owned(), amount_minor: 0, reason: "deposit".to_owned() })),
+        (Some(2), section_intent("sh1", SectionAction::CashMove { shift_id: "sh1".to_owned(), amount_minor: 1_000_000_000, reason: "deposit".to_owned() })),
+        (Some(2), section_intent("sh1", SectionAction::CashMove { shift_id: "sh1".to_owned(), amount_minor: 100, reason: " ".to_owned() })),
+        (Some(2), section_intent("sh1", SectionAction::ShiftClose { shift_id: "sh1".to_owned(), counted_minor: -1, handover: String::new() })),
+        (Some(2), section_intent("shX", SectionAction::ShiftReview { shift_id: "sh1".to_owned() })),
+    ];
+    for (version, intent) in bad {
+        assert!(
+            matches!(
+                build_section_command("prop1", 3, version, &intent),
+                Err(PmsError::Invalid(_))
+            ),
+            "must be invalid: {intent:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_cashier_parses_shifts_and_gates() {
+    let body = section_body(
+        &format!("[{}]", shift_json("sh1")),
+        &meta(r#"["sh1"]"#, false),
+        r#","permissions":["pms.cashier"],"userId":"u1","staff":[{"id":"u1","name":"Ada"}]"#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_cashier(None)).expect("cashier page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].name, "Front till");
+    assert_eq!(page.items[0].cash_minor, 25_000);
+    assert_eq!(page.items[0].opening_minor, 50_000);
+    assert_eq!(page.user_id, "u1");
+    assert_eq!(page.business_date, "2026-01-01");
+    assert_eq!(page.staff[0].name, "Ada");
+    assert!(own_open_shift(&page));
+    assert!(!can_open_shift(&page));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=cashier"
+    );
+    let broken = section_body(
+        &format!("[{}]", shift_json("sh1")),
+        &meta(r#"["sh1"]"#, false),
+        r#","permissions":["pms.cashier"],"userId":"u1","staff":[]"#,
+    );
+    let broken = broken.replace(r#""cash":25000"#, "");
+    let port = http(Rec::new(200, &broken));
+    assert!(matches!(
+        run(port.list_cashier(None)),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_get_shift_detail_and_wrong_kind() {
+    let body = detail_body(&format!("[{}]", shift_json("sh1")), "[]");
+    let port = http(Rec::new(200, &body));
+    let shift = run(port.get_shift("sh1")).expect("shift").expect("some shift");
+    assert_eq!(shift.state, "open");
+    assert_eq!(shift.cash_minor, 25_000);
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_night("sh1")).expect("wrong kind"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.get_shift("gone")).expect("missing"), None);
+}
+
+#[test]
+fn http_section_action_shift_open_uses_cashier_list_facts() {
+    let list_body = section_body(
+        "[]",
+        &meta("[]", false),
+        r#","permissions":["pms.cashier"],"userId":"u1","staff":[]"#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=cashier".to_owned(), ok(200, &list_body))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = section_intent(
+        "",
+        SectionAction::ShiftOpen {
+            name: "Front till".to_owned(),
+            opening_minor: 50_000,
+        },
+    );
+    let data = run(port.section_action(&intent)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=cashier"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"shift.open""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""name":"Front till""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""opening":50000"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_cash_move_uses_shift_detail_facts() {
+    let detail = detail_body(&format!("[{}]", shift_json("sh1")), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = section_intent(
+        "sh1",
+        SectionAction::CashMove {
+            shift_id: "sh1".to_owned(),
+            amount_minor: -25_000,
+            reason: "bank deposit".to_owned(),
+        },
+    );
+    let data = run(port.section_action(&intent)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=sh1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"cash.move""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""shiftId":"sh1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""amount":-25000"#), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn mock_port_without_cashier_fails_closed() {
+    let mock = Mock::sample();
+    assert!(matches!(
+        run(mock.list_cashier(None)),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(mock.get_shift("sh1")),
+        Err(PmsError::Invalid(_))
+    ));
 }

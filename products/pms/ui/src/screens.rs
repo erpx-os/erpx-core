@@ -3,19 +3,19 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ACCOUNT_STATUSES, AccountFilter, Folio, GuestAccount, GuestAccountDetail, GuestAccountPage,
-    GuestOption, HousekeepingPage,
-    MaintenanceBlock, Night, NightAuditPage, PmsError, PmsPort, RateOption, Reservation,
-    ReservationDetail, ReservationFilter, ReservationGuestInput, ReservationLineInput,
-    ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage, SectionAction, SectionIntent,
-    StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
-    TodayView, can_assign_room, can_audit, can_cancel, can_cashier,
-    can_charge_add, can_check_in, can_change_guest, can_checkout, can_financial, can_frontdesk,
-    can_housekeeping, can_inspect, can_maintenance, can_maintenance_close, can_move_room,
-    can_night_resume, can_no_show, can_reservation_cancel, can_reservation_no_show,
-    can_reservations, can_route_guest_account, can_task_assign, can_task_complete,
-    can_task_inspect, can_task_start,
-    nights_between, page_no, parse_minor, prev_cursor,
+    ACCOUNT_STATUSES, AccountFilter, CashierPage, Folio, GuestAccount, GuestAccountDetail,
+    GuestAccountPage, GuestOption, HousekeepingPage, MaintenanceBlock, Night, NightAuditPage,
+    PmsError, PmsPort, RateOption, Reservation, ReservationDetail, ReservationFilter,
+    ReservationGuestInput, ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter,
+    RoomPage, SectionAction, SectionIntent, Shift, StaffOption, STAY_STATUSES, Stay, StayAction,
+    StayFilter, StayIntent, StayPage, Task, TodayView, can_approve, can_assign_room, can_audit,
+    can_cancel, can_cashier, can_charge_add, can_check_in, can_change_guest, can_checkout,
+    can_financial, can_frontdesk, can_housekeeping, can_inspect, can_maintenance,
+    can_maintenance_close, can_move_room, can_night_resume, can_no_show,
+    can_reservation_cancel, can_reservation_no_show, can_reservations,
+    can_route_guest_account, can_shift_close, can_shift_review, can_task_assign,
+    can_task_complete, can_task_inspect, can_task_start, nights_between, page_no, parse_minor,
+    parse_signed_minor, prev_cursor, MAX_CASH_MOVE_MINOR,
 };
 
 const CSS: &str = include_str!("pms.css");
@@ -302,6 +302,68 @@ pub fn pick_night(page: &NightAuditPage, id: &str) -> Pick {
         Some(night) => Pick::Show(night.id.clone()),
         None => Pick::Missing(id.to_owned()),
     }
+}
+
+pub fn shift_state_label(state: &str) -> &str {
+    match state {
+        "open" => "Open",
+        "closed" => "Closed",
+        "reviewed" => "Reviewed",
+        other => other,
+    }
+}
+
+pub fn shift_row(shift: &Shift, staff: &[StaffOption], currency: &str) -> Row {
+    Row {
+        id: shift.id.clone(),
+        title: if shift.name.trim().is_empty() {
+            shift.id.clone()
+        } else {
+            shift.name.clone()
+        },
+        sub: join_bits(&[
+            &shift.date,
+            shift_state_label(&shift.state),
+            &staff_label(staff, &shift.user_id),
+        ]),
+        amount: money(shift.cash_minor, currency),
+    }
+}
+
+pub fn shift_rows(page: &CashierPage) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|shift| shift_row(shift, &page.staff, &page.currency))
+        .collect()
+}
+
+pub fn find_shift<'a>(page: &'a CashierPage, id: &str) -> Option<&'a Shift> {
+    page.items.iter().find(|shift| shift.id == id)
+}
+
+pub fn pick_shift(page: &CashierPage, id: &str) -> Pick {
+    match find_shift(page, id) {
+        Some(shift) => Pick::Show(shift.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn own_open_shift(page: &CashierPage) -> bool {
+    !page.user_id.is_empty()
+        && page
+            .items
+            .iter()
+            .any(|shift| shift.user_id == page.user_id && shift.state == "open")
+}
+
+pub fn can_open_shift(page: &CashierPage) -> bool {
+    can_cashier(&page.permissions) && !page.user_id.is_empty() && !own_open_shift(page)
+}
+
+fn minor_plain(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
 }
 
 pub fn can_start_night(page: &NightAuditPage) -> bool {
@@ -603,6 +665,18 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::ChargeAdd { account_id, price_minor, description } => {
             format!("the original charge of {price_minor} to guest account {account_id} described as '{}'", description.trim())
         }
+        SectionAction::ShiftOpen { name, opening_minor } => {
+            format!("the original opening of shift '{name}' with float {opening_minor}")
+        }
+        SectionAction::CashMove { shift_id, amount_minor, .. } => {
+            format!("the original cash movement of {amount_minor} on shift {shift_id}")
+        }
+        SectionAction::ShiftClose { shift_id, counted_minor, .. } => {
+            format!("the original closing of shift {shift_id} with counted cash {counted_minor}")
+        }
+        SectionAction::ShiftReview { shift_id } => {
+            format!("the original review of shift {shift_id}")
+        }
     }
 }
 
@@ -714,6 +788,29 @@ fn task_detail(task: &Task, rooms: &[Room], staff: &[StaffOption]) -> Element {
             }
             if !task.completed_by.is_empty() {
                 div { class: "pms-field", dt { "Completed by" } dd { "{task.completed_by}" } }
+            }
+        }
+    }
+}
+
+fn shift_detail(shift: &Shift, staff: &[StaffOption], currency: &str) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "Shift" } dd { if shift.name.trim().is_empty() { "{shift.id}" } else { "{shift.name}" } } }
+            div { class: "pms-field", dt { "Date" } dd { "{shift.date}" } }
+            div { class: "pms-field", dt { "Holder" } dd { "{staff_label(staff, &shift.user_id)}" } }
+            div { class: "pms-field", dt { "State" } dd { "{shift_state_label(&shift.state)}" } }
+            div { class: "pms-field", dt { "Opening float" } dd { "{money(shift.opening_minor, currency)}" } }
+            div { class: "pms-field", dt { "System cash" } dd { "{money(shift.cash_minor, currency)}" } }
+            if shift.state != "open" {
+                div { class: "pms-field", dt { "Counted cash" } dd { "{money(shift.counted_minor, currency)}" } }
+                div { class: "pms-field", dt { "Variance" } dd { "{money(shift.variance_minor, currency)}" } }
+            }
+            if !shift.handover.trim().is_empty() {
+                div { class: "pms-field", dt { "Handover" } dd { "{shift.handover}" } }
+            }
+            if !shift.reviewed_by.trim().is_empty() {
+                div { class: "pms-field", dt { "Reviewed by" } dd { "{staff_label(staff, &shift.reviewed_by)}" } }
             }
         }
     }
@@ -3327,6 +3424,442 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             {NightActions(port.clone(), night.clone(), audit_ok, refresh_all)}
                         },
                         View::Ready(None) => not_found("Day-close job not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ShiftOpenForm(
+    port: Arc<dyn PmsPort>,
+    page: CashierPage,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_name = use_signal(String::new);
+    let mut d_opening = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let name_now = d_name.read().clone();
+    let opening_now = d_opening.read().clone();
+    let can_open = allowed && can_open_shift(&page);
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Open a shift" }
+            p { class: "pms-muted", "Open your cashier shift for {page.business_date} with its opening float." }
+            if !allowed {
+                p { class: "pms-muted", "Opening a shift needs the cashier permission in this workspace." }
+            } else if page.user_id.is_empty() {
+                p { class: "pms-muted", "Your signed-in user could not be confirmed, so a shift cannot be opened here." }
+            } else if own_open_shift(&page) {
+                p { class: "pms-muted", "You already have an open shift. Close it before opening another." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-shift-name",
+                    "Shift / till name"
+                    input {
+                        id: "pms-shift-name",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{name_now}",
+                        disabled: state.locked || !can_open,
+                        oninput: move |event| d_name.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-shift-opening",
+                    "Opening float ({page.currency})"
+                    input {
+                        id: "pms-shift-opening",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{opening_now}",
+                        disabled: state.locked || !can_open,
+                        oninput: move |event| d_opening.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_open,
+                    onclick: move |_| {
+                        let name = d_name.read().trim().to_owned();
+                        match parse_minor(&d_opening.read()) {
+                            Some(opening_minor) if !name.is_empty() && name.chars().count() <= 2000 => {
+                                sub.queue.call((String::new(), SectionAction::ShiftOpen {
+                                    name,
+                                    opening_minor,
+                                }));
+                            }
+                            Some(_) => sub.validation.set(Some("Name this shift (up to 2000 characters).".to_owned())),
+                            None => sub.validation.set(Some("Enter the opening float as zero or more, like 500 or 500.00.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Open shift" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn CashMoveForm(
+    port: Arc<dyn PmsPort>,
+    shift: Shift,
+    currency: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_amount = use_signal(String::new);
+    let mut d_reason = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let amount_now = d_amount.read().clone();
+    let reason_now = d_reason.read().clone();
+    let can_move = allowed && can_shift_close(&shift.state);
+    let shift_id = shift.id.clone();
+    let cash_minor = shift.cash_minor;
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Move cash" }
+            p { class: "pms-muted", "Record cash in (+) or a bank deposit (−) against system cash {money(shift.cash_minor, &currency)}." }
+            if !allowed {
+                p { class: "pms-muted", "Moving cash needs the cashier permission in this workspace." }
+            } else if !can_shift_close(&shift.state) {
+                p { class: "pms-muted", "Cash can move only while this shift is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-cash-amount",
+                    "Amount"
+                    input {
+                        id: "pms-cash-amount",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "-250.00 or 250.00",
+                        value: "{amount_now}",
+                        disabled: state.locked || !can_move,
+                        oninput: move |event| d_amount.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-cash-reason",
+                    "Reason"
+                    input {
+                        id: "pms-cash-reason",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reason_now}",
+                        disabled: state.locked || !can_move,
+                        oninput: move |event| d_reason.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_move,
+                    onclick: {
+                        let shift_id = shift_id.clone();
+                        move |_| {
+                            let reason = d_reason.read().trim().to_owned();
+                            match parse_signed_minor(&d_amount.read()) {
+                                Some(amount_minor)
+                                    if amount_minor != 0
+                                        && amount_minor.unsigned_abs() <= MAX_CASH_MOVE_MINOR as u64
+                                        && cash_minor + amount_minor >= 0
+                                        && !reason.is_empty()
+                                        && reason.chars().count() <= 2000 =>
+                                {
+                                    sub.queue.call((shift_id.clone(), SectionAction::CashMove {
+                                        shift_id: shift_id.clone(),
+                                        amount_minor,
+                                        reason,
+                                    }));
+                                }
+                                Some(amount_minor) if cash_minor + amount_minor < 0 => {
+                                    sub.validation.set(Some("That movement would take shift cash below zero.".to_owned()));
+                                }
+                                _ => sub.validation.set(Some("Enter an amount other than zero and a reason (up to 2000 characters).".to_owned())),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Move cash" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ShiftCloseForm(
+    port: Arc<dyn PmsPort>,
+    shift: Shift,
+    currency: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let counted_start = shift.cash_minor;
+    let mut d_counted = use_signal(move || minor_plain(counted_start));
+    let mut d_handover = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let counted_now = d_counted.read().clone();
+    let handover_now = d_handover.read().clone();
+    let can_close = allowed && can_shift_close(&shift.state);
+    let shift_id = shift.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Close shift" }
+            p { class: "pms-muted", "Count the cash in the till and close. A difference from system cash becomes a variance for independent review." }
+            if !allowed {
+                p { class: "pms-muted", "Closing a shift needs the cashier permission in this workspace." }
+            } else if !can_shift_close(&shift.state) {
+                p { class: "pms-muted", "This shift can be closed only while it is open." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-shift-counted",
+                    "Counted cash ({currency})"
+                    input {
+                        id: "pms-shift-counted",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        value: "{counted_now}",
+                        disabled: state.locked || !can_close,
+                        oninput: move |event| d_counted.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-shift-handover",
+                    "Handover note (optional)"
+                    textarea {
+                        id: "pms-shift-handover",
+                        class: "pms-input",
+                        value: "{handover_now}",
+                        disabled: state.locked || !can_close,
+                        oninput: move |event| d_handover.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_close,
+                    onclick: {
+                        let shift_id = shift_id.clone();
+                        move |_| {
+                            let handover = d_handover.read().trim().to_owned();
+                            match parse_minor(&d_counted.read()) {
+                                Some(counted_minor) if handover.chars().count() <= 2000 && !d_counted.read().trim().is_empty() => {
+                                    sub.queue.call((shift_id.clone(), SectionAction::ShiftClose {
+                                        shift_id: shift_id.clone(),
+                                        counted_minor,
+                                        handover,
+                                    }));
+                                }
+                                _ => sub.validation.set(Some("Enter the counted cash (zero or more) and keep the handover note to 2000 characters.".to_owned())),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Close shift" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ShiftActions(
+    port: Arc<dyn PmsPort>,
+    shift: Shift,
+    currency: String,
+    cashier_ok: bool,
+    approve_ok: bool,
+    current_user_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut sub = use_section_submit(port.clone());
+    use_submit_refresh(sub, done.clone());
+    let state = submit_state(&sub);
+    let review_ok = approve_ok && can_shift_review(&shift.state, &shift.user_id, &current_user_id);
+    let shift_id = shift.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Shift actions" }
+            {CashMoveForm(port.clone(), shift.clone(), currency.clone(), cashier_ok, done.clone())}
+            {ShiftCloseForm(port.clone(), shift.clone(), currency.clone(), cashier_ok, done.clone())}
+            if shift.state == "closed" {
+                if review_ok {
+                    p { class: "pms-muted", "Reviewing posts any variance and marks this shift reviewed." }
+                    button {
+                        class: "pms-btn",
+                        disabled: state.submitting || state.uncertain,
+                        onclick: {
+                            let shift_id = shift_id.clone();
+                            move |_| sub.queue.call((shift_id.clone(), SectionAction::ShiftReview { shift_id: shift_id.clone() }))
+                        },
+                        if state.submitting { "Working…" } else { "Review shift" }
+                    }
+                } else if !approve_ok {
+                    p { class: "pms-muted", "Reviewing a closed shift needs the approve permission in this workspace." }
+                } else {
+                    p { class: "pms-muted", "A different reviewer must review this shift." }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut cursor = use_signal(|| None::<String>);
+    let mut picked = use_signal(|| None::<String>);
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let cur = cursor.read().clone();
+            p.list_cashier(cur.as_deref()).await
+        }
+    });
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_shift(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (page_data, list_error): (Option<CashierPage>, Option<PmsError>) =
+        match view((*got).as_ref()) {
+            View::Ready(page) => (Some((*page).clone()), None),
+            View::Fail(error) => (None, Some(error.clone())),
+            View::Wait => (None, None),
+        };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_all = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let cursor_now = cursor.read().clone();
+    let page_now = page_no(cursor_now.as_deref());
+    let next_cursor = page_data.as_ref().and_then(|page| page.next_cursor.clone());
+    let has_next = next_cursor.is_some();
+    let rows: Vec<Row> = page_data.as_ref().map(|page| shift_rows(page)).unwrap_or_default();
+    let cashier_ok = page_data
+        .as_ref()
+        .map(|page| can_cashier(&page.permissions))
+        .unwrap_or(false);
+    let approve_ok = page_data
+        .as_ref()
+        .map(|page| can_approve(&page.permissions))
+        .unwrap_or(false);
+    let current_user = page_data
+        .as_ref()
+        .map(|page| page.user_id.clone())
+        .unwrap_or_default();
+    let currency_now = page_data
+        .as_ref()
+        .map(|page| page.currency.clone())
+        .unwrap_or_default();
+    let staff_now = page_data
+        .as_ref()
+        .map(|page| page.staff.clone())
+        .unwrap_or_default();
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Cashier shifts", &holding_slug)}
+            if waiting {
+                p { class: "pms-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if let Some(page) = &page_data {
+                section { class: "pms-card", aria_label: "Open shift",
+                    h2 { class: "pms-h2", "Cashier shifts" }
+                    p { class: "pms-muted", "Business date {page.business_date} · hotel day is {page.property_state}." }
+                    {ShiftOpenForm(port.clone(), page.clone(), cashier_ok, refresh_all)}
+                }
+                section { class: "pms-card", aria_label: "Shifts",
+                    h2 { class: "pms-h2", "Shifts" }
+                    if rows.is_empty() {
+                        div { class: "pms-empty",
+                            p { class: "pms-empty-title", "No shifts yet" }
+                            p { class: "pms-muted", "Shifts will appear here after one is opened." }
+                        }
+                    }
+                    div { class: "pms-rows",
+                        for row in rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "pms-row pms-row-active" } else { "pms-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "pms-row-title", "{row.title}" }
+                                    span { class: "pms-row-sub", "{row.sub}" }
+                                }
+                                span { class: "pms-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    nav { class: "pms-pager", aria_label: "Cashier pages",
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: cursor_now.is_none(),
+                            onclick: move |_| {
+                                picked.set(None);
+                                let cur = cursor.read().clone();
+                                cursor.set(prev_cursor(cur.as_deref()));
+                            },
+                            "Previous"
+                        }
+                        span { class: "pms-muted", "Page {page_now}" }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: !has_next,
+                            onclick: move |_| {
+                                picked.set(None);
+                                cursor.set(next_cursor.clone());
+                            },
+                            "Next"
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "pms-card", aria_label: "Shift record",
+                    h2 { class: "pms-h2", "Shift {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(shift)) => rsx! {
+                            {shift_detail(shift, &staff_now, &currency_now)}
+                            {ShiftActions(port.clone(), shift.clone(), currency_now.clone(), cashier_ok, approve_ok, current_user.clone(), refresh_all)}
+                        },
+                        View::Ready(None) => not_found("Shift not found"),
                     }
                 }
             }

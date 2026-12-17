@@ -140,6 +140,33 @@ pub struct NightAuditPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shift {
+    pub id: String,
+    pub name: String,
+    pub user_id: String,
+    pub date: String,
+    pub state: String,
+    pub opening_minor: i64,
+    pub cash_minor: i64,
+    pub counted_minor: i64,
+    pub variance_minor: i64,
+    pub handover: String,
+    pub reviewed_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CashierPage {
+    pub items: Vec<Shift>,
+    pub next_cursor: Option<String>,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub business_date: String,
+    pub property_state: String,
+    pub currency: String,
+    pub staff: Vec<StaffOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestAccount {
     pub id: String,
     pub name: String,
@@ -618,6 +645,10 @@ pub fn can_cashier(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.cashier")
 }
 
+pub fn can_approve(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.approve")
+}
+
 pub fn can_financial(permissions: &[String]) -> bool {
     can_cashier(permissions) || has_perm(permissions, "pms.reports")
 }
@@ -660,6 +691,27 @@ pub fn can_reservation_no_show(state: &str) -> bool {
 
 pub fn can_charge_add(state: &str) -> bool {
     state == "open" || state == "credit"
+}
+
+pub fn can_shift_close(state: &str) -> bool {
+    state == "open"
+}
+
+pub fn can_shift_review(state: &str, user_id: &str, current_user_id: &str) -> bool {
+    state == "closed" && !current_user_id.is_empty() && user_id != current_user_id
+}
+
+pub const MAX_CASH_MOVE_MINOR: i64 = 999_999_999;
+
+pub fn parse_signed_minor(value: &str) -> Option<i64> {
+    let text = value.trim();
+    if let Some(rest) = text.strip_prefix('-') {
+        parse_minor(rest).map(|minor| -minor)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        parse_minor(rest)
+    } else {
+        parse_minor(text)
+    }
 }
 
 pub fn parse_minor(value: &str) -> Option<i64> {
@@ -865,6 +917,10 @@ pub enum SectionAction {
     ReservationCancel { reservation_id: String, reason: String },
     ReservationNoShow { reservation_id: String, reason: String },
     ChargeAdd { account_id: String, price_minor: i64, description: String },
+    ShiftOpen { name: String, opening_minor: i64 },
+    CashMove { shift_id: String, amount_minor: i64, reason: String },
+    ShiftClose { shift_id: String, counted_minor: i64, handover: String },
+    ShiftReview { shift_id: String },
 }
 
 impl SectionAction {
@@ -883,6 +939,10 @@ impl SectionAction {
             SectionAction::ReservationCancel { .. } => "reservation.cancel",
             SectionAction::ReservationNoShow { .. } => "reservation.no_show",
             SectionAction::ChargeAdd { .. } => "charge.add",
+            SectionAction::ShiftOpen { .. } => "shift.open",
+            SectionAction::CashMove { .. } => "cash.move",
+            SectionAction::ShiftClose { .. } => "shift.close",
+            SectionAction::ShiftReview { .. } => "shift.review",
         }
     }
 
@@ -899,7 +959,12 @@ impl SectionAction {
             SectionAction::ReservationCancel { reservation_id, .. }
             | SectionAction::ReservationNoShow { reservation_id, .. } => Some(reservation_id),
             SectionAction::ChargeAdd { account_id, .. } => Some(account_id),
-            SectionAction::NightStart | SectionAction::ReservationCreate { .. } => None,
+            SectionAction::CashMove { shift_id, .. }
+            | SectionAction::ShiftClose { shift_id, .. }
+            | SectionAction::ShiftReview { shift_id } => Some(shift_id),
+            SectionAction::ShiftOpen { .. }
+            | SectionAction::NightStart
+            | SectionAction::ReservationCreate { .. } => None,
         }
     }
 
@@ -917,6 +982,10 @@ impl SectionAction {
             SectionAction::ReservationCancel { .. }
             | SectionAction::ReservationNoShow { .. } => Some("reservation"),
             SectionAction::ChargeAdd { .. } => Some("guest_account"),
+            SectionAction::ShiftOpen { .. } => None,
+            SectionAction::CashMove { .. }
+            | SectionAction::ShiftClose { .. }
+            | SectionAction::ShiftReview { .. } => Some("shift"),
             SectionAction::NightStart | SectionAction::ReservationCreate { .. } => None,
         }
     }
@@ -1164,6 +1233,36 @@ pub fn build_section_command(
                 "description": description,
             })
         }
+        SectionAction::ShiftOpen { name, opening_minor } => {
+            let name = req_reason(name, 1, "give the shift a name (up to 2000 characters)")?;
+            if !(0..=MAX_LATE_FEE_MINOR).contains(opening_minor) {
+                return Err(PmsError::Invalid(
+                    "opening float must be zero or more".into(),
+                ));
+            }
+            serde_json::json!({"name": name, "opening": opening_minor})
+        }
+        SectionAction::CashMove { shift_id, amount_minor, reason } => {
+            if *amount_minor == 0 || amount_minor.unsigned_abs() > MAX_CASH_MOVE_MINOR as u64 {
+                return Err(PmsError::Invalid(
+                    "enter a cash movement amount other than zero".into(),
+                ));
+            }
+            let reason = req_reason(reason, 1, "give a reason for this cash movement (up to 2000 characters)")?;
+            serde_json::json!({"shiftId": shift_id, "amount": amount_minor, "reason": reason})
+        }
+        SectionAction::ShiftClose { shift_id, counted_minor, handover } => {
+            if !(0..=MAX_LATE_FEE_MINOR).contains(counted_minor) {
+                return Err(PmsError::Invalid(
+                    "counted cash must be zero or more".into(),
+                ));
+            }
+            let handover = opt_notes(handover)?;
+            serde_json::json!({"id": shift_id, "counted": counted_minor, "handover": handover})
+        }
+        SectionAction::ShiftReview { shift_id } => {
+            serde_json::json!({"id": shift_id})
+        }
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),
@@ -1261,6 +1360,20 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "night audit is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_cashier<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CashierPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "cashier shifts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "cashier shifts are not supported by this port".to_owned(),
             ))
         })
     }
@@ -2183,6 +2296,37 @@ fn nights_of(snapshot: &Value) -> Result<Vec<Night>, PmsError> {
     Ok(nights)
 }
 
+fn shift_of(row: &Value) -> Result<Shift, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Shift {
+        id,
+        name: req_text(data, &["name"], false, "shift name")?.to_owned(),
+        user_id: req_text(data, &["userId"], true, "shift holder")?.to_owned(),
+        date: req_text(data, &["date"], true, "shift date")?.to_owned(),
+        state: req_text(data, &["state"], true, "shift state")?.to_owned(),
+        opening_minor: data
+            .get("opening")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        cash_minor: req_int_of(data, "cash", "shift cash")?,
+        counted_minor: req_int_of(data, "counted", "counted cash")?,
+        variance_minor: req_int_of(data, "variance", "shift variance")?,
+        handover: opt_text_of(data, "handover", "shift handover")?,
+        reviewed_by: opt_text_of(data, "reviewedBy", "shift reviewer")?,
+    })
+}
+
+fn shifts_of(snapshot: &Value) -> Result<Vec<Shift>, PmsError> {
+    let mut shifts = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "shift" {
+            shifts.push(shift_of(row)?);
+        }
+    }
+    Ok(shifts)
+}
+
 fn req_int_of(data: &Value, key: &str, what: &str) -> Result<i64, PmsError> {
     data.get(key)
         .and_then(Value::as_i64)
@@ -2561,6 +2705,35 @@ fn night_page_of(body: &str) -> Result<NightAuditPage, PmsError> {
     })
 }
 
+fn cashier_page_of(body: &str) -> Result<CashierPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(CashierPage {
+            items: Vec::new(),
+            next_cursor: None,
+            permissions: Vec::new(),
+            user_id: String::new(),
+            business_date: String::new(),
+            property_state: String::new(),
+            currency: String::new(),
+            staff: Vec::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let items = page_of(shifts_of(snapshot)?, &meta, |shift| shift.id.as_str())?;
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    Ok(CashierPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        permissions: permissions_of(&data)?,
+        user_id: user_id_of(&data)?,
+        business_date,
+        property_state,
+        currency: currency_of(snapshot).unwrap_or_default(),
+        staff: staff_of(&data)?,
+    })
+}
+
 fn today_of(body: &str) -> Result<TodayView, PmsError> {
     let data = data_of(body)?;
     let Some(snapshot) = snapshot_of(&data)? else {
@@ -2863,6 +3036,35 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn list_cashier<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, CashierPage> {
+        Box::pin(async move {
+            let suffix = section_suffix("cashier", cursor, &[])?;
+            let reply = self.get(&suffix)?;
+            cashier_page_of(&reply.body)
+        })
+    }
+
+    fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("shift id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected shift missing from PMS response"));
+            };
+            if row_kind(row)? != "shift" {
+                return Ok(None);
+            }
+            Ok(Some(shift_of(row)?))
+        })
+    }
+
     fn today<'a>(&'a self) -> Fut<'a, TodayView> {
         Box::pin(async move {
             let reply = self.get("?view=dashboard")?;
@@ -2979,6 +3181,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         let suffix = match &intent.action {
                             SectionAction::NightStart => {
                                 section_suffix("night-audit", None, &["dayControls=1"])?
+                            }
+                            SectionAction::ShiftOpen { .. } => {
+                                section_suffix("cashier", None, &[])?
                             }
                             _ => section_suffix("reservations", None, &[])?,
                         };

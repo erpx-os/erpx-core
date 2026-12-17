@@ -20,6 +20,7 @@ pub mod day_control_reads;
 pub mod day_receipt;
 pub mod day_report;
 pub mod day_report_reads;
+pub mod hospitality_pg;
 pub mod hotel_reads;
 pub mod images;
 pub mod images_http;
