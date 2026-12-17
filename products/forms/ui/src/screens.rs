@@ -5,18 +5,21 @@ use erpx_client::wire::{escape, valid_command_key};
 
 use crate::port::{Config, FormError, FormPort, Presentation, Receipt, Submission};
 
-const CSS: &str = ".frm-root{font-family:system-ui,sans-serif;color:#17202b}\
-.frm-card{max-width:680px;margin:3rem auto;padding:1rem}\
-.frm-title{font-size:1.75rem;margin:0 0 .5rem}\
-.frm-muted{color:#4b5b6b}\
-.frm-input{width:100%;box-sizing:border-box;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid #9db0c3;border-radius:.375rem}\
+const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
+.frm-card{max-width:680px;margin:3rem auto;padding:var(--ui-space-4,1rem)}\
+.frm-title{font-size:var(--ui-type-page,1.75rem);margin:0 0 .5rem}\
+.frm-muted{color:var(--ui-muted,#4b5b6b)}\
+.frm-input{width:100%;box-sizing:border-box;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid var(--ui-line-strong,#9db0c3);border-radius:var(--ui-radius-md,.375rem);background:var(--ui-card,#fff);color:var(--ui-ink-strong,#17202b);font:inherit}\
 .frm-label{display:block;font-weight:600;margin-top:.5rem}\
-.frm-btn{background:#1450a0;color:#fff;border:0;border-radius:.375rem;padding:.5rem 1rem;cursor:pointer}\
-.frm-btn-ghost{background:#fff;color:#1450a0;border:1px solid #1450a0;margin-left:.5rem}\
-.frm-error{color:#a11d21}\
-.frm-load-error{border:1px solid #e5b4b6;background:#fdf1f1;border-radius:.375rem;padding:.75rem;margin:1rem 0}\
+.frm-btn{background:var(--ui-brand,#1450a0);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,.375rem);padding:.5rem 1rem;cursor:pointer;font:inherit}\
+.frm-btn-ghost{background:var(--ui-card,#fff);color:var(--ui-brand,#1450a0);border:1px solid var(--ui-brand,#1450a0);margin-left:.5rem}\
+.frm-btn:disabled{opacity:.55;cursor:not-allowed}\
+.frm-root :focus-visible{outline:3px solid var(--ui-brand,#1450a0);outline-offset:2px}\
+.frm-error{color:var(--ui-red,#a11d21)}\
+.frm-load-error{border:1px solid var(--ui-line-strong,#e5b4b6);background:var(--ui-red-soft,#fdf1f1);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
 .frm-media{width:100%;height:auto;object-fit:contain}\
-.frm-note{color:#4b5b6b;font-size:.875rem}";
+.frm-note{color:var(--ui-muted,#4b5b6b);font-size:.875rem}\
+@media (prefers-reduced-motion:reduce){.frm-root,.frm-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
@@ -303,6 +306,9 @@ fn form_element(
     } else {
         "Send request"
     };
+    let has_error = local.is_some();
+    let described_by = if has_error { "frm-form-error" } else { "" };
+    let invalid = if has_error { "true" } else { "false" };
     rsx! {
         div { class: "frm-root",
             style { "{CSS}" }
@@ -331,8 +337,11 @@ fn form_element(
                         id: "frm-name",
                         class: "frm-input",
                         r#type: "text",
+                        autocomplete: "name",
                         minlength: "2",
                         maxlength: "160",
+                        aria_invalid: "{invalid}",
+                        aria_describedby: "{described_by}",
                         value: "{name_now}",
                         oninput: move |event| {
                             name_sig.set(event.value());
@@ -347,6 +356,8 @@ fn form_element(
                         rows: "3",
                         minlength: "3",
                         maxlength: "2000",
+                        aria_invalid: "{invalid}",
+                        aria_describedby: "{described_by}",
                         value: "{detail_now}",
                         oninput: move |event| {
                             detail_sig.set(event.value());
@@ -361,6 +372,8 @@ fn form_element(
                         rows: "3",
                         minlength: "3",
                         maxlength: "3000",
+                        aria_invalid: "{invalid}",
+                        aria_describedby: "{described_by}",
                         value: "{brief_now}",
                         oninput: move |event| {
                             brief_sig.set(event.value());
@@ -368,8 +381,9 @@ fn form_element(
                             edits_sig.set(n + 1);
                         },
                     }
-                    label { class: "frm-note",
+                    label { class: "frm-note", r#for: "frm-consent",
                         input {
+                            id: "frm-consent",
                             r#type: "checkbox",
                             checked: consent_now,
                             onclick: move |_| {
@@ -423,7 +437,7 @@ fn form_element(
                         _ => rsx! { span {} },
                     }
                     if let Some(error) = local {
-                        p { class: "frm-error", role: "alert", "{error.message()}" }
+                        p { id: "frm-form-error", class: "frm-error", role: "alert", "{error.message()}" }
                     }
                 }
             }
