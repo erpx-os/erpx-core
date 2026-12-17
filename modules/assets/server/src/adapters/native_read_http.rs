@@ -195,7 +195,7 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     .into_iter()
     .flatten()
     {
-        if value.is_empty() || value.len() > 200 {
+        if value.is_empty() || value.chars().count() > 200 {
             return Err(invalid());
         }
     }
@@ -488,6 +488,27 @@ mod tests {
             plan(kinds::RD_FS_ASSET_ATTACHMENT_IMAGE, &long)
                 .unwrap_err()
                 .code,
+            "ASSETS_READ_PLAN_INVALID"
+        );
+    }
+
+    #[test]
+    fn scope_bound_counts_unicode_scalars() {
+        let wide = NativeReadPlanScope {
+            target_id: Some("é".repeat(200)),
+            ..scope()
+        };
+        let value = plan(kinds::RD_RECORD_ASSET_SOURCE, &wide).unwrap();
+        assert_eq!(
+            value["statement"]["values"][0],
+            serde_json::json!("é".repeat(200))
+        );
+        let over = NativeReadPlanScope {
+            target_id: Some("é".repeat(201)),
+            ..scope()
+        };
+        assert_eq!(
+            plan(kinds::RD_RECORD_ASSET_SOURCE, &over).unwrap_err().code,
             "ASSETS_READ_PLAN_INVALID"
         );
     }

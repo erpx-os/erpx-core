@@ -39,7 +39,7 @@ pub fn unavailable() -> BusinessError {
 
 /// The retained route rejects empty, oversized and control-character ids.
 pub fn validate_id(id: &str) -> Result<(), BusinessError> {
-    if id.is_empty() || id.len() > MAX_ASSET_ID_LEN || id.chars().any(char::is_control) {
+    if id.is_empty() || id.chars().count() > MAX_ASSET_ID_LEN || id.chars().any(char::is_control) {
         return Err(invalid_request());
     }
     Ok(())
@@ -81,6 +81,18 @@ mod tests {
         assert!(!valid_slug(""));
         assert!(valid_host("acme.example.test"));
         assert!(!valid_host("acme.example.test\n"));
+    }
+
+    #[test]
+    fn asset_id_bound_counts_unicode_scalars() {
+        assert!(validate_id(&"é".repeat(MAX_ASSET_ID_LEN)).is_ok());
+        assert!(validate_id(&"\u{1f600}".repeat(MAX_ASSET_ID_LEN)).is_ok());
+        assert_eq!(
+            validate_id(&"é".repeat(MAX_ASSET_ID_LEN + 1))
+                .unwrap_err()
+                .code,
+            "ASSETS_NATIVE_READ_INVALID"
+        );
     }
 
     #[test]

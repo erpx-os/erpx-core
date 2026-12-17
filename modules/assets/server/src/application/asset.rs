@@ -445,13 +445,8 @@ pub async fn asset_detail<R: AssetRepository>(
 ) -> Result<AssetDetail, R::Error> {
     actor.require("records.read")?;
     actor.require_module()?;
+    let asset = repository.asset(id).await?.ok_or_else(not_found)?;
     let data = repository.workspace(actor.can_read_finance()).await?;
-    let asset = data
-        .items
-        .iter()
-        .find(|item| item.id == id)
-        .cloned()
-        .ok_or_else(not_found)?;
     let finance = match asset.finance_asset_id.as_deref() {
         Some(finance_id) if actor.can_read_finance() => repository.finance(finance_id).await?,
         _ => None,
@@ -704,4 +699,197 @@ pub async fn change_asset<R: AssetRepository, L: AssetCommandLedger<Error = R::E
         result,
         receipt: Some(receipt),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(id: &str) -> Asset {
+        Asset {
+            id: id.to_owned(),
+            company_id: "company-1".into(),
+            branch_id: "branch-1".into(),
+            department_id: None,
+            code: "A-1".into(),
+            name: "Asset One".into(),
+            category: "tool".into(),
+            currency: "THB".into(),
+            cost_minor: 100,
+            acquired_date: None,
+            warranty_end: None,
+            finance_asset_id: None,
+            finance_asset_version: None,
+            condition: "good".into(),
+            lifecycle_status: "in_service".into(),
+            placement: Some("Shelf 1".into()),
+            custodian_id: Some("user-9".into()),
+            custodian_name: Some("Custodian Nine".into()),
+            retirement_reason: None,
+            version: 3,
+            created_by: "user-1".into(),
+            created_at: 1,
+            updated_at: 2,
+            can_review: false,
+        }
+    }
+
+    fn actor(permissions: Vec<String>) -> AssetActor {
+        AssetActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions,
+            modules: vec!["assets".into()],
+        }
+    }
+
+    struct Repo {
+        by_id: Option<Asset>,
+        window: Vec<Asset>,
+        asset_calls: usize,
+    }
+
+    impl AssetRepository for Repo {
+        type Error = BusinessError;
+        type Receipt = ();
+
+        fn workspace<'a>(
+            &'a mut self,
+            _include_finance: bool,
+        ) -> AssetFuture<'a, AssetWorkspaceData, Self::Error> {
+            Box::pin(async move {
+                Ok(AssetWorkspaceData {
+                    items: std::mem::take(&mut self.window),
+                    people: Vec::new(),
+                    nodes: Vec::new(),
+                    finance_assets: Vec::new(),
+                })
+            })
+        }
+
+        fn asset<'a>(&'a mut self, id: &'a str) -> AssetFuture<'a, Option<Asset>, Self::Error> {
+            self.asset_calls += 1;
+            let found = self.by_id.clone().filter(|item| item.id == id);
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn history<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> AssetFuture<'a, Vec<AssetEvent>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn maintenance<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> AssetFuture<'a, Vec<MaintenanceReference>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn finance<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> AssetFuture<'a, Option<FinanceAsset>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn retirement_requester<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> AssetFuture<'a, Option<UserId>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn has_posted_disposal<'a>(
+            &'a mut self,
+            _finance_asset_id: Option<&'a str>,
+        ) -> AssetFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+
+        fn apply_change<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _change: &'a AssetChange,
+            _transition: &'a AssetTransition,
+        ) -> AssetFuture<'a, (AssetChangeResult, Self::Receipt), Self::Error> {
+            Box::pin(async move { Err(BusinessError::invalid("STUB", "stub")) })
+        }
+
+        fn register<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _key: &'a str,
+            _asset: &'a NewAsset,
+            _at: i64,
+        ) -> AssetFuture<'a, (AssetChangeResult, Self::Receipt), Self::Error> {
+            Box::pin(async move { Err(BusinessError::invalid("STUB", "stub")) })
+        }
+
+        fn currency_scale<'a>(
+            &'a mut self,
+            _currency: &'a str,
+        ) -> AssetFuture<'a, Option<u32>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_returns_full_record_outside_workspace_window() {
+        let mut repo = Repo {
+            by_id: Some(asset("asset-target")),
+            window: vec![asset("asset-recent")],
+            asset_calls: 0,
+        };
+        let detail = asset_detail(
+            &actor(vec!["records.read".into()]),
+            &mut repo,
+            "asset-target",
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.asset.id, "asset-target");
+        assert_eq!(detail.asset.code, "A-1");
+        assert_eq!(
+            detail.asset.custodian_name.as_deref(),
+            Some("Custodian Nine")
+        );
+        assert_eq!(detail.asset.version, 3);
+        assert_eq!(repo.asset_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn detail_not_found_when_scoped_read_misses() {
+        let mut repo = Repo {
+            by_id: None,
+            window: vec![asset("asset-target")],
+            asset_calls: 0,
+        };
+        let error = asset_detail(
+            &actor(vec!["records.read".into()]),
+            &mut repo,
+            "asset-target",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "ASSET_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn detail_requires_read_permission_before_any_read() {
+        let mut repo = Repo {
+            by_id: Some(asset("asset-target")),
+            window: Vec::new(),
+            asset_calls: 0,
+        };
+        let error = asset_detail(&actor(Vec::new()), &mut repo, "asset-target")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ASSETS_ACCESS_CHANGED");
+        assert_eq!(repo.asset_calls, 0);
+    }
 }
