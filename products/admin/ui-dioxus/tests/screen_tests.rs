@@ -79,6 +79,20 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 fn http(transport: Rec) -> HttpAdminPort<Rec> {

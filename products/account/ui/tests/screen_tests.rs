@@ -86,6 +86,20 @@ impl Transport for Rec {
             Err(message) => Err(message.clone()),
         }
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 fn stale_headers() -> Vec<(String, String)> {

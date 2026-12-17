@@ -92,6 +92,27 @@ impl Transport for Rec {
             Err(message) => Err(message.clone()),
         }
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "PATCH".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
 }
 
 fn stale_headers() -> Vec<(String, String)> {
@@ -1327,6 +1348,69 @@ fn http_quote_validation_stays_local() {
 }
 
 #[test]
+fn http_quote_total_quantity_over_twenty_stays_local() {
+    let rec = Rec::new(200, &data_body(json!({})));
+    let p = port(rec.clone());
+    let mut single = room_choice();
+    single.quantity = 21;
+    assert!(matches!(
+        run(p.quote("hotel-1", &[single])),
+        Err(BookingError::Invalid(_))
+    ));
+    let mut first = room_choice();
+    first.quantity = 11;
+    let mut second = room_choice();
+    second.quantity = 10;
+    assert!(matches!(
+        run(p.quote("hotel-1", &[first, second])),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_quote_negative_amounts_are_unavailable() {
+    let mutations: Vec<Box<dyn Fn(&mut Value)>> = vec![
+        Box::new(|quote| {
+            quote["total"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["dueNow"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["dueAtHotel"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["lines"][0]["total"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["lines"][0]["adults"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["lines"][0]["quantity"] = json!(-1);
+        }),
+        Box::new(|quote| {
+            quote["lines"][0]["childAges"] = json!([-1]);
+        }),
+        Box::new(|quote| {
+            quote["lines"][0]["nights"][0]["tax"] = json!(-1);
+        }),
+    ];
+    for mutate in mutations {
+        let mut quote = quote_json("hotel-1");
+        mutate(&mut quote);
+        let body = data_body(json!({"token": "quote-1.sig", "quote": quote}));
+        let rec = Rec::new(200, &body);
+        assert_eq!(
+            run(port(rec).quote("hotel-1", &[room_choice()])),
+            Err(BookingError::Unavailable(
+                "invalid booking response".to_owned()
+            ))
+        );
+    }
+}
+
+#[test]
 fn http_reserve_request_shape_and_receipt_parse() {
     let rec = Rec::new(200, &data_body(receipt_json()));
     let key = reserve_key("0123456789abcdef0123456789abcdef").expect("key");
@@ -1465,6 +1549,18 @@ fn http_reserve_local_validation_stays_local() {
         ));
     }
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reserve_trims_notes_in_payload() {
+    let rec = Rec::new(200, &data_body(receipt_json()));
+    let mut input = reserve_in();
+    input.notes = "  Late arrival  ".to_owned();
+    run(port(rec.clone()).reserve(&input, "res-key-1")).expect("reserve");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent["notes"], json!("Late arrival"));
 }
 
 #[test]
@@ -2053,6 +2149,21 @@ impl Transport for Seq {
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(self.next())
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "PATCH".to_owned(),
             url.to_owned(),
             headers.to_vec(),
             body.to_owned(),

@@ -671,6 +671,8 @@ fn stay_detail(stay: &Stay) -> Element {
 }
 
 fn task_detail(task: &Task, rooms: &[Room], staff: &[StaffOption]) -> Element {
+    let checklist = task.checklist.join(", ");
+    let checked = task.checked.join(", ");
     rsx! {
         dl { class: "pms-fields",
             div { class: "pms-field", dt { "Room" } dd { "{room_label(rooms, &task.room_id)}" } }
@@ -680,10 +682,10 @@ fn task_detail(task: &Task, rooms: &[Room], staff: &[StaffOption]) -> Element {
             div { class: "pms-field", dt { "Priority" } dd { "{task.priority}" } }
             div { class: "pms-field", dt { "Assigned to" } dd { "{staff_label(staff, &task.assignee_id)}" } }
             if !task.checklist.is_empty() {
-                div { class: "pms-field", dt { "Checklist" } dd { "{task.checklist.join(", ")}" } }
+                div { class: "pms-field", dt { "Checklist" } dd { "{checklist}" } }
             }
             if !task.checked.is_empty() {
-                div { class: "pms-field", dt { "Checked" } dd { "{task.checked.join(", ")}" } }
+                div { class: "pms-field", dt { "Checked" } dd { "{checked}" } }
             }
             if !task.notes.trim().is_empty() {
                 div { class: "pms-field", dt { "Notes" } dd { "{task.notes}" } }
@@ -2325,7 +2327,7 @@ fn TaskCreateForm(
     let mut d_room = use_signal(String::new);
     let mut d_kind = use_signal(|| "arrival".to_owned());
     let mut d_date = use_signal(String::new);
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let room_now = d_room.read().clone();
@@ -2422,7 +2424,7 @@ fn TaskActions(
     let mut d_priority = use_signal(|| "normal".to_owned());
     let mut d_notes = use_signal(String::new);
     let mut d_checked = use_signal(Vec::<String>::new);
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let hk_ok = can_housekeeping(&permissions);
@@ -2597,7 +2599,7 @@ fn MaintenancePanel(
     let mut d_from = use_signal(String::new);
     let mut d_to = use_signal(String::new);
     let mut d_reason = use_signal(String::new);
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let active = active_maintenance(&blocks);
@@ -3283,10 +3285,9 @@ pub fn Today(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             }
                             div { class: "pms-grid",
                                 for room in view_data.rooms.clone() {
-                                    let occupied = view_data.stays.iter().any(|stay| stay.state == "in_house" && stay.room_id == room.id);
                                     div { key: "{room.id}", class: "pms-mini",
                                         span { class: "pms-row-title", "{room.number}" }
-                                        span { class: "pms-row-sub", if occupied { "Occupied" } else { "Vacant" } }
+                                        span { class: "pms-row-sub", if view_data.stays.iter().any(|stay| stay.state == "in_house" && stay.room_id == room.id) { "Occupied" } else { "Vacant" } }
                                         span { class: "pms-badge", "{room_status_label(&room.cleanliness)}" }
                                     }
                                 }
@@ -3319,7 +3320,7 @@ fn ChargeAddForm(
 ) -> Element {
     let mut d_desc = use_signal(String::new);
     let mut d_price = use_signal(String::new);
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let desc_now = d_desc.read().clone();
@@ -3669,7 +3670,7 @@ fn ReservationCreateForm(
     let mut d_departure = use_signal(String::new);
     let mut d_adults = use_signal(|| "2".to_owned());
     let mut d_quantity = use_signal(|| "1".to_owned());
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let type_now = d_type.read().clone();
@@ -3855,7 +3856,7 @@ fn ReservationActions(
 ) -> Element {
     let mut d_cancel = use_signal(String::new);
     let mut d_noshow = use_signal(String::new);
-    let sub = use_section_submit(port);
+    let mut sub = use_section_submit(port);
     use_submit_refresh(sub, done);
     let state = submit_state(&sub);
     let reservation = detail.reservation.clone();

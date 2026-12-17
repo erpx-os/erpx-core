@@ -1362,6 +1362,15 @@ mod menu_tests {
         ) -> Result<TransportResponse, String> {
             self.next("POST", url, headers, body)
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("PATCH", url, headers, body)
+        }
     }
 
     fn reply(status: u16, body: &str) -> TransportResponse {

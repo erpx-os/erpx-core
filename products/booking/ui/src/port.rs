@@ -732,6 +732,10 @@ fn amount_of(value: &Value, key: &str) -> Option<i64> {
     value.get(key).and_then(Value::as_i64)
 }
 
+fn nonneg_of(value: &Value, key: &str) -> Option<i64> {
+    amount_of(value, key).filter(|amount| *amount >= 0)
+}
+
 fn opt_text_of(value: &Value, key: &str) -> Result<Option<String>, BookingError> {
     match value.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -793,30 +797,30 @@ fn quote_line_of(value: &Value) -> Option<QuoteLine> {
     for night in value.get("nights")?.as_array()? {
         nights.push(Night {
             date: text_of(night, "date")?.to_owned(),
-            net: amount_of(night, "net")?,
-            service: amount_of(night, "service")?,
-            tax: amount_of(night, "tax")?,
-            total: amount_of(night, "total")?,
+            net: nonneg_of(night, "net")?,
+            service: nonneg_of(night, "service")?,
+            tax: nonneg_of(night, "tax")?,
+            total: nonneg_of(night, "total")?,
         });
     }
     let mut child_ages = Vec::new();
     for age in value.get("childAges")?.as_array()? {
-        child_ages.push(age.as_i64()?);
+        child_ages.push(age.as_i64().filter(|seen| *seen >= 0)?);
     }
     Some(QuoteLine {
         type_id: text_of(value, "typeId")?.to_owned(),
         rate_id: text_of(value, "rateId")?.to_owned(),
         arrival: text_of(value, "arrival")?.to_owned(),
         departure: text_of(value, "departure")?.to_owned(),
-        adults: amount_of(value, "adults")?,
+        adults: nonneg_of(value, "adults")?,
         child_ages,
-        quantity: amount_of(value, "quantity")?,
+        quantity: nonneg_of(value, "quantity")?,
         room_name: text_of(value, "roomName")?.to_owned(),
         rate_name: text_of(value, "rateName")?.to_owned(),
         inclusions: text_of(value, "inclusions")?.to_owned(),
-        total: amount_of(value, "total")?,
-        due_now: amount_of(value, "dueNow")?,
-        due_at_hotel: amount_of(value, "dueAtHotel")?,
+        total: nonneg_of(value, "total")?,
+        due_now: nonneg_of(value, "dueNow")?,
+        due_at_hotel: nonneg_of(value, "dueAtHotel")?,
         nights,
     })
 }
@@ -836,9 +840,9 @@ pub fn quote_of(value: &Value) -> Option<Quote> {
     Some(Quote {
         property_id: text_of(value, "propertyId")?.to_owned(),
         currency: text_of(value, "currency")?.to_owned(),
-        total: amount_of(value, "total")?,
-        due_now: amount_of(value, "dueNow")?,
-        due_at_hotel: amount_of(value, "dueAtHotel")?,
+        total: nonneg_of(value, "total")?,
+        due_now: nonneg_of(value, "dueNow")?,
+        due_at_hotel: nonneg_of(value, "dueAtHotel")?,
         lines,
         policy_text,
     })
@@ -1599,6 +1603,11 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             for room in rooms {
                 check_room(room)?;
             }
+            if rooms.iter().map(|room| room.quantity).sum::<i64>() > 20 {
+                return Err(invalid(
+                    "Book at most 20 rooms online; contact the hotel for groups.",
+                ));
+            }
             let body = serde_json::json!({
                 "propertyId": property_id,
                 "rooms": rooms.iter().map(|room| serde_json::json!({
@@ -1636,7 +1645,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                     "email": guest.email,
                     "phone": guest.phone
                 },
-                "notes": input.notes,
+                "notes": input.notes.trim(),
                 "quoteToken": input.quote_token
             });
             let reply = self

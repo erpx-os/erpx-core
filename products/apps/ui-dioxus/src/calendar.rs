@@ -1087,6 +1087,15 @@ mod tests {
         ) -> Result<TransportResponse, String> {
             Err("unexpected post".to_owned())
         }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
     }
 
     fn reply(status: u16, body: &str) -> TransportResponse {

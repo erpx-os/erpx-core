@@ -18,8 +18,8 @@ use erpx_pms_product_ui::port::{
 };
 use erpx_pms_product_ui::screens::{
     Pick, account_due_line, active_maintenance, can_start_night, error_line, filter_tasks,
-    find_account, find_night, find_reservation, find_room, find_stay, find_task, folio_due_line,
-    linked_stays, money, next_intent, next_section_intent, night_rows, pick_account, pick_night,
+    find_room, find_stay, folio_due_line,
+    linked_stays, money, next_intent, next_section_intent, pick_account, pick_night,
     pick_reservation, pick_room, pick_stay, pick_task, rates_for_type, reservation_rows,
     retryable, room_label, room_rows, section_terms_changed, staff_label, stay_rows, task_kind_label,
     task_rows, task_state_label, terms_changed, today_counts, today_stays,
@@ -91,6 +91,20 @@ impl Transport for Rec {
             headers.to_vec(),
         ));
         Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
     }
 }
 
@@ -600,6 +614,26 @@ impl Transport for RouteRec {
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match &self.post_reply {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
             url.to_owned(),
             headers.to_vec(),
         ));
@@ -1829,7 +1863,7 @@ fn reservation_json(id: &str) -> String {
 
 fn entry_json(id: &str) -> String {
     format!(
-        r##"{{"id":"{id}","kind":"entry","version":1,"updatedAt":100,"data":{{"guestAccountId":"ga1","kind":"charge","date":"2026-01-01","description":"Minibar","reference":"ref1","net":900,"service":90,"tax":63,"total":1053}}}}}"##
+        r##"{{"id":"{id}","kind":"entry","version":1,"updatedAt":100,"data":{{"guestAccountId":"ga1","kind":"charge","date":"2026-01-01","description":"Minibar","reference":"ref1","net":900,"service":90,"tax":63,"total":1053}}}}"##
     )
 }
 
@@ -2184,7 +2218,7 @@ fn http_list_nights_parse_page_and_day_controls() {
     let page = run(port.list_night_audits(None)).expect("nights");
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].state, "completed");
-    let day = page.day_controls.expect("controls");
+    let day = page.day_controls.as_ref().expect("controls");
     assert_eq!(day.open_bills, 2);
     assert_eq!(day.room_charges_minor, 2000);
     assert!(day.blockers.is_empty());
@@ -2253,7 +2287,7 @@ fn http_list_reservations_parse_page() {
     );
     let body = section_body(
         &records,
-        &meta(r#"["res1"]"#, true),
+        &meta(r#"["res1"]"#, true).replace("\"page\":0", "\"page\":1"),
         r#","permissions":["pms.reservations"],"userId":"u1""#,
     );
     let rec = Rec::new(200, &body);

@@ -1550,6 +1550,25 @@ mod tests {
                 body: body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "PATCH".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            let (status, body) = self.reply.as_ref();
+            Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            })
+        }
     }
 
     fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2479,6 +2498,21 @@ mod tests {
         ) -> Result<TransportResponse, String> {
             self.log.lock().expect("log lock").push((
                 "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(self.next())
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "PATCH".to_owned(),
                 url.to_owned(),
                 headers.to_vec(),
                 body.to_owned(),

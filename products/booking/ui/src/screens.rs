@@ -114,6 +114,33 @@ pub fn offer_row(quote: &Quote) -> Row {
     }
 }
 
+fn offer_key(quote: &Quote) -> String {
+    match quote.lines.first() {
+        Some(line) => format!(
+            "{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}",
+            quote.property_id,
+            line.type_id,
+            line.rate_id,
+            line.arrival,
+            line.departure,
+            line.adults,
+            line.quantity,
+            line.child_ages
+                .iter()
+                .map(|age| age.to_string())
+                .collect::<Vec<_>>()
+                .join("-"),
+            quote.total,
+            quote.due_now,
+            quote.due_at_hotel
+        ),
+        None => format!(
+            "{}--{}-{}-{}",
+            quote.property_id, quote.total, quote.due_now, quote.due_at_hotel
+        ),
+    }
+}
+
 pub fn room_row(room: &ManagedRoom) -> Row {
     Row {
         id: room.id.clone(),
@@ -1410,7 +1437,7 @@ fn OfferForm(port: Arc<dyn BookingPort>, slug: String, property_id: String, offe
                             class: "bk-input",
                             r#type: "number",
                             min: "1",
-                            max: "200",
+                            max: "20",
                             required: true,
                             disabled: locked,
                             value: "{quantity_now}",
@@ -1531,7 +1558,7 @@ fn OfferForm(port: Arc<dyn BookingPort>, slug: String, property_id: String, offe
                             }
                         }
                     }
-                } else if quote_error.is_none() && !quote_waiting {
+                } else if !quote_waiting {
                     button {
                         class: "bk-btn",
                         disabled: busy || pending.is_some(),
@@ -1578,8 +1605,8 @@ pub fn HotelRecord(
                         if record.offers.is_empty() {
                             p { class: "bk-muted", "No offers for these dates." }
                         } else {
-                            for (index, quote) in record.offers.iter().enumerate() {
-                                OfferPanel { key: "{index}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone() }
+                            for quote in record.offers.iter() {
+                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone() }
                             }
                         }
                     },
@@ -1816,8 +1843,8 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                             if record.offers.is_empty() {
                                 p { class: "bk-muted", "No offers for these dates." }
                             } else {
-                                for (index, quote) in record.offers.iter().enumerate() {
-                                    OfferPanel { key: "{index}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone() }
+                                for quote in record.offers.iter() {
+                                    OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone() }
                                 }
                             }
                         },

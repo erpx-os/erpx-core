@@ -971,11 +971,13 @@ fn http_continue_target_reads_server_recheck() {
     ] {
         let body = format!(r#"{{"data":{{"target":"{target}"}}}}"#);
         let map = Map::new(&[(&url, 200, &body)]);
-        assert!(matches!(
-            run(http_map(map).continue_target("s1")),
-            Err(LegalPortalError::Unavailable(_)),
+        assert!(
+            matches!(
+                run(http_map(map).continue_target("s1")),
+                Err(LegalPortalError::Unavailable(_))
+            ),
             "{target}"
-        ));
+        );
     }
     let empty_map = Map::new(&[]);
     let port = http_map(empty_map.clone());
