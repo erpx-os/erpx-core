@@ -5,10 +5,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_assets_product_ui::port::{
     Asset, AssetPage, AssetsError, AssetsPort, Fut, HttpAssetsPort, Work, WorkPage,
 };
-use erpx_assets_product_ui::screens::{
-    Pick, asset_rows, error_line, find_asset, find_work, money, pick_asset, pick_work,
-    retryable, work_rows,
-};
+use erpx_assets_product_ui::screens::{asset_rows, error_line, money, retryable, work_rows};
 use erpx_client::{Context, Transport, TransportResponse};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -181,7 +178,7 @@ impl AssetsPort for Mock {
 }
 
 #[test]
-fn mock_asset_list_then_record_selection() {
+fn mock_asset_list_then_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_assets()).expect("asset page");
     let rows = asset_rows(&page);
@@ -189,20 +186,14 @@ fn mock_asset_list_then_record_selection() {
     assert_eq!(rows[0].title, "AST-1 · Pump");
     assert_eq!(rows[0].sub, "machinery · in_service");
     assert_eq!(rows[0].amount, "1,864.00 THB");
-    assert_eq!(pick_asset(&page, "ast2"), Pick::Show("ast2".to_owned()));
-    assert_eq!(
-        pick_asset(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
     let found = run(mock.get_asset("ast2")).expect("asset read");
     assert_eq!(found.map(|ast| ast.code), Some("AST-2".to_owned()));
     let absent = run(mock.get_asset("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_asset(&page, "ast1").is_some());
 }
 
 #[test]
-fn mock_work_list_then_record_selection() {
+fn mock_work_list_then_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_work()).expect("work page");
     let rows = work_rows(&page);
@@ -210,11 +201,10 @@ fn mock_work_list_then_record_selection() {
     assert_eq!(rows[0].title, "Fix pump");
     assert_eq!(rows[0].sub, "AST-1 · Pump · high · open");
     assert_eq!(rows[0].amount, "");
-    assert_eq!(pick_work(&page, "w1"), Pick::Show("w1".to_owned()));
-    assert_eq!(pick_work(&page, "nope"), Pick::Missing("nope".to_owned()));
-    assert!(find_work(&page, "w1").is_some());
     let found = run(mock.get_work("w1")).expect("work read");
     assert_eq!(found.map(|wrk| wrk.owner), Some("Sam".to_owned()));
+    let absent = run(mock.get_work("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -223,8 +213,6 @@ fn empty_pages_have_no_rows() {
     let work = WorkPage { items: Vec::new() };
     assert!(asset_rows(&assets).is_empty());
     assert!(work_rows(&work).is_empty());
-    assert_eq!(pick_asset(&assets, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(pick_work(&work, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -639,4 +627,214 @@ fn http_null_optional_names_are_empty_not_identifier_fallbacks() {
     let page = run(port.list_work()).expect("work page");
     assert_eq!(page.items[0].owner, "");
     assert_eq!(page.items[0].scheduled_at, None);
+}
+
+fn detail_body() -> &'static str {
+    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":"Nok","version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}],"actorId":"u9","history":[{"action":"retire-request","actor_id":"u9"}]},"context":{}}"#
+}
+
+#[test]
+fn http_get_asset_detail_parse_by_id() {
+    let rec = Rec::new(200, detail_body());
+    let port = http(rec.clone());
+    let got = run(port.get_asset_detail("ast1")).expect("asset detail");
+    let view = got.expect("some detail");
+    assert_eq!(view.asset.id, "ast1");
+    assert_eq!(view.asset.code, "AST-1");
+    assert_eq!(view.asset.custodian, "Nok");
+    assert_eq!(view.version, 3);
+    assert_eq!(view.custodian_id, "u1");
+    assert!(view.can_create);
+    assert!(view.can_review);
+    assert!(view.can_link_finance);
+    assert_eq!(view.finance_asset_id, "");
+    assert_eq!(view.finance_asset_version, None);
+    assert_eq!(view.people.len(), 1);
+    assert_eq!(view.people[0].id, "u1");
+    assert_eq!(view.people[0].name, "Nok");
+    assert_eq!(view.finance_options.len(), 1);
+    assert_eq!(view.finance_options[0].id, "fin1");
+    assert_eq!(view.finance_options[0].version, 2);
+    assert_eq!(view.actor_id, "u9");
+    assert_eq!(view.retire_requester, "u9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets?id=ast1"
+    );
+}
+
+#[test]
+fn http_get_asset_detail_semantics() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found in this scope."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_asset_detail("ast9")).expect("read"), None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets?id=ast9"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast9")).expect_err("generic 404 must fail"),
+        AssetsError::NotFound
+    );
+    let port = http(Rec::new(404, "{}"));
+    assert_eq!(
+        run(port.get_asset_detail("ast9")).expect_err("codeless 404 must fail"),
+        AssetsError::NotFound
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("denied detail must fail"),
+        AssetsError::Unauthorized
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("unauthenticated detail must fail"),
+        AssetsError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("down detail read must fail"),
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"NATIVE_ASSETS_UNAVAILABLE","message":"The asset register is unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset_detail("ast1")).expect_err("server detail read must fail"),
+        AssetsError::Unavailable("The asset register is unavailable.".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_asset_detail("")).expect_err("empty id must fail"),
+        AssetsError::Invalid("asset id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_asset_detail_malformed_is_unavailable_not_none() {
+    let cases: [(&str, &str); 4] = [
+        (
+            r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null,"version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"financeAssets":[],"actorId":"u9","history":[]},"context":{}}"#,
+            "missing people list",
+        ),
+        (
+            r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null,"version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[],"actorId":"u9","history":[]},"context":{}}"#,
+            "missing finance asset list",
+        ),
+        (
+            r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[],"financeAssets":[],"actorId":"u9","history":[]},"context":{}}"#,
+            "malformed asset row",
+        ),
+        (
+            r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null,"version":3,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":true,"people":[],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":0,"status":"in_service"}],"actorId":"u9","history":[]},"context":{}}"#,
+            "malformed finance asset row",
+        ),
+    ];
+    for (body, message) in cases {
+        let port = http(Rec::new(200, body));
+        assert_eq!(
+            run(port.get_asset_detail("ast1")).expect_err("malformed detail must fail"),
+            AssetsError::Unavailable(message.to_owned())
+        );
+    }
+    let port = http(Rec::new(200, detail_body()));
+    assert_eq!(
+        run(port.get_asset_detail("ast9")).expect_err("detail id mismatch must fail"),
+        AssetsError::Unavailable("asset id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_by_id_denied_and_down_are_errors_not_none() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_asset("ast1")).expect_err("denied asset read must fail"),
+        AssetsError::Unauthorized
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets?id=ast1"
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_asset("ast1")).expect_err("down asset read must fail"),
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_work("w1")).expect_err("down work read must fail"),
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_workspace_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null}],"canCreate":true,"canLinkFinance":false,"nodes":[{"id":"b1","kind":"branch","display_name":"Bangkok","branch_id":null},{"id":"d1","kind":"department","display_name":"Ops","branch_id":"b1"}],"financeAssets":[{"id":"fin1","asset_number":"FA-1","name":"Pump FA","currency":"THB","cost_minor":186400,"version":2,"status":"in_service"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let view = run(port.get_workspace()).expect("workspace");
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.items[0].id, "ast1");
+    assert!(view.can_create);
+    assert!(!view.can_link_finance);
+    assert_eq!(view.nodes.len(), 2);
+    assert_eq!(view.nodes[0].id, "b1");
+    assert_eq!(view.nodes[0].branch_id, None);
+    assert_eq!(view.nodes[1].branch_id, Some("b1".to_owned()));
+    assert_eq!(view.finance_options.len(), 1);
+    assert_eq!(view.finance_options[0].id, "fin1");
+    assert_eq!(view.finance_options[0].version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets"
+    );
+}
+
+#[test]
+fn http_workspace_denied_and_down_are_errors_not_empty_views() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_workspace()).expect_err("denied workspace must fail"),
+        AssetsError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_workspace()).expect_err("down workspace must fail"),
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
 }

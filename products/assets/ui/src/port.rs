@@ -205,23 +205,11 @@ pub trait AssetsPort: Send + Sync {
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage>;
     fn get_work<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Work>>;
 
-    fn get_asset_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
-        let asset = self.get_asset(id);
+    fn get_asset_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
         Box::pin(async move {
-            Ok(asset.await?.map(|asset| AssetDetailView {
-                version: 0,
-                custodian_id: String::new(),
-                can_create: false,
-                can_review: false,
-                can_link_finance: false,
-                finance_asset_id: String::new(),
-                finance_asset_version: None,
-                finance_options: Vec::new(),
-                people: Vec::new(),
-                actor_id: String::new(),
-                retire_requester: String::new(),
-                asset,
-            }))
+            Err(AssetsError::Unavailable(
+                "Asset detail read is unavailable in this view.".to_owned(),
+            ))
         })
     }
 
@@ -286,15 +274,10 @@ pub trait AssetsPort: Send + Sync {
     }
 
     fn get_workspace<'a>(&'a self) -> Fut<'a, AssetWorkspaceView> {
-        let list = self.list_assets();
         Box::pin(async move {
-            Ok(AssetWorkspaceView {
-                items: list.await?.items,
-                can_create: false,
-                can_link_finance: false,
-                nodes: Vec::new(),
-                finance_options: Vec::new(),
-            })
+            Err(AssetsError::Unavailable(
+                "Asset workspace read is unavailable in this view.".to_owned(),
+            ))
         })
     }
 

@@ -109,34 +109,6 @@ pub fn work_rows(page: &WorkPage) -> Vec<Row> {
     page.items.iter().map(work_row).collect()
 }
 
-pub fn find_asset<'a>(page: &'a AssetPage, id: &str) -> Option<&'a Asset> {
-    page.items.iter().find(|asset| asset.id == id)
-}
-
-pub fn find_work<'a>(page: &'a WorkPage, id: &str) -> Option<&'a Work> {
-    page.items.iter().find(|work| work.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_asset(page: &AssetPage, id: &str) -> Pick {
-    match find_asset(page, id) {
-        Some(asset) => Pick::Show(asset.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_work(page: &WorkPage, id: &str) -> Pick {
-    match find_work(page, id) {
-        Some(work) => Pick::Show(work.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Custody {
     #[default]
@@ -1860,6 +1832,17 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let register_port = port.clone();
     let mut picked = use_signal(|| None::<String>);
+    let board_port = port.clone();
+    let board = use_resource(move || {
+        let p = board_port.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_asset(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
     let got_assets = assets.read();
     let (ast_value, ast_caption) = tile(view((*got_assets).as_ref()), |page: &AssetPage| {
         (page.items.len(), false)
@@ -1897,10 +1880,11 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             View::Wait => (Vec::new(), Vec::new(), true, None),
         };
     let want = picked.read().clone();
-    let board_asset = match (&want, view((*got_assets).as_ref())) {
-        (Some(id), View::Ready(page)) => find_asset(page, id).cloned(),
-        _ => None,
-    };
+    let got_board = board.read();
+    let retry_board = Callback::new(move |_: ()| {
+        let mut r = board;
+        r.restart();
+    });
     let retry_assets = Callback::new(move |_: ()| {
         let mut r = assets;
         r.restart();
@@ -1985,8 +1969,13 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             }
                         }
                     }
-                    if let Some(asset) = &board_asset {
-                        {custody_detail(asset)}
+                    if let Some(_id) = &want {
+                        match view((*got_board).as_ref()) {
+                            View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                            View::Fail(error) => fail_block(error, retry_board),
+                            View::Ready(Some(asset)) => custody_detail(asset),
+                            View::Ready(None) => not_found("Asset not found"),
+                        }
                     }
                 }
             }
@@ -2060,15 +2049,6 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let (total, (named_count, unnamed_count)) = counts;
     let waiting = (*got).is_none();
     let want = picked.read().clone();
-    let hidden = match (&want, view((*got).as_ref())) {
-        (Some(id), View::Ready(page)) => {
-            !custody_assets(page, want_filter)
-                .iter()
-                .any(|asset| &asset.id == id)
-        }
-        _ => false,
-    };
-    let shown_id = if hidden { None } else { want.clone() };
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -2173,7 +2153,7 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     },
                 }
             }
-            if let Some(id) = &shown_id {
+            if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Asset record",
                     div { class: "ast-detail-head",
                         h2 { class: "ast-h2", "Asset {id}" }
