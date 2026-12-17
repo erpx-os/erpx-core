@@ -1661,7 +1661,12 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let rec_port = port.clone();
     let recs = use_resource(move || {
         let p = rec_port.clone();
-        async move { p.list_recommendations().await }
+        async move {
+            match picked.read().clone() {
+                Some(id) => p.list_scenario_recommendations(&id).await,
+                None => Ok(RecommendationPage { items: Vec::new() }),
+            }
+        }
     });
     let mut rec_reason = use_signal(|| String::new());
     let mut rec_intent = use_signal(|| None::<RecIntent>);
@@ -2102,10 +2107,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                                 View::Fail(error) => fail_block(error, retry_recs),
                                 View::Ready(page) => rsx! {
-                                    for rec in recommendations_for(page, &scenario.id) {
+                                    for rec in page.items.clone() {
                                         {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
                                     }
-                                    if recommendations_for(page, &scenario.id).is_empty() {
+                                    if page.items.is_empty() {
                                         p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                     }
                                 },
@@ -2730,9 +2735,17 @@ pub fn ScenarioRecord(
         }
     });
     let rec_port = port.clone();
+    let rec_want = id.clone();
     let recs = use_resource(move || {
         let p = rec_port.clone();
-        async move { p.list_recommendations().await }
+        let rec_want = rec_want.clone();
+        async move {
+            if rec_want.is_empty() {
+                Ok(RecommendationPage { items: Vec::new() })
+            } else {
+                p.list_scenario_recommendations(&rec_want).await
+            }
+        }
     });
     let mut rec_reason = use_signal(|| String::new());
     let mut rec_intent = use_signal(|| None::<RecIntent>);
@@ -2861,10 +2874,10 @@ pub fn ScenarioRecord(
                             View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                             View::Fail(error) => fail_block(error, retry_recs),
                             View::Ready(page) => rsx! {
-                                for rec in recommendations_for(page, &scenario.id) {
+                                for rec in page.items.clone() {
                                     {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
                                 }
-                                if recommendations_for(page, &scenario.id).is_empty() {
+                                if page.items.is_empty() {
                                     p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                 }
                             },

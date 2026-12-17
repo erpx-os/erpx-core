@@ -4,8 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
-    Fut, HttpManufacturingPort, ManufacturingError, ManufacturingPort, Scenario, ScenarioPage,
-    Spec, SpecPage,
+    Fut, HttpManufacturingPort, ManufacturingError, ManufacturingPort, Recommendation,
+    RecommendationPage, Scenario, ScenarioPage, Spec, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
     Pick, error_line, find_scenario, find_spec, pick_scenario, pick_spec, qty, retryable,
@@ -84,6 +84,7 @@ impl Transport for Rec {
 struct Mock {
     specs: Vec<Spec>,
     scenarios: Vec<Scenario>,
+    recommendations: Vec<Recommendation>,
     fail: Option<ManufacturingError>,
 }
 
@@ -127,6 +128,28 @@ impl Mock {
                 version: 2,
                 shortage_count: 1,
             }],
+            recommendations: vec![
+                Recommendation {
+                    id: "rec1".to_owned(),
+                    scenario_id: "scn1".to_owned(),
+                    scenario_version: 2,
+                    recommended_quantity_milli: 25_000,
+                    required_minutes: 300,
+                    feasible_date: "2026-08-20".to_owned(),
+                    state: "proposed".to_owned(),
+                    version: 1,
+                },
+                Recommendation {
+                    id: "rec2".to_owned(),
+                    scenario_id: "scn-other".to_owned(),
+                    scenario_version: 1,
+                    recommended_quantity_milli: 5_000,
+                    required_minutes: 60,
+                    feasible_date: "2026-08-21".to_owned(),
+                    state: "proposed".to_owned(),
+                    version: 1,
+                },
+            ],
             fail: None,
         }
     }
@@ -184,6 +207,40 @@ impl ManufacturingPort for Mock {
             }
         })
     }
+
+    fn list_scenario_recommendations<'a>(
+        &'a self,
+        scenario_id: &'a str,
+    ) -> Fut<'a, RecommendationPage> {
+        let items: Vec<Recommendation> = self
+            .recommendations
+            .iter()
+            .filter(|rec| rec.scenario_id == scenario_id)
+            .cloned()
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(RecommendationPage { items }),
+            }
+        })
+    }
+
+    fn get_recommendation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Recommendation>> {
+        let found = self
+            .recommendations
+            .iter()
+            .find(|rec| rec.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
 }
 
 #[test]
@@ -228,6 +285,20 @@ fn mock_scenario_list_then_record_selection() {
         Some("spec1".to_owned())
     );
     assert_eq!(run(mock.get_scenario("nope")).expect("missing read"), None);
+}
+
+#[test]
+fn mock_scenario_recommendations_scope_to_scenario() {
+    let mock = Mock::sample();
+    let page = run(mock.list_scenario_recommendations("scn1")).expect("recommendation page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "rec1");
+    let found = run(mock.get_recommendation("rec2")).expect("recommendation read");
+    assert_eq!(
+        found.map(|rec| rec.scenario_id),
+        Some("scn-other".to_owned())
+    );
+    assert_eq!(run(mock.get_recommendation("gone")).expect("missing read"), None);
 }
 
 #[test]
@@ -386,10 +457,10 @@ fn http_list_scenarios_parse_page() {
 }
 
 #[test]
-fn http_get_spec_derives_record_from_list() {
+fn http_get_spec_reads_record_by_id() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[{"id":"l1"},{"id":"l2"}],"operations":[{"id":"o1"}]},{"id":"spec2","name":"Widget B","mode":"make","output_product_id":"prod2","batch_quantity_milli":2500,"expected_yield_bps":9000,"status":"draft","version":1,"lines":[],"operations":[]}]},"context":{}}"#,
+        r#"{"data":{"specifications":[{"id":"spec2","name":"Widget B","mode":"make","output_product_id":"prod2","batch_quantity_milli":2500,"expected_yield_bps":9000,"status":"draft","version":1,"lines":[],"operations":[]}]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let found = run(port.get_spec("spec2")).expect("spec record");
@@ -404,13 +475,13 @@ fn http_get_spec_derives_record_from_list() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications?specification=spec2"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
 }
 
 #[test]
-fn http_get_scenario_derives_record_from_workspace() {
+fn http_get_scenario_reads_record_by_id() {
     let rec = Rec::new(
         200,
         r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"id":"s1"}]}],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
@@ -430,41 +501,107 @@ fn http_get_scenario_derives_record_from_workspace() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?scenario=scn1"
+    );
+}
+
+#[test]
+fn http_get_recommendation_reads_record_by_id() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[],"recommendations":[{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_recommendation("rec1")).expect("recommendation record");
+    let recommendation = found.expect("picked recommendation must be present");
+    assert_eq!(recommendation.id, "rec1");
+    assert_eq!(recommendation.scenario_id, "scn1");
+    assert_eq!(recommendation.scenario_version, 2);
+    assert_eq!(recommendation.recommended_quantity_milli, 25_000);
+    assert_eq!(recommendation.required_minutes, 300);
+    assert_eq!(recommendation.feasible_date, "2026-08-20");
+    assert_eq!(recommendation.state, "proposed");
+    assert_eq!(recommendation.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?recommendation=rec1"
+    );
+}
+
+#[test]
+fn http_list_scenario_recommendations_reads_by_scenario() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}],"recommendations":[{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_scenario_recommendations("scn1")).expect("recommendation page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "rec1");
+    assert_eq!(page.items[0].scenario_id, "scn1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?scenario=scn1"
+    );
+}
+
+#[test]
+fn http_record_reads_escape_selector_ids() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_spec("spec/1")).expect("escaped spec read"),
+        None
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications?specification=spec%2F1"
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_recommendation("rec/1")).expect("escaped recommendation read"),
+        None
+    );
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?recommendation=rec%2F1"
     );
 }
 
 #[test]
 fn http_get_records_missing_id_is_none() {
-    let spec_port = http(Rec::new(
-        200,
-        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[],"operations":[]}]},"context":{}}"#,
-    ));
-    assert_eq!(run(spec_port.get_spec("gone")).expect("missing spec"), None);
-    let scenario_port = http(Rec::new(
-        200,
-        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
-    ));
+    let not_found = || {
+        http(Rec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+    };
     assert_eq!(
-        run(scenario_port.get_scenario("gone")).expect("missing scenario"),
+        run(not_found().get_spec("gone")).expect("missing spec"),
         None
     );
-    let not_found_port = http(Rec::new(
-        404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
-    ));
     assert_eq!(
-        run(not_found_port.get_spec("gone")).expect("list 404 spec"),
+        run(not_found().get_scenario("gone")).expect("missing scenario"),
         None
     );
-    let not_found_port = http(Rec::new(
-        404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
-    ));
     assert_eq!(
-        run(not_found_port.get_scenario("gone")).expect("list 404 scenario"),
+        run(not_found().get_recommendation("gone")).expect("missing recommendation"),
         None
     );
+    let err = run(not_found().list_scenario_recommendations("gone"))
+        .expect_err("missing scenario recommendations must fail");
+    assert_eq!(err, ManufacturingError::NotFound);
 }
 
 #[test]
@@ -477,6 +614,19 @@ fn http_get_records_transport_failure_is_error() {
     );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_scenario("scn1")).expect_err("scenario transport must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_recommendation("rec1")).expect_err("recommendation transport must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_scenario_recommendations("scn1"))
+        .expect_err("scenario recommendations transport must fail");
     assert_eq!(
         err,
         ManufacturingError::Unavailable("connection refused".to_owned())
@@ -565,6 +715,16 @@ fn http_validation_errors_stay_local() {
         ManufacturingError::Invalid("specification id is required".to_owned())
     );
     let err = run(port.get_scenario("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("planning scenario id is required".to_owned())
+    );
+    let err = run(port.get_recommendation("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("recommendation id is required".to_owned())
+    );
+    let err = run(port.list_scenario_recommendations("")).expect_err("empty id must fail");
     assert_eq!(
         err,
         ManufacturingError::Invalid("planning scenario id is required".to_owned())
@@ -660,12 +820,75 @@ fn http_get_records_denied_is_error_not_none() {
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
     ));
-    let err = run(port.get_spec("spec1")).expect_err("denied spec derivation must fail");
+    let err = run(port.get_spec("spec1")).expect_err("denied spec read must fail");
     assert_eq!(err, ManufacturingError::Unauthorized);
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_scenario("scn1")).expect_err("denied scenario derivation must fail");
+    let err = run(port.get_scenario("scn1")).expect_err("denied scenario read must fail");
     assert_eq!(err, ManufacturingError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_recommendation("rec1")).expect_err("denied recommendation read must fail");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_scenario_recommendations("scn1"))
+        .expect_err("denied scenario recommendations must fail");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+}
+
+#[test]
+fn http_record_reads_reject_mismatched_or_wrong_count_records() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec9","name":"Widget B","mode":"make","output_product_id":"prod2","batch_quantity_milli":2500,"expected_yield_bps":9000,"status":"draft","version":1,"lines":[],"operations":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.get_spec("spec2")).expect_err("mismatched spec must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("specification id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_spec("spec2")).expect_err("empty spec record must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed specification record".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn9","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.get_scenario("scn1")).expect_err("mismatched scenario must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("planning scenario id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"recommendations":[{"id":"rec9","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1},{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
+    ));
+    let err = run(port.get_recommendation("rec1")).expect_err("two recommendations must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed recommendation record".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"recommendations":[{"id":"rec1","scenario_id":"scn-other","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
+    ));
+    let err = run(port.list_scenario_recommendations("scn1"))
+        .expect_err("foreign scenario recommendation must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("recommendation scenario mismatch".to_owned())
+    );
 }

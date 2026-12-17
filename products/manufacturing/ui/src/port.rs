@@ -243,6 +243,17 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn list_scenario_recommendations<'a>(
+        &'a self,
+        _scenario_id: &'a str,
+    ) -> Fut<'a, RecommendationPage> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "recommendation read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
     fn get_recommendation<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Recommendation>> {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
@@ -574,6 +585,54 @@ fn recommendations_of(rows: &[Value]) -> Result<Vec<Recommendation>, Manufacturi
         .collect()
 }
 
+fn one_spec(items: Vec<Spec>, id: &str) -> Result<Option<Spec>, ManufacturingError> {
+    if items.len() != 1 {
+        return Err(ManufacturingError::Unavailable(
+            "malformed specification record".to_owned(),
+        ));
+    }
+    let spec = items.into_iter().next().expect("one item");
+    if spec.id != id {
+        return Err(ManufacturingError::Unavailable(
+            "specification id mismatch".to_owned(),
+        ));
+    }
+    Ok(Some(spec))
+}
+
+fn one_scenario(items: Vec<Scenario>, id: &str) -> Result<Option<Scenario>, ManufacturingError> {
+    if items.len() != 1 {
+        return Err(ManufacturingError::Unavailable(
+            "malformed planning scenario record".to_owned(),
+        ));
+    }
+    let scenario = items.into_iter().next().expect("one item");
+    if scenario.id != id {
+        return Err(ManufacturingError::Unavailable(
+            "planning scenario id mismatch".to_owned(),
+        ));
+    }
+    Ok(Some(scenario))
+}
+
+fn one_recommendation(
+    items: Vec<Recommendation>,
+    id: &str,
+) -> Result<Option<Recommendation>, ManufacturingError> {
+    if items.len() != 1 {
+        return Err(ManufacturingError::Unavailable(
+            "malformed recommendation record".to_owned(),
+        ));
+    }
+    let recommendation = items.into_iter().next().expect("one item");
+    if recommendation.id != id {
+        return Err(ManufacturingError::Unavailable(
+            "recommendation id mismatch".to_owned(),
+        ));
+    }
+    Ok(Some(recommendation))
+}
+
 fn rec_command_of(body: &str) -> Result<RecommendationCommand, ManufacturingError> {
     let data = data_of(body)?;
     let malformed =
@@ -793,11 +852,15 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>> {
         Box::pin(async move {
             self.check_record(id, "specification id is required")?;
-            match self.list_specs().await {
-                Ok(page) => Ok(page.items.into_iter().find(|spec| spec.id == id)),
-                Err(ManufacturingError::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
+            let suffix = format!("/manufacturing/specifications?specification={}", escape(id));
+            let reply = match self.get(&suffix) {
+                Ok(reply) => reply,
+                Err(ManufacturingError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let data = data_of(&reply.body)?;
+            let items = specs_of(rows_of(data.get("specifications"), "specifications")?)?;
+            one_spec(items, id)
         })
     }
 
@@ -813,11 +876,15 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>> {
         Box::pin(async move {
             self.check_record(id, "planning scenario id is required")?;
-            match self.list_scenarios().await {
-                Ok(page) => Ok(page.items.into_iter().find(|scenario| scenario.id == id)),
-                Err(ManufacturingError::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
+            let suffix = format!("/planning/workspace?scenario={}", escape(id));
+            let reply = match self.get(&suffix) {
+                Ok(reply) => reply,
+                Err(ManufacturingError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let data = data_of(&reply.body)?;
+            let items = scenarios_of(rows_of(data.get("scenarios"), "scenarios")?)?;
+            one_scenario(items, id)
         })
     }
 
@@ -992,14 +1059,39 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn list_scenario_recommendations<'a>(
+        &'a self,
+        scenario_id: &'a str,
+    ) -> Fut<'a, RecommendationPage> {
+        Box::pin(async move {
+            self.check_record(scenario_id, "planning scenario id is required")?;
+            let suffix = format!("/planning/workspace?scenario={}", escape(scenario_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items =
+                recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
+            if items.iter().any(|rec| rec.scenario_id != scenario_id) {
+                return Err(ManufacturingError::Unavailable(
+                    "recommendation scenario mismatch".to_owned(),
+                ));
+            }
+            Ok(RecommendationPage { items })
+        })
+    }
+
     fn get_recommendation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Recommendation>> {
         Box::pin(async move {
             self.check_record(id, "recommendation id is required")?;
-            match self.list_recommendations().await {
-                Ok(page) => Ok(page.items.into_iter().find(|rec| rec.id == id)),
-                Err(ManufacturingError::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
+            let suffix = format!("/planning/workspace?recommendation={}", escape(id));
+            let reply = match self.get(&suffix) {
+                Ok(reply) => reply,
+                Err(ManufacturingError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let data = data_of(&reply.body)?;
+            let items =
+                recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
+            one_recommendation(items, id)
         })
     }
 
