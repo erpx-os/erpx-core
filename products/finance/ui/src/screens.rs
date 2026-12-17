@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros, parse_minor,
     post_command_key, reconcile_key, reverse_key, valid_date, validate_journal,
-    validate_journal_edit, AccountRef, BankPage, BankTransaction, ChartRef, CreatedJournal,
+    validate_journal_edit, Access, AccountRef, BankPage, BankTransaction, ChartRef, CreatedJournal,
     EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
     JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, PaymentCandidate,
     PeriodRef, PostedJournal, Reconciled, ReversedJournal, Voided,
@@ -186,16 +186,25 @@ fn invoice_detail(detail: &InvoiceDetail) -> Element {
     }
 }
 
-pub fn can_void(detail: &InvoiceDetail) -> bool {
+fn void_shape(detail: &InvoiceDetail) -> bool {
     detail.invoice.state == "draft"
         && detail.version >= 1
         && detail.kind == "receivable"
         && detail.source_type == "standalone"
 }
 
+pub fn can_void(detail: &InvoiceDetail) -> bool {
+    void_shape(detail) && detail.access.can_write()
+}
+
 pub fn void_note(detail: &InvoiceDetail) -> Option<String> {
     if detail.invoice.state == "voided" {
         Some("This invoice was voided.".to_owned())
+    } else if void_shape(detail) && !detail.access.can_write() {
+        Some(
+            "Your role can view this invoice but cannot void it. Voiding needs the finance.write permission."
+                .to_owned(),
+        )
     } else if detail.invoice.state == "draft" && !can_void(detail) {
         Some("Only standalone draft sales invoices can be voided here.".to_owned())
     } else {
@@ -457,12 +466,17 @@ pub fn edit_basis(detail: &JournalDetail) -> Option<EditBasis> {
 }
 
 pub fn can_correct(detail: &JournalDetail) -> bool {
-    edit_basis(detail).is_some()
+    edit_basis(detail).is_some() && detail.access.can_write()
 }
 
 pub fn correct_note(detail: &JournalDetail) -> Option<String> {
     if can_correct(detail) {
         None
+    } else if edit_basis(detail).is_some() && !detail.access.can_write() {
+        Some(
+            "Your role can view this journal but cannot correct it. Correcting needs the finance.write permission."
+                .to_owned(),
+        )
     } else if detail.journal.state == "draft" {
         Some(
             "Only the current manual draft can be corrected here, with its chart and currency unchanged."

@@ -2631,6 +2631,15 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let got_roster = roster.read();
     let got_visit = visit.read();
     let got_complete = complete.read();
+    let got_billing = billing.read();
+    let saved_billing = match view((*got_billing).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let billing_error = match view((*got_billing).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let detail_job = match view((*got).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.job.clone()),
         _ => None,
@@ -2669,8 +2678,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_resume
+    let shown_job = saved_billing
         .clone()
+        .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
@@ -2680,6 +2690,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
+    let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
     let got_open_ctx = open_ctx.read();
     let got_opened = opened.read();
     let open_error = match view((*got_opened).as_ref()) {
@@ -2721,16 +2732,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
     let show_visit_exception =
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
+    let show_billing_release =
+        shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
+    let billing_key_error_now = billing_key_error.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
     let complete_reason_now = complete_reason.read().clone();
     let resume_reason_now = resume_reason.read().clone();
     let visit_exception_reason_now = visit_exception_reason.read().clone();
+    let billing_reason_now = billing_reason.read().clone();
     let open_owner_now = open_owner_pick.read().clone();
     let open_priority_now = open_priority_pick.read().clone();
     let open_title_now = open_title.read().clone();

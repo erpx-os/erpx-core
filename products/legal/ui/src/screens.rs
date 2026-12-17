@@ -1518,7 +1518,7 @@ fn link_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                                     Some(clean) if clean == submit_id => validation.set(Some(
                                         "Choose another record.".to_owned(),
                                     )),
-                                    Some(clean) if !valid_relation(&picked_relation) => {
+                                    Some(_) if !valid_relation(&picked_relation) => {
                                         validation.set(Some(
                                             "Choose how the records relate.".to_owned(),
                                         ))

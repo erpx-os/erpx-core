@@ -854,7 +854,7 @@ fn switcher_context_with_workspace_escapes_key_and_parses_roles() {
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
-        "https://account.example.test/api/v1/account/switcher-context?workspace=https%3Ax.test%2Flaunch%3Fa%3D1%26b%3D2"
+        "https://account.example.test/api/v1/account/switcher-context?workspace=https%3A%2F%2Fx.test%2Flaunch%3Fa%3D1%26b%3D2"
     );
 }
 
@@ -1051,7 +1051,7 @@ fn select_role_rejects_invalid_inputs_without_a_transport_call() {
     long_assignment.assignment_id = "a".repeat(129);
     cases.push(long_assignment);
     let mut dotted_key = role_selection();
-    dotted_key.key = "bad.key-123456".to_owned();
+    dotted_key.key = "bad/key-123456".to_owned();
     cases.push(dotted_key);
     let mut short_key = role_selection();
     short_key.key = "short".to_owned();
