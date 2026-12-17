@@ -149,6 +149,15 @@ fn require_approved(
     validate_menu_definition(definition, approved)
 }
 
+fn pending_hidden(context: &MenuPublishContext) -> bool {
+    !context.has_publish_permission
+        && context
+            .actor_id
+            .as_deref()
+            .is_some_and(|actor| !actor.trim().is_empty())
+        && !context.company_id.trim().is_empty()
+}
+
 fn permitted_fields(definition: &MenuDefinition, roles: &BTreeSet<String>) -> BTreeSet<String> {
     definition
         .fields
@@ -158,6 +167,45 @@ fn permitted_fields(definition: &MenuDefinition, roles: &BTreeSet<String>) -> BT
         })
         .map(|field| field.name.clone())
         .collect()
+}
+
+fn redact_published(
+    definition: MenuDefinition,
+    menu_id: &str,
+    company_id: &str,
+    roles: &BTreeSet<String>,
+) -> Option<MenuDefinition> {
+    if definition.id != menu_id || definition.company_id != company_id {
+        return None;
+    }
+    let permitted = permitted_fields(&definition, roles);
+    if permitted.is_empty() {
+        return None;
+    }
+    let mut definition = definition;
+    definition
+        .fields
+        .retain(|field| permitted.contains(&field.name));
+    Some(definition)
+}
+
+fn submission_field_not_permitted() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Forbidden,
+        "MENU_SUBMISSION_FIELD_NOT_PERMITTED",
+        "The submission includes a field that the actor may not set.",
+    )
+}
+
+fn authorized_fields(
+    definition: &MenuDefinition,
+    roles: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, BusinessError> {
+    let permitted = permitted_fields(definition, roles);
+    if permitted.is_empty() {
+        return Err(submission_field_not_permitted());
+    }
+    Ok(permitted)
 }
 
 pub struct SupplementaryMenuBackend {
@@ -286,6 +334,9 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .ok_or_else(unavailable)?
                 .clone();
             let context = self.context(request.headers, request.holding_slug)?;
+            if pending_hidden(&context) {
+                return Ok(None);
+            }
             let menu_id = request.menu_id.to_owned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -336,15 +387,10 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     let menu_id = menu_id.clone();
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
-                        let mut definition =
-                            published_http(&mut ports, &context, &menu_id).await?;
-                        if let Some(definition) = &mut definition {
-                            let permitted = permitted_fields(definition, &roles);
-                            definition
-                                .fields
-                                .retain(|field| permitted.contains(&field.name));
-                        }
-                        Ok(definition)
+                        let definition = published_http(&mut ports, &context, &menu_id).await?;
+                        Ok(definition.and_then(|definition| {
+                            redact_published(definition, &menu_id, &context.company_id, &roles)
+                        }))
                     })
                 })
                 .await
@@ -419,7 +465,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                                     &context.approved_extension_fields,
                                 )?;
                                 context.authorized_fields =
-                                    permitted_fields(&definition, &context.actor_roles);
+                                    authorized_fields(&definition, &context.actor_roles)?;
                             }
                         }
                         submit_menu_http(&mut ports, &context, &menu_id, &input, &key).await
@@ -451,7 +497,10 @@ pub fn supplementary_menu_router(
 
 #[cfg(test)]
 mod submission_context_tests {
-    use super::{SupplementaryMenuBackend, parse_roles, permitted_fields, require_approved};
+    use super::{
+        SupplementaryMenuBackend, authorized_fields, parse_roles, pending_hidden, permitted_fields,
+        redact_published, require_approved,
+    };
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
     use erpx_agent_server::public::supplementary_menu::{
         MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
@@ -652,5 +701,75 @@ mod submission_context_tests {
         let error =
             require_approved(&core, &set(&["core.note", "menu.hours", "menu.audit"])).unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+    }
+
+    #[test]
+    fn pending_hidden_only_for_authenticated_without_permission() {
+        use erpx_agent_server::public::supplementary_menu_http::MenuPublishContext;
+        fn context(
+            actor_id: Option<&str>,
+            company_id: &str,
+            has_publish_permission: bool,
+        ) -> MenuPublishContext {
+            MenuPublishContext {
+                actor_id: actor_id.map(str::to_owned),
+                company_id: company_id.to_owned(),
+                has_publish_permission,
+                approved_extension_fields: BTreeSet::new(),
+            }
+        }
+        assert!(!pending_hidden(&context(Some("u-1"), "co-1", true)));
+        assert!(pending_hidden(&context(Some("u-1"), "co-1", false)));
+        assert!(!pending_hidden(&context(None, "co-1", false)));
+        assert!(!pending_hidden(&context(Some(""), "co-1", false)));
+        assert!(!pending_hidden(&context(Some("u-1"), "", false)));
+    }
+
+    #[test]
+    fn redact_published_hides_definition_without_permitted_fields() {
+        let mut restricted = definition();
+        for field in &mut restricted.fields {
+            field.audience = vec!["managers".to_owned()];
+        }
+        assert!(
+            redact_published(restricted.clone(), "menu-1", "co-1", &set(&["auditors"])).is_none()
+        );
+        assert!(redact_published(restricted, "menu-1", "co-1", &set(&["managers"])).is_some());
+    }
+
+    #[test]
+    fn redact_published_filters_fields_and_requires_identity() {
+        let redacted =
+            redact_published(definition(), "menu-1", "co-1", &set(&["managers"])).unwrap();
+        let names: Vec<&str> = redacted
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["note", "hours"]);
+        assert!(redact_published(definition(), "menu-2", "co-1", &set(&["managers"])).is_none());
+        assert!(redact_published(definition(), "menu-1", "co-2", &set(&["managers"])).is_none());
+    }
+
+    #[test]
+    fn authorized_fields_denies_actor_without_any_permitted_field() {
+        let mut restricted = definition();
+        for field in &mut restricted.fields {
+            field.audience = vec!["managers".to_owned()];
+        }
+        let error = authorized_fields(&restricted, &set(&["auditors"])).unwrap_err();
+        assert_eq!(error.code, "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+        assert_eq!(
+            error.kind,
+            erpx_platform_shared_server::public::FailureKind::Forbidden
+        );
+        assert_eq!(
+            authorized_fields(&restricted, &set(&["managers"])).unwrap(),
+            set(&["audit", "hours", "note"])
+        );
+        assert_eq!(
+            authorized_fields(&definition(), &BTreeSet::new()).unwrap(),
+            set(&["note"])
+        );
     }
 }

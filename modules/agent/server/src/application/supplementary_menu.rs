@@ -468,6 +468,40 @@ pub struct MenuPublishInput {
     pub version_in_use: i64,
 }
 
+fn adjust_narrowing(
+    published: &MenuDefinition,
+    draft: &MenuDefinition,
+    assessment: &MenuImpactAssessment,
+) -> MenuImpactAssessment {
+    let narrowed = published.fields.iter().any(|before| {
+        before.audience.is_empty()
+            && draft
+                .fields
+                .iter()
+                .find(|after| after.name == before.name)
+                .is_some_and(|after| !after.audience.is_empty())
+    });
+    if !narrowed || assessment.impact.contains(MenuImpactReason::AudienceNarrowed) {
+        return assessment.clone();
+    }
+    let mut adjusted = assessment.clone();
+    adjusted.impact.reasons.push(MenuImpactReason::AudienceNarrowed);
+    let rank = |level: &MenuImpactLevel| match *level {
+        MenuImpactLevel::Low => 0,
+        MenuImpactLevel::Medium => 1,
+        MenuImpactLevel::Unknown => 2,
+        MenuImpactLevel::High => 3,
+    };
+    adjusted.impact.level = adjusted
+        .impact
+        .reasons
+        .iter()
+        .map(|reason| reason.level())
+        .max_by_key(rank)
+        .unwrap_or(MenuImpactLevel::Low);
+    adjusted
+}
+
 pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
     ports: &mut P,
     input: &MenuPublishInput,
@@ -507,7 +541,11 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         }
         None => (draft, None),
     };
-    let assessment = classify_menu_impact(&published, &draft);
+    let assessment = adjust_narrowing(
+        &published,
+        &draft,
+        &classify_menu_impact(&published, &draft),
+    );
     let record = match &stored_gate {
         Some(stored_gate) => {
             let mut stored_assessment = stored_gate.assessment.clone();
@@ -1454,6 +1492,64 @@ mod tests {
         assert_eq!(record.assessment.draft_version, 2);
         assert_eq!(record.version_in_use, 1);
         assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_universal_field_narrowed_by_audience_requires_review() {
+        let published = definition(MenuDefinitionState::Published, 1);
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned()];
+        let raw = classify_menu_impact(&published, &draft);
+        assert_eq!(raw.impact.level, MenuImpactLevel::Medium);
+        assert!(raw
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
+        let mut fake = store();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(gate
+            .assessment
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
+        assert!(gate
+            .assessment
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed));
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert!(saved.fields[0].audience.is_empty());
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending.version, 2);
+        assert_eq!(pending.fields[0].audience, vec!["managers".to_owned()]);
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(fake.published_gate.is_none());
+        let again = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
     }
 
     #[tokio::test]
