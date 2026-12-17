@@ -1,13 +1,13 @@
 # P02-APP · Installable Products and API Compatibility
 
-Status: design draft for Foundation; no runtime installation from this document yet.
+Status: design contract with partial runtime. The catalog registry lifecycle and verify route exist in code and tests; opening an independently installed product from the running Shell is not yet proven (see Limitations).
 All sample data is fictional, for testing contract reading only; not actual test results.
 
 ## Owner and Scope
 
-- This contract's owner: App Catalog and `platform/contracts/` own the manifest format and installation rules.
+- This contract's owner: App Catalog in `platform/catalog/` owns the manifest format and installation rules.
 - Product owner: modules and `products/<id>/ui/` declare their own product ID, permissions, and opening routes.
-- `platform/contracts/` holds shared types for context, window, command ID, API version, and manifest.
+- Shared context and command types live with their owners (for example `platform/client/`); the manifest types live in `platform/catalog/src/manifest.rs`. `platform/contracts/` holds TypeScript shared types and does not define the Rust manifest.
 - This contract does not define SQL, Axum, Dioxus, data tables, or internal storage details.
 
 ## Manifest Required for Every Product
@@ -21,7 +21,9 @@ All sample data is fictional, for testing contract reading only; not actual test
 | APIs provided and required | The contract major version the product provides, and the minimum major version it requires from other owners. |
 | Permissions and routes | Required permissions, primary routes, and deep links that reopen at the same place. |
 | Dependent modules | Modules that must be installed first, and the minimum version of each. |
-| Data migration | Migrations to run, whether they are reversible, and legacy data that must be preserved. |
+| Data migration | Migrations to run, whether they are reversible, and legacy data that must be preserved. The manifest carries migration id and reversibility only. |
+| Schema | Must equal the supported schema version (1); unknown fields are rejected. |
+| Entrypoint and companies | Entrypoint must appear in routes; companies list scopes where the product may open; an empty list means unrestricted. |
 
 ## Compatibility Rules for N and N−1
 
@@ -41,7 +43,7 @@ When a contract changes, test callers of both N and N−1 and state the adapter 
 2. Package correctly signed, ID unique, dependent modules complete, and API range within N and N−1.
 3. Installer holds install permission, end user holds use permission, and company matches the context that opened the product.
 4. Opening from the same deep link yields the same page and state standalone, in Shell, and in a separate window.
-5. Upgrade succeeds only after permission checks, digest checks, and complete migration runs; then switch the active version to the new one.
+5. Upgrade succeeds only after permission checks, digest checks, and complete migration runs; then switch the active version to the new one (requirement; not yet executed — see Limitations).
 
 ## Cases That Must Be Rejected
 
@@ -59,7 +61,7 @@ Every rejected case must not open the rejected version's pages or menus, and mus
 Installation, enabling, menu visibility, and user permission are four separate states; never merge them into one step.
 
 - Successful installation means the package is on the machine; it does not yet mean users can open or use it.
-- Enabling must pass signature, digest, dependent-module, API, and migration checks before switching versions.
+- Enabling must pass signature, digest, dependent-module, API, and migration checks before switching versions (requirement; not yet executed — see Limitations).
 - Disabling must block both menus and deep links immediately, even if users bookmarked the old route.
 - Uninstalling must ask separately whether to keep or delete data; never delete data implicitly as part of package removal.
 - Failed upgrade: keep the currently enabled existing version and its data, with a stated path to continue or roll back.
@@ -82,7 +84,7 @@ Installation, enabling, menu visibility, and user permission are four separate s
 
 ## Limitations
 
-- This document is design only; do not claim runtime support until evidence from P03 and P08 exists.
+- Do not claim full runtime support until P03 and P08 evidence exists. Proven in code/tests today: signed manifest validation, N/N-1 checks, install/enable/disable/rollback/uninstall/open grants, and the `/api/v1/catalog/verify` route (mounted only in the private-development composition behind the `existing-business` feature). Unproven: supply of live trust keys to a running host, opening a catalog-installed product from the running Dioxus Shell, and executed data migrations (enable stages and switches versions; it does not run migrations).
 - Support covers only N and N−1. Extending to N−2 requires separate justification, maintenance cost, and test evidence.
 - Package size figures, build times, and speed rates remain undetermined until measured against the criteria in the architecture.
 - This document does not decide data-retention policy after uninstall, cross-company data migration, or Enterprise permissions.
