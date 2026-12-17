@@ -94,34 +94,6 @@ pub fn application_rows(page: &ApplicationPage) -> Vec<Row> {
     page.items.iter().map(application_row).collect()
 }
 
-pub fn find_requisition<'a>(page: &'a RequisitionPage, id: &str) -> Option<&'a Requisition> {
-    page.items.iter().find(|req| req.id == id)
-}
-
-pub fn find_application<'a>(page: &'a ApplicationPage, id: &str) -> Option<&'a Application> {
-    page.items.iter().find(|app| app.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_requisition(page: &RequisitionPage, id: &str) -> Pick {
-    match find_requisition(page, id) {
-        Some(req) => Pick::Show(req.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_application(page: &ApplicationPage, id: &str) -> Pick {
-    match find_application(page, id) {
-        Some(app) => Pick::Show(app.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 pub const STAGES: [&str; 7] = [
     "applied",
     "interview",
@@ -2029,10 +2001,6 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         }
     }
     let want = picked.read().clone();
-    let listed = match (&want, view((*got).as_ref())) {
-        (Some(id), View::Ready(ready)) => find_application(ready, id).cloned(),
-        _ => None,
-    };
     let got_record = record.read();
     let detail_now = match view((*got_record).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.clone()),
@@ -2684,8 +2652,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                 section { class: "rec-card", aria_label: "Application record",
                     div { class: "rec-detail-head",
                         h2 { class: "rec-h2",
-                            if let Some(app) = &listed {
-                                "Application · {app.candidate}"
+                            if let Some(detail) = &detail_now {
+                                "Application · {detail.application.candidate}"
                             } else {
                                 "Application {id}"
                             }

@@ -7,10 +7,7 @@ use erpx_recruit_product_ui::port::{
     Application, ApplicationDetail, ApplicationPage, Fut, HttpRecruitPort, RecruitError,
     RecruitPort, Requisition, RequisitionPage,
 };
-use erpx_recruit_product_ui::screens::{
-    Pick, application_rows, error_line, find_application, find_requisition, pick_application,
-    pick_requisition, requisition_rows, retryable,
-};
+use erpx_recruit_product_ui::screens::{application_rows, error_line, requisition_rows, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -204,7 +201,7 @@ impl RecruitPort for Mock {
 }
 
 #[test]
-fn mock_requisition_list_then_record_selection() {
+fn mock_requisition_list_then_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_requisitions()).expect("requisition page");
     let rows = requisition_rows(&page);
@@ -212,22 +209,16 @@ fn mock_requisition_list_then_record_selection() {
     assert_eq!(rows[0].title, "Engineer");
     assert_eq!(rows[0].sub, "open · 3 openings");
     assert_eq!(rows[0].amount, "2027-01-15");
-    assert_eq!(
-        pick_requisition(&page, "req2"),
-        Pick::Show("req2".to_owned())
-    );
-    assert_eq!(
-        pick_requisition(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
-    assert!(find_requisition(&page, "req1").is_some());
     let found = run(mock.get_requisition("req2")).expect("requisition read");
     assert_eq!(found.map(|req| req.title), Some("Designer".to_owned()));
-    assert_eq!(run(mock.get_requisition("gone")).expect("missing read"), None);
+    assert_eq!(
+        run(mock.get_requisition("gone")).expect("missing read"),
+        None
+    );
 }
 
 #[test]
-fn mock_application_list_then_record_selection() {
+fn mock_application_list_then_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_applications()).expect("application page");
     let rows = application_rows(&page);
@@ -235,17 +226,20 @@ fn mock_application_list_then_record_selection() {
     assert_eq!(rows[0].title, "Engineer");
     assert_eq!(rows[0].sub, "Jane Doe");
     assert_eq!(rows[0].amount, "interview");
-    assert_eq!(
-        pick_application(&page, "app1"),
-        Pick::Show("app1".to_owned())
-    );
-    assert_eq!(
-        pick_application(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_application(&page, "app2").is_some());
     let found = run(mock.get_application("app1")).expect("application read");
     assert_eq!(found.map(|app| app.candidate), Some("Jane Doe".to_owned()));
+    assert_eq!(
+        run(mock.get_application("nope")).expect("missing read"),
+        None
+    );
+    let detail = run(mock.get_application_detail("app2"))
+        .expect("application detail read")
+        .expect("some detail");
+    assert_eq!(detail.application.id, "app2");
+    assert_eq!(
+        run(mock.get_application_detail("nope")).expect("missing detail read"),
+        None
+    );
 }
 
 #[test]
@@ -254,14 +248,6 @@ fn empty_pages_have_no_rows() {
     let applications = ApplicationPage { items: Vec::new() };
     assert!(requisition_rows(&requisitions).is_empty());
     assert!(application_rows(&applications).is_empty());
-    assert_eq!(
-        pick_requisition(&requisitions, "x"),
-        Pick::Missing("x".to_owned())
-    );
-    assert_eq!(
-        pick_application(&applications, "x"),
-        Pick::Missing("x".to_owned())
-    );
 }
 
 #[test]
@@ -643,6 +629,54 @@ fn http_denied_lists_are_unauthorized_not_empty() {
 }
 
 #[test]
+fn http_denied_by_id_detail_reads_are_unauthorized() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"TALENT_PRIVACY_FORBIDDEN","message":"Candidate data requires Talent reviewer access."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_requisition("req1")).expect_err("denied detail must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions/req1"
+    );
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_requisition("req1")).expect_err("signed-out detail must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_application_detail("app1")).expect_err("denied detail must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications/app1/detail"
+    );
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_application_detail("app1")).expect_err("signed-out detail must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
 fn http_transport_detail_reads_are_unavailable() {
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_requisition("req1")).expect_err("must be unavailable");
@@ -687,7 +721,8 @@ fn http_validation_errors_stay_local() {
         RecruitError::Invalid("holding slug is required".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let port = http(Rec::new(200, "{}"));
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
     let err = run(port.get_requisition("")).expect_err("empty id must fail");
     assert_eq!(
         err,
@@ -698,6 +733,12 @@ fn http_validation_errors_stay_local() {
         err,
         RecruitError::Invalid("application id is required".to_owned())
     );
+    let err = run(port.get_application_detail("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("application id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]

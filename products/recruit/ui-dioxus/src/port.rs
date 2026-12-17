@@ -818,11 +818,6 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
     })
 }
 
-#[cfg(test)]
-fn detail_of(row: &Value) -> Result<ApplicationDetail, RecruitError> {
-    detail_at(row, None)
-}
-
 fn detail_full(data: &Value) -> Result<ApplicationDetail, RecruitError> {
     let raw = data
         .get("application")
@@ -1529,7 +1524,7 @@ mod tests {
 
     use super::{
         ApplicationAction, OfferAction, ProposalAction, Recommendation, RecruitError, change_body,
-        detail_full, detail_of, offer_body, offer_change_body, offer_change_receipt_of,
+        detail_full, offer_body, offer_change_body, offer_change_receipt_of,
         offer_create_receipt_of, proposal_body, proposal_change_body, proposal_create_receipt_of,
         proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
         requisition_create_receipt_of, valid_command_key,
@@ -1547,7 +1542,7 @@ mod tests {
             "retention_until": "2028-01-01",
             "owner_eligible": 1
         });
-        let detail = detail_of(&row).expect("detail");
+        let detail = detail_full(&json!({"application": row})).expect("detail");
         assert_eq!(detail.application.id, "app1");
         assert_eq!(detail.requisition_id.as_deref(), Some("req1"));
         assert_eq!(detail.candidate_email.as_deref(), Some("jane@example.test"));
@@ -1564,7 +1559,7 @@ mod tests {
             "status": "applied",
             "owner_eligible": false
         });
-        let detail = detail_of(&row).expect("detail");
+        let detail = detail_full(&json!({"application": row})).expect("detail");
         assert_eq!(detail.owner_eligible, Some(false));
         assert_eq!(detail.requisition_id, None);
     }
@@ -1575,7 +1570,10 @@ mod tests {
             json!({"id":"a1","job_title":"E","candidate_name":"J","status":"applied","owner_eligible":2}),
             json!({"id":"a1","job_title":"E","candidate_name":"J","status":"applied","candidate_email":7}),
         ] {
-            assert!(detail_of(&row).is_err(), "row: {row}");
+            assert!(
+                detail_full(&json!({"application": row})).is_err(),
+                "row: {row}"
+            );
         }
     }
 
