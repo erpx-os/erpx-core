@@ -20,6 +20,8 @@ type Error = SupplementaryMenuError;
 
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -77,7 +79,13 @@ impl SupplementaryMenuBackend {
         Ok(MenuPublishContext {
             actor_id: single_header(headers, CONTEXT_USER)?,
             company_id: single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default(),
-            has_publish_permission: false,
+            has_publish_permission: single_header(headers, CONTEXT_PERMISSIONS)?
+                .map(|value| {
+                    value
+                        .split(',')
+                        .any(|permission| permission == MENU_PUBLISH_PERMISSION)
+                })
+                .unwrap_or(false),
             approved_extension_fields: self.approved_extension_fields.clone(),
         })
     }
