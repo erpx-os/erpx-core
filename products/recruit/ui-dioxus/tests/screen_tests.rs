@@ -4,8 +4,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
-    Application, ApplicationDetail, ApplicationPage, Fut, HttpRecruitPort, RecruitError,
-    RecruitPort, Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt,
+    Application, ApplicationDetail, ApplicationPage, CandidatePrivacy, Fut, HttpRecruitPort,
+    PrivacyAction, PrivacyReceipt, RecruitError, RecruitPort, Requisition, RequisitionAction,
+    RequisitionPage, RequisitionReceipt,
 };
 use erpx_recruit_product_ui::screens::{application_rows, error_line, requisition_rows, retryable};
 
@@ -101,6 +102,7 @@ impl Transport for Rec {
 struct Mock {
     requisitions: Vec<Requisition>,
     applications: Vec<Application>,
+    privacy: Option<CandidatePrivacy>,
     fail: Option<RecruitError>,
 }
 
@@ -151,6 +153,19 @@ impl Mock {
                     state: "applied".to_owned(),
                 },
             ],
+            privacy: Some(CandidatePrivacy {
+                id: "cand1".to_owned(),
+                status: "active".to_owned(),
+                version: 3,
+                retention_until: "2028-01-01".to_owned(),
+                privacy_hold: false,
+                can_hold: Some(true),
+                can_release: Some(false),
+                can_withdraw: Some(true),
+                can_erase: Some(false),
+                history: Vec::new(),
+                purchase: None,
+            }),
             fail: None,
         }
     }
@@ -223,6 +238,54 @@ impl RecruitPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_candidate_privacy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<CandidatePrivacy>> {
+        let found = self
+            .privacy
+            .as_ref()
+            .filter(|view| view.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn change_candidate_privacy<'a>(
+        &'a self,
+        id: &'a str,
+        action: PrivacyAction,
+        expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PrivacyReceipt> {
+        let status = match action {
+            PrivacyAction::Withdraw => "withdrawn",
+            PrivacyAction::Erase => "erased",
+            PrivacyAction::Hold | PrivacyAction::Release => "active",
+        };
+        let hold = match action {
+            PrivacyAction::Hold => Some(true),
+            PrivacyAction::Release | PrivacyAction::Erase => Some(false),
+            PrivacyAction::Withdraw => Some(false),
+        };
+        let receipt = PrivacyReceipt {
+            id: id.to_owned(),
+            status: status.to_owned(),
+            version: expected_version + 1,
+            privacy_hold: hold,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
             }
         })
     }
@@ -1093,5 +1156,217 @@ fn http_change_requisition_errors_and_local_validation() {
         err,
         RecruitError::Invalid("requisition id is required".to_owned())
     );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_privacy_read_and_change() {
+    let mock = Mock::sample();
+    let view = run(mock.get_candidate_privacy("cand1"))
+        .expect("privacy read")
+        .expect("some privacy view");
+    assert_eq!(view.status, "active");
+    assert_eq!(view.version, 3);
+    assert_eq!(view.can_hold, Some(true));
+    assert_eq!(view.can_erase, Some(false));
+    assert_eq!(
+        run(mock.get_candidate_privacy("gone")).expect("missing read"),
+        None
+    );
+    let receipt = run(mock.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect("change receipt");
+    assert_eq!(receipt.id, "cand1");
+    assert_eq!(receipt.status, "withdrawn");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.privacy_hold, Some(false));
+}
+
+#[test]
+fn http_get_candidate_privacy_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":true},"actions":{"hold":false,"release":true,"withdraw":true,"erase":false},"history":[{"id":"ev1","action":"hold","candidateVersion":2,"createdAt":1760000000000}],"purchase":{"newWork":true,"settleExisting":true,"history":true,"revision":"r9"}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_candidate_privacy("cand1")).expect("privacy view");
+    let view = got.expect("some privacy view");
+    assert_eq!(view.id, "cand1");
+    assert_eq!(view.status, "active");
+    assert_eq!(view.version, 3);
+    assert_eq!(view.retention_until, "2028-01-01");
+    assert!(view.privacy_hold);
+    assert_eq!(view.can_hold, Some(false));
+    assert_eq!(view.can_release, Some(true));
+    assert_eq!(view.can_withdraw, Some(true));
+    assert_eq!(view.can_erase, Some(false));
+    assert_eq!(view.history.len(), 1);
+    assert_eq!(view.history[0].action, "hold");
+    assert_eq!(view.history[0].candidate_version, 2);
+    assert_eq!(view.history[0].created_at, 1760000000000);
+    let purchase = view.purchase.expect("purchase");
+    assert!(purchase.new_work && purchase.settle_existing && purchase.history);
+    assert_eq!(purchase.revision, "r9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/candidates/cand1/privacy"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_candidate_privacy_not_found_and_denied() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"CANDIDATE_NOT_FOUND","message":"Candidate not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_candidate_privacy("cand9")).expect("missing privacy"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_candidate_privacy("cand9")).expect_err("generic 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CANDIDATE_PRIVACY_FORBIDDEN","message":"Choose a current Company privacy work role."}}"#,
+    ));
+    let err = run(port.get_candidate_privacy("cand1")).expect_err("denied privacy must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_candidate_privacy("cand1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_candidate_privacy("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("candidate id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_candidate_privacy_malformed_payloads_are_unavailable() {
+    let bodies = [
+        r#"{"data":{"actions":{}},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand2","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":false}},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand1","status":"pending","version":3,"retentionUntil":"2028-01-01","privacyHold":false}},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":"no"}},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":false},"actions":{"hold":"yes"}},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":false},"history":[{"id":"ev1","action":"freeze","candidateVersion":1,"createdAt":1}]},"context":{}}"#,
+        r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":false},"purchase":{"newWork":true}},"context":{}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_candidate_privacy("cand1")).expect_err("malformed must fail");
+        assert!(
+            matches!(err, RecruitError::Unavailable(_)),
+            "body: {body} err: {err}"
+        );
+    }
+}
+
+#[test]
+fn http_change_candidate_privacy_request_shape_and_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"cand1","status":"withdrawn","version":4,"privacyHold":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "  Candidate withdrew consent  ",
+        "rec-privacy-change-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "cand1");
+    assert_eq!(receipt.status, "withdrawn");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.privacy_hold, Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/candidates/cand1/privacy"
+    );
+    assert!(
+        calls[0].0.starts_with("POST "),
+        "method: {}",
+        calls[0].0
+    );
+    assert!(calls[0].0.contains(r#""action":"withdraw""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""expectedVersion":3"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""reason":"Candidate withdrew consent""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-privacy-change-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+}
+
+#[test]
+fn http_change_candidate_privacy_receipt_and_local_validation() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"cand1","status":"active","version":4,"privacyHold":true},"context":{}}"#,
+    ));
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("wrong status receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed candidate privacy receipt".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    for (id, version, reason, key) in [
+        ("cand1", 3, "short", "rec-privacy-change-test1"),
+        ("cand1", 0, "Candidate withdrew consent", "rec-privacy-change-test1"),
+        ("cand1", 3, "Candidate withdrew consent", "short"),
+        ("", 3, "Candidate withdrew consent", "rec-privacy-change-test1"),
+    ] {
+        let err = run(port.change_candidate_privacy(
+            id,
+            PrivacyAction::Erase,
+            version,
+            reason,
+            key,
+        ))
+        .expect_err("invalid input must fail locally");
+        assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    }
     assert!(rec.calls().is_empty());
 }

@@ -4,15 +4,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, FirstAdminInput,
-    HttpAccountPort, Invitation, Profile, ProviderContext, RevokeInput, RevokeScope, Revoked,
-    RoleSelected, RoleSelection, RoleVersion, SwitcherContext, SwitcherRole, SwitcherUser,
-    SwitcherWorkspace,
+    HttpAccountPort, Invitation, Profile, ProfileSave, ProviderContext, RevokeInput, RevokeScope,
+    Revoked, RoleSelected, RoleSelection, RoleVersion, SwitcherContext, SwitcherRole,
+    SwitcherUser, SwitcherWorkspace,
 };
 use erpx_account_product_ui::screens::{
     assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row,
-    first_admin_created_line, first_admin_issue, mint_key, password_issue, reason_issue,
-    retryable, revoked_line, role_row, role_selected_line, security_rows, view,
-    visible_decisions, workspace_row,
+    first_admin_created_line, first_admin_issue, mint_key, password_issue, profile_issue,
+    profile_saved_line, reason_issue, retryable, revoked_line, role_row, role_selected_line,
+    security_rows, view, visible_decisions, workspace_row,
 };
 use erpx_client::{Transport, TransportResponse};
 
@@ -101,7 +101,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("patch is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -1204,4 +1210,196 @@ fn first_admin_issue_mirrors_server_name_email_and_password_rules() {
     );
     let key = mint_key("account-role-selection", &["w", "a", "u"]).expect("key");
     assert_eq!(key.len(), 72);
+}
+
+fn profile_save() -> ProfileSave {
+    ProfileSave {
+        account_key: "a".repeat(64),
+        name: "  Ada Lovelace  ".to_owned(),
+        expected_name: "Ada".to_owned(),
+        language: "th".to_owned(),
+        appearance: "dark".to_owned(),
+        expected_version: 0,
+    }
+}
+
+const PROFILE_SAVED_BODY: &str = r#"{"data":{"name":"Ada Lovelace","email":"ada@example.test","preferences":{"language":"th","appearance":"dark","version":1}}}"#;
+
+#[test]
+fn save_profile_patches_exact_route_body_and_headers() {
+    let rec = Rec::new(200, PROFILE_SAVED_BODY);
+    let got = run(port(rec.clone()).save_profile(&profile_save()));
+    assert_eq!(
+        got,
+        Ok(Profile {
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            language: "th".to_owned(),
+            appearance: "dark".to_owned(),
+            version: 1,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/profile"
+    );
+    let account_fragment = format!("\"accountKey\":\"{}\"", "a".repeat(64));
+    for fragment in [
+        account_fragment.as_str(),
+        "\"name\":\"Ada Lovelace\"",
+        "\"expectedName\":\"Ada\"",
+        "\"language\":\"th\"",
+        "\"appearance\":\"dark\"",
+        "\"expectedVersion\":0",
+    ] {
+        assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
+    }
+    assert!(calls[0].0.starts_with("PATCH {"), "{}", calls[0].0);
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn save_profile_preserves_conflict_denied_invalid_and_transport() {
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"ACCOUNT_PREFERENCES_CHANGED","message":"Your account settings changed. Reload and review the current settings."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).save_profile(&profile_save())),
+        Err(AccountError::Conflict(
+            "Your account settings changed. Reload and review the current settings.".to_owned()
+        ))
+    );
+    for status in [401, 403] {
+        let denied = Rec::new(
+            status,
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use ERPX Account to change your settings."}}"#,
+        );
+        assert_eq!(
+            run(port(denied).save_profile(&profile_save())),
+            Err(AccountError::Unauthorized)
+        );
+    }
+    let invalid = Rec::new(
+        422,
+        r#"{"error":{"code":"INVALID_ACCOUNT_PREFERENCES","message":"Review your name, language and theme."}}"#,
+    );
+    assert_eq!(
+        run(port(invalid).save_profile(&profile_save())),
+        Err(AccountError::Invalid(
+            "Review your name, language and theme.".to_owned()
+        ))
+    );
+    let down = Rec::new(
+        503,
+        r#"{"error":{"code":"ACCOUNT_PREFERENCES_FAILED","message":"Your account settings could not be saved."}}"#,
+    );
+    assert_eq!(
+        run(port(down).save_profile(&profile_save())),
+        Err(AccountError::Unavailable(
+            "Your account settings could not be saved.".to_owned()
+        ))
+    );
+    let broken = Rec::down("connection refused");
+    assert_eq!(
+        run(port(broken).save_profile(&profile_save())),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn save_profile_rejects_malformed_bodies_without_fabricating_fields() {
+    for body in [
+        "not json",
+        r#"{"data":{}}"#,
+        r#"{"data":{"name":"Ada","email":"ada@example.test","preferences":{"language":"en","appearance":"system","version":-1}}}"#,
+        r#"{"data":{"name":"","email":"ada@example.test","preferences":{"language":"en","appearance":"system","version":1}}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        let got = run(port(rec).save_profile(&profile_save()));
+        assert!(
+            matches!(got, Err(AccountError::Unavailable(_))),
+            "{body}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn save_profile_rejects_invalid_inputs_without_a_transport_call() {
+    let mut cases = Vec::new();
+    let mut upper_key = profile_save();
+    upper_key.account_key = "A".repeat(64);
+    cases.push(upper_key);
+    let mut short_key = profile_save();
+    short_key.account_key = "a".repeat(63);
+    cases.push(short_key);
+    let mut blank_name = profile_save();
+    blank_name.name = "   ".to_owned();
+    cases.push(blank_name);
+    let mut control_name = profile_save();
+    control_name.name = "Ada\u{1f}Lovelace".to_owned();
+    cases.push(control_name);
+    let mut long_name = profile_save();
+    long_name.name = "n".repeat(161);
+    cases.push(long_name);
+    let mut long_expected = profile_save();
+    long_expected.expected_name = "n".repeat(161);
+    cases.push(long_expected);
+    let mut bad_language = profile_save();
+    bad_language.language = "fr".to_owned();
+    cases.push(bad_language);
+    let mut bad_appearance = profile_save();
+    bad_appearance.appearance = "sepia".to_owned();
+    cases.push(bad_appearance);
+    let mut negative_version = profile_save();
+    negative_version.expected_version = -1;
+    cases.push(negative_version);
+    let mut huge_version = profile_save();
+    huge_version.expected_version = 9_007_199_254_740_992;
+    cases.push(huge_version);
+    for input in cases {
+        let rec = Rec::new(200, PROFILE_SAVED_BODY);
+        let got = run(port(rec.clone()).save_profile(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{input:?}");
+    }
+}
+
+#[test]
+fn profile_screen_helpers_mirror_save_rules() {
+    assert_eq!(profile_issue("Ada", "en", "system"), None);
+    assert_eq!(profile_issue("  Ada Lovelace  ", "th", "dark"), None);
+    for (name, language, appearance) in [
+        ("", "en", "system"),
+        ("   ", "en", "system"),
+        ("Ada\nLovelace", "en", "system"),
+        ("Ada", "fr", "system"),
+        ("Ada", "en", "sepia"),
+    ] {
+        assert_eq!(
+            profile_issue(name, language, appearance),
+            Some("Review your name, language and theme.".to_owned()),
+            "{name:?} {language} {appearance}"
+        );
+    }
+    let long = "n".repeat(161);
+    assert!(profile_issue(&long, "en", "system").is_some());
+    assert_eq!(
+        profile_saved_line(&Profile {
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            language: "th".to_owned(),
+            appearance: "dark".to_owned(),
+            version: 1,
+        }),
+        "Profile saved. Preferences version 1."
+    );
 }

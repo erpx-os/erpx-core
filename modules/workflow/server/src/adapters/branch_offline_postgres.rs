@@ -27,10 +27,8 @@ pub const DELETE_POLICIES: &str =
     "DELETE FROM branch_offline_policies WHERE company_id=$1 AND branch_id=$2";
 pub const DELETE_REVOKED: &str =
     "DELETE FROM branch_offline_revoked WHERE company_id=$1 AND branch_id=$2";
-pub const INSERT_POLICY: &str =
-    "INSERT INTO branch_offline_policies(company_id,branch_id,field_id,policy_json) VALUES($1,$2,$3,$4)";
-pub const INSERT_REVOKED: &str =
-    "INSERT INTO branch_offline_revoked(company_id,branch_id,field_id,revoked_at) VALUES($1,$2,$3,$4)";
+pub const INSERT_POLICY: &str = "INSERT INTO branch_offline_policies(company_id,branch_id,field_id,policy_json) VALUES($1,$2,$3,$4)";
+pub const INSERT_REVOKED: &str = "INSERT INTO branch_offline_revoked(company_id,branch_id,field_id,revoked_at) VALUES($1,$2,$3,$4)";
 
 #[derive(Clone)]
 pub struct PgBranchOffline {
@@ -261,7 +259,11 @@ async fn enqueue(pool: &DatabasePool, company_id: &str, work: &QueuedWork) -> Re
         .map_err(map_error)
 }
 
-async fn record_outcome(pool: &DatabasePool, company_id: &str, outcome: &WorkOutcome) -> Result<(), Error> {
+async fn record_outcome(
+    pool: &DatabasePool,
+    company_id: &str,
+    outcome: &WorkOutcome,
+) -> Result<(), Error> {
     validate_text(&outcome.work_id)?;
     let encoded = outcome_json(outcome);
     let company = company_id.to_owned();
@@ -285,7 +287,11 @@ async fn record_outcome(pool: &DatabasePool, company_id: &str, outcome: &WorkOut
         .map_err(map_error)
 }
 
-async fn load_outcome(pool: &DatabasePool, company_id: &str, work_id: &str) -> Result<Option<WorkOutcome>, Error> {
+async fn load_outcome(
+    pool: &DatabasePool,
+    company_id: &str,
+    work_id: &str,
+) -> Result<Option<WorkOutcome>, Error> {
     let company = company_id.to_owned();
     let work_id = work_id.to_owned();
     PgUnitOfWork::new(pool.clone())
@@ -308,7 +314,11 @@ async fn load_outcome(pool: &DatabasePool, company_id: &str, work_id: &str) -> R
         .map_err(map_error)
 }
 
-async fn load_queued(pool: &DatabasePool, company_id: &str, branch_id: &str) -> Result<Vec<QueuedWork>, Error> {
+async fn load_queued(
+    pool: &DatabasePool,
+    company_id: &str,
+    branch_id: &str,
+) -> Result<Vec<QueuedWork>, Error> {
     let company = company_id.to_owned();
     let branch = branch_id.to_owned();
     PgUnitOfWork::new(pool.clone())
@@ -321,14 +331,20 @@ async fn load_queued(pool: &DatabasePool, company_id: &str, branch_id: &str) -> 
                     .bind(&branch)
                     .fetch_all(&mut *connection)
                     .await?;
-                rows.iter().map(|row| work_from_json(row)).collect()
+                rows.iter()
+                    .map(|row| work_from_json(row).map_err(PgTransactionError::from))
+                    .collect()
             })
         })
         .await
         .map_err(map_error)
 }
 
-async fn load_policies(pool: &DatabasePool, company_id: &str, branch_id: &str) -> Result<Vec<OfflinePolicy>, Error> {
+async fn load_policies(
+    pool: &DatabasePool,
+    company_id: &str,
+    branch_id: &str,
+) -> Result<Vec<OfflinePolicy>, Error> {
     let company = company_id.to_owned();
     let branch = branch_id.to_owned();
     PgUnitOfWork::new(pool.clone())
@@ -341,14 +357,20 @@ async fn load_policies(pool: &DatabasePool, company_id: &str, branch_id: &str) -
                     .bind(&branch)
                     .fetch_all(&mut *connection)
                     .await?;
-                rows.iter().map(|row| policy_from_json(row)).collect()
+                rows.iter()
+                    .map(|row| policy_from_json(row).map_err(PgTransactionError::from))
+                    .collect()
             })
         })
         .await
         .map_err(map_error)
 }
 
-async fn load_revoked(pool: &DatabasePool, company_id: &str, branch_id: &str) -> Result<Vec<RevokedField>, Error> {
+async fn load_revoked(
+    pool: &DatabasePool,
+    company_id: &str,
+    branch_id: &str,
+) -> Result<Vec<RevokedField>, Error> {
     let company = company_id.to_owned();
     let branch = branch_id.to_owned();
     PgUnitOfWork::new(pool.clone())
@@ -375,7 +397,13 @@ async fn load_revoked(pool: &DatabasePool, company_id: &str, branch_id: &str) ->
         .map_err(map_error)
 }
 
-async fn replace_policies(pool: &DatabasePool, company_id: &str, branch_id: &str, current: &[OfflinePolicy], revoked: &[RevokedField]) -> Result<(), Error> {
+async fn replace_policies(
+    pool: &DatabasePool,
+    company_id: &str,
+    branch_id: &str,
+    current: &[OfflinePolicy],
+    revoked: &[RevokedField],
+) -> Result<(), Error> {
     let company = company_id.to_owned();
     let branch = branch_id.to_owned();
     let policies: Vec<(String, String)> = current
@@ -592,7 +620,10 @@ fn bool_at(value: &serde_json::Value, key: &str) -> Result<bool, Error> {
         .ok_or_else(source_invalid)
 }
 
-fn arr_at<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a Vec<serde_json::Value>, Error> {
+fn arr_at<'a>(
+    value: &'a serde_json::Value,
+    key: &str,
+) -> Result<&'a Vec<serde_json::Value>, Error> {
     value
         .get(key)
         .and_then(serde_json::Value::as_array)
@@ -825,9 +856,25 @@ mod tests {
             INSERT_POLICY,
             INSERT_REVOKED,
         ] {
-            assert!(sql.contains("company_id"), "{sql} lacks tenant predicate");
-            assert!(sql.contains("company_id=$1"), "{sql} lacks tenant bind");
+            assert!(sql.contains("company_id"), "{sql} lacks tenant column");
             assert!(!sql.contains('?'), "{sql} uses placeholder style");
+        }
+        for sql in [
+            WORK_HASH,
+            LOAD_QUEUED,
+            LOAD_OUTCOME,
+            LOAD_POLICIES,
+            LOAD_REVOKED,
+            DELETE_POLICIES,
+            DELETE_REVOKED,
+        ] {
+            assert!(
+                sql.contains("company_id=$1"),
+                "{sql} lacks tenant predicate"
+            );
+        }
+        for sql in [INSERT_WORK, UPSERT_OUTCOME, INSERT_POLICY, INSERT_REVOKED] {
+            assert!(sql.contains("VALUES($1"), "{sql} lacks tenant bind");
         }
         assert!(LOAD_QUEUED.contains("branch_id=$2"));
         assert!(LOAD_POLICIES.contains("branch_id=$2"));
@@ -859,7 +906,9 @@ mod tests {
         let first = policy("amount", FieldMode::Ranged { min: 0, max: 9 }, 1, "rev-1");
         let duplicate = first.clone();
         assert_eq!(
-            validate_replacement(&[first, duplicate], &[]).unwrap_err().code,
+            validate_replacement(&[first, duplicate], &[])
+                .unwrap_err()
+                .code,
             "BRANCH_OFFLINE_POLICY_INVALID"
         );
         let revoked = RevokedField {

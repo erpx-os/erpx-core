@@ -938,3 +938,79 @@ fn http_save_post_sends_context_and_idempotency_once() {
     assert_eq!(keys, 1);
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
 }
+
+const LOG_JSON: &str = r#"{"id":"log-1","project_id":"project-1","user_id":"user-2","work_date":"2026-01-14","minutes":480,"state":"submitted","version":1,"reviewed_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"is_actor":false,"can_review":true}"#;
+const COST_JSON: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"submitted","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
+
+#[test]
+fn http_list_work_logs_parse_page_and_context() {
+    let body = format!(r#"{{"data":[{LOG_JSON}]}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_work_logs("project-1")).expect("log page");
+    assert_eq!(page.items.len(), 1);
+    let found = &page.items[0];
+    assert_eq!(found.id, "log-1");
+    assert_eq!(found.work_date, "2026-01-14");
+    assert_eq!(found.minutes, 480);
+    assert!(found.can_review);
+    assert!(!found.is_actor);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/work-logs"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let err = run(http(Rec::new(
+        404,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+    ))
+    .list_work_logs("gone"))
+    .expect_err("absent project must fail");
+    assert_eq!(err, ProjectsError::NotFound);
+}
+
+#[test]
+fn http_list_cost_allocations_parse_and_finance_gate() {
+    let body = format!(r#"{{"data":[{COST_JSON}]}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_cost_allocations("project-1")).expect("cost page");
+    assert_eq!(page.items.len(), 1);
+    let found = &page.items[0];
+    assert_eq!(found.amount, "150.00");
+    assert_eq!(found.currency, "THB");
+    assert_eq!(found.journal_number, "JV-7");
+    assert!(found.can_review);
+    assert!(!found.is_creator);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required for project cost actuals."}}"#,
+    ));
+    let err = run(port.list_cost_allocations("project-1")).expect_err("finance gate must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Forbidden(
+            "The finance permission is required for project cost actuals.".to_owned()
+        )
+    );
+    let bad = format!(
+        r#"{{"data":[{}]}}"#,
+        COST_JSON.replace(r#""amount_minor":"15000""#, r#""amount_minor":15000"#)
+    );
+    let err = run(http(Rec::new(200, &bad)).list_cost_allocations("project-1"))
+        .expect_err("numeric minor must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed cost allocation row in projects response".to_owned()
+        )
+    );
+}

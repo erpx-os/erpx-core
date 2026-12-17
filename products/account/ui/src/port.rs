@@ -16,6 +16,16 @@ pub struct Profile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileSave {
+    pub account_key: String,
+    pub name: String,
+    pub expected_name: String,
+    pub language: String,
+    pub appearance: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Family {
     pub handle: String,
     pub current: bool,
@@ -228,6 +238,8 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AccountError>> + Sen
 pub trait AccountPort: Send + Sync {
     fn get_profile<'a>(&'a self) -> Fut<'a, Profile>;
 
+    fn save_profile<'a>(&'a self, input: &'a ProfileSave) -> Fut<'a, Profile>;
+
     fn get_security<'a>(&'a self) -> Fut<'a, Security>;
 
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation>;
@@ -393,8 +405,44 @@ impl<T: Transport> HttpAccountPort<T> {
         .into_error())
     }
 
+    fn patch(&self, suffix: &str, body: &str) -> Result<TransportResponse, AccountError> {
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let reply = self
+            .transport
+            .patch(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
     fn fetch_profile(&self) -> Result<Profile, AccountError> {
         let reply = self.get("/api/v1/account/profile")?;
+        let data = data_of(&reply.body)?;
+        profile_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed profile in Account response".into())
+        })
+    }
+
+    fn fetch_save_profile(&self, input: &ProfileSave) -> Result<Profile, AccountError> {
+        let name = checked_profile_save(input)?;
+        let body = serde_json::json!({
+            "accountKey": input.account_key,
+            "name": name,
+            "expectedName": input.expected_name,
+            "language": input.language,
+            "appearance": input.appearance,
+            "expectedVersion": input.expected_version,
+        });
+        let reply = self.patch("/api/v1/account/profile", &body.to_string())?;
         let data = data_of(&reply.body)?;
         profile_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed profile in Account response".into())
@@ -517,6 +565,30 @@ impl FetchError {
             },
         }
     }
+}
+
+fn checked_profile_save(input: &ProfileSave) -> Result<String, AccountError> {
+    let invalid = || AccountError::Invalid("Review your name, language and theme.".into());
+    let name = input.name.trim();
+    let name_ok = !name.is_empty()
+        && name.chars().count() <= 160
+        && !name
+            .chars()
+            .any(|character| character <= '\u{1f}' || character == '\u{7f}');
+    let expected_ok = input.expected_name.chars().count() <= 160;
+    let language_ok = matches!(input.language.as_str(), "en" | "th");
+    let appearance_ok = matches!(input.appearance.as_str(), "system" | "light" | "dark");
+    let version_ok = (0..=9_007_199_254_740_991).contains(&input.expected_version);
+    if !opaque_handle(&input.account_key)
+        || !name_ok
+        || !expected_ok
+        || !language_ok
+        || !appearance_ok
+        || !version_ok
+    {
+        return Err(invalid());
+    }
+    Ok(name.to_owned())
 }
 
 fn checked_token(token: &str) -> Result<(), AccountError> {
@@ -833,6 +905,10 @@ fn data_of(body: &str) -> Result<Value, AccountError> {
 impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
     fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
         Box::pin(async move { self.fetch_profile() })
+    }
+
+    fn save_profile<'a>(&'a self, input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move { self.fetch_save_profile(input) })
     }
 
     fn get_security<'a>(&'a self) -> Fut<'a, Security> {

@@ -162,6 +162,64 @@ pub struct OfferReceipt {
     pub handoff_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyAction {
+    Hold,
+    Release,
+    Withdraw,
+    Erase,
+}
+
+impl PrivacyAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            PrivacyAction::Hold => "hold",
+            PrivacyAction::Release => "release",
+            PrivacyAction::Withdraw => "withdraw",
+            PrivacyAction::Erase => "erase",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyPurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyEvent {
+    pub id: String,
+    pub action: String,
+    pub candidate_version: i64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidatePrivacy {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub retention_until: String,
+    pub privacy_hold: bool,
+    pub can_hold: Option<bool>,
+    pub can_release: Option<bool>,
+    pub can_withdraw: Option<bool>,
+    pub can_erase: Option<bool>,
+    pub history: Vec<PrivacyEvent>,
+    pub purchase: Option<PrivacyPurchase>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub privacy_hold: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
@@ -403,6 +461,30 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Offer changes are unavailable here.".into(),
+            ))
+        })
+    }
+    fn get_candidate_privacy<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<CandidatePrivacy>> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Candidate privacy is unavailable here.".into(),
+            ))
+        })
+    }
+    fn change_candidate_privacy<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: PrivacyAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PrivacyReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Candidate privacy changes are unavailable here.".into(),
             ))
         })
     }
@@ -1377,6 +1459,183 @@ fn requisition_change_receipt_of(
     Ok(receipt)
 }
 
+fn privacy_event_of(row: &Value) -> Option<PrivacyEvent> {
+    let version = req_int(row, "candidateVersion").or_else(|| req_int(row, "candidate_version"))?;
+    let created_at = req_int(row, "createdAt").or_else(|| req_int(row, "created_at"))?;
+    Some(PrivacyEvent {
+        id: req_text(row, "id")?,
+        action: req_text(row, "action")?,
+        candidate_version: version,
+        created_at,
+    })
+}
+
+fn privacy_purchase_of(data: &Value) -> Result<Option<PrivacyPurchase>, RecruitError> {
+    match data.get("purchase") {
+        None | Some(Value::Null) => Ok(None),
+        Some(row @ Value::Object(_)) => {
+            let flag = |key: &str| -> Result<bool, RecruitError> {
+                row.get(key)
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| RecruitError::Unavailable("malformed candidate privacy".into()))
+            };
+            Ok(Some(PrivacyPurchase {
+                new_work: flag("newWork")?,
+                settle_existing: flag("settleExisting")?,
+                history: flag("history")?,
+                revision: req_text(row, "revision")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed candidate privacy".into()))?,
+            }))
+        }
+        Some(_) => Err(RecruitError::Unavailable(
+            "malformed candidate privacy".into(),
+        )),
+    }
+}
+
+fn privacy_of(data: &Value, id: &str) -> Result<CandidatePrivacy, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed candidate privacy".into());
+    let raw = data
+        .get("candidate")
+        .ok_or_else(|| RecruitError::Unavailable("missing candidate privacy".into()))?;
+    if !raw.is_object() {
+        return Err(malformed());
+    }
+    let status = req_text(raw, "status").ok_or_else(malformed)?;
+    if !matches!(status.as_str(), "active" | "withdrawn" | "erased") {
+        return Err(malformed());
+    }
+    let version = req_int(raw, "version")
+        .filter(|seen| *seen >= 1)
+        .ok_or_else(malformed)?;
+    let retention_until = req_text(raw, "retentionUntil").ok_or_else(malformed)?;
+    if !valid_date(&retention_until) {
+        return Err(malformed());
+    }
+    let privacy_hold = raw
+        .get("privacyHold")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let candidate_id = req_text(raw, "id").ok_or_else(malformed)?;
+    if candidate_id != id {
+        return Err(RecruitError::Unavailable("candidate id mismatch".into()));
+    }
+    let (can_hold, can_release, can_withdraw, can_erase) = match data.get("actions") {
+        None | Some(Value::Null) => (None, None, None, None),
+        Some(acts @ Value::Object(_)) => (
+            flag_of(acts, "hold").ok_or_else(malformed)?,
+            flag_of(acts, "release").ok_or_else(malformed)?,
+            flag_of(acts, "withdraw").ok_or_else(malformed)?,
+            flag_of(acts, "erase").ok_or_else(malformed)?,
+        ),
+        Some(_) => return Err(malformed()),
+    };
+    let rows = match data.get("history") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows.clone(),
+        Some(_) => return Err(malformed()),
+    };
+    if rows.len() > 500 {
+        return Err(malformed());
+    }
+    let mut history = Vec::with_capacity(rows.len());
+    let mut previous = 0;
+    for row in &rows {
+        let event = privacy_event_of(row).ok_or_else(malformed)?;
+        if event.candidate_version <= previous
+            || event.created_at < 0
+            || !matches!(
+                event.action.as_str(),
+                "hold" | "release" | "withdraw" | "erase"
+            )
+        {
+            return Err(malformed());
+        }
+        previous = event.candidate_version;
+        history.push(event);
+    }
+    Ok(CandidatePrivacy {
+        id: candidate_id,
+        status,
+        version,
+        retention_until,
+        privacy_hold,
+        can_hold,
+        can_release,
+        can_withdraw,
+        can_erase,
+        history,
+        purchase: privacy_purchase_of(data)?,
+    })
+}
+
+fn privacy_change_body(
+    action: PrivacyAction,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, RecruitError> {
+    if expected_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the candidate before continuing.".into(),
+        ));
+    }
+    let reason = reason.trim();
+    if !(8..=2000).contains(&reason.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give a privacy decision reason of at least 8 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn privacy_receipt_of(
+    data: &Value,
+    id: &str,
+    action: PrivacyAction,
+    expected_version: i64,
+) -> Result<PrivacyReceipt, RecruitError> {
+    let malformed = || RecruitError::Unavailable("malformed candidate privacy receipt".into());
+    let receipt = PrivacyReceipt {
+        id: req_text(data, "id").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_int(data, "version")
+            .filter(|seen| *seen >= 1)
+            .ok_or_else(malformed)?,
+        privacy_hold: match data.get("privacyHold") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(_) => return Err(malformed()),
+        },
+    };
+    let state_ok = match action {
+        PrivacyAction::Withdraw => receipt.status == "withdrawn",
+        PrivacyAction::Erase => receipt.status == "erased" && receipt.privacy_hold == Some(false),
+        PrivacyAction::Hold => {
+            receipt.privacy_hold == Some(true)
+                && matches!(receipt.status.as_str(), "active" | "withdrawn")
+        }
+        PrivacyAction::Release => {
+            receipt.privacy_hold == Some(false)
+                && matches!(receipt.status.as_str(), "active" | "withdrawn")
+        }
+    };
+    if receipt.id != id
+        || receipt.version != expected_version.saturating_add(1)
+        || receipt.privacy_hold.is_none()
+        || !state_ok
+    {
+        return Err(RecruitError::Unavailable(
+            "malformed candidate privacy receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn data_of(body: &str) -> Result<Value, RecruitError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
@@ -1657,6 +1916,41 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             offer_change_receipt_of(&data, offer_id, action, expected_version)
         })
     }
+
+    fn get_candidate_privacy<'a>(&'a self, id: &'a str) -> Fut<'a, Option<CandidatePrivacy>> {
+        Box::pin(async move {
+            check_id(id, "candidate id is required")?;
+            let suffix = format!("/candidates/{}/privacy", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["CANDIDATE_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(privacy_of(&data, id)?))
+        })
+    }
+
+    fn change_candidate_privacy<'a>(
+        &'a self,
+        id: &'a str,
+        action: PrivacyAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PrivacyReceipt> {
+        Box::pin(async move {
+            check_id(id, "candidate id is required")?;
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = privacy_change_body(action, expected_version, reason)?;
+            let suffix = format!("/candidates/{}/privacy", escape(id));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            privacy_receipt_of(&data, id, action, expected_version)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1664,12 +1958,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApplicationAction, OfferAction, ProposalAction, Recommendation, RecruitError,
-        RequisitionAction, change_body, detail_full, offer_body, offer_change_body,
-        offer_change_receipt_of, offer_create_receipt_of, proposal_body, proposal_change_body,
-        proposal_create_receipt_of, proposal_review_receipt_of, application_change_receipt_of,
-        receipt_of, requisition_body, requisition_change_body, requisition_change_receipt_of,
-        requisition_create_receipt_of, requisition_of, valid_command_key,
+        ApplicationAction, OfferAction, PrivacyAction, ProposalAction, Recommendation,
+        RecruitError, RequisitionAction, change_body, detail_full, offer_body, offer_change_body,
+        offer_change_receipt_of, offer_create_receipt_of, privacy_change_body, privacy_of,
+        privacy_receipt_of, proposal_body, proposal_change_body, proposal_create_receipt_of,
+        proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
+        requisition_change_body, requisition_change_receipt_of, requisition_create_receipt_of,
+        requisition_of, valid_command_key,
     };
 
     #[test]
@@ -2429,5 +2724,139 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn privacy_view_parses_actions_history_and_purchase() {
+        let data = json!({
+            "candidate": {"id": "cand1", "status": "active", "version": 3, "retentionUntil": "2028-01-01", "privacyHold": true},
+            "actions": {"hold": false, "release": true, "withdraw": true, "erase": false},
+            "history": [
+                {"id": "ev1", "action": "hold", "candidateVersion": 1, "createdAt": 100},
+                {"id": "ev2", "action": "withdraw", "candidate_version": 2, "created_at": 200}
+            ],
+            "purchase": {"newWork": true, "settleExisting": false, "history": true, "revision": "r9"}
+        });
+        let view = privacy_of(&data, "cand1").expect("privacy view");
+        assert_eq!(view.status, "active");
+        assert_eq!(view.version, 3);
+        assert_eq!(view.retention_until, "2028-01-01");
+        assert!(view.privacy_hold);
+        assert_eq!(view.can_hold, Some(false));
+        assert_eq!(view.can_release, Some(true));
+        assert_eq!(view.can_withdraw, Some(true));
+        assert_eq!(view.can_erase, Some(false));
+        assert_eq!(view.history.len(), 2);
+        assert_eq!(view.history[1].action, "withdraw");
+        assert_eq!(view.history[1].candidate_version, 2);
+        let purchase = view.purchase.expect("purchase");
+        assert!(purchase.new_work && purchase.history && !purchase.settle_existing);
+        assert_eq!(purchase.revision, "r9");
+        let bare = privacy_of(
+            &json!({"candidate": {"id": "cand1", "status": "erased", "version": 5, "retentionUntil": "2028-01-01", "privacyHold": false}}),
+            "cand1",
+        )
+        .expect("bare privacy view");
+        assert_eq!(bare.can_hold, None);
+        assert!(bare.history.is_empty());
+        assert_eq!(bare.purchase, None);
+    }
+
+    #[test]
+    fn privacy_view_fails_closed_on_malformed_payloads() {
+        let base = json!({
+            "candidate": {"id": "cand1", "status": "active", "version": 3, "retentionUntil": "2028-01-01", "privacyHold": false},
+            "actions": {"hold": true, "release": false, "withdraw": true, "erase": false},
+            "history": []
+        });
+        for data in [
+            json!({"actions": {}}),
+            json!({"candidate": null}),
+            json!({"candidate": {"id": "cand1", "status": "pending", "version": 3, "retentionUntil": "2028-01-01", "privacyHold": false}}),
+            json!({"candidate": {"id": "cand1", "status": "active", "version": 0, "retentionUntil": "2028-01-01", "privacyHold": false}}),
+            json!({"candidate": {"id": "cand1", "status": "active", "version": 3, "retentionUntil": "2028-13-01", "privacyHold": false}}),
+            json!({"candidate": {"id": "cand1", "status": "active", "version": 3, "retentionUntil": "2028-01-01", "privacyHold": "no"}}),
+            json!({"candidate": {"id": "cand2", "status": "active", "version": 3, "retentionUntil": "2028-01-01", "privacyHold": false}}),
+        ] {
+            assert!(privacy_of(&data, "cand1").is_err(), "data: {data}");
+        }
+        let mut patched = base.clone();
+        patched["actions"]["hold"] = json!("yes");
+        assert!(privacy_of(&patched, "cand1").is_err());
+        let mut patched = base.clone();
+        patched["history"] = json!([{"id": "e1", "action": "hold", "candidateVersion": 2, "createdAt": 1}, {"id": "e2", "action": "release", "candidateVersion": 2, "createdAt": 2}]);
+        assert!(privacy_of(&patched, "cand1").is_err());
+        let mut patched = base.clone();
+        patched["history"] = json!([{"id": "e1", "action": "freeze", "candidateVersion": 1, "createdAt": 1}]);
+        assert!(privacy_of(&patched, "cand1").is_err());
+        let mut patched = base.clone();
+        patched["history"] = json!([{"id": "e1", "action": "hold", "candidateVersion": 1, "createdAt": -1}]);
+        assert!(privacy_of(&patched, "cand1").is_err());
+        let mut patched = base.clone();
+        patched["purchase"] = json!({"newWork": true, "settleExisting": true, "history": true});
+        assert!(privacy_of(&patched, "cand1").is_err());
+        let mut patched = base.clone();
+        patched["purchase"] = json!("full");
+        assert!(privacy_of(&patched, "cand1").is_err());
+    }
+
+    #[test]
+    fn privacy_change_body_matches_owner_contract() {
+        for (action, wire) in [
+            (PrivacyAction::Hold, "hold"),
+            (PrivacyAction::Release, "release"),
+            (PrivacyAction::Withdraw, "withdraw"),
+            (PrivacyAction::Erase, "erase"),
+        ] {
+            let body: Value =
+                serde_json::from_str(&privacy_change_body(action, 3, "  Independent privacy review  ").expect("body"))
+                    .expect("json");
+            assert_eq!(body["action"], wire);
+            assert_eq!(body["expectedVersion"], 3);
+            assert_eq!(body["reason"], "Independent privacy review");
+        }
+        assert!(privacy_change_body(PrivacyAction::Hold, 0, "Independent privacy review").is_err());
+        assert!(privacy_change_body(PrivacyAction::Hold, 1, "short").is_err());
+        assert!(privacy_change_body(PrivacyAction::Hold, 1, "1234567").is_err());
+        assert!(privacy_change_body(PrivacyAction::Erase, 1, &"x".repeat(2001)).is_err());
+        assert!(privacy_change_body(PrivacyAction::Erase, 1, &"x".repeat(2000)).is_ok());
+    }
+
+    #[test]
+    fn privacy_receipt_checks_status_hold_and_version() {
+        let held = privacy_receipt_of(
+            &json!({"id": "cand1", "status": "withdrawn", "version": 4, "privacyHold": true}),
+            "cand1",
+            PrivacyAction::Hold,
+            3,
+        )
+        .expect("hold receipt");
+        assert_eq!(held.privacy_hold, Some(true));
+        let erased = privacy_receipt_of(
+            &json!({"id": "cand1", "status": "erased", "version": 4, "privacyHold": false}),
+            "cand1",
+            PrivacyAction::Erase,
+            3,
+        )
+        .expect("erase receipt");
+        assert_eq!(erased.status, "erased");
+        for (row, action) in [
+            (json!({"id": "cand1", "status": "active", "version": 4, "privacyHold": false}), PrivacyAction::Hold),
+            (json!({"id": "cand1", "status": "erased", "version": 4, "privacyHold": true}), PrivacyAction::Release),
+            (json!({"id": "cand1", "status": "active", "version": 4, "privacyHold": true}), PrivacyAction::Withdraw),
+            (json!({"id": "cand1", "status": "erased", "version": 4, "privacyHold": true}), PrivacyAction::Erase),
+            (json!({"id": "cand1", "status": "withdrawn", "version": 4}), PrivacyAction::Withdraw),
+            (json!({"id": "cand1", "status": "withdrawn", "version": 3, "privacyHold": true}), PrivacyAction::Withdraw),
+            (json!({"id": "cand2", "status": "withdrawn", "version": 4, "privacyHold": true}), PrivacyAction::Withdraw),
+            (json!({"id": "cand1", "status": "withdrawn", "version": 4, "privacyHold": "yes"}), PrivacyAction::Withdraw),
+        ] {
+            assert!(
+                matches!(
+                    privacy_receipt_of(&row, "cand1", action, 3),
+                    Err(RecruitError::Unavailable(_))
+                ),
+                "row: {row} action: {action:?}"
+            );
+        }
     }
 }

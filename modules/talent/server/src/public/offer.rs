@@ -1,5 +1,7 @@
 //! Portable Talent offer and accepted-offer hire handoff contract.
-pub use crate::adapters::offer::{PgOfferMoneySnapshotCapture, PgTalentOffers};
+pub use crate::adapters::offer::{
+    PgOfferMoneySnapshotCapture, PgTalentOfferMoneyCapture, PgTalentOffers,
+};
 pub use crate::application::offer::{
     OfferFuture, TalentHireHandoffReadRepository, TalentOfferCommandRepository, change_offer,
     create_offer, hire_handoff_queue, hire_handoff_source,

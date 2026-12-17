@@ -4,22 +4,26 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, CreateRequest, CreateWorkRequest, FinanceOption, Fut,
-    HttpAssetsPort, LinkFinanceRequest, NodeOption, PersonOption, PlaceRequest, RetireRequest,
-    ScheduleRequest, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
-    WorkPage, WorkWorkspaceView,
+    CompleteRequest, ConditionRequest, CreatePlanRequest, CreateRequest, CreateWorkRequest,
+    FinanceOption, Fut, HttpAssetsPort, LinkFinanceRequest, NodeOption, PersonOption,
+    PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
+    RetireRequest, RevisePlanRequest, ScheduleRequest, Work, WorkAssetOption, WorkChangeRequest,
+    WorkDetail, WorkDetailView, WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
-    WorkIntent, approve_blocker, asset_rows, complete_input_error, condition_blocker,
+    PlanIntent, WorkIntent, approve_blocker, asset_rows, complete_input_error, condition_blocker,
     condition_input_error, condition_key, create_blocker, create_branches, create_departments,
-    create_finance_options, create_input_error, create_key, create_work_blocker,
-    create_work_input_error, custody_assets, custody_counts, custody_label, error_line,
-    finance_candidate, link_blocker, link_candidates, link_input_error, link_key, money,
-    named_detail, place_blocker, place_input_error, place_intent_error, place_key, retire_blocker,
-    retire_input_error, retire_key, retire_renewable, retryable, same_create_work,
-    same_work_intent, schedule_input_error, scheduled_label, scheduled_text, work_action_blocker,
-    work_after_status, work_allowed_actions, work_blocker, work_can_act, work_datetime_ms,
-    work_key, work_reason_error, work_rows, Custody,
+    create_finance_options, create_input_error, create_key, create_plan_blocker,
+    create_work_blocker, create_work_input_error, custody_assets, custody_counts, custody_label,
+    datetime_input_text, error_line, finance_candidate, link_blocker, link_candidates,
+    link_input_error, link_key, money, named_detail, place_blocker, place_input_error,
+    place_intent_error, place_key, plan_action_blocker, plan_allowed_actions, plan_blocker,
+    plan_is_owner, plan_key, plan_rows, plan_save_input_error, retire_blocker,
+    retire_input_error, retire_key, retire_renewable, retryable, revise_blocker, same_create_plan,
+    same_create_work, same_plan_intent, same_revise_plan, same_work_intent,
+    schedule_input_error, scheduled_label, scheduled_text, work_action_blocker, work_after_status,
+    work_allowed_actions, work_blocker, work_can_act, work_datetime_ms, work_key,
+    work_reason_error, work_rows, Custody,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -2468,4 +2472,581 @@ fn work_key_shape_is_action_prefixed_nonce() {
     let nonce = key.strip_prefix("assets-work-complete-").expect("nonce part");
     assert_eq!(nonce.len(), 32);
     assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}
+
+fn plan_row_json() -> &'static str {
+    r#"{"id":"plan1","company_id":"co1","branch_id":"b1","department_id":null,"asset_id":"ast1","title":"Weekly inspection","priority":"high","owner_id":"u2","interval_days":7,"time_zone":"Asia/Bangkok","first_due_local":"2026-01-05T09:00","next_due_local":"2026-01-05T09:00","next_due_at":1767229200000,"lead_days":7,"status":"draft","version":2,"created_by":"u9","edited_by":"u9","approved_by":null,"approved_at":null,"created_at":1767229200000,"updated_at":1767229200000,"asset_code":"AST-1","asset_name":"Pump","owner_name":"Sam","owner_eligible":1}"#
+}
+
+fn plan_detail_body() -> String {
+    format!(
+        r#"{{"data":{{"plan":{},"canWrite":true,"canReview":true,"assetVersion":4,"actorId":"u9","people":[{{"id":"u2","name":"Sam"}}],"history":[{{"id":"e1","plan_id":"plan1","version":1,"action":"create","actor_id":"u9","reason":"Routine care","created_at":1767229200000}}],"occurrences":[{{"id":"occ1","plan_id":"plan1","plan_version":2,"work_order_id":"w1","due_local":"2026-01-05T09:00","due_at":1767229200000,"source_asset_version":4,"generated_by":"u2","generated_at":1767229200000,"status":"generated","work_version":1,"definition_json":"{{}}"}}]}},"context":{{}}}}"#,
+        plan_row_json()
+    )
+}
+
+#[test]
+fn http_list_plans_parse_array_and_shape() {
+    let body = format!(r#"{{"data":[{}],"context":{{}}}}"#, plan_row_json());
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_plans()).expect("plan page");
+    assert_eq!(page.items.len(), 1);
+    let plan = &page.items[0];
+    assert_eq!(plan.id, "plan1");
+    assert_eq!(plan.title, "Weekly inspection");
+    assert_eq!(plan.asset_code, "AST-1");
+    assert_eq!(plan.state, "draft");
+    assert_eq!(plan.interval_days, 7);
+    assert_eq!(plan.lead_days, 7);
+    assert_eq!(plan.next_due_at, 1_767_229_200_000);
+    assert!(plan.owner_eligible);
+    let rows = plan_rows(&page);
+    assert_eq!(rows[0].title, "AST-1 · Weekly inspection");
+    assert_eq!(
+        rows[0].sub,
+        "Preventive · every 7 days · Asia/Bangkok · high · draft"
+    );
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans"
+    );
+}
+
+#[test]
+fn http_list_plans_malformed_is_unavailable_not_empty() {
+    let port = http(Rec::new(200, r#"{"data":{"items":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.list_plans()).expect_err("object data must fail"),
+        AssetsError::Unavailable("missing plan list".to_owned())
+    );
+    let body = format!(
+        r#"{{"data":[{{"id":"plan1","asset_id":"ast1"}}],"context":{{}}}}"#
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.list_plans()).expect_err("short row must fail"),
+        AssetsError::Unavailable("malformed plan row".to_owned())
+    );
+    let body = format!(
+        r#"{{"data":[{}],"context":{{}}}}"#,
+        plan_row_json().replace("\"owner_eligible\":1", "\"owner_eligible\":2")
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.list_plans()).expect_err("bad flag must fail"),
+        AssetsError::Unavailable("malformed plan row".to_owned())
+    );
+}
+
+#[test]
+fn http_get_plan_detail_parse_by_id() {
+    let rec = Rec::new(200, &plan_detail_body());
+    let port = http(rec.clone());
+    let got = run(port.get_plan_detail("plan1")).expect("plan detail");
+    let view = got.expect("some detail");
+    assert_eq!(view.plan.id, "plan1");
+    assert_eq!(view.plan.state, "draft");
+    assert!(view.can_write);
+    assert!(view.can_review);
+    assert_eq!(view.asset_version, Some(4));
+    assert_eq!(view.actor_id, "u9");
+    assert_eq!(view.people.len(), 1);
+    assert_eq!(view.history.len(), 1);
+    assert_eq!(view.history[0].action, "create");
+    assert_eq!(view.occurrences.len(), 1);
+    assert_eq!(view.occurrences[0].work_order_id, "w1");
+    assert_eq!(view.occurrences[0].due_at, 1_767_229_200_000);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans?id=plan1"
+    );
+}
+
+#[test]
+fn http_plan_detail_not_found_none_generic_and_denied_are_errors() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MAINTENANCE_PLAN_NOT_FOUND","message":"Preventive plan not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_plan_detail("plan9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_plan_detail("plan9")).expect_err("generic 404 must fail"),
+        AssetsError::NotFound
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_plan_detail("plan1")).expect_err("denied detail must fail"),
+        AssetsError::Forbidden
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_plan_detail("")).expect_err("empty id must fail"),
+        AssetsError::Invalid("plan id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, &plan_detail_body()));
+    assert_eq!(
+        run(port.get_plan_detail("plan9")).expect_err("id mismatch must fail"),
+        AssetsError::Unavailable("plan id mismatch".to_owned())
+    );
+}
+
+fn create_plan_request() -> CreatePlanRequest {
+    CreatePlanRequest {
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Weekly inspection".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "u2".to_owned(),
+        interval_days: 7,
+        first_due_at: 1_767_229_200_000,
+        time_zone: "Asia/Bangkok".to_owned(),
+        lead_days: 7,
+        reason: "Routine care".to_owned(),
+        idempotency_key: ok_key(),
+    }
+}
+
+#[test]
+fn http_create_plan_posts_real_command_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"maintenance-plan-assets-test-key-0001","version":1,"status":"draft"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.create_plan(&create_plan_request())).expect("create outcome");
+    assert_eq!(outcome.id, "maintenance-plan-assets-test-key-0001");
+    assert_eq!(outcome.version, 1);
+    assert_eq!(outcome.status, "draft");
+    assert_eq!(outcome.work_order_id, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("assets-test-key-0001"));
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert!(body.get("id").is_none());
+    assert_eq!(body["assetId"], "ast1");
+    assert_eq!(body["assetVersion"], 4);
+    assert_eq!(body["title"], "Weekly inspection");
+    assert_eq!(body["intervalDays"], 7);
+    assert_eq!(body["firstDueAt"], 1_767_229_200_000_i64);
+    assert_eq!(body["timeZone"], "Asia/Bangkok");
+    assert_eq!(body["leadDays"], 7);
+    assert_eq!(body["reason"], "Routine care");
+}
+
+#[test]
+fn http_revise_plan_posts_id_and_expected_version() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"plan1","version":3,"status":"draft"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = RevisePlanRequest {
+        expected_version: 2,
+        title: "Daily inspection".to_owned(),
+        ..RevisePlanRequest {
+            expected_version: 2,
+            asset_id: "ast1".to_owned(),
+            asset_version: 4,
+            title: "Weekly inspection".to_owned(),
+            priority: "high".to_owned(),
+            owner_id: "u2".to_owned(),
+            interval_days: 7,
+            first_due_at: 1_767_229_200_000,
+            time_zone: "Asia/Bangkok".to_owned(),
+            lead_days: 7,
+            reason: "Routine care".to_owned(),
+            idempotency_key: ok_key(),
+        }
+    };
+    let outcome = run(port.revise_plan("plan1", &request)).expect("revise outcome");
+    assert_eq!(outcome.version, 3);
+    assert_eq!(outcome.status, "draft");
+    let calls = rec.calls();
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["id"], "plan1");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["title"], "Daily inspection");
+    assert!(body.get("action").is_none());
+}
+
+#[test]
+fn http_plan_actions_post_each_action() {
+    let cases: [(&str, &str, &str); 4] = [
+        ("activate", "active", r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#),
+        ("generate", "active", r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#),
+        ("pause", "paused", r#"{"data":{"id":"plan1","version":3,"status":"paused"},"context":{}}"#),
+        ("cancel", "cancelled", r#"{"data":{"id":"plan1","version":3,"status":"cancelled"},"context":{}}"#),
+    ];
+    for (action, status, reply) in cases {
+        let rec = CmdRec::new(200, reply);
+        let port = cmd_http(rec.clone());
+        let request = PlanChangeRequest {
+            expected_version: 2,
+            reason: "Reviewed plan".to_owned(),
+            idempotency_key: ok_key(),
+        };
+        let outcome = match action {
+            "activate" => run(port.activate_plan("plan1", &request)),
+            "generate" => run(port.generate_plan("plan1", &request)),
+            "pause" => run(port.pause_plan("plan1", &request)),
+            _ => run(port.cancel_plan("plan1", &request)),
+        }
+        .expect("plan action outcome");
+        assert_eq!(outcome.id, "plan1");
+        assert_eq!(outcome.version, 3);
+        assert_eq!(outcome.status, status);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let body: serde_json::Value =
+            serde_json::from_str(&calls[0].3).expect("command body must be json");
+        assert_eq!(body["id"], "plan1");
+        assert_eq!(body["action"], action);
+        assert_eq!(body["expectedVersion"], 2);
+        if action == "generate" {
+            assert_eq!(
+                outcome.work_order_id.as_deref(),
+                Some("maintenance-assets-test-key-0001")
+            );
+            assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
+            assert_eq!(outcome.next_due_local.as_deref(), Some("2026-01-12T09:00"));
+        }
+    }
+}
+
+#[test]
+fn http_plan_validation_and_receipt_mismatch_fail_locally() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad = create_plan_request();
+    bad.interval_days = 0;
+    assert!(matches!(
+        run(port.create_plan(&bad)).expect_err("interval bound must fail"),
+        AssetsError::Invalid(_)
+    ));
+    bad = create_plan_request();
+    bad.lead_days = 61;
+    assert!(matches!(
+        run(port.create_plan(&bad)).expect_err("lead bound must fail"),
+        AssetsError::Invalid(_)
+    ));
+    bad = create_plan_request();
+    bad.time_zone = String::new();
+    assert_eq!(
+        run(port.create_plan(&bad)).expect_err("zone required"),
+        AssetsError::Invalid("Enter a plan time zone.".to_owned())
+    );
+    bad = create_plan_request();
+    bad.idempotency_key = "bad key!".to_owned();
+    assert!(matches!(
+        run(port.create_plan(&bad)).expect_err("bad key must fail"),
+        AssetsError::Invalid(_)
+    ));
+    let request = PlanChangeRequest {
+        expected_version: 0,
+        reason: "Reviewed plan".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.activate_plan("plan1", &request)).expect_err("version required"),
+        AssetsError::Invalid("Refresh to load the current plan version.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"maintenance-plan-other","version":1,"status":"draft"},"context":{}}"#,
+    );
+    let port = cmd_http(rec);
+    assert_eq!(
+        run(port.create_plan(&create_plan_request())).expect_err("mismatch must fail"),
+        AssetsError::Unavailable("plan command receipt mismatch".to_owned())
+    );
+}
+
+fn plan_view(
+    state: &str,
+    actor: &str,
+    can_write: bool,
+    can_review: bool,
+    owner_eligible: bool,
+) -> PlanDetailView {
+    PlanDetailView {
+        plan: Plan {
+            id: "plan1".to_owned(),
+            title: "Weekly inspection".to_owned(),
+            asset_id: "ast1".to_owned(),
+            asset_code: "AST-1".to_owned(),
+            asset_name: "Pump".to_owned(),
+            priority: "high".to_owned(),
+            owner: "Sam".to_owned(),
+            owner_id: "u2".to_owned(),
+            interval_days: 7,
+            time_zone: "Asia/Bangkok".to_owned(),
+            first_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_local: "2026-01-05T09:00".to_owned(),
+            next_due_at: 1_767_229_200_000,
+            lead_days: 7,
+            state: state.to_owned(),
+            version: 2,
+            created_by: "u9".to_owned(),
+            edited_by: "u9".to_owned(),
+            owner_eligible,
+        },
+        can_write,
+        can_review,
+        asset_version: Some(4),
+        people: Vec::new(),
+        actor_id: actor.to_owned(),
+        history: Vec::new(),
+        occurrences: Vec::new(),
+    }
+}
+
+#[test]
+fn plan_role_gates_match_server_policy() {
+    let reviewer = plan_view("draft", "rev9", true, true, true);
+    assert_eq!(plan_allowed_actions(&reviewer), vec!["activate", "cancel"]);
+    assert_eq!(plan_action_blocker(&reviewer, "activate"), None);
+    assert_eq!(plan_blocker(&reviewer), None);
+    let editor = plan_view("draft", "u9", true, true, true);
+    assert!(!plan_allowed_actions(&editor).contains(&"activate"));
+    assert!(plan_action_blocker(&editor, "activate")
+        .expect("self activation blocker")
+        .contains("other than the editor"));
+    let writer = plan_view("draft", "rev9", true, false, true);
+    assert!(plan_allowed_actions(&writer).is_empty());
+    let stale_owner = plan_view("draft", "rev9", true, true, false);
+    assert!(!plan_allowed_actions(&stale_owner).contains(&"activate"));
+    let owner = plan_view("active", "u2", true, false, true);
+    assert!(plan_is_owner(&owner));
+    assert_eq!(plan_allowed_actions(&owner), vec!["generate"]);
+    let reviewer_active = plan_view("active", "rev9", true, true, true);
+    assert_eq!(
+        plan_allowed_actions(&reviewer_active),
+        vec!["generate", "pause", "cancel"]
+    );
+    let stranger = plan_view("active", "u7", true, false, true);
+    assert!(plan_allowed_actions(&stranger).is_empty());
+    assert!(plan_action_blocker(&stranger, "generate")
+        .expect("generate blocker")
+        .contains("assigned owner or an eligible reviewer"));
+    let draft_owner = plan_view("draft", "u2", true, false, true);
+    assert!(!plan_allowed_actions(&draft_owner).contains(&"generate"));
+    let paused_reviewer = plan_view("paused", "rev9", true, true, true);
+    assert!(plan_allowed_actions(&paused_reviewer).contains(&"activate"));
+    assert!(!plan_allowed_actions(&paused_reviewer).contains(&"pause"));
+    let cancelled = plan_view("cancelled", "rev9", true, true, true);
+    assert!(plan_allowed_actions(&cancelled).is_empty());
+    assert!(plan_blocker(&cancelled)
+        .expect("cancelled blocker")
+        .contains("cancelled"));
+    let read_only = plan_view("active", "u2", false, false, true);
+    assert!(plan_allowed_actions(&read_only).is_empty());
+    assert!(plan_action_blocker(&read_only, "generate")
+        .expect("write blocker")
+        .contains("permission to change preventive plans"));
+    let blank_actor = plan_view("draft", "", true, true, true);
+    assert!(!plan_allowed_actions(&blank_actor).contains(&"activate"));
+}
+
+#[test]
+fn revise_and_create_plan_blockers_follow_server_admission() {
+    let creator = plan_view("draft", "u9", true, false, true);
+    assert_eq!(revise_blocker(&creator), None);
+    let reviewer = plan_view("draft", "rev9", true, true, true);
+    assert_eq!(revise_blocker(&reviewer), None);
+    let stranger = plan_view("draft", "u7", true, false, true);
+    assert!(revise_blocker(&stranger)
+        .expect("requester blocker")
+        .contains("requester or an eligible reviewer"));
+    let active = plan_view("active", "u9", true, true, true);
+    assert!(revise_blocker(&active)
+        .expect("pause first blocker")
+        .contains("Pause this plan before revising"));
+    let mut no_asset_version = plan_view("draft", "u9", true, false, true);
+    no_asset_version.asset_version = None;
+    assert!(revise_blocker(&no_asset_version)
+        .expect("asset version blocker")
+        .contains("no current asset version"));
+    let read_only = plan_view("draft", "u9", false, false, true);
+    assert!(revise_blocker(&read_only)
+        .expect("write blocker")
+        .contains("permission to revise preventive plans"));
+    let workspace = WorkWorkspaceView {
+        can_create: true,
+        people: vec![PersonOption {
+            id: "u2".to_owned(),
+            name: "Sam".to_owned(),
+        }],
+        assets: vec![WorkAssetOption {
+            id: "ast1".to_owned(),
+            code: "AST-1".to_owned(),
+            name: "Pump".to_owned(),
+            version: 4,
+        }],
+    };
+    assert_eq!(create_plan_blocker(&workspace), None);
+    let denied = WorkWorkspaceView {
+        can_create: false,
+        ..workspace.clone()
+    };
+    assert!(create_plan_blocker(&denied)
+        .expect("permission blocker")
+        .contains("permission to create preventive plans"));
+    let unstaffed = WorkWorkspaceView {
+        can_create: true,
+        people: Vec::new(),
+        ..workspace
+    };
+    assert!(create_plan_blocker(&unstaffed)
+        .expect("people blocker")
+        .contains("No active people"));
+}
+
+#[test]
+fn plan_save_input_errors_hold_server_boundaries() {
+    let valid = plan_save_input_error(
+        "ast1",
+        4,
+        "Weekly inspection",
+        "high",
+        "u2",
+        "7",
+        "2026-01-05T09:00",
+        "Asia/Bangkok",
+        "7",
+        "Routine care",
+    );
+    assert_eq!(valid, None);
+    assert_eq!(
+        plan_save_input_error("", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        Some("Choose an asset.")
+    );
+    assert_eq!(
+        plan_save_input_error("ast1", 0, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        Some("Choose an asset.")
+    );
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "ab", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        Some("Enter a title between 3 and 160 characters.")
+    );
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "Weekly inspection", "urgent", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        Some("Choose a priority.")
+    );
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+        Some("Choose an owner.")
+    );
+    for interval in ["0", "3651", "abc", ""] {
+        assert_eq!(
+            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", interval, "2026-01-05T09:00", "Asia/Bangkok", "7", "Routine care"),
+            Some("Enter a repeat interval between 1 and 3650 days."),
+            "interval {interval}"
+        );
+    }
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "3650", "2026-01-05T09:00", "Asia/Bangkok", "60", "Routine care"),
+        None
+    );
+    for due in ["2025-02-30T09:00", "not-a-date", ""] {
+        assert_eq!(
+            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", due, "Asia/Bangkok", "7", "Routine care"),
+            Some("Enter a valid first due time."),
+            "due {due}"
+        );
+    }
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "", "7", "Routine care"),
+        Some("Enter a plan time zone.")
+    );
+    for lead in ["-1", "61", "abc"] {
+        assert_eq!(
+            plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", lead, "Routine care"),
+            Some("Enter a planning window between 0 and 60 days."),
+            "lead {lead}"
+        );
+    }
+    assert_eq!(
+        plan_save_input_error("ast1", 4, "Weekly inspection", "high", "u2", "7", "2026-01-05T09:00", "Asia/Bangkok", "7", "ab"),
+        Some("Enter a reason between 3 and 2000 characters.")
+    );
+}
+
+#[test]
+fn plan_intent_guards_block_changed_retry() {
+    let created = create_plan_request();
+    assert!(same_create_plan(&created, &created));
+    let mut changed = create_plan_request();
+    changed.interval_days = 30;
+    assert!(!same_create_plan(&created, &changed));
+    let revise = RevisePlanRequest {
+        expected_version: 2,
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Weekly inspection".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "u2".to_owned(),
+        interval_days: 7,
+        first_due_at: 1_767_229_200_000,
+        time_zone: "Asia/Bangkok".to_owned(),
+        lead_days: 7,
+        reason: "Routine care".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert!(same_revise_plan(&revise, &revise));
+    let mut changed_revise = revise.clone();
+    changed_revise.title = "Daily inspection".to_owned();
+    assert!(!same_revise_plan(&revise, &changed_revise));
+    let held = PlanIntent::Change(
+        "activate",
+        PlanChangeRequest {
+            expected_version: 2,
+            reason: "Reviewed plan".to_owned(),
+            idempotency_key: ok_key(),
+        },
+    );
+    assert!(same_plan_intent(&held, &held));
+    let other_action = PlanIntent::Change(
+        "pause",
+        PlanChangeRequest {
+            expected_version: 2,
+            reason: "Reviewed plan".to_owned(),
+            idempotency_key: ok_key(),
+        },
+    );
+    assert!(!same_plan_intent(&held, &other_action));
+    assert_eq!(held.action(), "activate");
+    assert_eq!(held.expected_version(), 2);
+}
+
+#[test]
+fn plan_key_shape_and_datetime_input_round_trip() {
+    let key = plan_key("generate").expect("command key");
+    assert!(key.starts_with("assets-plan-generate-"));
+    let nonce = key.strip_prefix("assets-plan-generate-").expect("nonce part");
+    assert_eq!(nonce.len(), 32);
+    assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let ms = work_datetime_ms("2026-03-07T02:30").expect("wall time");
+    assert_eq!(datetime_input_text(ms), "2026-03-07T02:30");
+    assert_eq!(work_datetime_ms(&datetime_input_text(ms)), Some(ms));
+    let epoch_ms = work_datetime_ms("2025-01-01T00:00").expect("epoch wall time");
+    assert_eq!(datetime_input_text(epoch_ms), "2025-01-01T00:00");
 }

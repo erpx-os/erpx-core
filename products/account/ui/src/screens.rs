@@ -4,8 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family, FirstAdminInput,
-    Invitation, Profile, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
-    Security, SwitcherRole, SwitcherWorkspace, reason_chars,
+    Invitation, Profile, ProfileSave, RevokeInput, RevokeScope, Revoked, RoleSelected,
+    RoleSelection, Security, SwitcherRole, SwitcherWorkspace, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -76,6 +76,26 @@ pub fn reason_issue(reason: &str) -> Option<String> {
     } else {
         Some("Give a security review reason of at least 3 characters.".to_owned())
     }
+}
+
+pub fn profile_issue(name: &str, language: &str, appearance: &str) -> Option<String> {
+    let trimmed = name.trim();
+    let name_ok = !trimmed.is_empty()
+        && trimmed.chars().count() <= 160
+        && !trimmed
+            .chars()
+            .any(|character| character <= '\u{1f}' || character == '\u{7f}');
+    if !name_ok
+        || !matches!(language, "en" | "th")
+        || !matches!(appearance, "system" | "light" | "dark")
+    {
+        return Some("Review your name, language and theme.".to_owned());
+    }
+    None
+}
+
+pub fn profile_saved_line(profile: &Profile) -> String {
+    format!("Profile saved. Preferences version {}.", profile.version)
 }
 
 pub fn can_revoke(security: &Security) -> bool {
@@ -324,19 +344,6 @@ fn field(label: &str, value: &str) -> Element {
     }
 }
 
-fn profile_block(profile: &Profile) -> Element {
-    let version = profile.version.to_string();
-    rsx! {
-        dl { class: "acc-fields",
-            {field("Name", &profile.name)}
-            {field("Email", &profile.email)}
-            {field("Language", &profile.language)}
-            {field("Appearance", &profile.appearance)}
-            {field("Preferences version", &version)}
-        }
-    }
-}
-
 fn invitation_block(invitation: &Invitation) -> Element {
     let existing = if invitation.existing_account {
         "Existing account"
@@ -349,18 +356,110 @@ fn invitation_block(invitation: &Invitation) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileSaveAttempt {
+    input: ProfileSave,
+}
+
 #[allow(non_snake_case)]
-pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
+pub fn ProfileRecord(port: Arc<dyn AccountPort>, account_key: String) -> Element {
     let first = port.clone();
     let profile = use_resource(move || {
         let p = first.clone();
         async move { p.get_profile().await }
     });
+    let attempt = use_signal(|| None::<ProfileSaveAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let draft_name = use_signal(String::new);
+    let draft_language = use_signal(String::new);
+    let draft_appearance = use_signal(String::new);
+    let dirty = use_signal(|| false);
+    let write_port = port.clone();
+    let save_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((current.input.clone(), p.save_profile(&current.input).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        if attempt.read().is_some() || dirty.read().clone() {
+            return;
+        }
+        let got = profile.read();
+        if let View::Ready(current) = view((*got).as_ref()) {
+            if draft_name.read().clone() != current.name {
+                let mut n = draft_name;
+                n.set(current.name.clone());
+            }
+            if draft_language.read().clone() != current.language {
+                let mut l = draft_language;
+                l.set(current.language.clone());
+            }
+            if draft_appearance.read().clone() != current.appearance {
+                let mut a = draft_appearance;
+                a.set(current.appearance.clone());
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*save_write.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != current.input {
+            return;
+        }
+        match result {
+            Ok(saved) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(profile_saved_line(&saved)));
+                let mut f = failed;
+                f.set(None);
+                let mut d = dirty;
+                d.set(false);
+                let mut r = profile;
+                r.restart();
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut r = profile;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = profile.read();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let dirty_now = dirty.read().clone();
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = save_write;
+        w.restart();
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = profile;
         r.restart();
     });
+    let locked = busy || held;
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -369,7 +468,162 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(profile) => profile_block(profile),
+                    View::Ready(current) => {
+                        let version = current.version.to_string();
+                        let baseline_name = current.name.clone();
+                        let baseline_version = current.version;
+                        let eff_name = if dirty_now {
+                            draft_name.read().clone()
+                        } else {
+                            baseline_name.clone()
+                        };
+                        let eff_language = if dirty_now {
+                            draft_language.read().clone()
+                        } else {
+                            current.language.clone()
+                        };
+                        let eff_appearance = if dirty_now {
+                            draft_appearance.read().clone()
+                        } else {
+                            current.appearance.clone()
+                        };
+                        let submit = {
+                            let account_key = account_key.clone();
+                            let submit_language = eff_language.clone();
+                            let submit_appearance = eff_appearance.clone();
+                            Callback::new(move |_: ()| {
+                                if attempt.read().is_some() {
+                                    return;
+                                }
+                                let name = if dirty.read().clone() {
+                                    draft_name.read().clone()
+                                } else {
+                                    baseline_name.clone()
+                                };
+                                let language = if dirty.read().clone() {
+                                    draft_language.read().clone()
+                                } else {
+                                    submit_language.clone()
+                                };
+                                let appearance = if dirty.read().clone() {
+                                    draft_appearance.read().clone()
+                                } else {
+                                    submit_appearance.clone()
+                                };
+                                if let Some(message) = profile_issue(&name, &language, &appearance) {
+                                    let mut f = failed;
+                                    f.set(Some(AccountError::Invalid(message)));
+                                    return;
+                                }
+                                let mut a = attempt;
+                                a.set(Some(ProfileSaveAttempt {
+                                    input: ProfileSave {
+                                        account_key: account_key.clone(),
+                                        name,
+                                        expected_name: baseline_name.clone(),
+                                        language,
+                                        appearance,
+                                        expected_version: baseline_version,
+                                    },
+                                }));
+                                let mut f = failed;
+                                f.set(None);
+                                let mut n = notice;
+                                n.set(None);
+                            })
+                        };
+                        rsx! {
+                            dl { class: "acc-fields",
+                                {field("Email", &current.email)}
+                                {field("Preferences version", &version)}
+                            }
+                            label { class: "acc-label", r#for: "acc-profile-name", "Name" }
+                            input {
+                                id: "acc-profile-name",
+                                class: "acc-input",
+                                r#type: "text",
+                                autocomplete: "name",
+                                maxlength: "160",
+                                required: true,
+                                disabled: locked,
+                                value: "{eff_name}",
+                                aria_label: "Name",
+                                oninput: move |e| {
+                                    let mut n = draft_name;
+                                    n.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                            }
+                            label { class: "acc-label", r#for: "acc-profile-language", "Language" }
+                            select {
+                                id: "acc-profile-language",
+                                class: "acc-input",
+                                disabled: locked,
+                                aria_label: "Language",
+                                onchange: move |e| {
+                                    let mut l = draft_language;
+                                    l.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                                option { value: "en", selected: eff_language == "en", "en" }
+                                option { value: "th", selected: eff_language == "th", "th" }
+                            }
+                            label { class: "acc-label", r#for: "acc-profile-appearance", "Appearance" }
+                            select {
+                                id: "acc-profile-appearance",
+                                class: "acc-input",
+                                disabled: locked,
+                                aria_label: "Appearance",
+                                onchange: move |e| {
+                                    let mut a = draft_appearance;
+                                    a.set(e.value());
+                                    let mut d = dirty;
+                                    d.set(true);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut s = notice;
+                                    s.set(None);
+                                },
+                                option { value: "system", selected: eff_appearance == "system", "system" }
+                                option { value: "light", selected: eff_appearance == "light", "light" }
+                                option { value: "dark", selected: eff_appearance == "dark", "dark" }
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: locked || !dirty_now,
+                                    onclick: move |_| submit.call(()),
+                                    "Save profile"
+                                }
+                                if held {
+                                    button {
+                                        class: "acc-btn acc-btn-ghost",
+                                        onclick: move |_| retry_write.call(()),
+                                        "Retry original profile save"
+                                    }
+                                }
+                            }
+                            if busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
+                            }
+                        }
+                    }
                 }
             }
         }

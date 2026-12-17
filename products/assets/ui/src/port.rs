@@ -272,6 +272,112 @@ pub struct WorkOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub id: String,
+    pub title: String,
+    pub asset_id: String,
+    pub asset_code: String,
+    pub asset_name: String,
+    pub priority: String,
+    pub owner: String,
+    pub owner_id: String,
+    pub interval_days: i64,
+    pub time_zone: String,
+    pub first_due_local: String,
+    pub next_due_local: String,
+    pub next_due_at: i64,
+    pub lead_days: i64,
+    pub state: String,
+    pub version: i64,
+    pub created_by: String,
+    pub edited_by: String,
+    pub owner_eligible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanPage {
+    pub items: Vec<Plan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanEvent {
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Occurrence {
+    pub id: String,
+    pub work_order_id: String,
+    pub due_local: String,
+    pub due_at: i64,
+    pub status: String,
+    pub work_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDetailView {
+    pub plan: Plan,
+    pub can_write: bool,
+    pub can_review: bool,
+    pub asset_version: Option<i64>,
+    pub people: Vec<PersonOption>,
+    pub actor_id: String,
+    pub history: Vec<PlanEvent>,
+    pub occurrences: Vec<Occurrence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatePlanRequest {
+    pub asset_id: String,
+    pub asset_version: i64,
+    pub title: String,
+    pub priority: String,
+    pub owner_id: String,
+    pub interval_days: i64,
+    pub first_due_at: i64,
+    pub time_zone: String,
+    pub lead_days: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisePlanRequest {
+    pub expected_version: i64,
+    pub asset_id: String,
+    pub asset_version: i64,
+    pub title: String,
+    pub priority: String,
+    pub owner_id: String,
+    pub interval_days: i64,
+    pub first_due_at: i64,
+    pub time_zone: String,
+    pub lead_days: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanChangeRequest {
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanOutcome {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub work_order_id: Option<String>,
+    pub next_due_at: Option<i64>,
+    pub next_due_local: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
     Forbidden,
@@ -484,6 +590,93 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Cancelling work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_plans<'a>(&'a self) -> Fut<'a, PlanPage> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Preventive plans are unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_plan_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PlanDetailView>> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Preventive plan detail is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_plan<'a>(
+        &'a self,
+        _request: &'a CreatePlanRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Creating preventive plans is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn revise_plan<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a RevisePlanRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Revising preventive plans is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn activate_plan<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Activating preventive plans is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn generate_plan<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Generating preventive work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn pause_plan<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Pausing preventive plans is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_plan<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Cancelling preventive plans is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -841,6 +1034,149 @@ impl<T: Transport> HttpAssetsPort<T> {
         Ok(outcome)
     }
 
+    fn plan_save_fields(
+        asset_id: &str,
+        asset_version: i64,
+        title: &str,
+        priority: &str,
+        owner_id: &str,
+        interval_days: i64,
+        first_due_at: i64,
+        time_zone: &str,
+        lead_days: i64,
+        reason: &str,
+        idempotency_key: &str,
+    ) -> Result<String, AssetsError> {
+        if asset_id.trim().is_empty() || asset_version < 1 {
+            return Err(AssetsError::Invalid("Choose an asset.".into()));
+        }
+        if !(3..=160).contains(&title.trim().chars().count()) {
+            return Err(AssetsError::Invalid(
+                "Enter a title between 3 and 160 characters.".into(),
+            ));
+        }
+        if !matches!(priority, "normal" | "high" | "critical") {
+            return Err(AssetsError::Invalid("Choose a priority.".into()));
+        }
+        if owner_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an owner.".into()));
+        }
+        if !(1..=3650).contains(&interval_days) {
+            return Err(AssetsError::Invalid(
+                "Enter a repeat interval between 1 and 3650 days.".into(),
+            ));
+        }
+        if first_due_at < 1 {
+            return Err(AssetsError::Invalid("Enter a valid first due time.".into()));
+        }
+        if !(1..=80).contains(&time_zone.trim().chars().count()) {
+            return Err(AssetsError::Invalid("Enter a plan time zone.".into()));
+        }
+        if !(0..=60).contains(&lead_days) {
+            return Err(AssetsError::Invalid(
+                "Enter a planning window between 0 and 60 days.".into(),
+            ));
+        }
+        if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2000 {
+            return Err(AssetsError::Invalid(
+                "Enter a reason between 3 and 2000 characters.".into(),
+            ));
+        }
+        if !valid_command_key(idempotency_key) {
+            return Err(AssetsError::Invalid(
+                "Use a valid command key for this action.".into(),
+            ));
+        }
+        Ok(format!(
+            "\"assetId\":{},\"assetVersion\":{},\"title\":{},\"priority\":{},\"ownerId\":{},\"intervalDays\":{},\"firstDueAt\":{},\"timeZone\":{},\"leadDays\":{},\"reason\":{}",
+            quoted(asset_id.trim()),
+            asset_version,
+            quoted(title.trim()),
+            quoted(priority.trim()),
+            quoted(owner_id.trim()),
+            interval_days,
+            first_due_at,
+            quoted(time_zone.trim()),
+            lead_days,
+            quoted(reason.trim()),
+        ))
+    }
+
+    fn plan_outcome_of(data: &Value) -> Result<PlanOutcome, AssetsError> {
+        let work_order_id = match data.get("workOrderId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+            _ => return Err(malformed("plan command")),
+        };
+        let next_due_at = match data.get("nextDueAt") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .ok_or_else(|| malformed("plan command"))?,
+            ),
+        };
+        let next_due_local = match data.get("nextDueLocal") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.clone()),
+            _ => return Err(malformed("plan command")),
+        };
+        Ok(PlanOutcome {
+            id: req_text(data, "id", "plan command")?,
+            version: req_minor(data, "version", "plan command")?,
+            status: req_text(data, "status", "plan command")?,
+            work_order_id,
+            next_due_at,
+            next_due_local,
+        })
+    }
+
+    fn plan_action_post(
+        &self,
+        id: &str,
+        action: &str,
+        expected_status: &str,
+        request: &PlanChangeRequest,
+    ) -> Result<PlanOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("plan id is required".into()));
+        }
+        if request.expected_version < 1 {
+            return Err(AssetsError::Invalid(
+                "Refresh to load the current plan version.".into(),
+            ));
+        }
+        if request.reason.trim().chars().count() < 3
+            || request.reason.trim().chars().count() > 2000
+        {
+            return Err(AssetsError::Invalid(
+                "Enter a reason between 3 and 2000 characters.".into(),
+            ));
+        }
+        if !valid_command_key(&request.idempotency_key) {
+            return Err(AssetsError::Invalid(
+                "Use a valid command key for this action.".into(),
+            ));
+        }
+        let body = format!(
+            "{{\"id\":{},\"action\":{},\"expectedVersion\":{},\"reason\":{}}}",
+            quoted(id),
+            quoted(action),
+            request.expected_version,
+            quoted(request.reason.trim()),
+        );
+        let reply = self.post("/maintenance/plans", &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = Self::plan_outcome_of(&data)?;
+        if outcome.id != id
+            || request.expected_version.checked_add(1) != Some(outcome.version)
+            || outcome.status != expected_status
+        {
+            return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+        }
+        Ok(outcome)
+    }
+
     fn get_opt(
         &self,
         suffix: &str,
@@ -1146,6 +1482,64 @@ fn work_event_of(row: &Value) -> Result<WorkEvent, AssetsError> {
         reason: req_text(row, "reason", "work")?,
         status: req_text(row, "status", "work")?,
         version,
+    })
+}
+
+fn plan_of(row: &Value) -> Result<Plan, AssetsError> {
+    let id = req_text(row, "id", "plan")?;
+    let version = req_minor(row, "version", "plan")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("plan"));
+    }
+    Ok(Plan {
+        id,
+        title: req_text(row, "title", "plan")?,
+        asset_id: req_text(row, "asset_id", "plan")?,
+        asset_code: req_text(row, "asset_code", "plan")?,
+        asset_name: req_text(row, "asset_name", "plan")?,
+        priority: req_text(row, "priority", "plan")?,
+        owner: opt_text(row, "owner_name", "plan")?,
+        owner_id: req_text(row, "owner_id", "plan")?,
+        interval_days: req_minor(row, "interval_days", "plan")?,
+        time_zone: req_text(row, "time_zone", "plan")?,
+        first_due_local: req_text(row, "first_due_local", "plan")?,
+        next_due_local: req_text(row, "next_due_local", "plan")?,
+        next_due_at: req_minor(row, "next_due_at", "plan")?,
+        lead_days: req_minor(row, "lead_days", "plan")?,
+        state: req_text(row, "status", "plan")?,
+        version,
+        created_by: req_text(row, "created_by", "plan")?,
+        edited_by: req_text(row, "edited_by", "plan")?,
+        owner_eligible: flag_of(row, "owner_eligible", "plan")?,
+    })
+}
+
+fn plan_event_of(row: &Value) -> Result<PlanEvent, AssetsError> {
+    let version = req_minor(row, "version", "plan")?;
+    if version < 1 {
+        return Err(malformed("plan"));
+    }
+    Ok(PlanEvent {
+        action: req_text(row, "action", "plan")?,
+        actor_id: req_text(row, "actor_id", "plan")?,
+        reason: req_text(row, "reason", "plan")?,
+        version,
+    })
+}
+
+fn occurrence_of(row: &Value) -> Result<Occurrence, AssetsError> {
+    let id = req_text(row, "id", "occurrence")?;
+    let work_version = req_minor(row, "work_version", "occurrence")?;
+    if id.is_empty() || work_version < 1 {
+        return Err(malformed("occurrence"));
+    }
+    Ok(Occurrence {
+        id,
+        work_order_id: req_text(row, "work_order_id", "occurrence")?,
+        due_local: req_text(row, "due_local", "occurrence")?,
+        due_at: req_minor(row, "due_at", "occurrence")?,
+        status: req_text(row, "status", "occurrence")?,
+        work_version,
     })
 }
 
@@ -1837,5 +2231,193 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 "",
             )?)
         })
+    }
+
+    fn list_plans<'a>(&'a self) -> Fut<'a, PlanPage> {
+        Box::pin(async move {
+            let reply = self.get("/maintenance/plans")?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| AssetsError::Unavailable("missing plan list".into()))?;
+            let items = rows
+                .iter()
+                .map(plan_of)
+                .collect::<Result<Vec<Plan>, AssetsError>>()?;
+            Ok(PlanPage { items })
+        })
+    }
+
+    fn get_plan_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PlanDetailView>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("plan id is required".into()));
+            }
+            let suffix = format!("/maintenance/plans?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["MAINTENANCE_PLAN_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let plan = plan_of(row_of(&data, "plan", "plan")?)?;
+            if plan.id != id {
+                return Err(AssetsError::Unavailable("plan id mismatch".into()));
+            }
+            let can_write = data
+                .get("canWrite")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("plan"))?;
+            let can_review = data
+                .get("canReview")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("plan"))?;
+            let asset_version = opt_minor(&data, "assetVersion", "plan")?;
+            if asset_version.is_some_and(|value| value < 1) {
+                return Err(malformed("plan"));
+            }
+            let people = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing people list".into()))?
+                .iter()
+                .map(person_of)
+                .collect::<Result<Vec<PersonOption>, AssetsError>>()?;
+            let history = data
+                .get("history")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing history list".into()))?
+                .iter()
+                .map(plan_event_of)
+                .collect::<Result<Vec<PlanEvent>, AssetsError>>()?;
+            let occurrences = data
+                .get("occurrences")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing occurrence list".into()))?
+                .iter()
+                .map(occurrence_of)
+                .collect::<Result<Vec<Occurrence>, AssetsError>>()?;
+            let actor_id = match data.get("actorId") {
+                Some(Value::String(value)) => value.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(_) => return Err(malformed("plan")),
+            };
+            Ok(Some(PlanDetailView {
+                plan,
+                can_write,
+                can_review,
+                asset_version,
+                people,
+                actor_id,
+                history,
+                occurrences,
+            }))
+        })
+    }
+
+    fn create_plan<'a>(
+        &'a self,
+        request: &'a CreatePlanRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            let fields = Self::plan_save_fields(
+                &request.asset_id,
+                request.asset_version,
+                &request.title,
+                &request.priority,
+                &request.owner_id,
+                request.interval_days,
+                request.first_due_at,
+                &request.time_zone,
+                request.lead_days,
+                &request.reason,
+                &request.idempotency_key,
+            )?;
+            let body = format!("{{{fields}}}");
+            let reply = self.post("/maintenance/plans", &request.idempotency_key, &body)?;
+            let data = data_of(&reply.body)?;
+            let outcome = Self::plan_outcome_of(&data)?;
+            let expected_id = format!("maintenance-plan-{}", request.idempotency_key);
+            if outcome.id != expected_id || outcome.version != 1 || outcome.status != "draft" {
+                return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+            }
+            Ok(outcome)
+        })
+    }
+
+    fn revise_plan<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a RevisePlanRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("plan id is required".into()));
+            }
+            if request.expected_version < 1 {
+                return Err(AssetsError::Invalid(
+                    "Refresh to load the current plan version.".into(),
+                ));
+            }
+            let fields = Self::plan_save_fields(
+                &request.asset_id,
+                request.asset_version,
+                &request.title,
+                &request.priority,
+                &request.owner_id,
+                request.interval_days,
+                request.first_due_at,
+                &request.time_zone,
+                request.lead_days,
+                &request.reason,
+                &request.idempotency_key,
+            )?;
+            let body = format!(
+                "{{\"id\":{},\"expectedVersion\":{},{}}}",
+                quoted(id),
+                request.expected_version,
+                fields,
+            );
+            let reply = self.post("/maintenance/plans", &request.idempotency_key, &body)?;
+            let data = data_of(&reply.body)?;
+            let outcome = Self::plan_outcome_of(&data)?;
+            if outcome.id != id
+                || request.expected_version.checked_add(1) != Some(outcome.version)
+                || !matches!(outcome.status.as_str(), "draft" | "paused")
+            {
+                return Err(AssetsError::Unavailable("plan command receipt mismatch".into()));
+            }
+            Ok(outcome)
+        })
+    }
+
+    fn activate_plan<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move { self.plan_action_post(id, "activate", "active", request) })
+    }
+
+    fn generate_plan<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move { self.plan_action_post(id, "generate", "active", request) })
+    }
+
+    fn pause_plan<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move { self.plan_action_post(id, "pause", "paused", request) })
+    }
+
+    fn cancel_plan<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a PlanChangeRequest,
+    ) -> Fut<'a, PlanOutcome> {
+        Box::pin(async move { self.plan_action_post(id, "cancel", "cancelled", request) })
     }
 }

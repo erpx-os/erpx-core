@@ -63,6 +63,14 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+pub fn validate_tenant_id(value: &str) -> Result<(), BillingError> {
+    if bounded(value, 120) {
+        Ok(())
+    } else {
+        Err(BillingError::InvalidInput)
+    }
+}
+
 fn in_range(value: i64) -> bool {
     (0..=MAX_SAFE).contains(&value)
 }

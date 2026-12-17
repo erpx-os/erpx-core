@@ -1815,6 +1815,616 @@ fn MilestoneRevise(
 }
 
 #[allow(non_snake_case)]
+#[component]
+fn WorkLogSavePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkLogSave(port.0, project_id, project_state, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkLogSave(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut work_date = use_signal(String::new);
+    let mut minutes = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SaveWorkLog>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.save_work_log(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let date_now = work_date.read().clone();
+    let minutes_now = minutes.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        work_date.set(String::new());
+        minutes.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Log time",
+            h3 { class: "proj-h3", "Log time" }
+            p { class: "proj-muted", "Your entry goes to the project owner for review. The server re-checks membership, project state, your staff engagement and the daily limit." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before logging time." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Time logged" }
+                    p { class: "proj-muted", "Entry {done.id} is {done.state} (version {done.version}). Reload to review time entries." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload time entries"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload time entries"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "log-new-date-{project_id}", "Work date" }
+                input {
+                    id: "log-new-date-{project_id}",
+                    r#type: "date",
+                    class: "proj-input",
+                    value: "{date_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| work_date.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "log-new-minutes-{project_id}", "Minutes" }
+                input {
+                    id: "log-new-minutes-{project_id}",
+                    class: "proj-input",
+                    value: "{minutes_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| minutes.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = work_log_key(&nonce);
+                                match save_work_log_draft(
+                                    &draft_project,
+                                    &work_date.read().clone(),
+                                    &minutes.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Logging…" } else { "Log time" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkLogDecidePanel(
+    port: EditorPort,
+    project_id: String,
+    log: WorkLog,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkLogDecide(port.0, project_id, log, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkLogDecide(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    log: WorkLog,
+    on_saved: Callback<()>,
+) -> Element {
+    let actions = log_actions(&log);
+    let seed_action = actions
+        .first()
+        .map(|seen| seen.to_string())
+        .unwrap_or_default();
+    let mut action = use_signal(|| seed_action.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<DecideWorkLog>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.decide_work_log(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let log_id = log.id.clone();
+    let log_version = log.version;
+    let draft_project = project_id.clone();
+    let draft_log = log.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Review time entry",
+            h3 { class: "proj-h3", "Review time entry" }
+            p { class: "proj-muted", "State {log.state} · Version {log_version} · Only the project owner may review submitted entries logged by others. The server re-checks owner, version and self-review." }
+            if actions.is_empty() {
+                p { class: "proj-muted", role: "status", "This entry cannot be reviewed from your access or its current state." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Time entry reviewed" }
+                    p { class: "proj-muted", "Entry {done.id} is now {done.state} (version {done.version}). Reload to review time entries." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload time entries"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload time entries"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if !actions.is_empty() {
+                div { class: "proj-form",
+                    span { class: "proj-label", "Decision" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Time entry decisions",
+                        for act in actions.clone() {
+                            button {
+                                key: "{act}",
+                                class: if action_now == act { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if action_now == act { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| action.set(act.to_owned()),
+                                "{decide_label(act)}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "log-decide-reason-{log_id}", "Reason" }
+                    textarea {
+                        id: "log-decide-reason-{log_id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: fields_blocked,
+                        onclick: move |_| {
+                            if intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            match transition_nonce() {
+                                Some(nonce) => {
+                                    let key = decide_key(&nonce, log_version);
+                                    match decide_draft(
+                                        &draft_project,
+                                        &draft_log,
+                                        &action.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Refresh the page and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if submitting { "Reviewing…" } else { "Review entry" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkLogRevisePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    log: WorkLog,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkLogRevise(port.0, project_id, project_state, log, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkLogRevise(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    log: WorkLog,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut minutes = use_signal(|| log.minutes.to_string());
+    let mut intent = use_signal(|| None::<SaveWorkLog>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.save_work_log(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let minutes_now = minutes.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let log_id = log.id.clone();
+    let draft_project = project_id.clone();
+    let draft_log = log.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Revise time entry",
+            h3 { class: "proj-h3", "Revise rejected entry" }
+            p { class: "proj-muted", "Work date {log.work_date} · Version {log.version} · Only your own rejected entry can be revised. The server re-checks state, version and the daily limit." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before revising time." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Time entry revised" }
+                    p { class: "proj-muted", "Entry {done.id} is {done.state} (version {done.version}). Reload to review time entries." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload time entries"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload time entries"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "log-revise-minutes-{log_id}", "Minutes" }
+                input {
+                    id: "log-revise-minutes-{log_id}",
+                    class: "proj-input",
+                    value: "{minutes_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| minutes.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = work_log_key(&nonce);
+                                match revise_work_log_draft(
+                                    &draft_project,
+                                    &draft_log,
+                                    &minutes.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Revising…" } else { "Revise entry" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ActualsPanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    on_saved: Callback<()>,
+) -> Element {
+    Actuals(port.0, project_id, project_state, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn Actuals(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    on_saved: Callback<()>,
+) -> Element {
+    let first = port.clone();
+    let want_logs = project_id.clone();
+    let logs = use_resource(move || {
+        let p = first.clone();
+        let want_logs = want_logs.clone();
+        async move {
+            if want_logs.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_work_logs(&want_logs).await
+            }
+        }
+    });
+    let second = port.clone();
+    let want_costs = project_id.clone();
+    let costs = use_resource(move || {
+        let p = second.clone();
+        let want_costs = want_costs.clone();
+        async move {
+            if want_costs.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_cost_allocations(&want_costs).await
+            }
+        }
+    });
+    let mut picked_log = use_signal(|| None::<String>);
+    let mut picked_cost = use_signal(|| None::<String>);
+    let got_logs = logs.read();
+    let got_costs = costs.read();
+    let want_log = picked_log.read().clone();
+    let want_cost = picked_cost.read().clone();
+    let retry_logs = Callback::new(move |_: ()| {
+        let mut r = logs;
+        r.restart();
+    });
+    let retry_costs = Callback::new(move |_: ()| {
+        let mut r = costs;
+        r.restart();
+    });
+    let reload_actuals = Callback::new(move |_: ()| {
+        let mut l = logs;
+        l.restart();
+        let mut c = costs;
+        c.restart();
+        on_saved.call(());
+    });
+    rsx! {
+        div {
+            WorkLogSavePanel {
+                key: "log-new-{project_id}",
+                port: EditorPort(port.clone()),
+                project_id: project_id.clone(),
+                project_state: project_state.clone(),
+                on_saved: reload_actuals,
+            }
+            h3 { class: "proj-h3", "Time entries" }
+            match view((*got_logs).as_ref()) {
+                View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_logs),
+                View::Ready(page) => rsx! {
+                    if page.items.is_empty() {
+                        div { class: "proj-empty",
+                            p { class: "proj-empty-title", "No time entries yet" }
+                            p { class: "proj-muted", "Logged time will appear here as soon as it is submitted." }
+                        }
+                    }
+                    div { class: "proj-rows",
+                        for row in work_log_rows(page) {
+                            button {
+                                key: "{row.id}",
+                                class: if want_log.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                                aria_pressed: if want_log.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked_log.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "proj-row-title", "{row.title}" }
+                                    span { class: "proj-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(id) = &want_log {
+                        match find_work_log(page, id) {
+                            Some(log) => rsx! {
+                                div { key: "log-{log.id}-v{log.version}-{log.state}",
+                                    {work_log_detail(log)}
+                                    WorkLogDecidePanel {
+                                        port: EditorPort(port.clone()),
+                                        project_id: project_id.clone(),
+                                        log: log.clone(),
+                                        on_saved: reload_actuals,
+                                    }
+                                    if log_revisable(log) {
+                                        WorkLogRevisePanel {
+                                            port: EditorPort(port.clone()),
+                                            project_id: project_id.clone(),
+                                            project_state: project_state.clone(),
+                                            log: log.clone(),
+                                            on_saved: reload_actuals,
+                                        }
+                                    }
+                                }
+                            },
+                            None => not_found("Time entry not found"),
+                        }
+                    }
+                },
+            }
+            h3 { class: "proj-h3", "Cost allocations" }
+            p { class: "proj-muted", "Cost actuals need the finance read permission. Without it the server refuses the list." }
+            match view((*got_costs).as_ref()) {
+                View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_costs),
+                View::Ready(page) => rsx! {
+                    if page.items.is_empty() {
+                        div { class: "proj-empty",
+                            p { class: "proj-empty-title", "No cost allocations yet" }
+                            p { class: "proj-muted", "Allocated costs will appear here as soon as they arrive." }
+                        }
+                    }
+                    div { class: "proj-rows",
+                        for row in cost_rows(page) {
+                            button {
+                                key: "{row.id}",
+                                class: if want_cost.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                                aria_pressed: if want_cost.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked_cost.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "proj-row-title", "{row.title}" }
+                                    span { class: "proj-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(id) = &want_cost {
+                        match find_cost(page, id) {
+                            Some(alloc) => cost_allocation_detail(alloc),
+                            None => not_found("Cost allocation not found"),
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let projects = use_resource(move || {
@@ -2270,7 +2880,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                 section { class: "proj-card", aria_label: "Project record",
                     h2 { class: "proj-h2", "Project {id}" }
                     div { class: "proj-tabs", role: "tablist", aria_label: "Project sections",
-                        for name in ["details", "milestones", "members"] {
+                        for name in ["details", "milestones", "members", "actuals"] {
                             button {
                                 key: "{name}",
                                 id: "{tab_id(name)}",
@@ -2285,7 +2895,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         Key::Named(NamedKey::ArrowRight) => step_tab(name, true),
                                         Key::Named(NamedKey::ArrowLeft) => step_tab(name, false),
                                         Key::Named(NamedKey::Home) => Some("details"),
-                                        Key::Named(NamedKey::End) => Some("members"),
+                                        Key::Named(NamedKey::End) => Some("actuals"),
                                         _ => None,
                                     };
                                     if let Some(next) = next {
@@ -2419,6 +3029,17 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 }
                             },
                         }
+                        }
+                    }
+                    if current_tab == "actuals" {
+                        div { role: "tabpanel", id: "proj-panel-actuals", aria_labelledby: "{tab_id(&current_tab)}",
+                            ActualsPanel {
+                                key: "actuals-{id}",
+                                port: EditorPort(port.clone()),
+                                project_id: id.clone(),
+                                project_state: project_state.clone(),
+                                on_saved: reload_project,
+                            }
                         }
                     }
                 }
@@ -2841,6 +3462,63 @@ pub fn WbsRecord(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn ProjectActuals(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+) -> Element {
+    let first = port.clone();
+    let want = project_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let project_state = match (*got).as_ref() {
+        Some(Ok(Some(project))) => Some(project.state.clone()),
+        _ => None,
+    };
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let reload_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Actuals", &holding_slug)}
+            section { class: "proj-card", aria_label: "Project actuals",
+                h2 { class: "proj-h2", "Actuals" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(_project)) => rsx! {
+                        ActualsPanel {
+                            key: "actuals-{project_id}",
+                            port: EditorPort(port.clone()),
+                            project_id: project_id.clone(),
+                            project_state: project_state.clone(),
+                            on_saved: reload_record,
+                        }
+                    },
+                    View::Ready(None) => not_found("Project not found"),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2976,17 +3654,21 @@ mod tests {
         assert_eq!(tab_id("details"), "proj-tab-details");
         assert_eq!(tab_id("milestones"), "proj-tab-milestones");
         assert_eq!(tab_id("members"), "proj-tab-members");
+        assert_eq!(tab_id("actuals"), "proj-tab-actuals");
         assert_eq!(tab_label("details"), "Details");
         assert_eq!(tab_label("milestones"), "Milestones");
         assert_eq!(tab_label("members"), "Members");
+        assert_eq!(tab_label("actuals"), "Actuals");
         assert_eq!(step_tab("details", true), Some("milestones"));
         assert_eq!(step_tab("milestones", true), Some("members"));
-        assert_eq!(step_tab("members", true), Some("details"));
+        assert_eq!(step_tab("members", true), Some("actuals"));
+        assert_eq!(step_tab("actuals", true), Some("details"));
+        assert_eq!(step_tab("actuals", false), Some("members"));
         assert_eq!(step_tab("members", false), Some("milestones"));
         assert_eq!(step_tab("milestones", false), Some("details"));
-        assert_eq!(step_tab("details", false), Some("members"));
+        assert_eq!(step_tab("details", false), Some("actuals"));
         assert_eq!(step_tab("unknown", true), Some("milestones"));
-        assert_eq!(step_tab("unknown", false), Some("members"));
+        assert_eq!(step_tab("unknown", false), Some("actuals"));
     }
 
     #[test]
@@ -3268,6 +3950,165 @@ mod tests {
             )
             .expect_err("missing project"),
             "Reload the milestone and try again."
+        );
+    }
+
+    fn log(state: &str, version: i64, is_actor: bool, can_review: bool) -> WorkLog {
+        WorkLog {
+            id: "log-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            user_id: "user-2".to_owned(),
+            work_date: "2026-01-14".to_owned(),
+            minutes: 480,
+            state: state.to_owned(),
+            version,
+            reviewed_by: String::new(),
+            rejection_reason: String::new(),
+            created_at: 1_768_435_200_000,
+            updated_at: 1_768_435_200_000,
+            is_actor,
+            can_review,
+        }
+    }
+
+    fn alloc(amount: &str) -> CostAllocation {
+        CostAllocation {
+            id: "alloc-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            journal_line_id: "line-1".to_owned(),
+            amount: amount.to_owned(),
+            currency: "THB".to_owned(),
+            state: "submitted".to_owned(),
+            version: 1,
+            created_by: "user-2".to_owned(),
+            approved_by: String::new(),
+            rejection_reason: String::new(),
+            entry_date: "2026-01-10".to_owned(),
+            journal_number: "JV-7".to_owned(),
+            account_code: "5100".to_owned(),
+            account_name: "Site costs".to_owned(),
+            can_review: true,
+            is_creator: false,
+        }
+    }
+
+    #[test]
+    fn actual_rows_and_selection() {
+        let logs = WorkLogPage {
+            items: vec![log("submitted", 1, false, true)],
+        };
+        let rows = work_log_rows(&logs);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "2026-01-14");
+        assert_eq!(rows[0].sub, "submitted · user-2 · 480 min");
+        assert_eq!(pick_work_log(&logs, "log-1"), Pick::Show("log-1".to_owned()));
+        assert_eq!(
+            pick_work_log(&logs, "gone"),
+            Pick::Missing("gone".to_owned())
+        );
+        assert!(find_work_log(&logs, "log-1").is_some());
+        let costs = CostAllocationPage {
+            items: vec![alloc("150.00")],
+        };
+        let rows = cost_rows(&costs);
+        assert_eq!(rows[0].title, "150.00 · THB");
+        assert_eq!(rows[0].sub, "submitted · JV-7 · 2026-01-10");
+        assert_eq!(pick_cost(&costs, "alloc-1"), Pick::Show("alloc-1".to_owned()));
+        assert_eq!(cost_rows(&CostAllocationPage { items: Vec::new() }).len(), 0);
+        let mut bare = alloc("");
+        bare.currency = String::new();
+        assert_eq!(cost_row(&bare).title, "JV-7");
+    }
+
+    #[test]
+    fn log_review_gate_follows_owner_flag_and_state() {
+        assert_eq!(
+            log_actions(&log("submitted", 1, false, true)),
+            vec!["approve", "reject"]
+        );
+        assert!(log_actions(&log("submitted", 1, true, false)).is_empty());
+        assert!(log_actions(&log("approved", 2, false, true)).is_empty());
+        assert!(log_actions(&log("rejected", 2, false, true)).is_empty());
+        assert_eq!(decide_label("approve"), "Approve");
+        assert_eq!(decide_label("reject"), "Reject");
+        assert_eq!(decide_label("cancel"), "Decide");
+    }
+
+    #[test]
+    fn save_work_log_draft_builds_or_rejects_locally() {
+        let key = work_log_key("0123456789abcdef0123456789abcdef");
+        let draft = save_work_log_draft("project-1", "2026-01-14", " 480 ", &key).expect("draft");
+        assert_eq!(draft.work_date, "2026-01-14");
+        assert_eq!(draft.minutes, 480);
+        assert_eq!(draft.expected_id, None);
+        assert_eq!(
+            save_work_log_draft("project-1", "2026-02-30", "480", &key).expect_err("bad date"),
+            "Enter a valid work date."
+        );
+        assert_eq!(
+            save_work_log_draft("project-1", "2026-01-14", "0", &key).expect_err("zero minutes"),
+            "Enter minutes between 1 and 1440."
+        );
+        assert_eq!(
+            save_work_log_draft("project-1", "2026-01-14", "1441", &key).expect_err("over day"),
+            "Enter minutes between 1 and 1440."
+        );
+        assert_eq!(
+            save_work_log_draft("project-1", "2026-01-14", "soon", &key).expect_err("text minutes"),
+            "Enter minutes between 1 and 1440."
+        );
+        assert_eq!(
+            save_work_log_draft("", "2026-01-14", "480", &key).expect_err("missing project"),
+            "Reload the project and try again."
+        );
+    }
+
+    #[test]
+    fn revise_work_log_draft_only_for_own_rejected_entry() {
+        let key = work_log_key("0123456789abcdef0123456789abcdef");
+        let rejected = log("rejected", 2, true, false);
+        assert!(log_revisable(&rejected));
+        let draft = revise_work_log_draft("project-1", &rejected, "360", &key).expect("draft");
+        assert_eq!(draft.expected_id.as_deref(), Some("log-1"));
+        assert_eq!(draft.expected_version, Some(2));
+        assert_eq!(draft.work_date, "2026-01-14");
+        assert_eq!(draft.minutes, 360);
+        for blocked in [
+            log("submitted", 1, true, false),
+            log("approved", 2, true, false),
+            log("rejected", 2, false, true),
+        ] {
+            assert!(!log_revisable(&blocked));
+            assert_eq!(
+                revise_work_log_draft("project-1", &blocked, "360", &key)
+                    .expect_err("blocked revise"),
+                "Reload the time entry and try again."
+            );
+        }
+    }
+
+    #[test]
+    fn decide_draft_builds_or_rejects_locally() {
+        let key = decide_key("0123456789abcdef0123456789abcdef", 1);
+        let submitted = log("submitted", 1, false, true);
+        let draft = decide_draft("project-1", &submitted, "approve", "Checked diary", &key)
+            .expect("draft");
+        assert_eq!(draft.log_id, "log-1");
+        assert_eq!(draft.expected_version, 1);
+        assert_eq!(
+            decide_draft("project-1", &submitted, "cancel", "Checked diary", &key)
+                .expect_err("bad action"),
+            "Choose an action available for this time entry."
+        );
+        assert_eq!(
+            decide_draft("project-1", &submitted, "reject", " no ", &key).expect_err("short reason"),
+            "Enter a reason of 3 to 2000 characters."
+        );
+        let own_entry = log("submitted", 1, true, false);
+        assert_eq!(
+            decide_draft("project-1", &own_entry, "approve", "Checked diary", &key)
+                .expect_err("self review"),
+            "Choose an action available for this time entry."
         );
     }
 }

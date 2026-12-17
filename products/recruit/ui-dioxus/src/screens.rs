@@ -4,9 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
-    OfferAction, OfferReceipt, Owner, ProposalAction, ProposalReceipt, Recommendation,
-    RecruitError, RecruitPort, Requisition, RequisitionAction, RequisitionPage,
-    RequisitionReceipt,
+    CandidatePrivacy, OfferAction, OfferReceipt, Owner, PrivacyAction, PrivacyEvent,
+    PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort,
+    Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -526,6 +526,122 @@ pub fn legal_offer_actions(detail: &ApplicationDetail) -> Vec<OfferAction> {
     }
 }
 
+pub fn privacy_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_owned(),
+        "withdrawn" => "Withdrawn".to_owned(),
+        "erased" => "Erased".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn privacy_action_of(wire: &str) -> Option<PrivacyAction> {
+    match wire {
+        "hold" => Some(PrivacyAction::Hold),
+        "release" => Some(PrivacyAction::Release),
+        "withdraw" => Some(PrivacyAction::Withdraw),
+        "erase" => Some(PrivacyAction::Erase),
+        _ => None,
+    }
+}
+
+pub fn privacy_action_label(action: PrivacyAction) -> &'static str {
+    match action {
+        PrivacyAction::Hold => "Preserve candidate contact",
+        PrivacyAction::Release => "Release candidate preservation hold",
+        PrivacyAction::Withdraw => "Withdraw recruitment processing",
+        PrivacyAction::Erase => "Independently erase withdrawn contact",
+    }
+}
+
+pub fn privacy_action_note(action: PrivacyAction) -> &'static str {
+    match action {
+        PrivacyAction::Erase => {
+            "This independently approved action erases recruitment contact fields after withdrawal and release of preservation holds. Original decisions, source identifiers and audit evidence remain."
+        }
+        PrivacyAction::Withdraw => {
+            "Withdraw recruitment processing while preserving existing source decisions and Legal holds."
+        }
+        PrivacyAction::Hold => {
+            "Preserve the existing contact record for an authorized obligation. The hold does not authorize new recruitment processing."
+        }
+        PrivacyAction::Release => {
+            "Release the existing preservation hold after reviewing the obligation. Recruitment consent and withdrawal state remain separate."
+        }
+    }
+}
+
+pub fn legal_privacy_actions(view: &CandidatePrivacy) -> Vec<PrivacyAction> {
+    let granted = |action: PrivacyAction| match action {
+        PrivacyAction::Hold => view.can_hold == Some(true),
+        PrivacyAction::Release => view.can_release == Some(true),
+        PrivacyAction::Withdraw => view.can_withdraw == Some(true),
+        PrivacyAction::Erase => view.can_erase == Some(true),
+    };
+    let purchased = |action: PrivacyAction| match &view.purchase {
+        None => true,
+        Some(purchase) => {
+            if action == PrivacyAction::Withdraw {
+                purchase.settle_existing
+            } else {
+                purchase.history
+            }
+        }
+    };
+    let state_ok = |action: PrivacyAction| match action {
+        PrivacyAction::Hold => !view.privacy_hold && view.status != "erased",
+        PrivacyAction::Release => view.privacy_hold && view.status != "erased",
+        PrivacyAction::Withdraw => view.status == "active",
+        PrivacyAction::Erase => view.status == "withdrawn" && !view.privacy_hold,
+    };
+    [
+        PrivacyAction::Hold,
+        PrivacyAction::Release,
+        PrivacyAction::Withdraw,
+        PrivacyAction::Erase,
+    ]
+    .into_iter()
+    .filter(|action| granted(*action) && purchased(*action) && state_ok(*action))
+    .collect()
+}
+
+pub fn privacy_ok(reason: &str) -> bool {
+    (8..=2000).contains(&reason.trim().chars().count())
+}
+
+pub fn privacy_event_line(event: &PrivacyEvent) -> String {
+    let label = match privacy_action_of(&event.action) {
+        Some(action) => privacy_action_label(action).to_owned(),
+        None if event.action.is_empty() => "Privacy decision".to_owned(),
+        None => event.action.clone(),
+    };
+    format!(
+        "Revision {} · {} · {}",
+        event.candidate_version, label, event.created_at
+    )
+}
+
+pub fn privacy_change_key() -> Option<String> {
+    mint_proposal_key("rec-privacy-change-")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyChangeDraft {
+    pub id: String,
+    pub action: PrivacyAction,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub struct PrivacyChangeHandlers {
+    pub pick: Callback<PrivacyAction>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposalCreateDraft {
     pub application_id: String,
@@ -756,6 +872,140 @@ fn requisition_detail(req: &Requisition) -> Element {
             div { class: "rec-field", dt { "Version" } dd { "{req.version}" } }
             if let Some(created_by) = &req.created_by {
                 div { class: "rec-field", dt { "Created by" } dd { "{created_by}" } }
+            }
+        }
+    }
+}
+
+fn candidate_privacy_detail(view: &CandidatePrivacy) -> Element {
+    rsx! {
+        if view.status == "erased" {
+            p { class: "rec-blocker", role: "alert",
+                "This candidate contact has been erased. Original decisions and audit evidence remain."
+            }
+        }
+        dl { class: "rec-fields",
+            div { class: "rec-field", dt { "Candidate" } dd { "{view.id}" } }
+            div { class: "rec-field", dt { "Status" } dd { "{privacy_status_label(&view.status)}" } }
+            div { class: "rec-field", dt { "Version" } dd { "{view.version}" } }
+            div { class: "rec-field", dt { "Retained until" } dd { "{view.retention_until}" } }
+            div { class: "rec-field",
+                dt { "Preservation hold" }
+                dd { if view.privacy_hold { "Active" } else { "Released" } }
+            }
+        }
+        section { class: "rec-actions", aria_label: "Privacy decisions",
+            h3 { class: "rec-h3", "Privacy decisions" }
+            if view.history.is_empty() {
+                p { class: "rec-muted", "No privacy decisions have been recorded." }
+            } else {
+                for event in view.history.clone() {
+                    p { class: "rec-muted", "{privacy_event_line(&event)}" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn privacy_change_view(
+    view: &CandidatePrivacy,
+    action: Option<PrivacyAction>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&PrivacyReceipt>,
+    error: Option<&RecruitError>,
+    h: PrivacyChangeHandlers,
+) -> Element {
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Privacy decision saved" }
+                p { class: "rec-muted", "{privacy_status_label(&receipt.status)} · Version {receipt.version}" }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh candidate"
+                }
+            }
+        };
+    }
+    let actions = legal_privacy_actions(view);
+    if actions.is_empty() {
+        let note = if view.status == "erased" {
+            "This candidate contact has been erased, so no further privacy decision is available."
+        } else {
+            "No privacy decisions are available for your current role and package."
+        };
+        return rsx! {
+            div { class: "rec-actions",
+                h3 { class: "rec-h3", "Privacy decision" }
+                p { class: "rec-muted", "{note}" }
+            }
+        };
+    }
+    let ready_ok = action.is_some_and(|act| {
+        actions.contains(&act) && privacy_ok(reason)
+    });
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Privacy decision" }
+            div { class: "rec-stages", role: "group", aria_label: "Privacy decision",
+                for act in actions.clone() {
+                    button {
+                        key: "{act.wire()}",
+                        class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
+                        aria_pressed: if Some(act) == action { "true" } else { "false" },
+                        disabled: saving,
+                        onclick: move |_| h.pick.call(act),
+                        span { class: "rec-stage-label", "{privacy_action_label(act)}" }
+                    }
+                }
+            }
+            if let Some(act) = action {
+                p { class: "rec-muted", "{privacy_action_note(act)}" }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-privacy-reason", "Privacy decision reason" }
+                textarea {
+                    id: "rec-privacy-reason",
+                    class: "rec-input rec-area",
+                    placeholder: "Why is this privacy decision being made?",
+                    value: "{reason}",
+                    disabled: saving,
+                    oninput: move |event| h.reason.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else if let Some(act) = action {
+                        "{privacy_action_label(act)}"
+                    } else {
+                        "Privacy decision"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh candidate"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
             }
         }
     }
@@ -3712,21 +3962,167 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     }
 }
 
+#[allow(non_snake_case)]
+pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, candidate_id: String) -> Element {
+    let first = port.clone();
+    let want = candidate_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_candidate_privacy(&want).await
+            }
+        }
+    });
+    let mut action_pick = use_signal(|| None::<PrivacyAction>);
+    let mut reason_pick = use_signal(String::new);
+    let mut draft = use_signal(|| None::<PrivacyChangeDraft>);
+    let change_port = port.clone();
+    let change = use_resource(move || {
+        let p = change_port.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_candidate_privacy(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let view_now = match view((*got).as_ref()) {
+        View::Ready(Some(privacy)) => Some(privacy.clone()),
+        _ => None,
+    };
+    let draft_now = draft.read().clone();
+    let got_change = change.read();
+    let saved = match view((*got_change).as_ref()) {
+        View::Ready(Some(receipt)) => draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let change_error = match view((*got_change).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = held_locked(
+        draft_now.is_some(),
+        (*got_change).is_none(),
+        change_error.as_ref(),
+    );
+    let actions_now = view_now
+        .as_ref()
+        .map(legal_privacy_actions)
+        .unwrap_or_default();
+    let action_now = action_pick
+        .read()
+        .clone()
+        .filter(|act| actions_now.contains(act))
+        .or_else(|| actions_now.first().copied());
+    let reason_now = reason_pick.read().clone();
+    let retry_change = Callback::new(move |_: ()| {
+        let mut r = change;
+        r.restart();
+    });
+    let refresh_change = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut c = change;
+        c.restart();
+        draft.set(None);
+        action_pick.set(None);
+        reason_pick.set(String::new());
+    });
+    let submit_change = {
+        let view_for_submit = view_now.clone();
+        let error_for_submit = change_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
+            let (Some(privacy), Some(act)) = (&view_for_submit, action_now) else {
+                return;
+            };
+            if !legal_privacy_actions(privacy).contains(&act) {
+                return;
+            }
+            let reason = reason_pick.read().trim().to_owned();
+            if !privacy_ok(&reason) {
+                return;
+            }
+            let Some(key) = privacy_change_key() else {
+                return;
+            };
+            draft.set(Some(PrivacyChangeDraft {
+                id: privacy.id.clone(),
+                action: act,
+                expected_version: privacy.version,
+                reason,
+                key,
+            }));
+        })
+    };
+    let change_handlers = PrivacyChangeHandlers {
+        pick: Callback::new(move |act: PrivacyAction| action_pick.set(Some(act))),
+        reason: Callback::new(move |value: String| reason_pick.set(value)),
+        submit: submit_change,
+        retry: retry_change,
+        refresh: refresh_change,
+    };
+    rsx! {
+        div { class: "rec-root",
+            style { "{CSS}" }
+            {head("Candidate privacy", &holding_slug)}
+            section { class: "rec-card", aria_label: "Candidate privacy",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(privacy)) => rsx! {
+                        {candidate_privacy_detail(privacy)}
+                        {privacy_change_view(privacy, action_now, &reason_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                    },
+                    View::Ready(None) => not_found("Candidate not found"),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         amount_label, amount_minor_of, application_change_key, can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
         filter_applications, legal_actions, legal_actions_for, legal_offer_actions,
-        legal_requisition_actions, next_step, offer_action_label, offer_change_ok, offer_draft_ok,
+        legal_privacy_actions, legal_requisition_actions, next_step, offer_action_label,
+        offer_change_ok, offer_draft_ok, privacy_action_label, privacy_action_note,
+        privacy_change_key, privacy_event_line, privacy_ok, privacy_status_label,
         offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
         recommendation_of, requisition_action_label, requisition_change_key, requisition_create_key,
         requisition_draft_ok, requisition_status_label, review_ok, score_label, score_of,
         stage_counts, stage_label,
     };
     use crate::port::{
-        Application, ApplicationAction, ApplicationDetail, ApplicationPage, Offer, OfferAction,
-        Owner, Proposal, Recommendation, Requisition, RequisitionAction,
+        Application, ApplicationAction, ApplicationDetail, ApplicationPage, CandidatePrivacy,
+        Offer, OfferAction, Owner, PrivacyAction, PrivacyEvent, PrivacyPurchase, Proposal,
+        Recommendation, Requisition, RequisitionAction,
     };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {
@@ -4311,5 +4707,125 @@ mod tests {
         assert!(super::held_uncertain(true, Some(&lost)));
         assert!(!super::held_uncertain(true, Some(&conflict)));
         assert!(!super::held_uncertain(false, Some(&lost)));
+    }
+
+    fn privacy(
+        status: &str,
+        hold: bool,
+        flags: (Option<bool>, Option<bool>, Option<bool>, Option<bool>),
+        purchase: Option<PrivacyPurchase>,
+    ) -> CandidatePrivacy {
+        CandidatePrivacy {
+            id: "cand1".to_owned(),
+            status: status.to_owned(),
+            version: 3,
+            retention_until: "2028-01-01".to_owned(),
+            privacy_hold: hold,
+            can_hold: flags.0,
+            can_release: flags.1,
+            can_withdraw: flags.2,
+            can_erase: flags.3,
+            history: Vec::new(),
+            purchase,
+        }
+    }
+
+    #[test]
+    fn legal_privacy_actions_follow_role_state_and_package_gates() {
+        use PrivacyAction::{Erase, Hold, Release, Withdraw};
+        let all = (Some(true), Some(true), Some(true), Some(true));
+        assert_eq!(
+            legal_privacy_actions(&privacy("active", false, all, None)),
+            vec![Hold, Withdraw]
+        );
+        assert_eq!(
+            legal_privacy_actions(&privacy("active", true, all, None)),
+            vec![Release, Withdraw]
+        );
+        assert_eq!(
+            legal_privacy_actions(&privacy("withdrawn", false, all, None)),
+            vec![Hold, Erase]
+        );
+        assert_eq!(
+            legal_privacy_actions(&privacy("withdrawn", true, all, None)),
+            vec![Release]
+        );
+        assert!(legal_privacy_actions(&privacy("erased", false, all, None)).is_empty());
+        let none = (None, None, None, None);
+        assert!(legal_privacy_actions(&privacy("active", false, none, None)).is_empty());
+        let denied = (Some(false), Some(false), Some(false), Some(false));
+        assert!(legal_privacy_actions(&privacy("active", false, denied, None)).is_empty());
+        let settle_only = PrivacyPurchase {
+            new_work: true,
+            settle_existing: true,
+            history: false,
+            revision: "r1".to_owned(),
+        };
+        assert_eq!(
+            legal_privacy_actions(&privacy("active", false, all, Some(settle_only))),
+            vec![Withdraw]
+        );
+        let history_only = PrivacyPurchase {
+            new_work: false,
+            settle_existing: false,
+            history: true,
+            revision: "r1".to_owned(),
+        };
+        assert_eq!(
+            legal_privacy_actions(&privacy("active", false, all, Some(history_only))),
+            vec![Hold]
+        );
+        let neither = PrivacyPurchase {
+            new_work: true,
+            settle_existing: false,
+            history: false,
+            revision: "r1".to_owned(),
+        };
+        assert!(legal_privacy_actions(&privacy("active", false, all, Some(neither))).is_empty());
+    }
+
+    #[test]
+    fn privacy_labels_notes_and_reason_bounds() {
+        use PrivacyAction::{Erase, Hold, Release, Withdraw};
+        assert_eq!(privacy_status_label("active"), "Active");
+        assert_eq!(privacy_status_label("withdrawn"), "Withdrawn");
+        assert_eq!(privacy_status_label("erased"), "Erased");
+        assert_eq!(privacy_status_label("custom"), "custom");
+        assert_eq!(privacy_action_label(Hold), "Preserve candidate contact");
+        assert_eq!(
+            privacy_action_label(Release),
+            "Release candidate preservation hold"
+        );
+        assert_eq!(privacy_action_label(Withdraw), "Withdraw recruitment processing");
+        assert_eq!(
+            privacy_action_label(Erase),
+            "Independently erase withdrawn contact"
+        );
+        assert!(privacy_action_note(Erase).contains("erases recruitment contact"));
+        assert!(privacy_action_note(Hold).contains("authorized obligation"));
+        assert!(!privacy_ok("short"));
+        assert!(!privacy_ok("1234567"));
+        assert!(privacy_ok("12345678"));
+        assert!(privacy_ok("  Independent privacy review  "));
+        assert!(!privacy_ok(&"x".repeat(2001)));
+        assert!(privacy_ok(&"x".repeat(2000)));
+        let key = privacy_change_key().expect("privacy change key");
+        assert!(key.starts_with("rec-privacy-change-"));
+        assert!((8..=180).contains(&key.len()));
+        let event = PrivacyEvent {
+            id: "ev1".to_owned(),
+            action: "hold".to_owned(),
+            candidate_version: 2,
+            created_at: 1760000000000,
+        };
+        assert_eq!(
+            privacy_event_line(&event),
+            "Revision 2 · Preserve candidate contact · 1760000000000"
+        );
+        let unknown = PrivacyEvent {
+            action: String::new(),
+            ..event
+        };
+        assert!(privacy_event_line(&unknown).contains("Privacy decision"));
     }
 }

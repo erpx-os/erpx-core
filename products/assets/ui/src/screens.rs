@@ -4,8 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, CreateRequest, CreateWorkRequest, FinanceOption,
-    LinkFinanceRequest, NodeOption, PlaceRequest, RetireRequest, ScheduleRequest, Work,
+    CompleteRequest, ConditionRequest, CreatePlanRequest, CreateRequest, CreateWorkRequest,
+    FinanceOption, LinkFinanceRequest, NodeOption, Plan, PlanChangeRequest, PlanDetailView,
+    PlanPage, PlaceRequest, RetireRequest, RevisePlanRequest, ScheduleRequest, Work,
     WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView,
     decimal_cost_ok, valid_date,
 };
@@ -814,6 +815,300 @@ pub fn same_create_work(held: &CreateWorkRequest, candidate: &CreateWorkRequest)
 
 pub fn work_asset_label(option: &WorkAssetOption) -> String {
     join_bits(&[&option.code, &option.name])
+}
+
+pub fn plan_row(plan: &Plan) -> Row {
+    Row {
+        id: plan.id.clone(),
+        title: join_bits(&[&plan.asset_code, &plan.title]),
+        sub: join_bits(&[
+            "Preventive",
+            &format!("every {} days", plan.interval_days),
+            &plan.time_zone,
+            &plan.priority,
+            &plan.state,
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn plan_rows(page: &PlanPage) -> Vec<Row> {
+    page.items.iter().map(plan_row).collect()
+}
+
+pub fn plan_is_owner(view: &PlanDetailView) -> bool {
+    !view.actor_id.trim().is_empty() && view.plan.owner_id == view.actor_id
+}
+
+pub fn plan_allowed_actions(view: &PlanDetailView) -> Vec<&'static str> {
+    if !view.can_write || view.plan.state == "cancelled" {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+    let actor_known = !view.actor_id.trim().is_empty();
+    if view.can_review
+        && matches!(view.plan.state.as_str(), "draft" | "paused")
+        && actor_known
+        && view.plan.edited_by != view.actor_id
+        && view.plan.owner_eligible
+    {
+        actions.push("activate");
+    }
+    if view.plan.state == "active" && (plan_is_owner(view) || view.can_review) {
+        actions.push("generate");
+    }
+    if view.can_review && view.plan.state == "active" {
+        actions.push("pause");
+    }
+    if view.can_review {
+        actions.push("cancel");
+    }
+    actions
+}
+
+pub fn plan_after_status(action: &str) -> &'static str {
+    match action {
+        "activate" | "generate" => "active",
+        "pause" => "paused",
+        "cancel" => "cancelled",
+        _ => "",
+    }
+}
+
+pub fn plan_action_label(action: &str) -> &'static str {
+    match action {
+        "activate" => "Review and activate",
+        "generate" => "Generate due work",
+        "pause" => "Pause for revision",
+        "cancel" => "Cancel future occurrences",
+        _ => "Record action",
+    }
+}
+
+pub fn plan_action_blocker(view: &PlanDetailView, action: &str) -> Option<String> {
+    if !view.can_write {
+        return Some(
+            "You don't have permission to change preventive plans in this workspace.".to_owned(),
+        );
+    }
+    if view.plan.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if plan_allowed_actions(view).contains(&action) {
+        return None;
+    }
+    Some(match action {
+        "activate" => {
+            "Only an eligible reviewer other than the editor can activate this plan, and the assigned owner must still be eligible."
+                .to_owned()
+        }
+        "generate" => {
+            "Only the assigned owner or an eligible reviewer can generate due work from an active plan."
+                .to_owned()
+        }
+        "pause" => "Only an eligible reviewer can pause an active plan.".to_owned(),
+        "cancel" => "Only an eligible reviewer can cancel this plan.".to_owned(),
+        _ => format!(
+            "Plan in state {} cannot be {}. Refresh to review the current plan.",
+            view.plan.state, action
+        ),
+    })
+}
+
+pub fn plan_blocker(view: &PlanDetailView) -> Option<String> {
+    if !view.can_write {
+        return Some(
+            "You don't have permission to change preventive plans in this workspace.".to_owned(),
+        );
+    }
+    if view.plan.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if view.plan.state == "cancelled" {
+        return Some("This plan is cancelled and cannot change further.".to_owned());
+    }
+    if plan_allowed_actions(view).is_empty() {
+        return Some(
+            "No plan action is available for your role in the plan's current state.".to_owned(),
+        );
+    }
+    None
+}
+
+pub fn revise_blocker(view: &PlanDetailView) -> Option<String> {
+    if !view.can_write {
+        return Some(
+            "You don't have permission to revise preventive plans in this workspace.".to_owned(),
+        );
+    }
+    if view.plan.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if !matches!(view.plan.state.as_str(), "draft" | "paused") {
+        return Some(
+            "Only a draft or paused plan can be revised. Pause this plan before revising its definition."
+                .to_owned(),
+        );
+    }
+    let actor_known = !view.actor_id.trim().is_empty();
+    if !((actor_known && view.plan.created_by == view.actor_id) || view.can_review) {
+        return Some(
+            "Only the plan requester or an eligible reviewer can revise this plan.".to_owned(),
+        );
+    }
+    if !view.asset_version.is_some_and(|version| version >= 1) {
+        return Some(
+            "This plan has no current asset version to revise against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn create_plan_blocker(view: &WorkWorkspaceView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to create preventive plans in this workspace.".to_owned(),
+        );
+    }
+    if view.assets.is_empty() {
+        return Some("No available asset can take a preventive plan right now.".to_owned());
+    }
+    if view.people.is_empty() {
+        return Some("No active people are available as plan owner.".to_owned());
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_save_input_error(
+    asset_id: &str,
+    asset_version: i64,
+    title: &str,
+    priority: &str,
+    owner_id: &str,
+    interval_text: &str,
+    first_due_text: &str,
+    time_zone: &str,
+    lead_text: &str,
+    reason: &str,
+) -> Option<&'static str> {
+    if asset_id.trim().is_empty() || asset_version < 1 {
+        Some("Choose an asset.")
+    } else if !(3..=160).contains(&title.trim().chars().count()) {
+        Some("Enter a title between 3 and 160 characters.")
+    } else if !matches!(priority, "normal" | "high" | "critical") {
+        Some("Choose a priority.")
+    } else if owner_id.trim().is_empty() {
+        Some("Choose an owner.")
+    } else if !matches!(interval_text.trim().parse::<i64>(), Ok(value) if (1..=3650).contains(&value)) {
+        Some("Enter a repeat interval between 1 and 3650 days.")
+    } else if work_datetime_ms(first_due_text).is_none() {
+        Some("Enter a valid first due time.")
+    } else if !(1..=80).contains(&time_zone.trim().chars().count()) {
+        Some("Enter a plan time zone.")
+    } else if !matches!(lead_text.trim().parse::<i64>(), Ok(value) if (0..=60).contains(&value)) {
+        Some("Enter a planning window between 0 and 60 days.")
+    } else {
+        work_reason_error(reason)
+    }
+}
+
+pub fn plan_key(action: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-plan-{action}-{nonce}"))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanIntent {
+    Change(&'static str, PlanChangeRequest),
+}
+
+impl PlanIntent {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Change(action, _) => action,
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Change(_, request) => request.expected_version,
+        }
+    }
+}
+
+pub fn same_plan_intent(held: &PlanIntent, candidate: &PlanIntent) -> bool {
+    match (held, candidate) {
+        (PlanIntent::Change(a1, r1), PlanIntent::Change(a2, r2)) => {
+            a1 == a2
+                && r1.expected_version == r2.expected_version
+                && r1.reason.trim() == r2.reason.trim()
+        }
+    }
+}
+
+pub fn same_create_plan(
+    held: &CreatePlanRequest,
+    candidate: &CreatePlanRequest,
+) -> bool {
+    held.asset_id.trim() == candidate.asset_id.trim()
+        && held.asset_version == candidate.asset_version
+        && held.title.trim() == candidate.title.trim()
+        && held.priority == candidate.priority
+        && held.owner_id.trim() == candidate.owner_id.trim()
+        && held.interval_days == candidate.interval_days
+        && held.first_due_at == candidate.first_due_at
+        && held.time_zone.trim() == candidate.time_zone.trim()
+        && held.lead_days == candidate.lead_days
+        && held.reason.trim() == candidate.reason.trim()
+}
+
+pub fn same_revise_plan(
+    held: &RevisePlanRequest,
+    candidate: &RevisePlanRequest,
+) -> bool {
+    held.expected_version == candidate.expected_version
+        && held.asset_id.trim() == candidate.asset_id.trim()
+        && held.asset_version == candidate.asset_version
+        && held.title.trim() == candidate.title.trim()
+        && held.priority == candidate.priority
+        && held.owner_id.trim() == candidate.owner_id.trim()
+        && held.interval_days == candidate.interval_days
+        && held.first_due_at == candidate.first_due_at
+        && held.time_zone.trim() == candidate.time_zone.trim()
+        && held.lead_days == candidate.lead_days
+        && held.reason.trim() == candidate.reason.trim()
+}
+
+pub fn datetime_input_text(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", tod / 3600, (tod % 3600) / 60)
 }
 
 pub fn custody_row(asset: &Asset) -> Row {
@@ -2835,6 +3130,890 @@ fn OpenWork(
     }
 }
 
+fn plan_detail_view(view: &PlanDetailView) -> Element {
+    let plan = &view.plan;
+    let asset_label = join_bits(&[&plan.asset_code, &plan.asset_name]);
+    let owner_label = if plan.owner.trim().is_empty() {
+        plan.owner_id.trim()
+    } else {
+        plan.owner.trim()
+    };
+    let next_due = scheduled_text(Some(plan.next_due_at));
+    rsx! {
+        div {
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Title" } dd { "{plan.title}" } }
+                div { class: "ast-field", dt { "Asset" } dd { "{asset_label}" } }
+                div { class: "ast-field", dt { "Priority" } dd { "{plan.priority}" } }
+                div { class: "ast-field", dt { "State" } dd { "{plan.state}" } }
+                div { class: "ast-field", dt { "Owner" } dd { "{owner_label}" } }
+                div { class: "ast-field", dt { "Repeat" } dd { "Every {plan.interval_days} days" } }
+                div { class: "ast-field", dt { "Time zone" } dd { "{plan.time_zone}" } }
+                div { class: "ast-field", dt { "Next due" } dd { "{plan.next_due_local} · {next_due}" } }
+                div { class: "ast-field", dt { "Planning window" } dd { "{plan.lead_days} days" } }
+                div { class: "ast-field", dt { "Version" } dd { "{plan.version}" } }
+            }
+            h3 { class: "ast-h3", "History" }
+            if view.history.is_empty() {
+                p { class: "ast-muted", "No history yet." }
+            }
+            div { class: "ast-rows",
+                for event in view.history.clone() {
+                    div { key: "plan-event-{event.version}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{event.action}" }
+                            span { class: "ast-row-sub", "{event.reason}" }
+                        }
+                        span { class: "ast-row-amount", "v{event.version}" }
+                    }
+                }
+            }
+            h3 { class: "ast-h3", "Generated work" }
+            if view.occurrences.is_empty() {
+                p { class: "ast-muted", "No work generated yet." }
+            }
+            div { class: "ast-rows",
+                for occurrence in view.occurrences.clone() {
+                    div { key: "plan-occurrence-{occurrence.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{occurrence.due_local} · {occurrence.status}" }
+                            span { class: "ast-row-sub", "{scheduled_text(Some(occurrence.due_at))}" }
+                        }
+                        span { class: "ast-row-amount", "{occurrence.work_order_id}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CreatePlanPanel(
+    port: AssignPort,
+    view: WorkWorkspaceView,
+    prefix: &'static str,
+    on_saved: Callback<()>,
+) -> Element {
+    CreatePlan(port.0, view, prefix, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn CreatePlan(
+    port: Arc<dyn AssetsPort>,
+    view: WorkWorkspaceView,
+    prefix: &'static str,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut asset = use_signal(String::new);
+    let mut title = use_signal(String::new);
+    let mut priority = use_signal(|| "normal".to_owned());
+    let mut owner = use_signal(String::new);
+    let mut interval = use_signal(|| "30".to_owned());
+    let mut due = use_signal(String::new);
+    let mut zone = use_signal(|| "Asia/Bangkok".to_owned());
+    let mut lead = use_signal(|| "7".to_owned());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreatePlanRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.create_plan(&request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held)) if done.id == format!("maintenance-plan-{}", held.idempotency_key) && done.version == 1 && done.status == "draft" => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable(
+                "plan command receipt mismatch".into(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let asset_now = asset.read().clone();
+    let title_now = title.read().clone();
+    let priority_now = priority.read().clone();
+    let owner_now = owner.read().clone();
+    let interval_now = interval.read().clone();
+    let due_now = due.read().clone();
+    let zone_now = zone.read().clone();
+    let lead_now = lead.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let asset_field = format!("{prefix}-plan-asset");
+    let title_field = format!("{prefix}-plan-title");
+    let priority_field = format!("{prefix}-plan-priority");
+    let owner_field = format!("{prefix}-plan-owner");
+    let interval_field = format!("{prefix}-plan-interval");
+    let due_field = format!("{prefix}-plan-due");
+    let zone_field = format!("{prefix}-plan-zone");
+    let lead_field = format!("{prefix}-plan-lead");
+    let reason_field = format!("{prefix}-plan-reason");
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        asset.set(String::new());
+        title.set(String::new());
+        priority.set("normal".to_owned());
+        owner.set(String::new());
+        interval.set("30".to_owned());
+        due.set(String::new());
+        zone.set("Asia/Bangkok".to_owned());
+        lead.set("7".to_owned());
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = create_plan_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Create preventive plan",
+                h3 { class: "ast-h3", "Create preventive plan" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Create preventive plan",
+            h3 { class: "ast-h3", "Create preventive plan" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Preventive plan created" }
+                    p { class: "ast-muted", "Plan {done.id} is now version {done.version} ({done.status}). Reload to review the updated plans." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload plans"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "The schedule keeps its local time in the plan time zone. A new plan starts as a draft; a different reviewer must activate it before work can be generated. Your permission is checked again when the plan is created." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh plans"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{asset_field}",
+                    "Asset"
+                    select {
+                        id: "{asset_field}",
+                        class: "ast-input",
+                        value: "{asset_now}",
+                        onchange: move |event| asset.set(event.value()),
+                        option { value: "", "Choose an asset" }
+                        for option in view.assets.clone() {
+                            option { key: "{option.id}", value: "{option.id}", "{work_asset_label(&option)}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{title_field}",
+                    "Inspection or service"
+                    input {
+                        id: "{title_field}",
+                        class: "ast-input",
+                        value: "{title_now}",
+                        oninput: move |event| title.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{priority_field}",
+                    "Priority"
+                    select {
+                        id: "{priority_field}",
+                        class: "ast-input",
+                        value: "{priority_now}",
+                        onchange: move |event| priority.set(event.value()),
+                        option { value: "normal", "Normal" }
+                        option { value: "high", "High" }
+                        option { value: "critical", "Critical" }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{owner_field}",
+                    "Assigned owner"
+                    select {
+                        id: "{owner_field}",
+                        class: "ast-input",
+                        value: "{owner_now}",
+                        onchange: move |event| owner.set(event.value()),
+                        option { value: "", "Choose an owner" }
+                        for person in view.people.clone() {
+                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{interval_field}",
+                    "Repeat every days"
+                    input {
+                        id: "{interval_field}",
+                        class: "ast-input",
+                        r#type: "number",
+                        value: "{interval_now}",
+                        oninput: move |event| interval.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{due_field}",
+                    "First due time"
+                    input {
+                        id: "{due_field}",
+                        class: "ast-input",
+                        r#type: "datetime-local",
+                        value: "{due_now}",
+                        oninput: move |event| due.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{zone_field}",
+                    "Plan time zone"
+                    input {
+                        id: "{zone_field}",
+                        class: "ast-input",
+                        value: "{zone_now}",
+                        oninput: move |event| zone.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{lead_field}",
+                    "Planning window in days"
+                    input {
+                        id: "{lead_field}",
+                        class: "ast-input",
+                        r#type: "number",
+                        value: "{lead_now}",
+                        oninput: move |event| lead.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{reason_field}",
+                    "Reason"
+                    textarea {
+                        id: "{reason_field}",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let asset_text = asset.read().clone();
+                        let asset_version = view_for_submit
+                            .assets
+                            .iter()
+                            .find(|option| option.id == asset_text.trim())
+                            .map(|option| option.version)
+                            .unwrap_or(0);
+                        let title_text = title.read().clone();
+                        let priority_text = priority.read().clone();
+                        let owner_text = owner.read().clone();
+                        let interval_text = interval.read().clone();
+                        let due_text = due.read().clone();
+                        let zone_text = zone.read().clone();
+                        let lead_text = lead.read().clone();
+                        let reason_text = reason.read().clone();
+                        match plan_save_input_error(
+                            &asset_text,
+                            asset_version,
+                            &title_text,
+                            &priority_text,
+                            &owner_text,
+                            &interval_text,
+                            &due_text,
+                            &zone_text,
+                            &lead_text,
+                            &reason_text,
+                        ) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                let candidate = plan_key("create").map(|key| CreatePlanRequest {
+                                    asset_id: asset_text.trim().to_owned(),
+                                    asset_version,
+                                    title: title_text.trim().to_owned(),
+                                    priority: priority_text.clone(),
+                                    owner_id: owner_text.trim().to_owned(),
+                                    interval_days: interval_text.trim().parse().unwrap_or(0),
+                                    first_due_at: work_datetime_ms(&due_text).unwrap_or(0),
+                                    time_zone: zone_text.trim().to_owned(),
+                                    lead_days: lead_text.trim().parse().unwrap_or(0),
+                                    reason: reason_text.trim().to_owned(),
+                                    idempotency_key: key,
+                                });
+                                match candidate {
+                                    Some(candidate) => {
+                                        if let Some(held) = intent.read().clone() {
+                                            if same_create_plan(&held, &candidate) {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                validation.set(Some(
+                                                    "Retry the submitted preventive plan first, or refresh the plans to start again.".to_owned(),
+                                                ));
+                                            }
+                                        } else {
+                                            validation.set(None);
+                                            intent.set(Some(candidate));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                    None => validation.set(Some(
+                                        "Use a valid command key for this action.".to_owned(),
+                                    )),
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Creating…" } else { "Create plan" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RevisePlanPanel(
+    port: AssignPort,
+    view: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    RevisePlan(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn RevisePlan(
+    port: Arc<dyn AssetsPort>,
+    view: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let initial_title = view.plan.title.clone();
+    let initial_priority = view.plan.priority.clone();
+    let initial_owner = view.plan.owner_id.clone();
+    let initial_interval = view.plan.interval_days.to_string();
+    let initial_due = datetime_input_text(view.plan.next_due_at);
+    let initial_zone = view.plan.time_zone.clone();
+    let initial_lead = view.plan.lead_days.to_string();
+    let mut title = use_signal(move || initial_title.clone());
+    let mut priority = use_signal(move || initial_priority.clone());
+    let mut owner = use_signal(move || initial_owner.clone());
+    let mut interval = use_signal(move || initial_interval.clone());
+    let mut due = use_signal(move || initial_due.clone());
+    let mut zone = use_signal(move || initial_zone.clone());
+    let mut lead = use_signal(move || initial_lead.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<RevisePlanRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.plan.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.revise_plan(&submit_id, &request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held)) if done.id == view.plan.id && held.expected_version.checked_add(1) == Some(done.version) && done.status == view.plan.state => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable(
+                "plan command receipt mismatch".into(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let title_now = title.read().clone();
+    let priority_now = priority.read().clone();
+    let owner_now = owner.read().clone();
+    let interval_now = interval.read().clone();
+    let due_now = due.read().clone();
+    let zone_now = zone.read().clone();
+    let lead_now = lead.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let asset_label = join_bits(&[&view.plan.asset_code, &view.plan.asset_name]);
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = revise_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Revise preventive definition",
+                h3 { class: "ast-h3", "Revise preventive definition" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Revise preventive definition",
+            h3 { class: "ast-h3", "Revise preventive definition" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Preventive definition revised" }
+                    p { class: "ast-muted", "Plan {done.id} is now version {done.version} ({done.status}). Reload to review the updated plan." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Only a draft or paused plan can be revised, and only for the same asset. The schedule keeps its local time in the plan time zone. Your permission is checked again when the revision is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                p { class: "ast-muted", "Asset: {asset_label}" }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-title",
+                    "Inspection or service"
+                    input {
+                        id: "ast-plan-revise-title",
+                        class: "ast-input",
+                        value: "{title_now}",
+                        oninput: move |event| title.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-priority",
+                    "Priority"
+                    select {
+                        id: "ast-plan-revise-priority",
+                        class: "ast-input",
+                        value: "{priority_now}",
+                        onchange: move |event| priority.set(event.value()),
+                        option { value: "normal", "Normal" }
+                        option { value: "high", "High" }
+                        option { value: "critical", "Critical" }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-owner",
+                    "Assigned owner"
+                    select {
+                        id: "ast-plan-revise-owner",
+                        class: "ast-input",
+                        value: "{owner_now}",
+                        onchange: move |event| owner.set(event.value()),
+                        option { value: "", "Choose an owner" }
+                        for person in view.people.clone() {
+                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-interval",
+                    "Repeat every days"
+                    input {
+                        id: "ast-plan-revise-interval",
+                        class: "ast-input",
+                        r#type: "number",
+                        value: "{interval_now}",
+                        oninput: move |event| interval.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-due",
+                    "Next first due time"
+                    input {
+                        id: "ast-plan-revise-due",
+                        class: "ast-input",
+                        r#type: "datetime-local",
+                        value: "{due_now}",
+                        oninput: move |event| due.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-zone",
+                    "Plan time zone"
+                    input {
+                        id: "ast-plan-revise-zone",
+                        class: "ast-input",
+                        value: "{zone_now}",
+                        oninput: move |event| zone.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-lead",
+                    "Planning window in days"
+                    input {
+                        id: "ast-plan-revise-lead",
+                        class: "ast-input",
+                        r#type: "number",
+                        value: "{lead_now}",
+                        oninput: move |event| lead.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-revise-reason",
+                    "Reason"
+                    textarea {
+                        id: "ast-plan-revise-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let asset_version = view_for_submit.asset_version.unwrap_or(0);
+                        let title_text = title.read().clone();
+                        let priority_text = priority.read().clone();
+                        let owner_text = owner.read().clone();
+                        let interval_text = interval.read().clone();
+                        let due_text = due.read().clone();
+                        let zone_text = zone.read().clone();
+                        let lead_text = lead.read().clone();
+                        let reason_text = reason.read().clone();
+                        match plan_save_input_error(
+                            &view_for_submit.plan.asset_id,
+                            asset_version,
+                            &title_text,
+                            &priority_text,
+                            &owner_text,
+                            &interval_text,
+                            &due_text,
+                            &zone_text,
+                            &lead_text,
+                            &reason_text,
+                        ) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                let candidate = plan_key("revise").map(|key| RevisePlanRequest {
+                                    expected_version: view_for_submit.plan.version,
+                                    asset_id: view_for_submit.plan.asset_id.clone(),
+                                    asset_version,
+                                    title: title_text.trim().to_owned(),
+                                    priority: priority_text.clone(),
+                                    owner_id: owner_text.trim().to_owned(),
+                                    interval_days: interval_text.trim().parse().unwrap_or(0),
+                                    first_due_at: work_datetime_ms(&due_text).unwrap_or(0),
+                                    time_zone: zone_text.trim().to_owned(),
+                                    lead_days: lead_text.trim().parse().unwrap_or(0),
+                                    reason: reason_text.trim().to_owned(),
+                                    idempotency_key: key,
+                                });
+                                match candidate {
+                                    Some(candidate) => {
+                                        if let Some(held) = intent.read().clone() {
+                                            if same_revise_plan(&held, &candidate) {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                validation.set(Some(
+                                                    "Retry the submitted revision first, or refresh the record to start again.".to_owned(),
+                                                ));
+                                            }
+                                        } else {
+                                            validation.set(None);
+                                            intent.set(Some(candidate));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                    None => validation.set(Some(
+                                        "Use a valid command key for this action.".to_owned(),
+                                    )),
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "Save definition" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PlanActionPanel(
+    port: AssignPort,
+    view: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    PlanActions(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn PlanActions(
+    port: Arc<dyn AssetsPort>,
+    view: PlanDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let allowed = plan_allowed_actions(&view);
+    let first_action = allowed.first().copied().unwrap_or("").to_owned();
+    let mut action = use_signal(|| first_action);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PlanIntent>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.plan.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(PlanIntent::Change("activate", request)) => {
+                    p.activate_plan(&submit_id, &request).await.map(Some)
+                }
+                Some(PlanIntent::Change("generate", request)) => {
+                    p.generate_plan(&submit_id, &request).await.map(Some)
+                }
+                Some(PlanIntent::Change("pause", request)) => {
+                    p.pause_plan(&submit_id, &request).await.map(Some)
+                }
+                Some(PlanIntent::Change("cancel", request)) => {
+                    p.cancel_plan(&submit_id, &request).await.map(Some)
+                }
+                Some(PlanIntent::Change(_, _)) => {
+                    Err(AssetsError::Invalid("Choose an action.".to_owned()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held)) if done.id == view.plan.id && held.expected_version().checked_add(1) == Some(done.version) && done.status == plan_after_status(held.action()) => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable(
+                "plan command receipt mismatch".into(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = plan_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Plan actions",
+                h3 { class: "ast-h3", "Plan actions" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Plan actions",
+            h3 { class: "ast-h3", "Plan actions" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Plan updated" }
+                    p { class: "ast-muted", "Plan {done.id} is now version {done.version} ({done.status}). Reload to review the updated preventive plan." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Activation requires a different reviewer than the editor. Generation requires the assigned owner or a reviewer and a due occurrence inside the planning window. Your permission is checked again when the action is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh plan"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-action",
+                    "Action"
+                    select {
+                        id: "ast-plan-action",
+                        class: "ast-input",
+                        value: "{action_now}",
+                        onchange: move |event| action.set(event.value()),
+                        for name in allowed.clone() {
+                            option { key: "{name}", value: "{name}", "{plan_action_label(name)}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-plan-action-reason",
+                    "Review evidence"
+                    textarea {
+                        id: "ast-plan-action-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let chosen = action.read().clone();
+                        let reason_text = reason.read().clone();
+                        let chosen_static = match chosen.as_str() {
+                            "activate" => "activate",
+                            "generate" => "generate",
+                            "pause" => "pause",
+                            "cancel" => "cancel",
+                            _ => "",
+                        };
+                        match work_reason_error(&reason_text) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                let candidate = if chosen_static.is_empty() {
+                                    None
+                                } else {
+                                    plan_key(chosen_static).map(|key| {
+                                        PlanIntent::Change(
+                                            chosen_static,
+                                            PlanChangeRequest {
+                                                expected_version: view_for_submit.plan.version,
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            },
+                                        )
+                                    })
+                                };
+                                match candidate {
+                                    Some(candidate) => {
+                                        if let Some(held) = intent.read().clone() {
+                                            if same_plan_intent(&held, &candidate) {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                validation.set(Some(
+                                                    "Retry the submitted plan action first, or refresh the record to start again.".to_owned(),
+                                                ));
+                                            }
+                                        } else {
+                                            validation.set(None);
+                                            intent.set(Some(candidate));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                    None => validation.set(Some(
+                                        "Use a valid command key for this action.".to_owned(),
+                                    )),
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "Record action" }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -3489,12 +4668,204 @@ pub fn WorkRecord(
 }
 
 #[allow(non_snake_case)]
+pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_plans().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_plan_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let create_port = port.clone();
+    let third = port.clone();
+    let workspace = use_resource(move || {
+        let p = third.clone();
+        async move { p.get_work_workspace().await }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (plan_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut w = workspace;
+        w.restart();
+    });
+    let got_workspace = workspace.read();
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let refresh_create = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut w = workspace;
+        w.restart();
+    });
+    rsx! {
+        div { class: "ast-root",
+            style { "{CSS}" }
+            {head("Preventive plans", &holding_slug)}
+            section { class: "ast-card", aria_label: "Preventive plans",
+                h2 { class: "ast-h2", "Preventive plans" }
+                if waiting {
+                    p { class: "ast-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "ast-empty",
+                        p { class: "ast-empty-title", "No preventive plans yet" }
+                        p { class: "ast-muted", "Created plans will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "ast-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "ast-row-title", "{row.title}" }
+                                span { class: "ast-row-sub", "{row.sub}" }
+                            }
+                            span { class: "ast-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            section { class: "ast-card", aria_label: "Create preventive plan",
+                match view((*got_workspace).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_workspace),
+                    View::Ready(workspace) => rsx! {
+                        CreatePlanPanel {
+                            port: AssignPort(create_port.clone()),
+                            view: workspace.clone(),
+                            prefix: "plan-list",
+                            on_saved: refresh_create,
+                        }
+                    },
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "ast-card", aria_label: "Preventive plan record",
+                    h2 { class: "ast-h2", "Plan {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            {plan_detail_view(detail)}
+                            RevisePlanPanel {
+                                key: "plan-revise-{detail.plan.id}-v{detail.plan.version}",
+                                port: AssignPort(create_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            PlanActionPanel {
+                                key: "plan-actions-{detail.plan.id}-v{detail.plan.version}",
+                                port: AssignPort(create_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                        },
+                        View::Ready(None) => not_found("Preventive plan not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PlanRecord(
+    port: Arc<dyn AssetsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_plan_detail(&want).await }
+    });
+    let assign_port = port.clone();
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ast-root",
+            style { "{CSS}" }
+            {head("Preventive plan", &holding_slug)}
+            section { class: "ast-card", aria_label: "Preventive plan record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {plan_detail_view(detail)}
+                        RevisePlanPanel {
+                            key: "plan-revise-{detail.plan.id}-v{detail.plan.version}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        PlanActionPanel {
+                            key: "plan-actions-{detail.plan.id}-v{detail.plan.version}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                    },
+                    View::Ready(None) => not_found("Preventive plan not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn AssetsStandalone(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     rsx! {
         div {
             { AssetsHome(port.clone(), holding_slug.clone()) }
             { AssetList(port.clone(), holding_slug.clone()) }
             { WorkList(port.clone(), holding_slug.clone()) }
+            { PlanList(port.clone(), holding_slug.clone()) }
         }
     }
 }
