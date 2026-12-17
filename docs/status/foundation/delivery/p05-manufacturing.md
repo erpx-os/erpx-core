@@ -295,3 +295,7 @@ Blockers that keep Manufacturing itself out of release and keep every legacy Man
 5. No Shell-integration, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 entry-criteria gate above (including P04-READY) was not re-evaluated by this submission.
 
 Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no Manufacturing journey may be retired per §4.
+
+## 2026-12-17 lead acceptance update
+
+REV-MANUFACTURING-04 added workflow coverage (committed 3ea492457804); REV-MANUFACTURING-05 passed every criterion by inspection but exited before its test run returned, so REV-MANUFACTURING-06 re-ran the suite: 33 passed, 0 failed (erpx-manufacturing-product-ui, container, CARGO_BUILD_JOBS=2). P05-MANUFACTURING-04 (Verify correctness) is done for the implemented slice. P05-MANUFACTURING-05 stays in review pending the live round trip.
