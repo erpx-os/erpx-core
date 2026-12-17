@@ -325,7 +325,7 @@ pub fn parse_item_input(raw: &Value) -> Result<Value, String> {
         return Err("Choose a classification.".to_owned());
     }
     let country = defaulted(object, "country", "TH")?;
-    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+    if country.chars().count() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err("Country must be a two-letter code.".to_owned());
     }
     let jurisdiction = defaulted(object, "jurisdiction", "Thailand")?;
@@ -337,7 +337,7 @@ pub fn parse_item_input(raw: &Value) -> Result<Value, String> {
         return Err("Choose a language.".to_owned());
     }
     let currency = defaulted(object, "currency", "THB")?;
-    if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+    if currency.chars().count() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err("Currency must be a three-letter code.".to_owned());
     }
     let timezone = defaulted(object, "timezone", "Asia/Bangkok")?;

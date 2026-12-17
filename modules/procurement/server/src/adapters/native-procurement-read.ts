@@ -22,7 +22,7 @@ const unavailable = (): never => {
   throw new ApiError(503, 'PROCUREMENT_NATIVE_READ_UNAVAILABLE', 'The native Procurement read service is unavailable.');
 };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
+const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= 200;
 const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
 function configuration(): Settings {
@@ -59,7 +59,7 @@ async function planStatement(
   route: 'command-plan' | 'lock-plan',
   kind: string,
   values: readonly unknown[],
-): Promise<{ sql: string; values: unknown[] }> {
+): Promise<{ sql: string; values: unknown[]; affected?: number }> {
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'procurement-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
@@ -97,7 +97,9 @@ async function planStatement(
   if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
   const statement = statements[0];
   if (!record(statement) || typeof statement.sql !== 'string' || !Array.isArray(statement.values)) return unavailable();
-  return { sql: statement.sql, values: statement.values };
+  const affected = record(payload) ? (payload as { data?: { affected?: unknown } }).data?.affected : undefined;
+  if (affected !== undefined && (typeof affected !== 'number' || !Number.isSafeInteger(affected) || affected < 0)) return unavailable();
+  return { sql: statement.sql, values: statement.values, ...(affected === undefined ? {} : { affected }) };
 }
 
 /** Plan an owner read in Rust without executing it. Pure read: the kind selects
@@ -105,7 +107,7 @@ async function planStatement(
 export async function nativeProcurementReadPlan(
   kind: string,
   values: readonly unknown[],
-): Promise<{ sql: string; values: unknown[] }> {
+): Promise<{ sql: string; values: unknown[]; affected?: number }> {
   return planStatement('command-plan', kind, values);
 }
 
@@ -225,6 +227,9 @@ export function nativeProcurementWriteStatement(
   const bound = [...values];
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const planned = await nativeProcurementReadPlan(kind, bound);
+    if (planned.affected !== undefined) {
+      return { results: [], success: true, meta: { changes: planned.affected, duration: 0 } };
+    }
     return executeNativeRun<Record<string, unknown>>(context?.db ?? db, planned);
   };
   const descriptor = {

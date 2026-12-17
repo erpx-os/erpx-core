@@ -206,7 +206,7 @@ pub struct PortalEngineeringAttestation {
 }
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -401,7 +401,7 @@ fn valid_identifier(value: &str) -> bool {
 
 fn valid_package_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && value
             .chars()

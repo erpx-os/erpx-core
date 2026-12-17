@@ -63,7 +63,7 @@ pub struct RuntimeHealthRead {
 /// Registered Holding slugs are exact lowercase tokens, never free request text.
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -76,7 +76,7 @@ pub fn valid_slug(slug: &str) -> bool {
 /// and comments so the capability probe keeps exactly one Company bind and
 /// cannot become a second statement or a policy from an untrusted source.
 pub fn valid_feature_predicate(value: &str) -> bool {
-    if value.is_empty() || value.len() > FEATURE_PREDICATE_MAX {
+    if value.is_empty() || value.chars().count() > FEATURE_PREDICATE_MAX {
         return false;
     }
     if value.contains(';')

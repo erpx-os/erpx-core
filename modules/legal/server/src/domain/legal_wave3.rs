@@ -195,7 +195,7 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<LegalWave3Statement, Busin
     }
     let predicate = if has_pred {
         let raw = values.last().and_then(|v| v.as_str()).ok_or_else(invalid)?;
-        if raw.is_empty() || raw.len() > 8192 || raw.contains(';') || raw.contains("--") {
+        if raw.is_empty() || raw.chars().count() > 8192 || raw.contains(';') || raw.contains("--") {
             return Err(invalid());
         }
         Some(raw.to_owned())

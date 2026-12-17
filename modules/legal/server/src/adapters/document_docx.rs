@@ -313,7 +313,7 @@ impl<'a, 'input> WordReader<'a, 'input> {
                     .ok()
                     .and_then(|code| dingbats::lookup(font, code))
                     .or_else(|| {
-                        (code.len() == 4 && code.starts_with("F0"))
+                        (code.chars().count() == 4 && code.starts_with("F0"))
                             .then(|| {
                                 u32::from_str_radix(&code[2..], 16)
                                     .ok()

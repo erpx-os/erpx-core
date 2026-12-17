@@ -197,7 +197,7 @@ pub fn recovery_broad(actor: &MoneyActor) -> Result<bool, BusinessError> {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -206,7 +206,7 @@ pub fn valid_id(value: &str) -> bool {
 /// Holding slugs are lowercase path segments only.
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -299,6 +299,16 @@ mod tests {
             recovery_broad(&actor(&["payroll.read", "self.requests"], Some("br-1"))).unwrap(),
             false
         );
+    }
+
+    #[test]
+    fn identity_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"a".repeat(200)));
+        assert!(!valid_id(&"a".repeat(201)));
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_id(&"é".repeat(200)));
+        assert!(!valid_slug(&"é".repeat(128)));
     }
 
     #[test]

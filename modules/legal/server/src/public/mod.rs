@@ -119,6 +119,7 @@ pub mod legal_item_attachment_read;
 pub mod legal_lawcorpus_http;
 pub mod legal_lock_plan;
 pub mod legal_operations_sources;
+pub mod legal_plan_execute;
 pub mod legal_portal_purchases_sources;
 pub mod legal_purchases_sources;
 pub mod legal_read_plan;

@@ -599,7 +599,7 @@ impl<'c> PgLegalRecords<'c> {
                 if metadata
                     .get("signedDate")
                     .and_then(Value::as_str)
-                    .is_none_or(|value| value.len() != 10)
+                    .is_none_or(|value| value.chars().count() != 10)
                     || metadata
                         .get("parties")
                         .and_then(Value::as_array)
@@ -626,7 +626,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(
@@ -760,7 +760,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(

@@ -171,7 +171,7 @@ fn js_trim(value: &str) -> &str {
 }
 
 fn valid_length(value: &str, minimum: usize, limit: usize) -> bool {
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     (minimum..=limit).contains(&length)
 }
 

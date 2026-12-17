@@ -38,6 +38,7 @@ pub mod work_review_detail;
 
 pub mod native_command;
 pub mod native_command_http;
+pub mod plan_execute;
 
 pub mod finance_journal_names;
 pub mod finance_record_sources;

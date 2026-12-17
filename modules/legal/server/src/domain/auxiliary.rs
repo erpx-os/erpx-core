@@ -354,7 +354,7 @@ pub fn parse_feature_query(
             page
         }
     };
-    if search.len() > FEATURE_SEARCH_MAX {
+    if search.chars().count() > FEATURE_SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term of at most 200 characters.",
@@ -510,13 +510,13 @@ pub fn parse_people_query(
         }
     };
     let search = search.trim();
-    if search.len() > PEOPLE_SEARCH_MAX {
+    if search.chars().count() > PEOPLE_SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term of at most 100 characters.",
         ));
     }
-    if role.is_some_and(|value| value.len() > PEOPLE_SEARCH_MAX) {
+    if role.is_some_and(|value| value.chars().count() > PEOPLE_SEARCH_MAX) {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a role filter of at most 100 characters.",
@@ -586,7 +586,7 @@ pub fn runtime_task_stale(heartbeat_at: i64, now: i64) -> bool {
 /// separators and comments so the capability probe keeps exactly one Company
 /// bind and cannot become a second statement.
 pub fn valid_runtime_health_feature_predicate(value: &str) -> bool {
-    if value.is_empty() || value.len() > FEATURE_PREDICATE_MAX {
+    if value.is_empty() || value.chars().count() > FEATURE_PREDICATE_MAX {
         return false;
     }
     if value.contains(';')
@@ -742,7 +742,7 @@ fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 /// Empty identifiers never resolve to a different row; they fail closed.
 pub fn parse_identifier(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.is_empty() || value.len() > AUXILIARY_ID_MAX {
+    if value.is_empty() || value.chars().count() > AUXILIARY_ID_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Choose a current Legal resource.",
@@ -753,7 +753,7 @@ pub fn parse_identifier(value: &str) -> Result<String, BusinessError> {
 
 pub fn parse_search(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() < SEARCH_MIN || value.len() > SEARCH_MAX {
+    if value.chars().count() < SEARCH_MIN || value.chars().count() > SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term between 2 and 200 characters.",
@@ -1012,7 +1012,7 @@ pub fn auxiliary_command_selected(action: &str) -> bool {
 
 pub fn validate_reason(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() < REASON_MIN || value.len() > REASON_MAX {
+    if value.chars().count() < REASON_MIN || value.chars().count() > REASON_MAX {
         return Err(invalid(
             "LEGAL_REASON_REQUIRED",
             "Explain the decision in 3 to 4,000 characters.",
@@ -1620,5 +1620,14 @@ mod tests {
             "2026-11-10T17:00:00.123Z"
         );
         assert_eq!(iso8601_from_millis(-1), "1969-12-31T23:59:59.999Z");
+    }
+
+    #[test]
+    fn search_and_reason_bounds_count_unicode_scalars() {
+        assert!(parse_search(&"\u{00e9}".repeat(SEARCH_MAX)).is_ok());
+        assert!(parse_search(&"\u{00e9}".repeat(SEARCH_MAX + 1)).is_err());
+        assert!(parse_search("\u{00e9}").is_err());
+        assert!(validate_reason(&"\u{00e9}".repeat(REASON_MIN)).is_ok());
+        assert!(validate_reason(&"\u{00e9}".repeat(REASON_MAX + 1)).is_err());
     }
 }

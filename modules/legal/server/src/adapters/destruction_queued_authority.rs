@@ -46,7 +46,7 @@ fn parse_identity(
     assignment: &str,
     company: &str,
 ) -> Result<LegalQueuedIdentity, Error> {
-    if raw.len() > 65_536 {
+    if raw.chars().count() > 65_536 {
         return Err(changed());
     }
     let value: Value = serde_json::from_str(raw).map_err(|_| changed())?;

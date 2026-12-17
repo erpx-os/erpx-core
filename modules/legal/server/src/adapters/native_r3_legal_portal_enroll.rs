@@ -36,14 +36,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use sqlx::Row;
 
 use super::native_r3_legal_portal::{
-    PURCHASE_PREDICATE_OPEN, PortalActor, PortalContinueSource, PortalEnrollAccess,
-    PortalEnrollAccount, PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollInvite,
-    PortalEnrollPorts, PortalFuture, portal_continue_target, valid_predicate,
+    ENROLL_OPERATION, PURCHASE_PREDICATE_OPEN, PortalActor, PortalContinueSource,
+    PortalEnrollAccess, PortalEnrollAccount, PortalEnrollAttempt, PortalEnrollEmail,
+    PortalEnrollInvite, PortalEnrollPorts, PortalEnrollReceipt, PortalFuture,
+    UnavailablePortalEnrollReceipt, portal_continue_target, valid_predicate,
 };
 
 fn config_invalid() -> BusinessError {
@@ -386,6 +389,174 @@ impl PortalEnrollAttempt for PgPortalEnrollAttempt {
     }
 }
 
+pub const ENROLL_RECEIPT_READ_SQL: &str = concat!(
+    "SELECT request_hash,result_json FROM command_receipts ",
+    "WHERE command_id=$1 AND operation=$2 FOR UPDATE"
+);
+
+pub const ENROLL_RECEIPT_INSERT_SQL: &str = concat!(
+    "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) ",
+    "VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING"
+);
+
+pub const ENROLL_RECEIPT_RESULT: &str = "{\"enrolled\":true}";
+
+fn enroll_receipt_id(key: &str) -> String {
+    format!("legal-enroll-{key}")
+}
+
+fn enroll_receipt_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+}
+
+fn receipt_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => pool_unavailable(),
+    }
+}
+
+pub struct PgPortalEnrollReceipt {
+    pools: BTreeMap<String, DatabasePool>,
+    keys: Arc<PortalEnrollPoolKeys>,
+}
+
+impl PgPortalEnrollReceipt {
+    pub fn new(
+        entries: Vec<(String, DatabasePool)>,
+        keys: Arc<PortalEnrollPoolKeys>,
+    ) -> Result<Self, BusinessError> {
+        Ok(Self {
+            pools: pools_for_holdings(entries)?,
+            keys,
+        })
+    }
+
+    fn pool_for(&self, share_id: &str) -> Result<DatabasePool, BusinessError> {
+        let key = self.keys.key_for(share_id).ok_or_else(pool_unavailable)?;
+        self.pools.get(&key).cloned().ok_or_else(pool_unavailable)
+    }
+}
+
+impl PortalEnrollReceipt for PgPortalEnrollReceipt {
+    fn lookup<'a>(
+        &'a self,
+        key: &'a str,
+        fingerprint: &'a str,
+        share_id: &'a str,
+    ) -> PortalFuture<'a, Option<String>> {
+        let pool = self.pool_for(share_id);
+        let command_id = enroll_receipt_id(key);
+        let fingerprint = fingerprint.to_owned();
+        Box::pin(async move {
+            let pool = pool?;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let command_id = command_id.clone();
+                    let fingerprint = fingerprint.clone();
+                    Box::pin(async move {
+                        let row = sqlx::query(ENROLL_RECEIPT_READ_SQL)
+                            .bind(command_id.as_str())
+                            .bind(ENROLL_OPERATION)
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?;
+                        let Some(row) = row else { return Ok(None) };
+                        let saved: String = row
+                            .try_get("request_hash")
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?;
+                        if saved != fingerprint {
+                            return Err(PgTransactionError::Business(
+                                enroll_receipt_conflict(),
+                            ));
+                        }
+                        let raw: Option<String> = row
+                            .try_get("result_json")
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?;
+                        let text =
+                            raw.ok_or_else(|| PgTransactionError::Business(pool_unavailable()))?;
+                        if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+                            return Err(PgTransactionError::Business(pool_unavailable()));
+                        }
+                        Ok(Some(text))
+                    })
+                })
+                .await
+                .map_err(receipt_business)
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        key: &'a str,
+        fingerprint: &'a str,
+        share_id: &'a str,
+        at_ms: i64,
+    ) -> PortalFuture<'a, ()> {
+        let pool = self.pool_for(share_id);
+        let command_id = enroll_receipt_id(key);
+        let fingerprint = fingerprint.to_owned();
+        let share_id = share_id.to_owned();
+        Box::pin(async move {
+            let pool = pool?;
+            let authority = serde_json::json!({
+                "operation": ENROLL_OPERATION,
+                "shareId": share_id.as_str(),
+            })
+            .to_string();
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let command_id = command_id.clone();
+                    let fingerprint = fingerprint.clone();
+                    let share_id = share_id.clone();
+                    let authority = authority.clone();
+                    Box::pin(async move {
+                        let inserted = sqlx::query(ENROLL_RECEIPT_INSERT_SQL)
+                            .bind(command_id.as_str())
+                            .bind(ENROLL_OPERATION)
+                            .bind(share_id.as_str())
+                            .bind(fingerprint.as_str())
+                            .bind(share_id.as_str())
+                            .bind(ENROLL_RECEIPT_RESULT)
+                            .bind(at_ms)
+                            .bind(authority.as_str())
+                            .execute(&mut *connection)
+                            .await
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?
+                            .rows_affected();
+                        if inserted == 1 {
+                            return Ok(());
+                        }
+                        let row = sqlx::query(ENROLL_RECEIPT_READ_SQL)
+                            .bind(command_id.as_str())
+                            .bind(ENROLL_OPERATION)
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?;
+                        let Some(row) = row else {
+                            return Err(PgTransactionError::Business(pool_unavailable()));
+                        };
+                        let saved: String = row
+                            .try_get("request_hash")
+                            .map_err(|_| PgTransactionError::Business(pool_unavailable()))?;
+                        if saved != fingerprint {
+                            return Err(PgTransactionError::Business(
+                                enroll_receipt_conflict(),
+                            ));
+                        }
+                        Ok(())
+                    })
+                })
+                .await
+                .map_err(receipt_business)
+        })
+    }
+}
+
 /// The continuation recheck read (`legal_rd_enrollment_continuation_open`):
 /// the verified central account's email/user against the retained share,
 /// purchase slot trailing `WHERE TRUE AND`. Binds: share id, actor email
@@ -542,6 +713,27 @@ where
         attempt: Arc::new(attempt),
         account,
         email,
+        receipt: Arc::new(UnavailablePortalEnrollReceipt),
+    }
+}
+
+pub fn portal_enroll_ports_with_receipt<V, R>(
+    access: PgPortalEnrollAccess<V, R>,
+    attempt: PgPortalEnrollAttempt,
+    account: Arc<dyn PortalEnrollAccount>,
+    email: Arc<dyn PortalEnrollEmail>,
+    receipt: Arc<dyn PortalEnrollReceipt>,
+) -> PortalEnrollPorts
+where
+    V: PortalEnrollTokenVerify + 'static,
+    R: PortalEnrollHoldingResolve + 'static,
+{
+    PortalEnrollPorts {
+        access: Arc::new(access),
+        attempt: Arc::new(attempt),
+        account,
+        email,
+        receipt,
     }
 }
 
@@ -688,6 +880,71 @@ mod tests {
             bad_predicate.err().expect("invalid predicate").code,
             "LEGAL_PORTAL_CONFIG_INVALID"
         );
+    }
+
+    #[test]
+    fn enroll_receipt_statements_are_fixed_with_exact_binds() {
+        assert_eq!(ENROLL_RECEIPT_READ_SQL.matches('$').count(), 2);
+        assert!(ENROLL_RECEIPT_READ_SQL.contains("FROM command_receipts"));
+        assert!(ENROLL_RECEIPT_READ_SQL.contains("command_id=$1 AND operation=$2"));
+        assert!(ENROLL_RECEIPT_READ_SQL.contains("FOR UPDATE"));
+        assert_eq!(ENROLL_RECEIPT_INSERT_SQL.matches('$').count(), 8);
+        assert!(ENROLL_RECEIPT_INSERT_SQL.contains("INSERT INTO command_receipts("));
+        assert!(ENROLL_RECEIPT_INSERT_SQL.contains("ON CONFLICT(command_id) DO NOTHING"));
+        assert!(!ENROLL_RECEIPT_READ_SQL.contains('?'));
+        assert!(!ENROLL_RECEIPT_INSERT_SQL.contains('?'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(ENROLL_RECEIPT_RESULT).unwrap(),
+            serde_json::json!({"enrolled": true})
+        );
+        assert_eq!(enroll_receipt_id("enroll-key-0001"), "legal-enroll-enroll-key-0001");
+    }
+
+    #[test]
+    fn enroll_receipt_rejects_an_empty_dispatch_table() {
+        let keys = Arc::new(PortalEnrollPoolKeys::new());
+        let receipt = PgPortalEnrollReceipt::new(Vec::new(), keys);
+        assert_eq!(
+            receipt.err().expect("empty dispatch table").code,
+            "LEGAL_PORTAL_CONFIG_INVALID"
+        );
+    }
+
+    async fn lazy_receipt_pool() -> DatabasePool {
+        let config = erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+            "postgres://erpx:erpx@127.0.0.1:1/erpx_enroll_receipt_test",
+        )
+        .expect("config");
+        erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            erpx_platform_runtime_server::public::postgres::PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_millis(100),
+            },
+        )
+        .expect("lazy pool must not connect eagerly")
+    }
+
+    #[tokio::test]
+    async fn enroll_receipt_fails_closed_without_a_recorded_pool_key() {
+        let keys = Arc::new(PortalEnrollPoolKeys::new());
+        let receipt = PgPortalEnrollReceipt::new(
+            vec![("holding-1".to_owned(), lazy_receipt_pool().await)],
+            keys,
+        )
+        .expect("receipt owner");
+        let lookup = receipt
+            .lookup("enroll-key-0001", "fingerprint", "share-unknown")
+            .await
+            .unwrap_err();
+        assert_eq!(lookup.code, "LEGAL_PORTAL_READ_UNAVAILABLE");
+        assert_eq!(lookup.kind, FailureKind::Unavailable);
+        let commit = receipt
+            .commit("enroll-key-0001", "fingerprint", "share-unknown", 42)
+            .await
+            .unwrap_err();
+        assert_eq!(commit.code, "LEGAL_PORTAL_READ_UNAVAILABLE");
+        assert_eq!(commit.kind, FailureKind::Unavailable);
     }
 
     #[test]

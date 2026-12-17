@@ -745,10 +745,10 @@ pub fn parse_command(
             let body = object.get("body").and_then(Value::as_str).ok_or_else(|| {
                 invalid("LEGAL_DOCUMENT_BODY", "Author the Legal document version.")
             })?;
-            if body.is_empty() || body.len() > DOCUMENT_BODY_LIMIT {
+            if body.is_empty() || cp_len(body) > DOCUMENT_BODY_LIMIT {
                 return Err(invalid(
                     "LEGAL_DOCUMENT_BODY",
-                    "Use nonempty document text of at most 200000 bytes.",
+                    "Use nonempty document text of at most 200000 characters.",
                 ));
             }
             Ok(LegalCommand::AddDocument {
@@ -2592,6 +2592,19 @@ mod tests {
                 .unwrap_err()
                 .code,
             "LEGAL_DOCUMENT_NAME"
+        );
+    }
+
+    #[test]
+    fn document_body_counts_unicode_scalars() {
+        let wide = json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"\u{00e9}".repeat(DOCUMENT_BODY_LIMIT)});
+        let wide_envelope = parse_envelope(&wide).unwrap();
+        assert!(parse_command(&wide, &wide_envelope).is_ok());
+        let over = json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"\u{00e9}".repeat(DOCUMENT_BODY_LIMIT + 1)});
+        let over_envelope = parse_envelope(&over).unwrap();
+        assert_eq!(
+            parse_command(&over, &over_envelope).unwrap_err().code,
+            "LEGAL_DOCUMENT_BODY"
         );
     }
 

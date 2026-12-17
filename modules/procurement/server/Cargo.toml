@@ -113,3 +113,7 @@ path = "tests/rust-supplier-bill-workspace-http.test.rs"
 [[test]]
 name = "supplier_bill_command_http"
 path = "tests/rust-supplier-bill-command-http.test.rs"
+
+[[test]]
+name = "planned_write_postgres"
+path = "tests/rust-planned-write-postgres.test.rs"

@@ -565,7 +565,7 @@ impl LegalDestructionIamPort for PgLegalDestructionIamPort {
 }
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -949,7 +949,7 @@ fn validate_purchase_requirements(requirements: &[LegalPurchaseRequirement]) -> 
         || requirements.len() > 256
         || requirements.iter().any(|requirement| {
             requirement.capability.is_empty()
-                || requirement.capability.len() > 128
+                || requirement.capability.chars().count() > 128
                 || !LEGAL_PURCHASE_CAPABILITIES.contains(&requirement.capability.as_str())
         })
     {

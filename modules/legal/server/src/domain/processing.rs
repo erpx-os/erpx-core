@@ -129,13 +129,13 @@ pub struct LegalProcessingStatus {
 }
 
 pub(crate) fn validate_authority(value: &str) -> Result<(), BusinessError> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(scope_error());
     }
     Ok(())
 }
 pub(crate) fn validate_checksum(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64
+    if value.chars().count() != 64
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

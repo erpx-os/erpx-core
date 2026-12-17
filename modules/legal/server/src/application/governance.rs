@@ -344,7 +344,7 @@ fn valid_field_key(key: &str) -> bool {
         Some(first) if first.is_ascii_alphabetic() => {}
         _ => return false,
     }
-    key.len() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    key.chars().count() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Parse and shape-check one governance command body against the retained
@@ -429,7 +429,7 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
             required_string(wire.user_id.as_ref())?;
             required_string(wire.document_id.as_ref())?;
             let currency = wire.currency.as_deref().unwrap_or_default();
-            if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+            if currency.chars().count() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err(invalid("Use a three-letter currency code."));
             }
             let limit_minor = wire

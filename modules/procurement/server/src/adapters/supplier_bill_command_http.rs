@@ -544,7 +544,7 @@ fn public_policy_input(input: serde_json::Value) -> Result<serde_json::Value, Bu
         .trim_matches(|character: char| {
             character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
         });
-    match reason.encode_utf16().count() {
+    match reason.chars().count() {
         0..=2 => return Err(invalid("Too small: expected string to have >=3 characters")),
         2001.. => {
             return Err(invalid(

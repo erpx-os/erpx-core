@@ -575,7 +575,7 @@ pub fn validate_feature_data(
         }
         if !value.is_empty()
             && f.field_type == Some("number")
-            && !(value.len() <= 14 && value.bytes().all(|b| b.is_ascii_digit()))
+            && !(value.chars().count() <= 14 && value.bytes().all(|b| b.is_ascii_digit()))
         {
             return Err(legal_invalid(
                 "Use nonnegative whole units for numeric workflow fields.",

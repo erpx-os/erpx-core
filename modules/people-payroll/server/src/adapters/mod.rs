@@ -24,6 +24,7 @@ pub(crate) mod leave_attachment_read;
 pub(crate) mod leave_flow_facts;
 pub(crate) mod leave_flow_guard;
 pub(crate) mod native_command_http;
+pub(crate) mod plan_execute;
 pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_sql;
 pub(crate) mod native_guard_sql;

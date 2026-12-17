@@ -441,7 +441,10 @@ pub async fn snapshot_legal_destruction_manifest<B: PgLegalDestructionManifestBr
 pub const LEGAL_RD_DESTRUCTION_MANIFEST: &str = "legal_rd_destruction_manifest";
 
 fn manifest_binds_valid(company: &str, item: &str) -> bool {
-    !company.is_empty() && company.len() <= 200 && !item.is_empty() && item.len() <= 200
+    !company.is_empty()
+        && company.chars().count() <= 200
+        && !item.is_empty()
+        && item.chars().count() <= 200
 }
 
 fn legal_destruction_manifest_value(

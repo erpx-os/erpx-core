@@ -3,6 +3,8 @@
 //! the caller-owned serializable connection and never opens a transaction.
 use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
 use crate::domain::native_command;
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -84,6 +86,65 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
     }
 }
 
+fn positional(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut n = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            n += 1;
+            out.push('$');
+            out.push_str(&n.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub struct PgNativePlannedWriteExecutor<'a> {
+    connection: &'a mut PgConnection,
+}
+
+impl<'a> PgNativePlannedWriteExecutor<'a> {
+    pub fn new(connection: &'a mut PgConnection) -> Self {
+        Self { connection }
+    }
+
+    pub async fn execute(
+        &mut self,
+        kind: &str,
+        values: Vec<Value>,
+    ) -> Result<u64, BusinessError> {
+        let statement =
+            crate::adapters::native_command_sql::planned_write_statement(kind)
+                .ok_or_else(native_command::invalid)?;
+        if values.len() != statement.bind_count {
+            return Err(native_command::invalid());
+        }
+        let sql = positional(statement.sql);
+        let result = bind_batch(sqlx::query(AssertSqlSafe(sql.as_str())), values)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| native_command::unavailable())?;
+        Ok(result.rows_affected())
+    }
+}
+
+pub async fn native_procurement_planned_write(
+    pool: &DatabasePool,
+    kind: &str,
+    values: Vec<Value>,
+) -> Result<u64, BusinessError> {
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| native_command::unavailable())?;
+    PgNativePlannedWriteExecutor::new(&mut connection)
+        .execute(kind, values)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +167,24 @@ mod tests {
             query = bind(query, value);
         }
         let _ = query;
+    }
+
+    #[test]
+    fn planned_write_positional_binds_stay_in_order() {
+        for kind in [
+            crate::adapters::native_command_sql::WRITE_ATTACHMENT_VERSION_RFQ,
+            crate::adapters::native_command_sql::WRITE_ATTACHMENT_VERSION_BILL,
+        ] {
+            let statement =
+                crate::adapters::native_command_sql::planned_write_statement(kind)
+                    .expect("planned write kind");
+            let converted = positional(statement.sql);
+            assert!(!converted.contains('?'), "{kind}");
+            assert_eq!(converted.matches('$').count(), statement.bind_count, "{kind}");
+        }
+        assert_eq!(
+            positional("UPDATE t SET version=version+1,updated_at=? WHERE id=? AND version=?"),
+            "UPDATE t SET version=version+1,updated_at=$1 WHERE id=$2 AND version=$3"
+        );
     }
 }
