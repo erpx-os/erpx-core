@@ -23,3 +23,4 @@ pub mod credential;
 pub mod supplementary_menu;
 pub mod supplementary_menu_http;
 pub mod menu_generation;
+pub mod menu_generation_http;
