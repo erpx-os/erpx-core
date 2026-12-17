@@ -1,16 +1,6 @@
-<!-- BEGIN:nextjs-agent-rules -->
-
-## This is NOT the Next.js you know
-
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->
-
 # AGENTS.md
 
-ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directory (rebuilt from Rust/Dioxus on 2026-09-02). The accepted Rust modular-monolith and domain-aligned frontend migration is recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md`; implementation status is explicit and foundation code is not a migrated business backend.
+ERPX is an operations platform for finance, purchasing, inventory, and field service rooted at this directory. This `codex/erpx-dioxus-foundation` branch carries the Rust and Dioxus foundation; legacy Next.js applications remain only during the migration recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md` and `docs/adr/ADR-059-dioxus-foundation.md`. Implementation status is explicit and foundation code is not a migrated business backend or production acceptance. Do not use Next.js agent rules or `node_modules/next` guidance for new work on this branch.
 
 ## Foundation branch coordination
 
