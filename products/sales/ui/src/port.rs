@@ -231,6 +231,112 @@ pub struct SvcReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuAct {
+    Reassign,
+    Complete,
+    Cancel,
+}
+
+impl FuAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FuAct::Reassign => "reassign",
+            FuAct::Complete => "complete",
+            FuAct::Cancel => "cancel",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            FuAct::Reassign => "open",
+            FuAct::Complete => "completed",
+            FuAct::Cancel => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuRecipient {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuItem {
+    pub id: String,
+    pub order_id: String,
+    pub order_number: String,
+    pub customer_name: String,
+    pub owner_id: String,
+    pub owner_name: String,
+    pub owner_eligible: bool,
+    pub due_date: String,
+    pub next_action: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuSource {
+    pub id: String,
+    pub kind: String,
+    pub number: String,
+    pub party_name: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuView {
+    pub order: Option<FuSource>,
+    pub items: Vec<FuItem>,
+    pub recipients: Vec<FuRecipient>,
+    pub can_create: bool,
+    pub can_manage: bool,
+    pub user_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuEvent {
+    pub id: String,
+    pub version: i64,
+    pub action: String,
+    pub due_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuDetail {
+    pub item: FuItem,
+    pub history: Vec<FuEvent>,
+    pub recipients: Vec<FuRecipient>,
+    pub can_complete: bool,
+    pub can_manage: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuCreate {
+    pub order_id: String,
+    pub owner_id: String,
+    pub due_date: String,
+    pub next_action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuChange {
+    pub action: FuAct,
+    pub owner_id: Option<String>,
+    pub due_date: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
@@ -421,6 +527,44 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "service item creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn followup_workspace<'a>(&'a self, _order_id: Option<&'a str>) -> Fut<'a, FuView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "follow-up workspace is not available from this source".into(),
+            ))
+        })
+    }
+    fn followup_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<FuDetail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "follow-up detail is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_followup<'a>(
+        &'a self,
+        _input: &'a FuCreate,
+        _key: &'a str,
+    ) -> Fut<'a, FuReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "follow-up creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn change_followup<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _input: &'a FuChange,
+        _key: &'a str,
+    ) -> Fut<'a, FuReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "follow-up change is not available from this source".into(),
             ))
         })
     }
@@ -1400,6 +1544,299 @@ fn svc_body(input: &SvcInput) -> Result<Value, SalesError> {
     }))
 }
 
+fn fu_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#'))
+}
+
+fn fu_text(value: &str) -> Option<String> {
+    let held = value.trim();
+    if (3..=2000).contains(&held.chars().count()) {
+        Some(held.to_owned())
+    } else {
+        None
+    }
+}
+
+fn fu_item_of(row: &Value) -> Option<FuItem> {
+    let id = text_req(row, &["id"])?;
+    let order_id = text_req(row, &["order_id"])?;
+    let owner_id = text_req(row, &["owner_id"])?;
+    if !fu_id_ok(&id) || !fu_id_ok(&order_id) || !fu_id_ok(&owner_id) {
+        return None;
+    }
+    let due_date = text_req(row, &["due_date"])?;
+    if !valid_date(&due_date) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "open" | "completed" | "cancelled") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let owner_eligible = match num_req(row, "owner_eligible") {
+        Some(0) => false,
+        Some(1) => true,
+        _ => return None,
+    };
+    Some(FuItem {
+        id,
+        order_id,
+        order_number: text_req(row, &["order_number"])?,
+        customer_name: text_req(row, &["customer_name"])?,
+        owner_id,
+        owner_name: opt_text(row, "owner_name")?,
+        owner_eligible,
+        due_date,
+        next_action: row.get("next_action")?.as_str()?.to_owned(),
+        status,
+        version,
+    })
+}
+
+fn fu_source_of(row: &Value) -> Option<FuSource> {
+    let kind = text_req(row, &["kind"])?;
+    if kind != "quote" && kind != "sales" {
+        return None;
+    }
+    Some(FuSource {
+        id: text_req(row, &["id"])?,
+        kind,
+        number: text_req(row, &["number"])?,
+        party_name: row.get("party_name")?.as_str()?.to_owned(),
+        state: text_req(row, &["state"])?,
+    })
+}
+
+fn fu_recipient_of(row: &Value) -> Option<FuRecipient> {
+    Some(FuRecipient {
+        id: text_req(row, &["id"])?,
+        name: text_req(row, &["name"])?,
+    })
+}
+
+fn fu_recipients_of(data: &Value) -> Option<Vec<FuRecipient>> {
+    let rows = data.get("recipients")?.as_array()?;
+    if rows.len() > 1000 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let held = fu_recipient_of(row)?;
+        if !ids.insert(held.id.clone()) {
+            return None;
+        }
+        out.push(held);
+    }
+    Some(out)
+}
+
+fn fu_view_of(data: &Value) -> Result<FuView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed follow-up workspace".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    for key in ["order", "items", "recipients", "canCreate", "canManage", "userId"] {
+        if !object.contains_key(key) {
+            return Err(bad());
+        }
+    }
+    let can_create = data
+        .get("canCreate")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let can_manage = data
+        .get("canManage")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let user_id = text_req(data, &["userId"]).ok_or_else(bad)?;
+    let order = match data.get("order") {
+        Some(Value::Null) => None,
+        Some(row) => Some(fu_source_of(row).ok_or_else(bad)?),
+        None => return Err(bad()),
+    };
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let item = fu_item_of(row).ok_or_else(bad)?;
+        if !ids.insert(item.id.clone()) {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    Ok(FuView {
+        order,
+        items,
+        recipients: fu_recipients_of(data).ok_or_else(bad)?,
+        can_create,
+        can_manage,
+        user_id,
+    })
+}
+
+fn fu_event_of(row: &Value) -> Option<FuEvent> {
+    let action = text_req(row, &["action"])?;
+    if !matches!(action.as_str(), "create" | "complete" | "cancel" | "reassign") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let due_date = text_req(row, &["due_date"])?;
+    if !valid_date(&due_date) {
+        return None;
+    }
+    Some(FuEvent {
+        id: text_req(row, &["id"])?,
+        version,
+        action,
+        due_date,
+        reason: row.get("reason")?.as_str()?.to_owned(),
+    })
+}
+
+fn fu_detail_of(data: &Value, id: &str) -> Result<FuDetail, SalesError> {
+    let bad = || SalesError::Unavailable("malformed follow-up detail".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    for key in ["row", "history", "recipients", "canComplete", "canManage"] {
+        if !object.contains_key(key) {
+            return Err(bad());
+        }
+    }
+    let can_complete = data
+        .get("canComplete")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let can_manage = data
+        .get("canManage")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let item = fu_item_of(data.get("row").ok_or_else(bad)?).ok_or_else(bad)?;
+    if item.id != id {
+        return Err(SalesError::Unavailable(
+            "follow-up detail id mismatch".into(),
+        ));
+    }
+    let rows = data
+        .get("history")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut history = Vec::with_capacity(rows.len());
+    for row in rows {
+        history.push(fu_event_of(row).ok_or_else(bad)?);
+    }
+    Ok(FuDetail {
+        item,
+        history,
+        recipients: fu_recipients_of(data).ok_or_else(bad)?,
+        can_complete,
+        can_manage,
+    })
+}
+
+fn fu_receipt_of(data: &Value, id: Option<&str>, status: &str) -> Result<FuReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed follow-up receipt".into());
+    if !exact_keys(data, &["id", "version", "status"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if id.is_some_and(|held| held != rid) {
+        return Err(SalesError::Unavailable(
+            "follow-up receipt id mismatch".into(),
+        ));
+    }
+    let found = text_req(data, &["status"]).ok_or_else(bad)?;
+    if found != status {
+        return Err(bad());
+    }
+    let version = num_req(data, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(bad)?;
+    Ok(FuReceipt {
+        id: rid,
+        version,
+        status: found,
+    })
+}
+
+fn fu_create_body(input: &FuCreate) -> Result<Value, SalesError> {
+    if !fu_id_ok(input.order_id.trim()) || !fu_id_ok(input.owner_id.trim()) {
+        return Err(SalesError::Invalid(
+            "A linked quotation or order and an owner are required.".into(),
+        ));
+    }
+    let due_date = input.due_date.trim();
+    if !valid_date(due_date) {
+        return Err(SalesError::Invalid(
+            "Use a due date (YYYY-MM-DD).".into(),
+        ));
+    }
+    let Some(next_action) = fu_text(&input.next_action) else {
+        return Err(SalesError::Invalid(
+            "Describe the next action (3 to 2,000 characters).".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "orderId": input.order_id.trim(),
+        "expectedVersion": 1,
+        "ownerId": input.owner_id.trim(),
+        "dueDate": due_date,
+        "nextAction": next_action,
+    }))
+}
+
+fn fu_change_body(
+    input: &FuChange,
+    expected_version: i64,
+) -> Result<Value, SalesError> {
+    if expected_version < 1 {
+        return Err(SalesError::Invalid("expected version is required".into()));
+    }
+    let Some(reason) = fu_text(&input.reason) else {
+        return Err(SalesError::Invalid(
+            "Add a reason of 3 to 2,000 characters.".into(),
+        ));
+    };
+    let mut body = serde_json::json!({
+        "action": input.action.as_str(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    });
+    match input.action {
+        FuAct::Reassign => {
+            let owner_id = input.owner_id.as_deref().map(str::trim).unwrap_or("");
+            let due_date = input.due_date.as_deref().map(str::trim).unwrap_or("");
+            if !fu_id_ok(owner_id) || !valid_date(due_date) {
+                return Err(SalesError::Invalid(
+                    "Reassigning needs a new owner and due date (YYYY-MM-DD).".into(),
+                ));
+            }
+            body["ownerId"] = serde_json::json!(owner_id);
+            body["dueDate"] = serde_json::json!(due_date);
+        }
+        _ => {
+            if input.owner_id.is_some() || input.due_date.is_some() {
+                return Err(SalesError::Invalid(
+                    "Only reassigning changes the owner and due date.".into(),
+                ));
+            }
+        }
+    }
+    Ok(body)
+}
+
 fn price_wire(minor: i64) -> String {
     format!("{}.{:02}", minor / 100, minor % 100)
 }
@@ -2059,6 +2496,94 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             svc_receipt_of(&data_of(&reply.body)?, key)
+        })
+    }
+
+    fn followup_workspace<'a>(&'a self, order_id: Option<&'a str>) -> Fut<'a, FuView> {
+        Box::pin(async move {
+            let suffix = match order_id {
+                Some(value) => {
+                    let held = value.trim();
+                    if !fu_id_ok(held) {
+                        return Err(SalesError::Invalid(
+                            "linked quotation or order is required".into(),
+                        ));
+                    }
+                    format!("/customer-followups?orderId={}", escape(held))
+                }
+                None => "/customer-followups".to_owned(),
+            };
+            let reply = self.get(&suffix)?;
+            fu_view_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn followup_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<FuDetail>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("follow-up id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid follow-up id".into()));
+            }
+            let suffix = format!("/customer-followups/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["CUSTOMER_FOLLOWUP_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            Ok(Some(fu_detail_of(&data_of(&reply.body)?, id)?))
+        })
+    }
+
+    fn create_followup<'a>(
+        &'a self,
+        input: &'a FuCreate,
+        key: &'a str,
+    ) -> Fut<'a, FuReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = fu_create_body(input)?;
+            let reply = self.post(
+                "/customer-followups",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            fu_receipt_of(&data_of(&reply.body)?, None, "open")
+        })
+    }
+
+    fn change_followup<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        input: &'a FuChange,
+        key: &'a str,
+    ) -> Fut<'a, FuReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("follow-up id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid follow-up id".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = fu_change_body(input, expected_version)?;
+            let suffix = format!("/customer-followups/{}", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            fu_receipt_of(&data_of(&reply.body)?, Some(id), input.action.status())
         })
     }
 }

@@ -51,4 +51,6 @@ pub use application::{
     BetaReportsPortFuture,
 };
 pub use http::{BetaCatchallTarget, beta_catchall_router};
-pub use postgres::PgBetaCatchallBackend;
+pub use postgres::{
+    PgBetaBillingStatus, PgBetaCatchallBackend, PgBetaReports, PgBetaStorage,
+};

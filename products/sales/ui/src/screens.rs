@@ -4,9 +4,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, Detail, Doc, DocPage, FulfillReceipt, InvoiceReceipt, Line, PriceAct, PriceInput,
-    PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, Receipt, ReserveAction,
-    ReserveReceipt, SalesError, SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView, valid_date,
+    Action, Detail, Doc, DocPage, FuAct, FuChange, FuCreate, FuDetail, FuEvent, FuItem,
+    FuReceipt, FuView, FulfillReceipt, InvoiceReceipt, Line, PriceAct, PriceInput, PriceItem,
+    PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, Receipt, ReserveAction,
+    ReserveReceipt, SalesError, SalesPort, SvcInput, SvcProduct, SvcReceipt, SvcView,
+    valid_date,
 };
 
 const CSS: &str = include_str!("sales.css");
@@ -4622,6 +4624,795 @@ pub fn ServiceCatalogue(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
                     }
                     if let Some(error) = &got_failed {
                         { fail_block(error, retry_create) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn fu_status_text(status: &str) -> String {
+    match status {
+        "open" => "Open".to_owned(),
+        "completed" => "Completed".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn fu_row(item: &FuItem) -> Row {
+    let title = if item.order_number.trim().is_empty() {
+        item.customer_name.clone()
+    } else {
+        item.order_number.clone()
+    };
+    let owner = if item.owner_name.trim().is_empty() {
+        item.owner_id.clone()
+    } else {
+        item.owner_name.clone()
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[
+            &item.customer_name,
+            &owner,
+            &item.next_action,
+            &fu_status_text(&item.status),
+        ]),
+        amount: format!("Due {}", item.due_date),
+    }
+}
+
+pub fn fu_rows(items: &[FuItem]) -> Vec<Row> {
+    items.iter().map(fu_row).collect()
+}
+
+pub fn fu_can_create(view: &FuView) -> bool {
+    view.can_create && view.order.is_some()
+}
+
+pub fn fu_actions(item: &FuItem, user_id: &str, can_manage: bool) -> Vec<FuAct> {
+    if item.status != "open" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if item.owner_id == user_id && item.owner_eligible {
+        out.push(FuAct::Complete);
+    }
+    if can_manage {
+        out.push(FuAct::Reassign);
+        out.push(FuAct::Cancel);
+    }
+    out
+}
+
+fn fu_id_text(value: &str) -> bool {
+    let held = value.trim();
+    !held.is_empty()
+        && held.chars().count() <= 200
+        && !held
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#'))
+}
+
+pub fn fu_form_input(
+    order_id: &str,
+    owner_id: &str,
+    due_date: &str,
+    next_action: &str,
+) -> Result<FuCreate, String> {
+    if !fu_id_text(order_id) {
+        return Err("A linked quotation or order is required.".to_owned());
+    }
+    if !fu_id_text(owner_id) {
+        return Err("Choose an eligible owner.".to_owned());
+    }
+    let due_date = due_date.trim();
+    if !valid_date(due_date) {
+        return Err("Use a due date (YYYY-MM-DD).".to_owned());
+    }
+    let next_action = next_action.trim();
+    if !(3..=2000).contains(&next_action.chars().count()) {
+        return Err("Describe the next action (3 to 2,000 characters).".to_owned());
+    }
+    Ok(FuCreate {
+        order_id: order_id.trim().to_owned(),
+        owner_id: owner_id.trim().to_owned(),
+        due_date: due_date.to_owned(),
+        next_action: next_action.to_owned(),
+    })
+}
+
+pub fn fu_change_input(
+    action: FuAct,
+    owner_id: &str,
+    due_date: &str,
+    reason: &str,
+) -> Result<FuChange, String> {
+    let reason = reason.trim();
+    if !(3..=2000).contains(&reason.chars().count()) {
+        return Err("Add a reason of 3 to 2,000 characters.".to_owned());
+    }
+    match action {
+        FuAct::Reassign => {
+            if !fu_id_text(owner_id) {
+                return Err("Choose an eligible owner.".to_owned());
+            }
+            let due_date = due_date.trim();
+            if !valid_date(due_date) {
+                return Err("Use a due date (YYYY-MM-DD).".to_owned());
+            }
+            Ok(FuChange {
+                action,
+                owner_id: Some(owner_id.trim().to_owned()),
+                due_date: Some(due_date.to_owned()),
+                reason: reason.to_owned(),
+            })
+        }
+        _ => Ok(FuChange {
+            action,
+            owner_id: None,
+            due_date: None,
+            reason: reason.to_owned(),
+        }),
+    }
+}
+
+pub fn fu_create_key(order_id: &str, nonce: &str) -> String {
+    bounded_key("sales-fu-new-", order_id, nonce.to_owned())
+}
+
+pub fn fu_change_key(id: &str, action: FuAct, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-fu-",
+        id,
+        format!("{}-v{}-{}", action.as_str(), version, nonce),
+    )
+}
+
+pub fn fu_event_text(event: &FuEvent) -> String {
+    format!(
+        "v{} {} — {} (due {})",
+        event.version, event.action, event.reason, event.due_date
+    )
+}
+
+fn fu_done_text(receipt: &FuReceipt) -> String {
+    format!(
+        "Done — follow-up is now {} (version {}).",
+        receipt.status, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FuCreateAttempt {
+    input: FuCreate,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FuChangeAttempt {
+    id: String,
+    version: i64,
+    input: FuChange,
+    key: String,
+}
+
+fn begin_fu_create(
+    order_id: &str,
+    owner_sig: Signal<String>,
+    due_sig: Signal<String>,
+    next_sig: Signal<String>,
+    attempt_sig: Signal<Option<FuCreateAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match fu_form_input(
+        order_id,
+        &owner_sig.read(),
+        &due_sig.read(),
+        &next_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = failed_sig;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(FuCreateAttempt {
+        key: fu_create_key(order_id, &nonce),
+        input,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+fn begin_fu_change(
+    action: FuAct,
+    id: &str,
+    version: i64,
+    reason_sig: Signal<String>,
+    owner_sig: Signal<String>,
+    due_sig: Signal<String>,
+    attempt_sig: Signal<Option<FuChangeAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let input = match fu_change_input(action, &owner_sig.read(), &due_sig.read(), &reason_sig.read())
+    {
+        Ok(held) => held,
+        Err(message) => {
+            let mut f = failed_sig;
+            f.set(Some(SalesError::Invalid(message)));
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(FuChangeAttempt {
+        id: id.to_owned(),
+        version,
+        key: fu_change_key(id, action, version, &nonce),
+        input,
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(non_snake_case)]
+pub fn FollowupList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.followup_workspace(None).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let got = workspace.read();
+    let ready_view = match &*got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let rows = ready_view
+        .as_ref()
+        .map(|held| fu_rows(&held.items))
+        .unwrap_or_default();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer follow-ups", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer follow-ups",
+                h2 { class: "sal-h2", "Customer follow-ups" }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry) }
+                }
+                if let Some(held_view) = &ready_view {
+                    if rows.is_empty() {
+                        div { class: "sal-empty",
+                            p { class: "sal-empty-title", "No follow-ups yet" }
+                            p { class: "sal-muted", "New records will appear here as soon as they arrive." }
+                        }
+                    }
+                    div { class: "sal-rows",
+                        for row in rows {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if held_view.can_manage {
+                        p { class: "sal-hint", "As a sales manager you may reassign or cancel an open follow-up with a reason. Only its assigned owner completes it." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FollowupRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let rid = id.clone();
+    let detailrun = use_resource(move || {
+        let p = first.clone();
+        let held = rid.clone();
+        async move { p.followup_detail(&held).await }
+    });
+    let order_sig = use_signal(|| None::<String>);
+    let second = port.clone();
+    let wsrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match order_sig.read().clone() {
+                Some(oid) => Some(p.followup_workspace(Some(oid.as_str())).await),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let got = detailrun.read();
+        if let Some(Ok(Some(held))) = &*got {
+            if order_sig.read().is_none() {
+                let mut o = order_sig;
+                o.set(Some(held.item.order_id.clone()));
+                let mut w = wsrun;
+                w.restart();
+            }
+        }
+    });
+    let s_reason = use_signal(String::new);
+    let s_re_owner = use_signal(String::new);
+    let s_re_due = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let s_ch_attempt = use_signal(|| None::<FuChangeAttempt>);
+    let s_ch_failed = use_signal(|| None::<SalesError>);
+    let third = port.clone();
+    let changerun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = s_ch_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.change_followup(&a.id, a.version, &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_ch_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*changerun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = s_ch_attempt;
+                a.set(None);
+                let mut f = s_ch_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(fu_done_text(&receipt)));
+                let mut r = s_reason;
+                r.set(String::new());
+                let mut d = detailrun;
+                d.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_ch_attempt;
+                    a.set(None);
+                }
+                let mut f = s_ch_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let s_c_owner = use_signal(String::new);
+    let s_c_due = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let s_c_next = use_signal(String::new);
+    let s_cr_attempt = use_signal(|| None::<FuCreateAttempt>);
+    let s_cr_failed = use_signal(|| None::<SalesError>);
+    let fourth = port.clone();
+    let createrun = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let a = s_cr_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_followup(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = s_cr_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*createrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = s_cr_attempt;
+                a.set(None);
+                let mut f = s_cr_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(fu_done_text(&receipt)));
+                let mut ow = s_c_owner;
+                ow.set(String::new());
+                let mut nx = s_c_next;
+                nx.set(String::new());
+                let mut w = wsrun;
+                w.restart();
+                let mut d = detailrun;
+                d.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = s_cr_attempt;
+                    a.set(None);
+                }
+                let mut f = s_cr_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let busy_ch = s_ch_attempt.read().is_some();
+    let busy_cr = s_cr_attempt.read().is_some();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut d = detailrun;
+        d.restart();
+    });
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut w = wsrun;
+        w.restart();
+    });
+    let retry_change = Callback::new(move |_: ()| {
+        let mut f = s_ch_failed;
+        f.set(None);
+        if s_ch_attempt.read().is_some() {
+            let mut r = changerun;
+            r.restart();
+        } else {
+            let mut d = detailrun;
+            d.restart();
+        }
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = s_cr_failed;
+        f.set(None);
+        if s_cr_attempt.read().is_some() {
+            let mut r = createrun;
+            r.restart();
+        } else {
+            let mut w = wsrun;
+            w.restart();
+        }
+    });
+    let got = detailrun.read();
+    let ready_detail: Option<FuDetail> = match &*got {
+        Some(Ok(Some(held))) => Some(held.clone()),
+        _ => None,
+    };
+    let detail_missing = matches!(&*got, Some(Ok(None)));
+    let waiting = got.is_none();
+    let detail_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let got_ws = wsrun.read();
+    let ready_ws: Option<FuView> = match &*got_ws {
+        Some(Some(Ok(held))) => Some(held.clone()),
+        _ => None,
+    };
+    let ws_error = match &*got_ws {
+        Some(Some(Err(error))) => Some(error.clone()),
+        _ => None,
+    };
+    let ws_waiting = got_ws.is_none() || matches!(&*got_ws, Some(None));
+    let detail_version = ready_detail.as_ref().map_or(1, |held| held.item.version);
+    let detail_id = id.clone();
+    let on_complete = Callback::new(move |_: ()| {
+        begin_fu_change(
+            FuAct::Complete,
+            &detail_id,
+            detail_version,
+            s_reason,
+            s_re_owner,
+            s_re_due,
+            s_ch_attempt,
+            s_ch_failed,
+            notice,
+        );
+    });
+    let detail_id = id.clone();
+    let on_cancel = Callback::new(move |_: ()| {
+        begin_fu_change(
+            FuAct::Cancel,
+            &detail_id,
+            detail_version,
+            s_reason,
+            s_re_owner,
+            s_re_due,
+            s_ch_attempt,
+            s_ch_failed,
+            notice,
+        );
+    });
+    let detail_id = id.clone();
+    let on_reassign = Callback::new(move |_: ()| {
+        begin_fu_change(
+            FuAct::Reassign,
+            &detail_id,
+            detail_version,
+            s_reason,
+            s_re_owner,
+            s_re_due,
+            s_ch_attempt,
+            s_ch_failed,
+            notice,
+        );
+    });
+    let create_order = ready_ws
+        .as_ref()
+        .and_then(|held| held.order.as_ref().map(|source| source.id.clone()))
+        .unwrap_or_default();
+    let on_create = Callback::new(move |_: ()| {
+        begin_fu_create(
+            &create_order,
+            s_c_owner,
+            s_c_due,
+            s_c_next,
+            s_cr_attempt,
+            s_cr_failed,
+            notice,
+        );
+    });
+    let top_notice = notice.read().clone();
+    let ch_failed = s_ch_failed.read().clone();
+    let ch_held = busy_ch && ch_failed.as_ref().is_some_and(held_retry);
+    let cr_failed = s_cr_failed.read().clone();
+    let cr_held = busy_cr && cr_failed.as_ref().is_some_and(held_retry);
+    let reason_text = s_reason.read().clone();
+    let re_owner_text = s_re_owner.read().clone();
+    let re_due_text = s_re_due.read().clone();
+    let c_owner_text = s_c_owner.read().clone();
+    let c_due_text = s_c_due.read().clone();
+    let c_next_text = s_c_next.read().clone();
+    let can_create_fu = ready_ws.as_ref().is_some_and(fu_can_create);
+    let recipients_text = ready_detail.as_ref().map_or_else(String::new, |held| {
+        held.recipients
+            .iter()
+            .map(|person| format!("{} ({})", person.name, person.id))
+            .collect::<Vec<String>>()
+            .join(", ")
+    });
+    let ws_recipients_text = ready_ws.as_ref().map_or_else(String::new, |held| {
+        held.recipients
+            .iter()
+            .map(|person| format!("{} ({})", person.name, person.id))
+            .collect::<Vec<String>>()
+            .join(", ")
+    });
+    let detail_row = ready_detail.as_ref().map(|held| fu_row(&held.item));
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer follow-up", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer follow-up",
+                h2 { class: "sal-h2", "Customer follow-up" }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &detail_error {
+                    { fail_block(error, retry_detail) }
+                }
+                if detail_missing {
+                    { not_found("Follow-up not found") }
+                }
+                if let Some(held) = &ready_detail {
+                    if let Some(row) = &detail_row {
+                        p { class: "sal-row-title", "{row.title}" }
+                        p { class: "sal-muted", "{row.sub}" }
+                        p { class: "sal-muted", "{row.amount} · version {held.item.version}" }
+                        div { class: "sal-rows",
+                            for event in held.history.iter() {
+                                p {
+                                    key: "{event.id}",
+                                    class: "sal-muted",
+                                    "{fu_event_text(event)}"
+                                }
+                            }
+                        }
+                    }
+                    if held.can_complete || held.can_manage {
+                        p { class: "sal-hint", "Add a reason, then choose an action. Your permission is checked again when it is recorded." }
+                        if !recipients_text.is_empty() {
+                            p { class: "sal-muted", "Eligible owners: {recipients_text}" }
+                        }
+                        label { class: "sal-label",
+                            "Reason"
+                            input {
+                                class: "sal-input",
+                                value: "{reason_text}",
+                                aria_label: "Follow-up reason",
+                                oninput: move |e| {
+                                    let mut s = s_reason;
+                                    s.set(e.value());
+                                },
+                            }
+                        }
+                        div { class: "sal-action-row",
+                            if held.can_complete {
+                                button {
+                                    class: "sal-btn",
+                                    disabled: busy_ch,
+                                    aria_label: "Complete follow-up",
+                                    onclick: move |_| on_complete.call(()),
+                                    "Complete follow-up"
+                                }
+                            }
+                            if held.can_manage {
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: busy_ch,
+                                    aria_label: "Cancel follow-up",
+                                    onclick: move |_| on_cancel.call(()),
+                                    "Cancel follow-up"
+                                }
+                            }
+                        }
+                        if held.can_manage {
+                            label { class: "sal-label",
+                                "New owner"
+                                input {
+                                    class: "sal-input",
+                                    value: "{re_owner_text}",
+                                    aria_label: "New follow-up owner",
+                                    oninput: move |e| {
+                                        let mut s = s_re_owner;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            label { class: "sal-label",
+                                "New due date"
+                                input {
+                                    class: "sal-input sal-res-qty",
+                                    value: "{re_due_text}",
+                                    aria_label: "New follow-up due date",
+                                    oninput: move |e| {
+                                        let mut s = s_re_due;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            div { class: "sal-action-row",
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: busy_ch,
+                                    aria_label: "Reassign follow-up",
+                                    onclick: move |_| on_reassign.call(()),
+                                    "Reassign follow-up"
+                                }
+                            }
+                        }
+                        if busy_ch && ch_failed.is_none() {
+                            p { class: "sal-muted", role: "status", "Working…" }
+                        }
+                        if ch_held {
+                            p { class: "sal-hint", "{HELD_TEXT}" }
+                        }
+                        if let Some(error) = &ch_failed {
+                            { fail_block(error, retry_change) }
+                        }
+                    }
+                }
+            }
+            if ready_detail.is_some() {
+                section { class: "sal-card", aria_label: "New follow-up for this document",
+                    h2 { class: "sal-h2", "New follow-up for this document" }
+                    if ws_waiting {
+                        p { class: "sal-muted", "Loading…" }
+                    }
+                    if let Some(error) = &ws_error {
+                        { fail_block(error, retry_ws) }
+                    }
+                    if let Some(_) = &ready_ws {
+                        if can_create_fu {
+                            p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                            if !ws_recipients_text.is_empty() {
+                                p { class: "sal-muted", "Eligible owners: {ws_recipients_text}" }
+                            }
+                            label { class: "sal-label",
+                                "Owner"
+                                input {
+                                    class: "sal-input",
+                                    value: "{c_owner_text}",
+                                    aria_label: "New follow-up owner",
+                                    oninput: move |e| {
+                                        let mut s = s_c_owner;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            label { class: "sal-label",
+                                "Due date"
+                                input {
+                                    class: "sal-input sal-res-qty",
+                                    value: "{c_due_text}",
+                                    aria_label: "New follow-up due date",
+                                    oninput: move |e| {
+                                        let mut s = s_c_due;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            label { class: "sal-label",
+                                "Next action"
+                                input {
+                                    class: "sal-input",
+                                    value: "{c_next_text}",
+                                    aria_label: "New follow-up next action",
+                                    oninput: move |e| {
+                                        let mut s = s_c_next;
+                                        s.set(e.value());
+                                    },
+                                }
+                            }
+                            div { class: "sal-action-row",
+                                button {
+                                    class: "sal-btn",
+                                    disabled: busy_cr,
+                                    aria_label: "Create follow-up",
+                                    onclick: move |_| on_create.call(()),
+                                    "Create follow-up"
+                                }
+                            }
+                            if busy_cr && cr_failed.is_none() {
+                                p { class: "sal-muted", role: "status", "Working…" }
+                            }
+                            if cr_held {
+                                p { class: "sal-hint", "{HELD_TEXT}" }
+                            }
+                            if let Some(error) = &cr_failed {
+                                { fail_block(error, retry_create) }
+                            }
+                        } else {
+                            p { class: "sal-hint", "Your role cannot create follow-ups for this document." }
+                        }
                     }
                 }
             }

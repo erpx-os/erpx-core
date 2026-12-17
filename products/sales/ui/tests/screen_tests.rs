@@ -4,15 +4,18 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Doc, DocPage, Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
-    PriceWorkspace, ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
+    Doc, DocPage, FuAct, FuChange, FuCreate, FuEvent, FuItem, FuRecipient, FuSource, FuView,
+    Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList, PriceWorkspace,
+    ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct, SvcView,
 };
 use erpx_sales_product_ui::screens::{
-    DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, held_retry,
-    money, parse_bps, parse_price_minor, parse_tax_percent, price_actions, price_create_key,
-    price_filter, price_form_input, price_item_row, price_items_of, price_key, price_reason_ok,
-    price_rows, price_status_ok, price_status_text, price_text, retryable, svc_can_create,
-    svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
+    DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, fu_actions,
+    fu_can_create, fu_change_input, fu_change_key, fu_create_key, fu_event_text, fu_form_input,
+    fu_row, fu_status_text, held_retry, money, parse_bps, parse_price_minor, parse_tax_percent,
+    price_actions, price_create_key, price_filter, price_form_input, price_item_row,
+    price_items_of, price_key, price_reason_ok, price_rows, price_status_ok, price_status_text,
+    price_text, retryable, svc_can_create, svc_form_input, svc_notice, svc_row, svc_rows,
+    svc_status_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1722,6 +1725,144 @@ fn svc_form_input_validates_fields() {
     assert!(svc_form_input("SVC-9", "New service", "each", "", "0").is_err());
 }
 
+fn fu_item() -> FuItem {
+    FuItem {
+        id: "f1".to_owned(),
+        order_id: "o1".to_owned(),
+        order_number: "SO-1".to_owned(),
+        customer_name: "Northstar".to_owned(),
+        owner_id: "owner".to_owned(),
+        owner_name: "Ada Owner".to_owned(),
+        owner_eligible: true,
+        due_date: "2026-10-01".to_owned(),
+        next_action: "Call customer".to_owned(),
+        status: "open".to_owned(),
+        version: 2,
+    }
+}
+
+fn fu_view() -> FuView {
+    FuView {
+        order: Some(FuSource {
+            id: "o1".to_owned(),
+            kind: "sales".to_owned(),
+            number: "SO-1".to_owned(),
+            party_name: "Northstar".to_owned(),
+            state: "confirmed".to_owned(),
+        }),
+        items: vec![fu_item()],
+        recipients: vec![FuRecipient {
+            id: "owner".to_owned(),
+            name: "Ada Owner".to_owned(),
+        }],
+        can_create: true,
+        can_manage: false,
+        user_id: "owner".to_owned(),
+    }
+}
+
+fn fu_create() -> FuCreate {
+    FuCreate {
+        order_id: "o1".to_owned(),
+        owner_id: "owner".to_owned(),
+        due_date: "2026-10-01".to_owned(),
+        next_action: "Call customer".to_owned(),
+    }
+}
+
+const FU_WORKSPACE: &str = r##"{"data":{"order":{"id":"o1","kind":"sales","number":"SO-1","party_name":"Northstar","state":"confirmed"},"items":[{"id":"f1","order_id":"o1","order_number":"SO-1","customer_name":"Northstar","owner_id":"owner","owner_name":"Ada Owner","owner_eligible":1,"due_date":"2026-10-01","next_action":"Call customer","status":"open","version":2}],"recipients":[{"id":"owner","name":"Ada Owner"}],"canCreate":true,"canManage":false,"userId":"owner"},"context":{}}"##;
+
+const FU_DETAIL: &str = r##"{"data":{"row":{"id":"f1","order_id":"o1","order_number":"SO-1","customer_name":"Northstar","owner_id":"owner","owner_name":"Ada Owner","owner_eligible":1,"due_date":"2026-10-01","next_action":"Call customer","status":"open","version":2},"history":[{"id":"e1","version":1,"action":"create","due_date":"2026-10-01","reason":"Call customer"},{"id":"e2","version":2,"action":"reassign","due_date":"2026-10-01","reason":"Cover leave"}],"recipients":[{"id":"owner","name":"Ada Owner"}],"canComplete":true,"canManage":true},"context":{}}"##;
+
+#[test]
+fn http_followup_workspace_shape() {
+    let rec = Rec::new(200, FU_WORKSPACE);
+    let port = http(rec.clone());
+    let view = run(port.followup_workspace(Some("o1"))).expect("workspace");
+    assert_eq!(view.user_id, "owner");
+    assert!(view.can_create);
+    assert!(!view.can_manage);
+    let source = view.order.expect("source");
+    assert_eq!(source.number, "SO-1");
+    assert_eq!(source.party_name, "Northstar");
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.items[0].order_number, "SO-1");
+    assert_eq!(view.items[0].customer_name, "Northstar");
+    assert!(view.items[0].owner_eligible);
+    assert_eq!(view.items[0].version, 2);
+    assert_eq!(view.recipients.len(), 1);
+    assert_eq!(view.recipients[0].name, "Ada Owner");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups?orderId=o1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, FU_WORKSPACE);
+    let port = http(rec.clone());
+    run(port.followup_workspace(None)).expect("team workspace");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups"
+    );
+}
+
+#[test]
+fn http_followup_detail_and_not_found() {
+    let rec = Rec::new(200, FU_DETAIL);
+    let port = http(rec.clone());
+    let detail = run(port.followup_detail("f1"))
+        .expect("detail")
+        .expect("some detail");
+    assert_eq!(detail.item.id, "f1");
+    assert!(detail.can_complete);
+    assert!(detail.can_manage);
+    assert_eq!(detail.history.len(), 2);
+    assert_eq!(detail.history[1].action, "reassign");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups/f1"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"CUSTOMER_FOLLOWUP_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.followup_detail("gone")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.followup_detail("f9")).expect_err("generic 404"),
+        SalesError::NotFound
+    );
+    let wrong = FU_DETAIL.replace("\"id\":\"f1\"", "\"id\":\"other\"");
+    let port = http(Rec::new(200, &wrong));
+    assert!(matches!(
+        run(port.followup_detail("f1")).expect_err("id mismatch"),
+        SalesError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_followup_workspace_malformed_and_denied() {
+    let broken = FU_WORKSPACE.replace(",\"owner_eligible\":1", "");
+    let port = http(Rec::new(200, &broken));
+    assert!(matches!(
+        run(port.followup_workspace(Some("o1"))).expect_err("malformed item"),
+        SalesError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.followup_workspace(None)).expect_err("denied"),
+        SalesError::Forbidden
+    );
+}
+
 #[test]
 fn mock_has_no_service_catalogue() {
     let mock = Mock::sample();
@@ -1732,6 +1873,279 @@ fn mock_has_no_service_catalogue() {
     assert!(matches!(
         run(mock.create_service_product(&svc_input(), "test-key-1"))
             .expect_err("mock has no create"),
+        SalesError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_create_followup_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"f9","version":1,"status":"open"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let key = fu_create_key("o1", "abcdef0123456789abcdef0123456789");
+    let mut input = fu_create();
+    input.next_action = "  Call customer  ".to_owned();
+    let receipt = run(port.create_followup(&input, &key)).expect("create");
+    assert_eq!(receipt.id, "f9");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.status, "open");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"orderId\":\"o1\""));
+    assert!(body.contains("\"expectedVersion\":1"));
+    assert!(body.contains("\"ownerId\":\"owner\""));
+    assert!(body.contains("\"dueDate\":\"2026-10-01\""));
+    assert!(body.contains("\"nextAction\":\"Call customer\""));
+    let wrong = PostRec::new(
+        200,
+        r#"{"data":{"id":"f9","version":1,"status":"completed"},"context":{}}"#,
+    );
+    let port = http_post(wrong);
+    assert!(matches!(
+        run(port.create_followup(&fu_create(), &key)).expect_err("wrong status"),
+        SalesError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_change_followup_shapes() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"f1","version":3,"status":"completed"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let change = FuChange {
+        action: FuAct::Complete,
+        owner_id: None,
+        due_date: None,
+        reason: "Customer confirmed".to_owned(),
+    };
+    let key = fu_change_key("f1", FuAct::Complete, 2, "abcdef0123456789abcdef0123456789");
+    let receipt = run(port.change_followup("f1", 2, &change, &key)).expect("complete");
+    assert_eq!(receipt.status, "completed");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-followups/f1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"action\":\"complete\""));
+    assert!(body.contains("\"expectedVersion\":2"));
+    assert!(body.contains("\"reason\":\"Customer confirmed\""));
+    assert!(!body.contains("\"ownerId\""));
+    assert!(!body.contains("\"dueDate\""));
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"f1","version":3,"status":"open"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let reassign = FuChange {
+        action: FuAct::Reassign,
+        owner_id: Some("owner2".to_owned()),
+        due_date: Some("2026-11-02".to_owned()),
+        reason: "Cover leave".to_owned(),
+    };
+    let key = fu_change_key("f1", FuAct::Reassign, 2, "abcdef0123456789abcdef0123456789");
+    let receipt = run(port.change_followup("f1", 2, &reassign, &key)).expect("reassign");
+    assert_eq!(receipt.status, "open");
+    let body = rec.calls()[0]
+        .0
+        .strip_prefix("POST ")
+        .expect("post body")
+        .to_owned();
+    assert!(body.contains("\"action\":\"reassign\""));
+    assert!(body.contains("\"ownerId\":\"owner2\""));
+    assert!(body.contains("\"dueDate\":\"2026-11-02\""));
+}
+
+#[test]
+fn followup_validation_stays_local() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"f1","version":1,"status":"open"},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let key = fu_create_key("o1", "abcdef0123456789abcdef0123456789");
+    let mut bad_due = fu_create();
+    bad_due.due_date = "2026-02-30".to_owned();
+    assert!(matches!(
+        run(port.create_followup(&bad_due, &key)).expect_err("bad due date"),
+        SalesError::Invalid(_)
+    ));
+    let mut short = fu_create();
+    short.next_action = "Go".to_owned();
+    assert!(matches!(
+        run(port.create_followup(&short, &key)).expect_err("short next action"),
+        SalesError::Invalid(_)
+    ));
+    let mut bad_owner = fu_create();
+    bad_owner.owner_id = "a/b".to_owned();
+    assert!(matches!(
+        run(port.create_followup(&bad_owner, &key)).expect_err("bad owner"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.create_followup(&fu_create(), "short")).expect_err("short key"),
+        SalesError::Invalid(_)
+    ));
+    let complete_with_owner = FuChange {
+        action: FuAct::Complete,
+        owner_id: Some("owner".to_owned()),
+        due_date: None,
+        reason: "Customer confirmed".to_owned(),
+    };
+    assert!(matches!(
+        run(port.change_followup("f1", 2, &complete_with_owner, &key))
+            .expect_err("complete carries no owner"),
+        SalesError::Invalid(_)
+    ));
+    let reassign_no_due = FuChange {
+        action: FuAct::Reassign,
+        owner_id: Some("owner2".to_owned()),
+        due_date: None,
+        reason: "Cover leave".to_owned(),
+    };
+    assert!(matches!(
+        run(port.change_followup("f1", 2, &reassign_no_due, &key))
+            .expect_err("reassign needs due date"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.change_followup(
+            "f1",
+            0,
+            &FuChange {
+                action: FuAct::Cancel,
+                owner_id: None,
+                due_date: None,
+                reason: "Customer asked".to_owned(),
+            },
+            &key,
+        ))
+        .expect_err("version required"),
+        SalesError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn fu_helpers_gate_actions() {
+    assert_eq!(fu_status_text("open"), "Open");
+    assert_eq!(fu_status_text("completed"), "Completed");
+    assert_eq!(fu_status_text("cancelled"), "Cancelled");
+    assert_eq!(fu_status_text("other"), "other");
+    let row = fu_row(&fu_item());
+    assert_eq!(row.id, "f1");
+    assert_eq!(row.title, "SO-1");
+    assert_eq!(row.sub, "Northstar · Ada Owner · Call customer · Open");
+    assert_eq!(row.amount, "Due 2026-10-01");
+    let event = FuEvent {
+        id: "e1".to_owned(),
+        version: 1,
+        action: "create".to_owned(),
+        due_date: "2026-10-01".to_owned(),
+        reason: "Call customer".to_owned(),
+    };
+    assert_eq!(
+        fu_event_text(&event),
+        "v1 create — Call customer (due 2026-10-01)"
+    );
+    assert_eq!(fu_actions(&fu_item(), "owner", false), vec![FuAct::Complete]);
+    assert_eq!(
+        fu_actions(&fu_item(), "owner", true),
+        vec![FuAct::Complete, FuAct::Reassign, FuAct::Cancel]
+    );
+    assert_eq!(fu_actions(&fu_item(), "manager", false), Vec::<FuAct>::new());
+    assert_eq!(
+        fu_actions(&fu_item(), "manager", true),
+        vec![FuAct::Reassign, FuAct::Cancel]
+    );
+    let mut closed = fu_item();
+    closed.status = "completed".to_owned();
+    assert_eq!(fu_actions(&closed, "owner", true), Vec::<FuAct>::new());
+    let mut ineligible = fu_item();
+    ineligible.owner_eligible = false;
+    assert_eq!(
+        fu_actions(&ineligible, "owner", false),
+        Vec::<FuAct>::new()
+    );
+    let mut view = fu_view();
+    assert!(fu_can_create(&view));
+    view.can_create = false;
+    assert!(!fu_can_create(&view));
+    view.can_create = true;
+    view.order = None;
+    assert!(!fu_can_create(&view));
+    let input = fu_form_input(" o1 ", " owner ", "2026-10-01", " Call customer ")
+        .expect("valid create input");
+    assert_eq!(input.order_id, "o1");
+    assert_eq!(input.owner_id, "owner");
+    assert_eq!(input.due_date, "2026-10-01");
+    assert_eq!(input.next_action, "Call customer");
+    assert!(fu_form_input("", "owner", "2026-10-01", "Call customer").is_err());
+    assert!(fu_form_input("o1", "", "2026-10-01", "Call customer").is_err());
+    assert!(fu_form_input("o1", "owner", "2026-13-01", "Call customer").is_err());
+    assert!(fu_form_input("o1", "owner", "2026-10-01", "Go").is_err());
+    let change = fu_change_input(FuAct::Complete, "", "", " Customer confirmed ")
+        .expect("valid complete");
+    assert_eq!(change.reason, "Customer confirmed");
+    assert!(change.owner_id.is_none() && change.due_date.is_none());
+    let reassign = fu_change_input(FuAct::Reassign, "owner2", "2026-11-02", "Cover leave")
+        .expect("valid reassign");
+    assert_eq!(reassign.owner_id.as_deref(), Some("owner2"));
+    assert_eq!(reassign.due_date.as_deref(), Some("2026-11-02"));
+    assert!(fu_change_input(FuAct::Reassign, "", "2026-11-02", "Cover leave").is_err());
+    assert!(fu_change_input(FuAct::Cancel, "", "", "Go").is_err());
+    let create_key = fu_create_key("o1", "abcdef0123456789abcdef0123456789");
+    assert!(create_key.starts_with("sales-fu-new-o1-"));
+    assert!(create_key.len() <= 180);
+    let change_key = fu_change_key("f1", FuAct::Complete, 2, "abcdef0123456789");
+    assert!(change_key.starts_with("sales-fu-f1-complete-v2-"));
+    assert!(change_key.len() <= 180);
+    assert_eq!(FuAct::Complete.status(), "completed");
+    assert_eq!(FuAct::Reassign.status(), "open");
+    assert_eq!(FuAct::Cancel.as_str(), "cancel");
+}
+
+#[test]
+fn mock_has_no_followups() {
+    let mock = Mock::sample();
+    assert!(matches!(
+        run(mock.followup_workspace(None)).expect_err("mock has no workspace"),
+        SalesError::Unavailable(_)
+    ));
+    assert!(matches!(
+        run(mock.followup_detail("f1")).expect_err("mock has no detail"),
+        SalesError::Unavailable(_)
+    ));
+    assert!(matches!(
+        run(mock.create_followup(&fu_create(), "test-key-1")).expect_err("mock has no create"),
+        SalesError::Unavailable(_)
+    ));
+    assert!(matches!(
+        run(mock.change_followup(
+            "f1",
+            2,
+            &FuChange {
+                action: FuAct::Cancel,
+                owner_id: None,
+                due_date: None,
+                reason: "Customer asked".to_owned(),
+            },
+            "test-key-1",
+        ))
+        .expect_err("mock has no change"),
         SalesError::Unavailable(_)
     ));
 }
