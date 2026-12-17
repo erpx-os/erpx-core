@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{PosError, PosPort, Sale, SalePage, Shift, ShiftPage};
+use crate::port::{Line, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket};
 
 const CSS: &str = include_str!("pos.css");
 const SIGN_IN_TEXT: &str =
@@ -141,6 +141,84 @@ pub fn pick_shift(page: &ShiftPage, id: &str) -> Pick {
     }
 }
 
+pub fn qty_text(milli: i64) -> String {
+    let sign = if milli < 0 { "-" } else { "" };
+    let abs = milli.unsigned_abs();
+    let whole = abs / 1000;
+    let frac = abs % 1000;
+    if frac == 0 {
+        return format!("{sign}{whole}");
+    }
+    let mut text = format!("{:03}", frac);
+    while text.ends_with('0') {
+        text.pop();
+    }
+    format!("{sign}{whole}.{text}")
+}
+
+fn paid_minor(ticket: &Ticket) -> i64 {
+    ticket
+        .payments
+        .iter()
+        .filter(|pay| pay.state == "succeeded")
+        .map(|pay| pay.amount_minor)
+        .sum()
+}
+
+pub fn due_minor(ticket: &Ticket) -> i64 {
+    let reserved: i64 = ticket
+        .payments
+        .iter()
+        .filter(|pay| {
+            matches!(
+                pay.state.as_str(),
+                "requested" | "pending" | "succeeded" | "exception"
+            )
+        })
+        .map(|pay| pay.amount_minor)
+        .sum();
+    (ticket.sale.total_minor - reserved).max(0)
+}
+
+pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if ticket.version < 1 {
+        out.push("Ticket details are incomplete — refresh the ticket.");
+    }
+    if !ticket.can_sell {
+        out.push("Your role cannot change this ticket or complete the sale.");
+    }
+    match ticket.sale.state.as_str() {
+        "open" | "held" | "payment_pending" => {}
+        "completed" => out.push("This sale is already completed."),
+        _ => out.push("This sale cannot be checked out in its current state."),
+    }
+    if ticket.lines.is_empty() {
+        out.push("Add at least one item before checkout.");
+    }
+    if ticket
+        .lines
+        .iter()
+        .any(|line| !(1..=999_999_999).contains(&line.quantity_milli))
+    {
+        out.push("A line quantity needs review.");
+    }
+    if dirty {
+        out.push("Save the quantity change first.");
+    }
+    if ticket
+        .payments
+        .iter()
+        .any(|pay| pay.state == "requested" || pay.state == "pending")
+    {
+        out.push("Wait for the payment result before checkout.");
+    }
+    if paid_minor(ticket) != ticket.sale.total_minor {
+        out.push("Payment is incomplete.");
+    }
+    out
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -277,6 +355,355 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct TicketPort(Arc<dyn PosPort>);
+
+impl PartialEq for TicketPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn CashTicketView(port: TicketPort, id: String) -> Element {
+    CashTicket(port.0, id)
+}
+
+#[allow(non_snake_case)]
+pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let ticket = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_ticket(&want).await
+            }
+        }
+    });
+    let mut qty_act = use_signal(|| None::<(String, i64, i64, i64)>);
+    let second = port.clone();
+    let sale_id = id.clone();
+    let save = use_resource(move || {
+        let p = second.clone();
+        let sale_id = sale_id.clone();
+        async move {
+            match qty_act.read().clone() {
+                Some((line, quantity, discount, version)) => {
+                    p.set_line_qty(&sale_id, version, &line, quantity, discount)
+                        .await?;
+                    Ok(Some(line))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut done_act = use_signal(|| None::<i64>);
+    let third = port.clone();
+    let done_id = id.clone();
+    let done = use_resource(move || {
+        let p = third.clone();
+        let done_id = done_id.clone();
+        async move {
+            match done_act.read().clone() {
+                Some(version) => {
+                    p.complete_sale(&done_id, version).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut pay_act = use_signal(|| None::<(i64, i64)>);
+    let fourth = port.clone();
+    let pay_id = id.clone();
+    let pay = use_resource(move || {
+        let p = fourth.clone();
+        let pay_id = pay_id.clone();
+        async move {
+            match pay_act.read().clone() {
+                Some((version, amount)) => {
+                    p.record_cash_payment(&pay_id, version, amount)
+                        .await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut pending = use_signal(|| Vec::<(String, i64)>::new());
+    let got = ticket.read();
+    let ticket_error = match view((*got).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let ready = match view((*got).as_ref()) {
+        View::Ready(Some(found)) => Some(found.clone()),
+        _ => None,
+    };
+    let waiting = (*got).is_none();
+    let got_save = save.read();
+    let saved_line = match view((*got_save).as_ref()) {
+        View::Ready(Some(line)) => Some(line.clone()),
+        _ => None,
+    };
+    let save_error = match view((*got_save).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_done = done.read();
+    let completed_now = matches!(view((*got_done).as_ref()), View::Ready(Some(())));
+    let done_error = match view((*got_done).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_pay = pay.read();
+    let paid_now = matches!(view((*got_pay).as_ref()), View::Ready(Some(())));
+    let pay_error = match view((*got_pay).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let rows: Vec<(Line, i64, bool, String, String, String, String)> = ready
+        .as_ref()
+        .map(|found| {
+            found
+                .lines
+                .iter()
+                .map(|line| {
+                    let cur = pending
+                        .read()
+                        .iter()
+                        .find(|(line_id, _)| line_id == &line.id)
+                        .map(|(_, qty)| *qty)
+                        .unwrap_or(line.quantity_milli);
+                    let label = if line.name.is_empty() {
+                        line.id.clone()
+                    } else {
+                        line.name.clone()
+                    };
+                    let dec_id = line.id.clone();
+                    let inc_id = line.id.clone();
+                    let save_id = line.id.clone();
+                    (
+                        line.clone(),
+                        cur,
+                        cur != line.quantity_milli,
+                        label,
+                        dec_id,
+                        inc_id,
+                        save_id,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let dirty = rows.iter().any(|(_, _, changed, ..)| *changed);
+    let issues = ready
+        .as_ref()
+        .map(|found| blockers(found, dirty))
+        .unwrap_or_default();
+    let can_edit = ready
+        .as_ref()
+        .map(|found| found.can_sell && found.version >= 1)
+        .unwrap_or(false);
+    let paid = ready.as_ref().map(|found| paid_minor(found)).unwrap_or(0);
+    let version = ready.as_ref().map(|found| found.version).unwrap_or(0);
+    let due = ready.as_ref().map(due_minor).unwrap_or(0);
+    let can_pay = ready
+        .as_ref()
+        .map(|found| {
+            found.can_sell
+                && found.version >= 1
+                && matches!(
+                    found.sale.state.as_str(),
+                    "open" | "held" | "payment_pending"
+                )
+                && !dirty
+                && due > 0
+                && !found
+                    .payments
+                    .iter()
+                    .any(|pay| pay.state == "requested" || pay.state == "pending")
+        })
+        .unwrap_or(false);
+    let done_text = if completed_now {
+        "Sale completed."
+    } else if paid_now {
+        "Payment recorded."
+    } else {
+        "Quantity saved."
+    };
+    let busy = (qty_act.read().is_some() && (*got_save).is_none())
+        || (done_act.read().is_some() && (*got_done).is_none())
+        || (pay_act.read().is_some() && (*got_pay).is_none());
+    let retry_ticket = Callback::new(move |_: ()| {
+        let mut r = ticket;
+        r.restart();
+    });
+    let retry_save = Callback::new(move |_: ()| {
+        let mut r = save;
+        r.restart();
+    });
+    let retry_done = Callback::new(move |_: ()| {
+        let mut r = done;
+        r.restart();
+    });
+    let retry_pay = Callback::new(move |_: ()| {
+        let mut r = pay;
+        r.restart();
+    });
+    let reload_line = saved_line.clone();
+    let reload = Callback::new(move |_: ()| {
+        if let Some(line) = reload_line.clone() {
+            pending.write().retain(|(line_id, _)| line_id != &line);
+        }
+        qty_act.set(None);
+        done_act.set(None);
+        pay_act.set(None);
+        let mut r = ticket;
+        r.restart();
+    });
+    rsx! {
+        section { class: "pos-card", aria_label: "Cashier ticket",
+            h2 { class: "pos-h2", "Cashier ticket" }
+            if waiting {
+                p { class: "pos-muted", "Loading…" }
+            }
+            if let Some(error) = &ticket_error {
+                {fail_block(error, retry_ticket)}
+            }
+            if !waiting && ticket_error.is_none() && ready.is_none() {
+                {not_found("Sale not found")}
+            }
+            if let Some(found) = &ready {
+                {sale_detail(&found.sale)}
+                h3 { class: "pos-h3", "Sale lines" }
+                if found.lines.is_empty() {
+                    div { class: "pos-empty",
+                        p { class: "pos-empty-title", "No lines yet" }
+                        p { class: "pos-muted", "Items added to this sale will appear here." }
+                    }
+                }
+                div { class: "pos-lines",
+                    for (line, cur, changed, label, dec_id, inc_id, save_id) in rows.clone() {
+                        div { class: "pos-line", key: "{line.id}",
+                            div { class: "pos-line-main",
+                                span { class: "pos-row-title", "{label}" }
+                                span { class: "pos-row-sub", "{qty_text(line.quantity_milli)} × {money(line.price_minor, &found.sale.currency)}" }
+                            }
+                            div { class: "pos-stepper", role: "group", aria_label: "Quantity for {label}",
+                                button {
+                                    class: "pos-step",
+                                    type: "button",
+                                    aria_label: "Decrease quantity for {label}",
+                                    disabled: !can_edit || busy || cur <= 1000,
+                                    onclick: move |_| {
+                                        let next = (cur - 1000).max(1000);
+                                        let mut v = pending.write();
+                                        match v.iter_mut().find(|(line_id, _)| line_id == &dec_id) {
+                                            Some((_, qty)) => *qty = next,
+                                            None => v.push((dec_id.clone(), next)),
+                                        }
+                                    },
+                                    "−"
+                                }
+                                span { class: "pos-qty", aria_live: "polite", "{qty_text(cur)}" }
+                                button {
+                                    class: "pos-step",
+                                    type: "button",
+                                    aria_label: "Increase quantity for {label}",
+                                    disabled: !can_edit || busy || cur >= 999_999_999,
+                                    onclick: move |_| {
+                                        let next = (cur + 1000).min(999_999_999);
+                                        let mut v = pending.write();
+                                        match v.iter_mut().find(|(line_id, _)| line_id == &inc_id) {
+                                            Some((_, qty)) => *qty = next,
+                                            None => v.push((inc_id.clone(), next)),
+                                        }
+                                    },
+                                    "+"
+                                }
+                            }
+                            span { class: "pos-line-total", "{money(line.subtotal_minor, &found.sale.currency)}" }
+                            if changed {
+                                button {
+                                    class: "pos-btn pos-btn-ghost pos-save",
+                                    type: "button",
+                                    disabled: !can_edit || busy,
+                                    onclick: move |_| {
+                                        qty_act.set(Some((
+                                            save_id.clone(),
+                                            cur,
+                                            line.discount_minor,
+                                            version,
+                                        )));
+                                    },
+                                    "Save quantity"
+                                }
+                            }
+                        }
+                    }
+                }
+                section { class: "pos-ready", aria_label: "Checkout readiness",
+                    h3 { class: "pos-h3", "Checkout" }
+                    p { class: "pos-muted", "Paid {money(paid, &found.sale.currency)} of {money(found.sale.total_minor, &found.sale.currency)}" }
+                    if issues.is_empty() {
+                        p { class: "pos-ready-ok", role: "status", "Ready to complete this sale." }
+                    } else {
+                        ul { class: "pos-blockers",
+                            for issue in issues.clone() {
+                                li { "{issue}" }
+                            }
+                        }
+                    }
+                    if !found.can_sell {
+                        p { class: "pos-muted", "Your role cannot save quantities or complete sales on this ticket." }
+                    }
+                    if let Some(error) = &save_error {
+                        {fail_block(error, retry_save)}
+                    }
+                    if let Some(error) = &done_error {
+                        {fail_block(error, retry_done)}
+                    }
+                    if let Some(error) = &pay_error {
+                        {fail_block(error, retry_pay)}
+                    }
+                    if saved_line.is_some() || completed_now || paid_now {
+                        div { class: "pos-done", role: "status",
+                            p { class: "pos-muted", "{done_text}" }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload ticket"
+                            }
+                        }
+                    }
+                    if can_pay && !paid_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| pay_act.set(Some((version, due))),
+                            "Record cash payment {money(due, &found.sale.currency)}"
+                        }
+                    }
+                    button {
+                        class: "pos-btn",
+                        type: "button",
+                        disabled: busy || !issues.is_empty(),
+                        onclick: move |_| done_act.set(Some(version)),
+                        if found.sale.state == "completed" { "Completed" } else { "Complete sale" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -285,17 +712,6 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         async move { p.list_sales(None).await }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_sale(&id).await,
-                None => Ok(None),
-            }
-        }
-    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (sale_rows(page), None),
@@ -304,13 +720,8 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
-    let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
-        r.restart();
-    });
-    let retry_record = Callback::new(move |_: ()| {
-        let mut r = record;
         r.restart();
     });
     rsx! {
@@ -348,15 +759,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(id) = &want {
-                section { class: "pos-card", aria_label: "Sale record",
-                    h2 { class: "pos-h2", "Sale {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "pos-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(sale)) => sale_detail(sale),
-                        View::Ready(None) => not_found("Sale not found"),
-                    }
-                }
+                CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
             }
         }
     }
@@ -364,36 +767,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SaleRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_sale(&want).await
-            }
-        }
-    });
-    let got = record.read();
-    let retry = Callback::new(move |_: ()| {
-        let mut r = record;
-        r.restart();
-    });
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
             {head("Sale", &holding_slug)}
-            section { class: "pos-card", aria_label: "Sale record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "pos-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(sale)) => sale_detail(sale),
-                    View::Ready(None) => not_found("Sale not found"),
-                }
-            }
+            CashTicketView { port: TicketPort(port), id }
         }
     }
 }

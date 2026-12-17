@@ -40,9 +40,194 @@ pub struct ExceptionPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobDetail {
+    pub job: Job,
+    pub can_edit_visit_files: bool,
+    pub parts: Vec<Value>,
+    pub consumptions: Vec<Value>,
+    pub history: Vec<Value>,
+    pub stock: Vec<Value>,
+    pub lots: Vec<Value>,
+    pub billing: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchRoster {
+    pub people: Vec<Person>,
+    pub can_write: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchAction {
+    Schedule,
+    Dispatch,
+    Start,
+}
+
+impl DispatchAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            DispatchAction::Schedule => "schedule",
+            DispatchAction::Dispatch => "dispatch",
+            DispatchAction::Start => "start",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DispatchAction::Schedule => "Schedule visit",
+            DispatchAction::Dispatch => "Dispatch technician",
+            DispatchAction::Start => "Start visit",
+        }
+    }
+
+    pub fn allows(self, status: &str) -> bool {
+        match self {
+            DispatchAction::Schedule => matches!(status, "open" | "scheduled"),
+            DispatchAction::Dispatch => status == "scheduled",
+            DispatchAction::Start => status == "dispatched",
+        }
+    }
+
+    pub fn needs_schedule(self) -> bool {
+        matches!(self, DispatchAction::Schedule)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptionDetail {
+    pub exception: Exception,
+    pub owner_id: Option<String>,
+    pub can_write: bool,
+    pub can_review: bool,
+    pub history: Vec<Value>,
+    pub source: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExceptionAction {
+    Acknowledge,
+    Start,
+    Resolve,
+    Approve,
+    Reject,
+    Close,
+    Reopen,
+    Assign,
+    Prioritize,
+    Escalate,
+    Cancel,
+}
+
+impl ExceptionAction {
+    pub const ALL: [ExceptionAction; 11] = [
+        ExceptionAction::Acknowledge,
+        ExceptionAction::Start,
+        ExceptionAction::Resolve,
+        ExceptionAction::Approve,
+        ExceptionAction::Reject,
+        ExceptionAction::Close,
+        ExceptionAction::Reopen,
+        ExceptionAction::Assign,
+        ExceptionAction::Prioritize,
+        ExceptionAction::Escalate,
+        ExceptionAction::Cancel,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            ExceptionAction::Acknowledge => "acknowledge",
+            ExceptionAction::Start => "start",
+            ExceptionAction::Resolve => "resolve",
+            ExceptionAction::Approve => "approve",
+            ExceptionAction::Reject => "reject",
+            ExceptionAction::Close => "close",
+            ExceptionAction::Reopen => "reopen",
+            ExceptionAction::Assign => "assign",
+            ExceptionAction::Prioritize => "prioritize",
+            ExceptionAction::Escalate => "escalate",
+            ExceptionAction::Cancel => "cancel",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExceptionAction::Acknowledge => "Acknowledge",
+            ExceptionAction::Start => "Start work",
+            ExceptionAction::Resolve => "Resolve",
+            ExceptionAction::Approve => "Approve resolution",
+            ExceptionAction::Reject => "Reject resolution",
+            ExceptionAction::Close => "Close",
+            ExceptionAction::Reopen => "Reopen",
+            ExceptionAction::Assign => "Assign owner",
+            ExceptionAction::Prioritize => "Set priority",
+            ExceptionAction::Escalate => "Escalate",
+            ExceptionAction::Cancel => "Cancel",
+        }
+    }
+
+    pub fn manages(self) -> bool {
+        matches!(
+            self,
+            ExceptionAction::Assign
+                | ExceptionAction::Prioritize
+                | ExceptionAction::Reject
+                | ExceptionAction::Approve
+                | ExceptionAction::Reopen
+                | ExceptionAction::Cancel
+        )
+    }
+
+    pub fn allows(self, status: &str) -> bool {
+        match self {
+            ExceptionAction::Acknowledge => status == "open",
+            ExceptionAction::Start => matches!(status, "acknowledged" | "escalated"),
+            ExceptionAction::Resolve => matches!(status, "in_progress" | "escalated"),
+            ExceptionAction::Approve | ExceptionAction::Reject => status == "awaiting_review",
+            ExceptionAction::Close => status == "resolved",
+            ExceptionAction::Reopen => status == "closed",
+            ExceptionAction::Assign | ExceptionAction::Cancel => {
+                matches!(
+                    status,
+                    "open" | "acknowledged" | "in_progress" | "escalated" | "awaiting_review"
+                )
+            }
+            ExceptionAction::Prioritize => {
+                matches!(
+                    status,
+                    "open" | "acknowledged" | "in_progress" | "escalated"
+                )
+            }
+            ExceptionAction::Escalate => {
+                matches!(status, "open" | "acknowledged" | "in_progress")
+            }
+        }
+    }
+
+    pub fn needs_owner(self) -> bool {
+        matches!(self, ExceptionAction::Assign | ExceptionAction::Escalate)
+    }
+
+    pub fn needs_resolution(self) -> bool {
+        matches!(self, ExceptionAction::Resolve)
+    }
+
+    pub fn needs_priority(self) -> bool {
+        matches!(self, ExceptionAction::Prioritize)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceError {
     Unauthorized,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -52,6 +237,7 @@ impl fmt::Display for ServiceError {
         match self {
             ServiceError::Unauthorized => write!(f, "unauthorized"),
             ServiceError::NotFound => write!(f, "not found"),
+            ServiceError::Conflict(message) => write!(f, "conflict: {message}"),
             ServiceError::Unavailable(message) => write!(f, "unavailable: {message}"),
             ServiceError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -67,6 +253,84 @@ pub trait ServicePort: Send + Sync {
     fn get_job<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Job>>;
     fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage>;
     fn get_exception<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Exception>>;
+
+    fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
+        let base = self.get_job(id);
+        Box::pin(async move {
+            let job = base.await?;
+            Ok(job.map(|job| JobDetail {
+                job,
+                can_edit_visit_files: false,
+                parts: Vec::new(),
+                consumptions: Vec::new(),
+                history: Vec::new(),
+                stock: Vec::new(),
+                lots: Vec::new(),
+                billing: None,
+            }))
+        })
+    }
+
+    fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+        Box::pin(async move {
+            Ok(DispatchRoster {
+                people: Vec::new(),
+                can_write: false,
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_action<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: DispatchAction,
+        _expected_version: i64,
+        _technician_id: Option<&'a str>,
+        _scheduled_at: Option<i64>,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Dispatch is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
+        let base = self.get_exception(id);
+        Box::pin(async move {
+            let exception = base.await?;
+            Ok(exception.map(|exception| ExceptionDetail {
+                exception,
+                owner_id: None,
+                can_write: false,
+                can_review: false,
+                history: Vec::new(),
+                source: Value::Null,
+            }))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exception_action<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: ExceptionAction,
+        _expected_version: i64,
+        _owner_id: Option<&'a str>,
+        _resolution: Option<&'a str>,
+        _priority: Option<&'a str>,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Exception> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Exception actions are not available from this client.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -199,6 +463,220 @@ impl<T: Transport> HttpServicePort<T> {
         }
         Ok(())
     }
+
+    fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, ServiceError> {
+        if self.slug.is_empty() {
+            return Err(ServiceError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(|e| FetchError::Transport(e).into_error())?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        data_of(&reply.body)?;
+        Ok(reply)
+    }
+
+    fn job_detail_now(&self, id: &str) -> Result<Option<JobDetail>, ServiceError> {
+        self.check_record(id, "job id is required")?;
+        let suffix = format!("/orders/{}/detail", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["FIELD_SERVICE_ORDER_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        Ok(Some(job_detail_of(&data, id)?))
+    }
+
+    fn exception_detail_now(&self, id: &str) -> Result<Option<ExceptionDetail>, ServiceError> {
+        self.check_record(id, "exception id is required")?;
+        let suffix = format!("/operations/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["OPERATIONS_EXCEPTION_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let raw = data
+            .get("row")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| ServiceError::Unavailable("missing row".into()))?;
+        array_of(&data, "history")?;
+        let source = match data.get("source") {
+            Some(value @ Value::Object(_)) => value.clone(),
+            _ => return Err(ServiceError::Unavailable("missing source".into())),
+        };
+        bool_of(&data, "canWrite")?;
+        bool_of(&data, "canReview")?;
+        let can_write = data
+            .get("canWrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let can_review = data
+            .get("canReview")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exception = exception_of(raw)
+            .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
+        if exception.id != id {
+            return Err(ServiceError::Unavailable("exception id mismatch".into()));
+        }
+        let owner_id = req_text(raw, "owner_id").filter(|value| !value.is_empty());
+        Ok(Some(ExceptionDetail {
+            exception,
+            owner_id,
+            can_write,
+            can_review,
+            history: rows_of(&data, "history")?,
+            source,
+        }))
+    }
+}
+
+fn text4000(reason: &str) -> Option<String> {
+    let trimmed = reason.trim();
+    if (3..=4000).contains(&trimmed.chars().count()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn person_id_ok(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > 180 {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exception_body(
+    action: ExceptionAction,
+    expected_version: i64,
+    owner_id: Option<&str>,
+    resolution: Option<&str>,
+    priority: Option<&str>,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the exception before continuing.".into(),
+        ));
+    }
+    let Some(reason) = text4000(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    let mut body = serde_json::json!({
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    });
+    if action.needs_owner() {
+        let Some(person) = owner_id.and_then(person_id_ok) else {
+            return Err(ServiceError::Invalid("Choose a person.".into()));
+        };
+        let field = if action == ExceptionAction::Assign {
+            "ownerId"
+        } else {
+            "escalationOwnerId"
+        };
+        body[field] = Value::String(person);
+    }
+    if action.needs_resolution() {
+        let Some(text) = resolution.and_then(text4000) else {
+            return Err(ServiceError::Invalid(
+                "Describe the resolution in at least 3 characters.".into(),
+            ));
+        };
+        body["resolution"] = Value::String(text);
+    }
+    if action.needs_priority() {
+        let chosen = priority.map(str::trim).unwrap_or_default();
+        if !matches!(chosen, "normal" | "high" | "critical") {
+            return Err(ServiceError::Invalid("Choose a priority.".into()));
+        }
+        body["priority"] = Value::String(chosen.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn reason_ok(reason: &str) -> Option<String> {
+    let trimmed = reason.trim();
+    if (3..=3000).contains(&trimmed.chars().count()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_body(
+    id: &str,
+    action: DispatchAction,
+    expected_version: i64,
+    technician_id: Option<&str>,
+    scheduled_at: Option<i64>,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if expected_version < 1 {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    let mut body = serde_json::json!({
+        "id": id,
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    });
+    if action.needs_schedule() {
+        let Some(technician) = technician_id.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Err(ServiceError::Invalid("Choose a technician.".into()));
+        };
+        let Some(at) = scheduled_at.filter(|v| *v >= 1) else {
+            return Err(ServiceError::Invalid("Choose a scheduled time.".into()));
+        };
+        body["technicianId"] = Value::String(technician.to_owned());
+        body["scheduledAt"] = Value::from(at);
+    }
+    Ok(body.to_string())
+}
+
+fn rows_of(parent: &Value, key: &str) -> Result<Vec<Value>, ServiceError> {
+    parent
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Clone::clone)
+        .ok_or_else(|| ServiceError::Unavailable(format!("missing {key}")))
+}
+
+fn person_of(row: &Value) -> Option<Person> {
+    let id = req_text(row, "id")?;
+    let name = req_text(row, "name")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(Person { id, name })
 }
 
 enum FetchError {
@@ -221,6 +699,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => ServiceError::Unauthorized,
                 404 => ServiceError::NotFound,
+                409 => ServiceError::Conflict(message),
                 400 | 422 => ServiceError::Invalid(message),
                 _ => ServiceError::Unavailable(message),
             },
@@ -338,6 +817,46 @@ fn bool_of(parent: &Value, key: &str) -> Result<(), ServiceError> {
     }
 }
 
+fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
+    let raw = data
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| ServiceError::Unavailable("missing order".into()))?;
+    let spares = data
+        .get("spares")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| ServiceError::Unavailable("missing spares".into()))?;
+    array_of(spares, "stock")?;
+    array_of(spares, "lots")?;
+    for key in ["parts", "consumptions", "history"] {
+        array_of(data, key)?;
+    }
+    let billing = match data.get("billing") {
+        Some(Value::Null) => None,
+        Some(value @ Value::Object(_)) => Some(value.clone()),
+        _ => return Err(ServiceError::Unavailable("missing billing".into())),
+    };
+    bool_of(data, "canEditVisitFiles")?;
+    let can_edit_visit_files = data
+        .get("canEditVisitFiles")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let job = job_of(raw).ok_or_else(|| ServiceError::Unavailable("malformed job".into()))?;
+    if job.id != id {
+        return Err(ServiceError::Unavailable("job id mismatch".into()));
+    }
+    Ok(JobDetail {
+        job,
+        can_edit_visit_files,
+        parts: rows_of(data, "parts")?,
+        consumptions: rows_of(data, "consumptions")?,
+        history: rows_of(data, "history")?,
+        stock: rows_of(spares, "stock")?,
+        lots: rows_of(spares, "lots")?,
+        billing,
+    })
+}
+
 impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
     fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
         Box::pin(async move {
@@ -360,37 +879,72 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
     }
 
     fn get_job<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Job>> {
+        Box::pin(async move { Ok(self.job_detail_now(id)?.map(|detail| detail.job)) })
+    }
+
+    fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
+        Box::pin(async move { self.job_detail_now(id) })
+    }
+
+    fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ServiceError::Unavailable("missing people in Service response".into())
+                })?;
+            let can_write = data
+                .get("canWrite")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    ServiceError::Unavailable("missing canWrite in Service response".into())
+                })?;
+            let people = rows
+                .iter()
+                .map(|row| {
+                    person_of(row)
+                        .ok_or_else(|| ServiceError::Unavailable("malformed person row".into()))
+                })
+                .collect::<Result<Vec<Person>, ServiceError>>()?;
+            Ok(DispatchRoster { people, can_write })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_action<'a>(
+        &'a self,
+        id: &'a str,
+        action: DispatchAction,
+        expected_version: i64,
+        technician_id: Option<&'a str>,
+        scheduled_at: Option<i64>,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
         Box::pin(async move {
             self.check_record(id, "job id is required")?;
-            let suffix = format!("/orders/{}/detail", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["FIELD_SERVICE_ORDER_NOT_FOUND"])? else {
-                return Ok(None);
-            };
-            let data = data_of(&reply.body)?;
-            let raw = data
-                .get("order")
-                .filter(|value| value.is_object())
-                .ok_or_else(|| ServiceError::Unavailable("missing order".into()))?;
-            let spares = data
-                .get("spares")
-                .filter(|value| value.is_object())
-                .ok_or_else(|| ServiceError::Unavailable("missing spares".into()))?;
-            array_of(spares, "stock")?;
-            array_of(spares, "lots")?;
-            for key in ["parts", "consumptions", "history"] {
-                array_of(&data, key)?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
-            match data.get("billing") {
-                Some(Value::Null) | Some(Value::Object(_)) => {}
-                _ => return Err(ServiceError::Unavailable("missing billing".into())),
+            let body = visit_body(
+                id,
+                action,
+                expected_version,
+                technician_id,
+                scheduled_at,
+                reason,
+            )?;
+            self.post("", &body, key.trim())?;
+            match self.job_detail_now(id)? {
+                Some(detail) => Ok(detail.job),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )),
             }
-            bool_of(&data, "canEditVisitFiles")?;
-            let job =
-                job_of(raw).ok_or_else(|| ServiceError::Unavailable("malformed job".into()))?;
-            if job.id != id {
-                return Err(ServiceError::Unavailable("job id mismatch".into()));
-            }
-            Ok(Some(job))
         })
     }
 
@@ -417,29 +971,557 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
 
     fn get_exception<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Exception>> {
         Box::pin(async move {
-            self.check_record(id, "exception id is required")?;
-            let suffix = format!("/operations/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["OPERATIONS_EXCEPTION_NOT_FOUND"])? else {
-                return Ok(None);
-            };
-            let data = data_of(&reply.body)?;
-            let raw = data
-                .get("row")
-                .filter(|value| value.is_object())
-                .ok_or_else(|| ServiceError::Unavailable("missing row".into()))?;
-            array_of(&data, "history")?;
-            match data.get("source") {
-                Some(Value::Object(_)) => {}
-                _ => return Err(ServiceError::Unavailable("missing source".into())),
-            }
-            bool_of(&data, "canWrite")?;
-            bool_of(&data, "canReview")?;
-            let exception = exception_of(raw)
-                .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
-            if exception.id != id {
-                return Err(ServiceError::Unavailable("exception id mismatch".into()));
-            }
-            Ok(Some(exception))
+            Ok(self
+                .exception_detail_now(id)?
+                .map(|detail| detail.exception))
         })
+    }
+
+    fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
+        Box::pin(async move { self.exception_detail_now(id) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exception_action<'a>(
+        &'a self,
+        id: &'a str,
+        action: ExceptionAction,
+        expected_version: i64,
+        owner_id: Option<&'a str>,
+        resolution: Option<&'a str>,
+        priority: Option<&'a str>,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Exception> {
+        Box::pin(async move {
+            self.check_record(id, "exception id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = exception_body(
+                action,
+                expected_version,
+                owner_id,
+                resolution,
+                priority,
+                reason,
+            )?;
+            self.post(&format!("/operations/{}", escape(id)), &body, key.trim())?;
+            match self.exception_detail_now(id)? {
+                Some(detail) => Ok(detail.exception),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                        .into(),
+                )),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Stub {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl Stub {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Stub {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            let (status, body) = self.reply.as_ref();
+            Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            let (status, body) = self.reply.as_ref();
+            Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            })
+        }
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn port(stub: Stub) -> HttpServicePort<Stub> {
+        HttpServicePort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+    }
+
+    #[test]
+    fn visit_body_schedule_shape() {
+        let body = visit_body(
+            "job1",
+            DispatchAction::Schedule,
+            3,
+            Some("tech1"),
+            Some(1_700_003_600_000),
+            "  Booked visit  ",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "schedule");
+        assert_eq!(value["expectedVersion"], 3);
+        assert_eq!(value["technicianId"], "tech1");
+        assert_eq!(value["scheduledAt"], 1_700_003_600_000_i64);
+        assert_eq!(value["reason"], "Booked visit");
+        assert!(value.get("entity").is_none());
+    }
+
+    #[test]
+    fn visit_body_dispatch_omits_schedule_fields() {
+        let body =
+            visit_body("job1", DispatchAction::Dispatch, 4, None, None, "Ready now").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["action"], "dispatch");
+        assert!(value.get("technicianId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+    }
+
+    #[test]
+    fn visit_body_rejects_local_gaps() {
+        assert!(matches!(
+            visit_body("", DispatchAction::Start, 1, None, None, "Go now"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_body("job1", DispatchAction::Start, 0, None, None, "Go now"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_body("job1", DispatchAction::Start, 1, None, None, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_body(
+                "job1",
+                DispatchAction::Schedule,
+                1,
+                None,
+                Some(5),
+                "Book it"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_body(
+                "job1",
+                DispatchAction::Schedule,
+                1,
+                Some("t1"),
+                None,
+                "Book it"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_body(
+                "job1",
+                DispatchAction::Schedule,
+                1,
+                Some("t1"),
+                Some(0),
+                "Book it"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn action_state_gates_match_domain() {
+        assert!(DispatchAction::Schedule.allows("open"));
+        assert!(DispatchAction::Schedule.allows("scheduled"));
+        assert!(!DispatchAction::Schedule.allows("dispatched"));
+        assert!(DispatchAction::Dispatch.allows("scheduled"));
+        assert!(!DispatchAction::Dispatch.allows("open"));
+        assert!(DispatchAction::Start.allows("dispatched"));
+        assert!(!DispatchAction::Start.allows("scheduled"));
+    }
+
+    #[test]
+    fn roster_parses_people_and_can_write() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"people":[{"id":"tech1","name":"Tech One","branch_id":"b1"}],"canWrite":true}}"#,
+        );
+        let roster = run(port(stub.clone()).dispatch_roster()).expect("roster");
+        assert!(roster.can_write);
+        assert_eq!(
+            roster.people,
+            vec![Person {
+                id: "tech1".to_owned(),
+                name: "Tech One".to_owned(),
+            }]
+        );
+        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(
+            stub.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+        );
+    }
+
+    #[test]
+    fn roster_malformed_people_fail_closed() {
+        let stub = Stub::new(200, r#"{"data":{"people":[{"id":"t1"}],"canWrite":true}}"#);
+        let err = run(port(stub).dispatch_roster()).expect_err("must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let stub = Stub::new(200, r#"{"data":{"people":[]}}"#);
+        let err = run(port(stub).dispatch_roster()).expect_err("must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn visit_action_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let job = run(port(stub.clone()).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-1",
+        ))
+        .expect("job");
+        assert_eq!(job.status, "dispatched");
+        assert_eq!(job.version, 4);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-1"));
+        assert!(!calls[0]
+            .2
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("origin")));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "dispatch");
+        assert_eq!(sent["expectedVersion"], 3);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn visit_action_conflict_and_denied_map() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FIELD_SERVICE_OWNER_REQUIRED","message":"The technician or an eligible reviewer must perform this action."}}"#,
+        );
+        let err = run(port(stub).visit_action(
+            "job1",
+            DispatchAction::Start,
+            3,
+            None,
+            None,
+            "Begin work",
+            "key-3",
+        ))
+        .expect_err("denied");
+        assert_eq!(err, ServiceError::Unauthorized);
+    }
+
+    #[test]
+    fn visit_action_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).visit_action(
+            "job1",
+            DispatchAction::Schedule,
+            3,
+            None,
+            None,
+            "Book it",
+            "key-4",
+        ))
+        .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    fn exception_body_text() -> &'static str {
+        r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#
+    }
+
+    #[test]
+    fn exception_body_field_shapes() {
+        let body = exception_body(
+            ExceptionAction::Assign,
+            4,
+            Some(" user2 "),
+            Some("ignored text"),
+            Some("critical"),
+            "  Taking this one  ",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["action"], "assign");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["ownerId"], "user2");
+        assert_eq!(value["reason"], "Taking this one");
+        assert!(value.get("resolution").is_none());
+        assert!(value.get("priority").is_none());
+        assert!(value.get("escalationOwnerId").is_none());
+
+        let body = exception_body(
+            ExceptionAction::Escalate,
+            4,
+            Some("user9"),
+            None,
+            None,
+            "Needs backup",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["escalationOwnerId"], "user9");
+        assert!(value.get("ownerId").is_none());
+
+        let body = exception_body(
+            ExceptionAction::Resolve,
+            5,
+            None,
+            Some("  Site visited and fixed  "),
+            None,
+            "Work finished",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["resolution"], "Site visited and fixed");
+
+        let body = exception_body(
+            ExceptionAction::Prioritize,
+            2,
+            None,
+            None,
+            Some("critical"),
+            "Customer waiting",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["priority"], "critical");
+
+        let body = exception_body(
+            ExceptionAction::Acknowledge,
+            1,
+            None,
+            None,
+            None,
+            "Seen now",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["action"], "acknowledge");
+        assert!(value.get("ownerId").is_none());
+    }
+
+    #[test]
+    fn exception_body_rejects_local_gaps() {
+        assert!(matches!(
+            exception_body(ExceptionAction::Start, 0, None, None, None, "Begin work"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            exception_body(ExceptionAction::Start, 1, None, None, None, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            exception_body(ExceptionAction::Assign, 1, None, None, None, "Take it"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            exception_body(
+                ExceptionAction::Assign,
+                1,
+                Some(&"x".repeat(181)),
+                None,
+                None,
+                "Take it"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            exception_body(
+                ExceptionAction::Resolve,
+                1,
+                None,
+                Some("no"),
+                None,
+                "Done now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            exception_body(
+                ExceptionAction::Prioritize,
+                1,
+                None,
+                None,
+                Some("urgent"),
+                "Raise it"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn exception_action_gates_match_domain() {
+        assert!(ExceptionAction::Acknowledge.allows("open"));
+        assert!(!ExceptionAction::Acknowledge.allows("acknowledged"));
+        assert!(ExceptionAction::Start.allows("acknowledged"));
+        assert!(ExceptionAction::Start.allows("escalated"));
+        assert!(ExceptionAction::Resolve.allows("in_progress"));
+        assert!(ExceptionAction::Approve.allows("awaiting_review"));
+        assert!(ExceptionAction::Reject.allows("awaiting_review"));
+        assert!(ExceptionAction::Close.allows("resolved"));
+        assert!(ExceptionAction::Reopen.allows("closed"));
+        assert!(ExceptionAction::Assign.allows("awaiting_review"));
+        assert!(!ExceptionAction::Assign.allows("resolved"));
+        assert!(ExceptionAction::Prioritize.allows("escalated"));
+        assert!(!ExceptionAction::Prioritize.allows("awaiting_review"));
+        assert!(ExceptionAction::Escalate.allows("open"));
+        assert!(!ExceptionAction::Escalate.allows("escalated"));
+        assert!(ExceptionAction::Cancel.allows("in_progress"));
+        assert!(ExceptionAction::Assign.manages());
+        assert!(ExceptionAction::Approve.manages());
+        assert!(ExceptionAction::Cancel.manages());
+        assert!(!ExceptionAction::Acknowledge.manages());
+        assert!(!ExceptionAction::Resolve.manages());
+    }
+
+    #[test]
+    fn exception_detail_parses_flags_history_source() {
+        let stub = Stub::new(200, exception_body_text());
+        let detail = run(port(stub.clone()).get_exception_detail("exc1"))
+            .expect("detail")
+            .expect("some");
+        assert!(detail.can_write);
+        assert!(!detail.can_review);
+        assert_eq!(detail.owner_id.as_deref(), Some("user1"));
+        assert_eq!(detail.history.len(), 1);
+        assert_eq!(detail.source["title"], "Compressor fault");
+        assert_eq!(detail.exception.status, "acknowledged");
+        assert_eq!(stub.calls()[0].0, "GET");
+        assert!(stub.calls()[0].1.ends_with("/operations/exc1"));
+    }
+
+    #[test]
+    fn exception_action_posts_then_rereads() {
+        let stub = Stub::new(200, exception_body_text());
+        let exc = run(port(stub.clone()).exception_action(
+            "exc1",
+            ExceptionAction::Acknowledge,
+            3,
+            None,
+            None,
+            None,
+            "Seen now",
+            "key-9",
+        ))
+        .expect("exc");
+        assert_eq!(exc.id, "exc1");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/operations/exc1"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-9"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "acknowledge");
+        assert_eq!(sent["expectedVersion"], 3);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn exception_action_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"OPERATIONS_STATE_CHANGED","message":"Review the current exception state."}}"#,
+        );
+        let err = run(port(stub).exception_action(
+            "exc1",
+            ExceptionAction::Start,
+            3,
+            None,
+            None,
+            None,
+            "Begin work",
+            "key-10",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
     }
 }

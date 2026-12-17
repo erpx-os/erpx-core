@@ -2,8 +2,8 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, HttpCustomerPort,
-    TimelineItem, TimelinePage,
+    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
+    HttpCustomerPort, TimelineDetail, TimelineItem, TimelinePage,
 };
 pub use screens::{
     CustomerHome, CustomerList, CustomerRecord, DocList, DocRecord,

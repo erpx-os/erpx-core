@@ -643,6 +643,20 @@ fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+fn workspace_access(finance_mode: bool) -> WorkAuthorizationRequest {
+    WorkAuthorizationRequest {
+        permission: (if finance_mode {
+            "finance.read"
+        } else {
+            "pos.read"
+        })
+        .into(),
+        module: Some("pos".into()),
+        destination: "pos".into(),
+        api: true,
+    }
+}
+
 pub struct PosService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: PosConfiguration,
@@ -687,15 +701,6 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
         }
     }
 
-    fn read_access() -> WorkAuthorizationRequest {
-        WorkAuthorizationRequest {
-            permission: "pos.read".into(),
-            module: Some("pos".into()),
-            destination: "pos".into(),
-            api: true,
-        }
-    }
-
     fn input<Input>(
         &self,
         input: Input,
@@ -732,7 +737,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::read_access(),
+                workspace_access(query.finance_mode),
                 PosWorkspaceSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -802,7 +807,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::read_access(),
+                workspace_access(query.finance_mode),
                 PosCommandSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -1857,4 +1862,57 @@ impl<C: Clock + Send + Sync + 'static> PosWorkspaceHttpBackend for PosBackend<C>
 #[allow(dead_code)]
 fn _router(targets: Vec<CashMovementHttpTarget>) -> Result<axum::Router, BusinessError> {
     erpx_pos_server::public::cash_movement_http::cash_movement_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_access;
+    use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+    use std::collections::BTreeSet;
+
+    fn granted(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn finance_mode_workspace_access_requires_finance_read() {
+        let request = workspace_access(true);
+        match &request.permission {
+            WorkPermissionRequirement::Exact(permission) => {
+                assert_eq!(permission.as_str(), "finance.read")
+            }
+            other => panic!("finance mode must require exact finance.read, got {other:?}"),
+        }
+        assert!(
+            request
+                .permission
+                .is_satisfied_by(&granted(&["finance.read"]))
+        );
+        assert!(!request.permission.is_satisfied_by(&granted(&["pos.read"])));
+        assert!(!request.permission.is_satisfied_by(&granted(&[])));
+        assert_eq!(request.module.as_deref(), Some("pos"));
+        assert_eq!(request.destination, "pos");
+        assert!(request.api);
+    }
+
+    #[test]
+    fn standard_workspace_access_requires_pos_read() {
+        let request = workspace_access(false);
+        match &request.permission {
+            WorkPermissionRequirement::Exact(permission) => {
+                assert_eq!(permission.as_str(), "pos.read")
+            }
+            other => panic!("standard mode must require exact pos.read, got {other:?}"),
+        }
+        assert!(request.permission.is_satisfied_by(&granted(&["pos.read"])));
+        assert!(
+            !request
+                .permission
+                .is_satisfied_by(&granted(&["finance.read"]))
+        );
+        assert!(!request.permission.is_satisfied_by(&granted(&[])));
+        assert_eq!(request.module.as_deref(), Some("pos"));
+        assert_eq!(request.destination, "pos");
+        assert!(request.api);
+    }
 }

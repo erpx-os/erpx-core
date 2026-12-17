@@ -2,8 +2,10 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    HttpLegalPort, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    HttpLegalPort, LegalDetail, LegalError, LegalPort, LegalRecord, RecordFacts, RecordPage,
+    TransitionReceipt, checked_reason, next_states, transition_key, valid_kind, KINDS,
 };
 pub use screens::{
-    ContractList, ContractRecord, LegalHome, RequestList, RequestRecord,
+    ContractList, ContractRecord, DeadlineList, LegalHome, MatterList, MatterRecord,
+    RequestList, RequestRecord, deadline_rows, due_rows, kind_name, kind_title,
 };

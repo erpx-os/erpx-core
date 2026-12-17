@@ -36,7 +36,7 @@ pub async fn reserve_company_quota<P: CompanyQuotaPorts>(
     Ok(json!({
         "id": reservation.request_id,
         "status": "reserved",
-        "reservationSatang": reservation.reservation_satang,
+        "reservationSatang": reservation.effective_reservation_satang(),
     }))
 }
 
@@ -54,4 +54,77 @@ pub async fn finish_company_quota<P: CompanyQuotaPorts>(
         "inputTokens": finish.input_tokens,
         "outputTokens": finish.output_tokens,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::quota::FundingSource;
+
+    struct Fake {
+        accepted: bool,
+    }
+
+    impl CompanyQuotaPorts for Fake {
+        type Error = BusinessError;
+
+        async fn reserve(&mut self, _reservation: &QuotaReservation) -> Result<bool, Self::Error> {
+            Ok(self.accepted)
+        }
+
+        async fn finish(&mut self, _finish: &QuotaFinish) -> Result<bool, Self::Error> {
+            Ok(self.accepted)
+        }
+    }
+
+    fn reservation(funding_source: FundingSource) -> QuotaReservation {
+        let mut reservation = QuotaReservation::new(
+            "request-1",
+            "usage-1",
+            "holding-1",
+            "company-1",
+            "openai",
+            "model-1",
+            "feature-1",
+            10,
+            0,
+            1_000,
+            500,
+        )
+        .unwrap();
+        reservation.funding_source = funding_source;
+        reservation.reservation_satang = 500;
+        reservation
+    }
+
+    #[tokio::test]
+    async fn reserve_response_uses_effective_chargeable_reservation() {
+        let mut ports = Fake { accepted: true };
+        for (funding, expected) in [
+            (FundingSource::Erpx, 500),
+            (FundingSource::Byok, 0),
+            (FundingSource::Local, 0),
+        ] {
+            let value = reserve_company_quota(&mut ports, &reservation(funding))
+                .await
+                .unwrap();
+            assert_eq!(value["reservationSatang"], expected);
+            assert_eq!(value["status"], "reserved");
+        }
+    }
+
+    #[tokio::test]
+    async fn reserve_response_rejects_exhausted_quota_for_every_funding() {
+        let mut ports = Fake { accepted: false };
+        for funding in [
+            FundingSource::Erpx,
+            FundingSource::Byok,
+            FundingSource::Local,
+        ] {
+            let err = reserve_company_quota(&mut ports, &reservation(funding))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "AI_QUOTA_EXHAUSTED");
+        }
+    }
 }

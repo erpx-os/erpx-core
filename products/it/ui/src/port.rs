@@ -80,6 +80,20 @@ pub trait ItPort: Send + Sync {
     fn get_entry<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EntryDetail>>;
     fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage>;
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>>;
+
+    fn revoke_assignment<'a>(
+        &'a self,
+        assignment: &'a Assignment,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (assignment, reason, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "revoke is not available on this access path".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -187,6 +201,27 @@ impl<T: Transport> HttpItPort<T> {
             Err(ItError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, ItError> {
+        if self.slug.is_empty() {
+            return Err(ItError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.extend(extra.iter().cloned());
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(ItError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
     }
 
     fn check_record(&self, id: &str, missing: &str) -> Result<(), ItError> {
@@ -302,6 +337,47 @@ fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
     data.get(key).unwrap_or(data)
 }
 
+pub fn revoke_reason_ok(reason: &str) -> bool {
+    let reason = reason.trim();
+    (3..=1000).contains(&reason.encode_utf16().count())
+        && !reason.chars().any(char::is_control)
+}
+
+pub fn revoke_key(assignment: &Assignment, reason: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(assignment.id.as_bytes());
+    mix(&[0]);
+    mix(assignment.version.to_string().as_bytes());
+    mix(&[0]);
+    mix(reason.trim().as_bytes());
+    let safe: String = assignment
+        .id
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b":_.-".contains(&byte) {
+                byte as char
+            } else {
+                '-'
+            }
+        })
+        .take(120)
+        .collect();
+    format!("it-revoke-{safe}-{hash:016x}")
+}
+
+fn key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+}
+
 fn cursor_suffix(cursor: Option<&str>) -> String {
     match cursor {
         Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
@@ -389,5 +465,99 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 .and_then(|row| assignment_of(row));
             Ok(found)
         })
+    }
+
+    fn revoke_assignment<'a>(
+        &'a self,
+        assignment: &'a Assignment,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.check_record(&assignment.id, "assignment id is required")?;
+            if !(1..=1_000_000_000).contains(&assignment.version) {
+                return Err(ItError::Invalid(
+                    "assignment version is out of range; reload the assignment".into(),
+                ));
+            }
+            if !revoke_reason_ok(reason) {
+                return Err(ItError::Invalid(
+                    "reason must be 3 to 1,000 characters without control characters".into(),
+                ));
+            }
+            if !key_ok(key) {
+                return Err(ItError::Invalid("idempotency key is invalid".into()));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": assignment.version,
+                "reason": reason.trim(),
+            })
+            .to_string();
+            let suffix = format!("/iam/assignments/{}/revoke", escape(&assignment.id));
+            let reply = self.post(
+                &suffix,
+                &body,
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let data = data_of(&reply.body)?;
+            let id_ok = data.get("id").and_then(Value::as_str) == Some(assignment.id.as_str());
+            let status_ok = data.get("status").and_then(Value::as_str) == Some("revoked");
+            let version_ok =
+                data.get("version").and_then(Value::as_i64) == Some(assignment.version + 1);
+            if !(id_ok && status_ok && version_ok) {
+                return Err(ItError::Unavailable("malformed revoke receipt".into()));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod revoke_tests {
+    use super::*;
+
+    fn sample() -> Assignment {
+        Assignment {
+            id: "as-1".to_owned(),
+            user_id: "u-1".to_owned(),
+            role: "role-admin".to_owned(),
+            scope_kind: "company".to_owned(),
+            source: "manual".to_owned(),
+            version: 3,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn reason_bounds_match_server_window() {
+        assert!(!revoke_reason_ok(""));
+        assert!(!revoke_reason_ok("ab"));
+        assert!(!revoke_reason_ok("  ab  "));
+        assert!(revoke_reason_ok("abc"));
+        assert!(revoke_reason_ok("  abc  "));
+        assert!(revoke_reason_ok("ab\u{1f600}"));
+        assert!(!revoke_reason_ok("\u{1f600}"));
+        assert!(!revoke_reason_ok("a\tbc"));
+        assert!(revoke_reason_ok(&"x".repeat(1000)));
+        assert!(!revoke_reason_ok(&"x".repeat(1001)));
+    }
+
+    #[test]
+    fn key_is_stable_scoped_and_well_formed() {
+        let assignment = sample();
+        let key = revoke_key(&assignment, "Left the company");
+        assert_eq!(key, revoke_key(&assignment, "  Left the company  "));
+        assert_ne!(key, revoke_key(&assignment, "Role moved elsewhere"));
+        assert!(key_ok(&key));
+        assert!(key.len() <= 180);
+        assert!(key.starts_with("it-revoke-as-1-"));
+        assert!(!key_ok("short"));
+        assert!(!key_ok("bad key with spaces"));
+        let mut changed = sample();
+        changed.version = 4;
+        assert_ne!(key, revoke_key(&changed, "Left the company"));
     }
 }

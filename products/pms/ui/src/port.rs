@@ -64,11 +64,209 @@ impl std::error::Error for PmsError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PmsError>> + Send + 'a>>;
 
+pub const STAY_STATUSES: &[&str] = &[
+    "",
+    "arrivals",
+    "departures",
+    "reserved",
+    "in_house",
+    "checked_out",
+    "cancelled",
+    "no_show",
+    "completed",
+];
+
+pub const ROOM_STATUSES: &[&str] = &["", "dirty", "clean", "inspected"];
+
+pub fn parse_day(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = value.get(0..4)?.parse::<i64>().ok()?;
+    let month = value.get(5..7)?.parse::<i64>().ok()?;
+    let day = value.get(8..10)?.parse::<i64>().ok()?;
+    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = (if year >= 0 { year } else { year - 399 }) / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146097 + day_of_era - 719468
+}
+
+pub fn valid_range(from: &str, to: &str) -> bool {
+    match (parse_day(from), parse_day(to)) {
+        (Some(from), Some(to)) => from <= to && to - from <= 93,
+        _ => false,
+    }
+}
+
+pub fn nights_between(arrival: &str, departure: &str) -> Option<i64> {
+    let from = parse_day(arrival)?;
+    let to = parse_day(departure)?;
+    Some(to - from)
+}
+
+fn check_range(from: &Option<String>, to: &Option<String>) -> Result<(), PmsError> {
+    match (from, to) {
+        (None, None) => Ok(()),
+        (Some(from), Some(to)) if valid_range(from, to) => Ok(()),
+        _ => Err(PmsError::Invalid(
+            "choose both dates as a range of at most 93 days, first on or before second"
+                .to_owned(),
+        )),
+    }
+}
+
+fn check_len(value: &str, max: usize) -> Result<(), PmsError> {
+    if value.chars().count() > max {
+        return Err(PmsError::Invalid("filter text is too long".to_owned()));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StayFilter {
+    pub status: String,
+    pub q: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl StayFilter {
+    pub fn new(
+        status: String,
+        q: String,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self, PmsError> {
+        if !STAY_STATUSES.contains(&status.as_str()) {
+            return Err(PmsError::Invalid("unknown stay status".to_owned()));
+        }
+        let q = q.trim().to_owned();
+        check_len(&q, 200)?;
+        check_range(&from, &to)?;
+        Ok(Self { status, q, from, to })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.status.is_empty()
+            && self.q.is_empty()
+            && self.from.is_none()
+            && self.to.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomFilter {
+    pub status: String,
+    pub q: String,
+    pub building: String,
+    pub floor: String,
+    pub type_id: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl RoomFilter {
+    pub fn new(
+        status: String,
+        q: String,
+        building: String,
+        floor: String,
+        type_id: Option<String>,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self, PmsError> {
+        if !ROOM_STATUSES.contains(&status.as_str()) {
+            return Err(PmsError::Invalid("unknown room status".to_owned()));
+        }
+        let q = q.trim().to_owned();
+        let building = building.trim().to_owned();
+        let floor = floor.trim().to_owned();
+        let type_id = type_id.filter(|value| !value.is_empty());
+        check_len(&q, 200)?;
+        check_len(&building, 120)?;
+        check_len(&floor, 40)?;
+        if let Some(value) = &type_id {
+            check_len(value, 200)?;
+        }
+        check_range(&from, &to)?;
+        Ok(Self {
+            status,
+            q,
+            building,
+            floor,
+            type_id,
+            from,
+            to,
+        })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.status.is_empty()
+            && self.q.is_empty()
+            && self.building.is_empty()
+            && self.floor.is_empty()
+            && self.type_id.is_none()
+            && self.from.is_none()
+            && self.to.is_none()
+    }
+}
+
 pub trait PmsPort: Send + Sync {
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage>;
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>>;
     fn list_stays<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, StayPage>;
     fn get_stay<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Stay>>;
+    fn list_stays_in<'a>(
+        &'a self,
+        filter: &'a StayFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, StayPage> {
+        Box::pin(async move {
+            if filter.is_default() {
+                self.list_stays(cursor).await
+            } else {
+                Err(PmsError::Invalid(
+                    "stay filters are not supported by this port".to_owned(),
+                ))
+            }
+        })
+    }
+    fn list_rooms_in<'a>(
+        &'a self,
+        filter: &'a RoomFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, RoomPage> {
+        Box::pin(async move {
+            if filter.is_default() {
+                self.list_rooms(cursor).await
+            } else {
+                Err(PmsError::Invalid(
+                    "room filters are not supported by this port".to_owned(),
+                ))
+            }
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -521,24 +719,143 @@ fn page_suffix(path: &str, cursor: Option<&str>) -> Result<String, PmsError> {
     }
 }
 
+fn page_param(cursor: Option<&str>) -> Result<Option<String>, PmsError> {
+    match cursor {
+        Some(cursor) if !cursor.is_empty() => {
+            let page: u32 = cursor
+                .parse()
+                .map_err(|_| PmsError::Invalid("invalid page cursor".into()))?;
+            Ok(Some(page.to_string()))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub fn page_no(cursor: Option<&str>) -> u32 {
+    match cursor {
+        Some(cursor) => cursor
+            .parse::<u32>()
+            .ok()
+            .filter(|page| *page > 0)
+            .unwrap_or(1),
+        None => 1,
+    }
+}
+
+pub fn prev_cursor(cursor: Option<&str>) -> Option<String> {
+    match page_no(cursor) {
+        page if page > 2 => Some((page - 1).to_string()),
+        _ => None,
+    }
+}
+
+fn suffix(path: &str, params: Vec<String>) -> String {
+    if params.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", params.join("&"))
+    }
+}
+
+fn stay_suffix(filter: &StayFilter, cursor: Option<&str>) -> Result<String, PmsError> {
+    let mut params = Vec::new();
+    if !filter.status.is_empty() {
+        params.push(format!("status={}", escape(&filter.status)));
+    }
+    if !filter.q.is_empty() {
+        params.push(format!("q={}", escape(&filter.q)));
+    }
+    if let Some(from) = &filter.from {
+        params.push(format!("from={}", escape(from)));
+    }
+    if let Some(to) = &filter.to {
+        params.push(format!("to={}", escape(to)));
+    }
+    if let Some(page) = page_param(cursor)? {
+        params.push(format!("page={page}"));
+    }
+    Ok(suffix("/front-desk", params))
+}
+
+fn room_suffix(filter: &RoomFilter, cursor: Option<&str>) -> Result<String, PmsError> {
+    let mut params = Vec::new();
+    if !filter.status.is_empty() {
+        params.push(format!("status={}", escape(&filter.status)));
+    }
+    if !filter.q.is_empty() {
+        params.push(format!("q={}", escape(&filter.q)));
+    }
+    if !filter.building.is_empty() {
+        params.push(format!("building={}", escape(&filter.building)));
+    }
+    if !filter.floor.is_empty() {
+        params.push(format!("floor={}", escape(&filter.floor)));
+    }
+    if let Some(type_id) = &filter.type_id {
+        params.push(format!("typeId={}", escape(type_id)));
+    }
+    if let Some(from) = &filter.from {
+        params.push(format!("from={}", escape(from)));
+    }
+    if let Some(to) = &filter.to {
+        params.push(format!("to={}", escape(to)));
+    }
+    if let Some(page) = page_param(cursor)? {
+        params.push(format!("page={page}"));
+    }
+    Ok(suffix("/rooms", params))
+}
+
+fn rooms_page_of(body: &str) -> Result<RoomPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(RoomPage {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let items = page_of(rooms_of(snapshot)?, &meta, |room| room.id.as_str())?;
+    Ok(RoomPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+    })
+}
+
+fn stays_page_of(body: &str) -> Result<StayPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(StayPage {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let items = page_of(stays_of(snapshot)?, &meta, |stay| stay.id.as_str())?;
+    Ok(StayPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+    })
+}
+
 impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
         Box::pin(async move {
             let suffix = page_suffix("/rooms", cursor)?;
             let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            let Some(snapshot) = snapshot_of(&data)? else {
-                return Ok(RoomPage {
-                    items: Vec::new(),
-                    next_cursor: None,
-                });
-            };
-            let meta = meta_of(snapshot)?;
-            let items = page_of(rooms_of(snapshot)?, &meta, |room| room.id.as_str())?;
-            Ok(RoomPage {
-                items,
-                next_cursor: next_cursor_of(&meta)?,
-            })
+            rooms_page_of(&reply.body)
+        })
+    }
+
+    fn list_rooms_in<'a>(
+        &'a self,
+        filter: &'a RoomFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, RoomPage> {
+        Box::pin(async move {
+            let suffix = room_suffix(filter, cursor)?;
+            let reply = self.get(&suffix)?;
+            rooms_page_of(&reply.body)
         })
     }
 
@@ -574,19 +891,19 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         Box::pin(async move {
             let suffix = page_suffix("/front-desk", cursor)?;
             let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            let Some(snapshot) = snapshot_of(&data)? else {
-                return Ok(StayPage {
-                    items: Vec::new(),
-                    next_cursor: None,
-                });
-            };
-            let meta = meta_of(snapshot)?;
-            let items = page_of(stays_of(snapshot)?, &meta, |stay| stay.id.as_str())?;
-            Ok(StayPage {
-                items,
-                next_cursor: next_cursor_of(&meta)?,
-            })
+            stays_page_of(&reply.body)
+        })
+    }
+
+    fn list_stays_in<'a>(
+        &'a self,
+        filter: &'a StayFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, StayPage> {
+        Box::pin(async move {
+            let suffix = stay_suffix(filter, cursor)?;
+            let reply = self.get(&suffix)?;
+            stays_page_of(&reply.body)
         })
     }
 

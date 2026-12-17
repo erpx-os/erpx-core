@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::{future::Future, io, pin::Pin, sync::Arc};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::{Host, Url};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +49,7 @@ pub static HOLDINGS: [Holding; 4] = [
 pub const ACCOUNT_HOST: &str = "account-dev-erpx.jesadakorn.com";
 pub const ACCOUNT_ORIGIN: &str = "https://account-dev-erpx.jesadakorn.com";
 pub const RETIRED_CONSOLE_HOST: &str = "console-dev-erpx.jesadakorn.com";
+pub const PRODUCT_COOKIE: &str = "__Host-erpx-product";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Decision {
@@ -459,13 +460,26 @@ async fn write_body(
     writer.flush().await
 }
 
-async fn read_head(
-    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
-) -> io::Result<(StatusCode, HeaderMap)> {
+async fn read_line_bounded<R>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line: Vec<u8> = Vec::new();
+    let mut limited = (&mut *reader).take((limit + 1) as u64);
+    let count = limited.read_until(b'\n', &mut line).await?;
+    if count > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too large"));
+    }
+    Ok(line)
+}
+
+async fn read_head<R>(reader: &mut R) -> io::Result<(StatusCode, HeaderMap)>
+where
+    R: AsyncBufRead + Unpin,
+{
     loop {
-        let mut line: Vec<u8> = Vec::new();
         let mut total = 0usize;
-        reader.read_until(b'\n', &mut line).await?;
+        let line = read_line_bounded(reader, 65536).await?;
         total += line.len();
         let text = String::from_utf8_lossy(&line);
         let mut parts = text.splitn(3, ' ');
@@ -478,8 +492,8 @@ async fn read_head(
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad status code"))?;
         let mut headers = HeaderMap::new();
         loop {
-            let mut raw: Vec<u8> = Vec::new();
-            let count = reader.read_until(b'\n', &mut raw).await?;
+            let raw = read_line_bounded(reader, 65536).await?;
+            let count = raw.len();
             total += count;
             if total > 65536 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "head too large"));
@@ -507,21 +521,21 @@ async fn read_head(
     }
 }
 
-async fn read_chunked(
-    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
-) -> io::Result<Vec<u8>> {
+async fn read_chunked<R>(reader: &mut R) -> io::Result<Vec<u8>>
+where
+    R: AsyncBufRead + Unpin,
+{
     let mut body: Vec<u8> = Vec::new();
     loop {
-        let mut line: Vec<u8> = Vec::new();
-        reader.read_until(b'\n', &mut line).await?;
+        let line = read_line_bounded(reader, 65536).await?;
         let text = String::from_utf8_lossy(&line);
         let size_text = text.trim().split(';').next().unwrap_or("");
         let size = usize::from_str_radix(size_text, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
         if size == 0 {
             loop {
-                let mut trailer: Vec<u8> = Vec::new();
-                let count = reader.read_until(b'\n', &mut trailer).await?;
+                let trailer = read_line_bounded(reader, 65536).await?;
+                let count = trailer.len();
                 if count == 0 || trailer == b"\r\n" || trailer == b"\n" {
                     break;
                 }
@@ -605,8 +619,15 @@ impl Exchange for TcpUpstream {
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "bad content-length")
                     })?;
-                let mut body = vec![0u8; length];
-                reader.read_exact(&mut body).await?;
+                let mut body: Vec<u8> = Vec::new();
+                let mut remaining = length;
+                while remaining > 0 {
+                    let take = remaining.min(16384);
+                    let mut chunk = vec![0u8; take];
+                    reader.read_exact(&mut chunk).await?;
+                    body.extend_from_slice(&chunk);
+                    remaining -= take;
+                }
                 body
             } else {
                 let mut body: Vec<u8> = Vec::new();
@@ -664,6 +685,107 @@ pub fn proxy(exchange: Arc<dyn Exchange>) -> Router {
         .fallback(forward)
         .with_state(exchange)
         .layer(middleware::from_fn(gate))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Route {
+    Native,
+    Fallback,
+}
+
+fn has_product_cookie(headers: &HeaderMap) -> bool {
+    let mut found = false;
+    for value in headers.get_all(header::COOKIE).iter() {
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        for part in value.split(';') {
+            let Some((name, token)) = part.trim().split_once('=') else {
+                continue;
+            };
+            if name != PRODUCT_COOKIE {
+                continue;
+            }
+            let token = token.trim();
+            if found
+                || token.is_empty()
+                || token
+                    .chars()
+                    .any(|character| character.is_whitespace() || character.is_control())
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Route {
+    let Some(host) = exact_host(host) else {
+        return Route::Fallback;
+    };
+    let Some(holding) = holding_for(&host) else {
+        return Route::Fallback;
+    };
+    let path = path_and_query.split('?').next().unwrap_or("");
+    if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
+        return Route::Fallback;
+    }
+    let mut segments = path.split('/');
+    if segments.next() != Some("")
+        || segments.next() != Some("api")
+        || segments.next() != Some("v1")
+        || segments.next() != Some("holdings")
+        || segments.next() != Some(holding.slug)
+    {
+        return Route::Fallback;
+    }
+    if has_product_cookie(headers) {
+        Route::Native
+    } else {
+        Route::Fallback
+    }
+}
+
+pub struct Cutover {
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+}
+
+impl Cutover {
+    pub fn new(native: Arc<dyn Exchange>, fallback: Arc<dyn Exchange>) -> Self {
+        Self { native, fallback }
+    }
+}
+
+impl Exchange for Cutover {
+    fn call<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+        let host_count = request.headers.get_all(header::HOST).iter().count();
+        let host = if host_count == 1 {
+            request
+                .headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let route = select_route(&host, &request.path_and_query, &request.headers);
+        let exchange: &Arc<dyn Exchange> = match route {
+            Route::Native => &self.native,
+            Route::Fallback => &self.fallback,
+        };
+        exchange.call(request)
+    }
+}
+
+pub fn proxy_cutover(native: Arc<dyn Exchange>, fallback: Arc<dyn Exchange>) -> Router {
+    proxy(Arc::new(Cutover::new(native, fallback)))
 }
 
 pub fn router(upstream: Router) -> Router {
@@ -1299,5 +1421,305 @@ mod tests {
             ]
         );
         handle.abort();
+    }
+
+    async fn spawn_raw_upstream(response: Vec<u8>) -> (TcpUpstream, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut request: Vec<u8> = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_millis(200),
+                        socket.read(&mut buffer),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                        Ok(Ok(count)) => {
+                            request.extend_from_slice(&buffer[..count]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = socket.write_all(&response).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (
+            TcpUpstream {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            handle,
+        )
+    }
+
+    async fn call_tcp(upstream: TcpUpstream) -> io::Result<UpstreamResponse> {
+        upstream
+            .call(UpstreamRequest {
+                method: Method::GET,
+                path_and_query: "/".into(),
+                headers: HeaderMap::new(),
+                body: axum::body::Body::empty(),
+            })
+            .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tcp_upstream_rejects_lying_content_length_without_huge_allocation() {
+        let (upstream, handle) = spawn_raw_upstream(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 18446744073709551615\r\n\r\nx".to_vec(),
+        )
+        .await;
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(10), call_tcp(upstream)).await;
+        handle.abort();
+        assert!(result.expect("upstream call timed out").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tcp_upstream_rejects_oversized_status_line() {
+        let mut response = b"HTTP/1.1 200 ".to_vec();
+        response.extend(std::iter::repeat_n(b'x', 70000));
+        response.extend_from_slice(b"\r\n\r\n");
+        let (upstream, handle) = spawn_raw_upstream(response).await;
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(10), call_tcp(upstream)).await;
+        handle.abort();
+        assert!(result.expect("upstream call timed out").is_err());
+    }
+
+    fn cookie_headers(values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::COOKIE, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn cutover_selects_native_only_for_authenticated_holding_api() {
+        let holding = &HOLDINGS[0];
+        let native_path = "/api/v1/holdings/acme/iam?next=1";
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        assert_eq!(
+            select_route(holding.host, native_path, &authed),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(holding.host, "/api/v1/holdings/acme", &authed),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(holding.host, "/api/v1/holdings/acme/", &authed),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                native_path,
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+    }
+
+    #[test]
+    fn cutover_falls_back_without_exactly_one_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let native_path = "/api/v1/holdings/acme/iam";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+            cookie_headers(&["__Host-erpx-product=tok-1", "__Host-erpx-product=tok-1"]),
+            cookie_headers(&["__Host-erpx-product-x=tok-1"]),
+            cookie_headers(&["erpx-product=tok-1"]),
+        ] {
+            assert_eq!(
+                select_route(holding.host, native_path, &headers),
+                Route::Fallback
+            );
+        }
+    }
+
+    #[test]
+    fn cutover_falls_back_for_wrong_slug_host_or_smuggled_path() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        for (host, path) in [
+            (holding.host, "/api/v1/holdings/northstar/iam"),
+            (holding.host, "/api/v1/holdings/acmeevil/iam"),
+            (holding.host, "/api/v1/holdings/acme%2fiam"),
+            (holding.host, "/api/v1/holdings/ACME/iam"),
+            (holding.host, "/api//v1/holdings/acme/iam"),
+            (holding.host, "/api/v1/holdings/acme\\iam"),
+            (holding.host, "/api/v1/holdings"),
+            (ACCOUNT_HOST, "/api/v1/holdings/acme/iam"),
+            (RETIRED_CONSOLE_HOST, "/api/v1/holdings/acme/iam"),
+            ("unknown.test", "/api/v1/holdings/acme/iam"),
+            ("sub.acme.jesadakorn.com", "/api/v1/holdings/acme/iam"),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn cutover_never_selects_native_outside_holding_api() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        for path in [
+            "/",
+            "/api/health",
+            "/api/ready",
+            "/api/auth/sign-in/email",
+            "/internal/session-context",
+            "/sso/start",
+            "/login",
+            "/holdings/acme/home",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Fallback,
+                "{path}"
+            );
+        }
+    }
+
+    struct Marked {
+        body: &'static str,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Exchange for Marked {
+        fn call<'a>(
+            &'a self,
+            _request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(UpstreamResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: self.body.as_bytes().to_vec(),
+                })
+            })
+        }
+    }
+
+    async fn call_cutover(
+        router: Router,
+        method: Method,
+        host: &str,
+        uri: &str,
+        cookie: Option<&str>,
+    ) -> (StatusCode, String) {
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        let request = builder.body(axum::body::Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_native_or_fallback_without_retry() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/api/v1/holdings/acme/iam",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/api/v1/holdings/acme/iam",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/api/health",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        let (status, _) = call_cutover(
+            router,
+            Method::GET,
+            RETIRED_CONSOLE_HOST,
+            "/api/v1/holdings/acme/iam",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cutover_native_failure_is_bad_gateway_without_fallback_retry() {
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Down),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let (status, body) = call_cutover(
+            router,
+            Method::POST,
+            HOLDINGS[0].host,
+            "/api/v1/holdings/acme/iam",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::BAD_GATEWAY, "Bad Gateway\n")
+        );
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
     }
 }

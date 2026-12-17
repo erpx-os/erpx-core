@@ -1,5 +1,5 @@
 pub mod port;
 pub mod screens;
 
-pub use port::{HttpPosPort, PosError, PosPort, Sale, SalePage, Shift, ShiftPage};
-pub use screens::{PosHome, SaleList, SaleRecord, ShiftList, ShiftRecord};
+pub use port::{HttpPosPort, Line, Pay, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket};
+pub use screens::{CashTicket, PosHome, SaleList, SaleRecord, ShiftList, ShiftRecord};

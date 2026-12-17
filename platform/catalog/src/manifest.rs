@@ -4,6 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::registry::{compatible, supported};
 
 pub const SCHEMA: u32 = 1;
 
@@ -74,6 +75,14 @@ impl Version {
             minor,
             patch,
         })
+    }
+
+    pub fn relation_to(&self, other: &Self) -> VersionRelation {
+        match self.cmp(other) {
+            std::cmp::Ordering::Greater => VersionRelation::Upgrade,
+            std::cmp::Ordering::Less => VersionRelation::Downgrade,
+            std::cmp::Ordering::Equal => VersionRelation::Same,
+        }
     }
 }
 
@@ -149,6 +158,161 @@ pub struct Manifest {
     pub migration: Migration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum VersionRelation {
+    Downgrade,
+    Same,
+    Upgrade,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChangeRejection {
+    InvalidInstalled(String),
+    InvalidCandidate(String),
+    DifferentProduct {
+        installed: ProductId,
+        candidate: ProductId,
+    },
+    UnsupportedProvidesApiMajor {
+        host_api_major: u32,
+        major: u32,
+    },
+    UnsupportedRequiresApiMajor {
+        host_api_major: u32,
+        major: u32,
+    },
+    IncompatibleApiMajors {
+        host_api_major: u32,
+        consumer: u32,
+        provider: u32,
+    },
+    SameVersionDifferentRelease {
+        version: Version,
+    },
+    DowngradeNotConfirmed {
+        installed: Version,
+        candidate: Version,
+    },
+    DowngradeAcrossApiMajor {
+        installed: u32,
+        candidate: u32,
+    },
+    IrreversibleDowngrade {
+        installed: Version,
+        candidate: Version,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChangeDecision {
+    Install,
+    NoOp,
+    Upgrade { from: Version, to: Version },
+    Downgrade { from: Version, to: Version },
+    Denied(ChangeRejection),
+}
+
+impl ChangeDecision {
+    pub fn is_allowed(&self) -> bool {
+        !matches!(self, Self::Denied(_))
+    }
+
+    pub fn relation(&self) -> Option<VersionRelation> {
+        match self {
+            Self::Install => None,
+            Self::NoOp => Some(VersionRelation::Same),
+            Self::Upgrade { .. } => Some(VersionRelation::Upgrade),
+            Self::Downgrade { .. } => Some(VersionRelation::Downgrade),
+            Self::Denied(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for ChangeRejection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInstalled(message) => {
+                write!(formatter, "installed manifest is invalid: {message}")
+            }
+            Self::InvalidCandidate(message) => {
+                write!(formatter, "candidate manifest is invalid: {message}")
+            }
+            Self::DifferentProduct {
+                installed,
+                candidate,
+            } => write!(
+                formatter,
+                "installed product {installed} does not match candidate {candidate}"
+            ),
+            Self::UnsupportedProvidesApiMajor {
+                host_api_major,
+                major,
+            } => write!(
+                formatter,
+                "provides API major {major} is not supported by host API major {host_api_major}"
+            ),
+            Self::UnsupportedRequiresApiMajor {
+                host_api_major,
+                major,
+            } => write!(
+                formatter,
+                "requires API major {major} is not supported by host API major {host_api_major}"
+            ),
+            Self::IncompatibleApiMajors {
+                host_api_major,
+                consumer,
+                provider,
+            } => write!(
+                formatter,
+                "API majors {consumer} and {provider} are incompatible on host API major {host_api_major}"
+            ),
+            Self::SameVersionDifferentRelease { version } => write!(
+                formatter,
+                "version {version} is already installed with a different release"
+            ),
+            Self::DowngradeNotConfirmed {
+                installed,
+                candidate,
+            } => write!(
+                formatter,
+                "downgrade from {installed} to {candidate} is not confirmed"
+            ),
+            Self::DowngradeAcrossApiMajor {
+                installed,
+                candidate,
+            } => write!(
+                formatter,
+                "downgrade across API majors {installed} to {candidate} is not allowed"
+            ),
+            Self::IrreversibleDowngrade {
+                installed,
+                candidate,
+            } => write!(
+                formatter,
+                "downgrade from {installed} to {candidate} is irreversible"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChangeRejection {}
+
+fn api_rejection(manifest: &Manifest, host_api_major: u32) -> Option<ChangeRejection> {
+    if !supported(host_api_major, manifest.provides_api_major) {
+        return Some(ChangeRejection::UnsupportedProvidesApiMajor {
+            host_api_major,
+            major: manifest.provides_api_major,
+        });
+    }
+    if !supported(host_api_major, manifest.requires_api_major_min) {
+        return Some(ChangeRejection::UnsupportedRequiresApiMajor {
+            host_api_major,
+            major: manifest.requires_api_major_min,
+        });
+    }
+    None
+}
+
 impl Manifest {
     pub fn from_json(text: &str) -> Result<Self, Error> {
         let manifest: Self = serde_json::from_str(text)
@@ -214,6 +378,93 @@ impl Manifest {
         }
         check_names(&self.companies, "company")?;
         check_name(&self.migration.id, "migration id")
+    }
+
+    pub fn decide_install(&self, host_api_major: u32) -> ChangeDecision {
+        if let Err(error) = self.validate() {
+            return ChangeDecision::Denied(ChangeRejection::InvalidCandidate(error.to_string()));
+        }
+        if let Some(rejection) = api_rejection(self, host_api_major) {
+            return ChangeDecision::Denied(rejection);
+        }
+        ChangeDecision::Install
+    }
+
+    pub fn decide_change(
+        &self,
+        installed: &Manifest,
+        host_api_major: u32,
+        downgrade_confirmed: bool,
+    ) -> ChangeDecision {
+        if let Err(error) = installed.validate() {
+            return ChangeDecision::Denied(ChangeRejection::InvalidInstalled(error.to_string()));
+        }
+        if let Err(error) = self.validate() {
+            return ChangeDecision::Denied(ChangeRejection::InvalidCandidate(error.to_string()));
+        }
+        if installed.product_id != self.product_id {
+            return ChangeDecision::Denied(ChangeRejection::DifferentProduct {
+                installed: installed.product_id.clone(),
+                candidate: self.product_id.clone(),
+            });
+        }
+        if let Some(rejection) = api_rejection(self, host_api_major) {
+            return ChangeDecision::Denied(rejection);
+        }
+        match self.version.relation_to(&installed.version) {
+            VersionRelation::Same => {
+                if self == installed {
+                    ChangeDecision::NoOp
+                } else {
+                    ChangeDecision::Denied(ChangeRejection::SameVersionDifferentRelease {
+                        version: self.version,
+                    })
+                }
+            }
+            VersionRelation::Upgrade => {
+                if supported(host_api_major, installed.provides_api_major)
+                    && !compatible(
+                        host_api_major,
+                        installed.provides_api_major,
+                        self.provides_api_major,
+                    )
+                {
+                    return ChangeDecision::Denied(ChangeRejection::IncompatibleApiMajors {
+                        host_api_major,
+                        consumer: installed.provides_api_major,
+                        provider: self.provides_api_major,
+                    });
+                }
+                ChangeDecision::Upgrade {
+                    from: installed.version,
+                    to: self.version,
+                }
+            }
+            VersionRelation::Downgrade => {
+                if !downgrade_confirmed {
+                    return ChangeDecision::Denied(ChangeRejection::DowngradeNotConfirmed {
+                        installed: installed.version,
+                        candidate: self.version,
+                    });
+                }
+                if self.provides_api_major != installed.provides_api_major {
+                    return ChangeDecision::Denied(ChangeRejection::DowngradeAcrossApiMajor {
+                        installed: installed.provides_api_major,
+                        candidate: self.provides_api_major,
+                    });
+                }
+                if !installed.migration.reversible {
+                    return ChangeDecision::Denied(ChangeRejection::IrreversibleDowngrade {
+                        installed: installed.version,
+                        candidate: self.version,
+                    });
+                }
+                ChangeDecision::Downgrade {
+                    from: installed.version,
+                    to: self.version,
+                }
+            }
+        }
     }
 }
 
@@ -307,5 +558,148 @@ fn check_route(route: &str) -> Result<(), Error> {
         Err(Error::UnsafeRoute(route.to_string()))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(version: Version, provides: u32, reversible: bool, digest: &str) -> Manifest {
+        Manifest {
+            schema: SCHEMA,
+            product_id: ProductId::new("external.example.kitchen").unwrap(),
+            owner: "kitchen-team".to_string(),
+            publisher: "example".to_string(),
+            version,
+            digest: digest.to_string(),
+            signature: None,
+            provides_api_major: provides,
+            requires_api_major_min: 2,
+            surfaces: vec![Surface::Standalone],
+            permissions: Vec::new(),
+            routes: vec!["/kitchen".to_string()],
+            entrypoint: "/kitchen".to_string(),
+            depends_on: Vec::new(),
+            companies: Vec::new(),
+            migration: Migration {
+                id: "m1".to_string(),
+                reversible,
+            },
+        }
+    }
+
+    const D1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const D2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn fresh_install_requires_valid_supported_candidate() {
+        let ok = manifest(Version::new(1, 0, 0), 3, true, D1);
+        assert_eq!(ok.decide_install(3), ChangeDecision::Install);
+        let old = manifest(Version::new(1, 0, 0), 1, true, D1);
+        assert_eq!(
+            old.decide_install(3),
+            ChangeDecision::Denied(ChangeRejection::UnsupportedProvidesApiMajor {
+                host_api_major: 3,
+                major: 1,
+            })
+        );
+        let mut bad = manifest(Version::new(1, 0, 0), 3, true, D1);
+        bad.schema = 2;
+        assert!(matches!(
+            bad.decide_install(3),
+            ChangeDecision::Denied(ChangeRejection::InvalidCandidate(_))
+        ));
+    }
+
+    #[test]
+    fn upgrade_allows_same_api_and_n_minus_1_to_n() {
+        let installed = manifest(Version::new(1, 4, 0), 2, true, D1);
+        let same_api = manifest(Version::new(1, 5, 0), 2, true, D1);
+        assert_eq!(
+            same_api.decide_change(&installed, 3, false),
+            ChangeDecision::Upgrade {
+                from: Version::new(1, 4, 0),
+                to: Version::new(1, 5, 0),
+            }
+        );
+        let next_api = manifest(Version::new(2, 0, 0), 3, true, D1);
+        assert!(matches!(
+            next_api.decide_change(&installed, 3, false),
+            ChangeDecision::Upgrade { .. }
+        ));
+        let dropped = manifest(Version::new(2, 0, 0), 2, true, D1);
+        let current = manifest(Version::new(1, 4, 0), 3, true, D1);
+        assert_eq!(
+            dropped.decide_change(&current, 3, false),
+            ChangeDecision::Denied(ChangeRejection::IncompatibleApiMajors {
+                host_api_major: 3,
+                consumer: 3,
+                provider: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn downgrade_requires_confirmation_reversible_and_same_api() {
+        let installed = manifest(Version::new(1, 5, 0), 3, true, D1);
+        let candidate = manifest(Version::new(1, 4, 0), 3, true, D2);
+        assert_eq!(
+            candidate.decide_change(&installed, 3, false),
+            ChangeDecision::Denied(ChangeRejection::DowngradeNotConfirmed {
+                installed: Version::new(1, 5, 0),
+                candidate: Version::new(1, 4, 0),
+            })
+        );
+        assert_eq!(
+            candidate.decide_change(&installed, 3, true),
+            ChangeDecision::Downgrade {
+                from: Version::new(1, 5, 0),
+                to: Version::new(1, 4, 0),
+            }
+        );
+        let locked = manifest(Version::new(1, 5, 0), 3, false, D1);
+        assert!(matches!(
+            candidate.decide_change(&locked, 3, true),
+            ChangeDecision::Denied(ChangeRejection::IrreversibleDowngrade { .. })
+        ));
+        let across = manifest(Version::new(1, 4, 0), 2, true, D2);
+        assert_eq!(
+            across.decide_change(&installed, 3, true),
+            ChangeDecision::Denied(ChangeRejection::DowngradeAcrossApiMajor {
+                installed: 3,
+                candidate: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn same_version_and_product_guards() {
+        let installed = manifest(Version::new(1, 4, 0), 3, true, D1);
+        assert_eq!(
+            installed.clone().decide_change(&installed, 3, true),
+            ChangeDecision::NoOp
+        );
+        let other = manifest(Version::new(1, 4, 0), 3, true, D2);
+        assert_eq!(
+            other.decide_change(&installed, 3, true),
+            ChangeDecision::Denied(ChangeRejection::SameVersionDifferentRelease {
+                version: Version::new(1, 4, 0),
+            })
+        );
+        let mut stranger = manifest(Version::new(1, 5, 0), 3, true, D1);
+        stranger.product_id = ProductId::new("external.example.other").unwrap();
+        assert!(matches!(
+            stranger.decide_change(&installed, 3, true),
+            ChangeDecision::Denied(ChangeRejection::DifferentProduct { .. })
+        ));
+        assert_eq!(
+            Version::new(1, 5, 0).relation_to(&Version::new(1, 4, 0)),
+            VersionRelation::Upgrade
+        );
+        assert_eq!(
+            Version::new(1, 4, 0).relation_to(&Version::new(1, 4, 0)),
+            VersionRelation::Same
+        );
     }
 }

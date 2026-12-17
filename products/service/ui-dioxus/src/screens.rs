@@ -2,7 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{Exception, ExceptionPage, Job, JobPage, ServiceError, ServicePort};
+use serde_json::Value;
+
+use crate::port::{
+    DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
+    Job, JobDetail, JobPage, Person, ServiceError, ServicePort,
+};
 
 const CSS: &str = include_str!("service.css");
 const SIGN_IN_TEXT: &str =
@@ -34,6 +39,7 @@ pub fn error_line(error: &ServiceError) -> String {
     match error {
         ServiceError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         ServiceError::NotFound => "That record was not found.".to_owned(),
+        ServiceError::Conflict(message) => message.clone(),
         ServiceError::Unavailable(message) => message.clone(),
         ServiceError::Invalid(message) => message.clone(),
     }
@@ -124,6 +130,283 @@ pub fn pick_exception(page: &ExceptionPage, id: &str) -> Pick {
     }
 }
 
+pub fn actions_for(job: &Job) -> Vec<DispatchAction> {
+    let mut out = Vec::new();
+    if DispatchAction::Schedule.allows(&job.status) {
+        out.push(DispatchAction::Schedule);
+    }
+    if DispatchAction::Dispatch.allows(&job.status) {
+        out.push(DispatchAction::Dispatch);
+    }
+    if DispatchAction::Start.allows(&job.status) {
+        out.push(DispatchAction::Start);
+    }
+    out
+}
+
+pub fn queue_counts(page: &JobPage) -> (usize, usize, usize) {
+    let mut open = 0;
+    let mut scheduled = 0;
+    let mut dispatched = 0;
+    for job in &page.items {
+        match job.status.as_str() {
+            "open" => open += 1,
+            "scheduled" => scheduled += 1,
+            "dispatched" => dispatched += 1,
+            _ => {}
+        }
+    }
+    (open, scheduled, dispatched)
+}
+
+pub fn queue_label(status: &str) -> &'static str {
+    match status {
+        "open" => "open",
+        "scheduled" => "scheduled",
+        "dispatched" => "dispatched",
+        _ => "other",
+    }
+}
+
+pub fn filter_jobs(page: &JobPage, queue: &str, query: &str) -> Vec<Job> {
+    let needle = query.trim().to_lowercase();
+    page.items
+        .iter()
+        .filter(|job| queue == "all" || queue_label(&job.status) == queue)
+        .filter(|job| {
+            needle.is_empty()
+                || job_title(job).to_lowercase().contains(&needle)
+                || job.site.to_lowercase().contains(&needle)
+                || job.technician.to_lowercase().contains(&needle)
+                || job.status.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitDraft {
+    pub id: String,
+    pub action: DispatchAction,
+    pub expected_version: i64,
+    pub technician_id: Option<String>,
+    pub scheduled_at: Option<i64>,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn draft_ok(action: DispatchAction, technician: &str, at_text: &str, reason: &str) -> bool {
+    let reason_len = reason.trim().chars().count();
+    if !(3..=3000).contains(&reason_len) {
+        return false;
+    }
+    if action.needs_schedule() {
+        !technician.trim().is_empty() && epoch_at(at_text).is_some_and(|at| at >= 1)
+    } else {
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExceptionDraft {
+    pub id: String,
+    pub action: ExceptionAction,
+    pub expected_version: i64,
+    pub owner_id: Option<String>,
+    pub resolution: Option<String>,
+    pub priority: Option<String>,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn exception_actions(status: &str, can_review: bool) -> Vec<ExceptionAction> {
+    ExceptionAction::ALL
+        .iter()
+        .copied()
+        .filter(|action| action.allows(status) && (!action.manages() || can_review))
+        .collect()
+}
+
+pub fn exception_draft_ok(
+    action: ExceptionAction,
+    owner: &str,
+    resolution: &str,
+    priority: &str,
+    reason: &str,
+) -> bool {
+    if !(3..=4000).contains(&reason.trim().chars().count()) {
+        return false;
+    }
+    if action.needs_owner() {
+        let trimmed = owner.trim();
+        if trimmed.is_empty() || trimmed.encode_utf16().count() > 180 {
+            return false;
+        }
+    }
+    if action.needs_resolution() && !(3..=4000).contains(&resolution.trim().chars().count()) {
+        return false;
+    }
+    if action.needs_priority() && !matches!(priority.trim(), "normal" | "high" | "critical") {
+        return false;
+    }
+    true
+}
+
+pub fn line_of(row: &Value) -> String {
+    let Some(map) = row.as_object() else {
+        return "—".to_owned();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for key in [
+        "product_name",
+        "name",
+        "sku",
+        "lot_code",
+        "title",
+        "operation",
+        "invoice_id",
+        "warehouse_name",
+        "status",
+        "action",
+        "id",
+    ] {
+        if parts.len() >= 3 {
+            break;
+        }
+        if let Some(text) = scalar_of(map.get(key)) {
+            if !text.is_empty() && !parts.contains(&text) {
+                parts.push(text);
+            }
+        }
+    }
+    if parts.is_empty() {
+        for value in map.values() {
+            if let Some(text) = scalar_of(Some(value)) {
+                if !text.is_empty() {
+                    parts.push(text);
+                    break;
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        "—".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn scalar_of(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Number(number)) => Some(number.to_string()),
+        Some(Value::Bool(flag)) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn is_leap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn month_days(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(mut year: i64, month: i64, day: i64) -> i64 {
+    if month <= 2 {
+        year -= 1;
+    }
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month, day)
+}
+
+fn digits(text: &str) -> Option<i64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+pub fn epoch_at(text: &str) -> Option<i64> {
+    let (date, time) = text.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year = digits(date_parts.next()?)?;
+    let month = digits(date_parts.next()?)?;
+    let day = digits(date_parts.next()?)?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) {
+        return None;
+    }
+    if day < 1 || day > month_days(year, month) {
+        return None;
+    }
+    let mut time_parts = time.split(':');
+    let hour = digits(time_parts.next()?)?;
+    let minute = digits(time_parts.next()?)?;
+    let second = match time_parts.next() {
+        Some(part) => digits(part.split('.').next()?)?,
+        None => 0,
+    };
+    if time_parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let millis = ((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000) as i64;
+    if millis < 1 {
+        None
+    } else {
+        Some(millis)
+    }
+}
+
+pub fn stamp_at(at: &Option<i64>) -> String {
+    let Some(value) = at.filter(|v| *v >= 1) else {
+        return String::new();
+    };
+    let days = value.div_euclid(86_400_000);
+    let rest = value.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rest / 3_600_000;
+    let minute = (rest % 3_600_000) / 60_000;
+    let second = (rest % 60_000) / 1_000;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -170,30 +453,439 @@ fn fail_block(error: &ServiceError, retry: Callback<()>) -> Element {
     }
 }
 
-fn job_detail(job: &Job) -> Element {
+fn section(title: &str, rows: &[Value], empty: &str) -> Element {
     rsx! {
-        dl { class: "svc-fields",
-            div { class: "svc-field", dt { "Issue" } dd { "{job_title(job)}" } }
-            div { class: "svc-field", dt { "Site" } dd { "{job.site}" } }
-            div { class: "svc-field", dt { "Status" } dd { "{job.status}" } }
-            div { class: "svc-field", dt { "Technician" } dd { "{job.technician}" } }
-            div { class: "svc-field", dt { "Scheduled" } dd { "{stamp(&job.scheduled_at)}" } }
-            div { class: "svc-field", dt { "Version" } dd { "{job.version}" } }
-            div { class: "svc-field", dt { "Exception" } dd { "{job.exception_reason}" } }
+        div { class: "svc-section",
+            h3 { class: "svc-h3", "{title} ({rows.len()})" }
+            if rows.is_empty() {
+                p { class: "svc-muted", "{empty}" }
+            }
+            if !rows.is_empty() {
+                ul { class: "svc-lines",
+                    for row in rows {
+                        li { key: "{line_of(row)}-{rows.iter().position(|r| r == row).unwrap_or(0)}", "{line_of(row)}" }
+                    }
+                }
+            }
         }
     }
 }
 
-fn exception_detail(exc: &Exception) -> Element {
+fn job_detail(detail: &JobDetail) -> Element {
+    let job = &detail.job;
+    let billing_rows: Vec<Value> = detail.billing.iter().cloned().collect();
     rsx! {
-        dl { class: "svc-fields",
-            div { class: "svc-field", dt { "Title" } dd { "{exception_title(exc)}" } }
-            div { class: "svc-field", dt { "Issue" } dd { "{exc.issue}" } }
-            div { class: "svc-field", dt { "Area" } dd { "{exc.area}" } }
-            div { class: "svc-field", dt { "Status" } dd { "{exc.status}" } }
-            div { class: "svc-field", dt { "Priority" } dd { "{exc.priority}" } }
-            div { class: "svc-field", dt { "Source" } dd { "{exc.source_id}" } }
-            div { class: "svc-field", dt { "Version" } dd { "{exc.version}" } }
+        div {
+            dl { class: "svc-fields",
+                div { class: "svc-field", dt { "Issue" } dd { "{job_title(job)}" } }
+                div { class: "svc-field", dt { "Site" } dd { "{job.site}" } }
+                div { class: "svc-field", dt { "Status" } dd { "{job.status}" } }
+                div { class: "svc-field", dt { "Technician" } dd { "{job.technician}" } }
+                div { class: "svc-field", dt { "Scheduled" } dd { "{stamp(&job.scheduled_at)}" } }
+                div { class: "svc-field", dt { "Version" } dd { "{job.version}" } }
+                div { class: "svc-field", dt { "Exception" } dd { "{job.exception_reason}" } }
+                div { class: "svc-field", dt { "Visit files" } dd { if detail.can_edit_visit_files { "Editable" } else { "Not editable" } } }
+            }
+            {section("Parts", &detail.parts, "No parts recorded yet.")}
+            {section("Consumptions", &detail.consumptions, "No consumptions recorded yet.")}
+            {section("History", &detail.history, "No history recorded yet.")}
+            {section("Spare stock", &detail.stock, "No spare stock listed.")}
+            {section("Lots and serials", &detail.lots, "No lots listed.")}
+            {section("Billing", &billing_rows, "No billing record yet.")}
+        }
+    }
+}
+
+pub struct DispatchHandlers {
+    pub pick: Callback<DispatchAction>,
+    pub tech: Callback<String>,
+    pub at: Callback<String>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    tech: &str,
+    at: &str,
+    reason: &str,
+    action: DispatchAction,
+    saving: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    h: DispatchHandlers,
+) -> Element {
+    let actions = actions_for(job);
+    let ready_ok = draft_ok(action, tech, at, reason);
+    let tech_label = if job.technician.is_empty() {
+        "—"
+    } else {
+        job.technician.as_str()
+    };
+    rsx! {
+        section { class: "svc-card", aria_label: "Dispatch",
+            h2 { class: "svc-h2", "Dispatch" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so this job cannot be dispatched here. You can still view the job." }
+                            }
+                        }
+                    } else if actions.is_empty() {
+                        rsx! { p { class: "svc-muted", "No dispatch actions are available while this job is {job.status}." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-chips", role: "group", aria_label: "Dispatch action",
+                                for act in actions.clone() {
+                                    button {
+                                        key: "{act.wire()}",
+                                        class: if act == action { "svc-chip svc-chip-on" } else { "svc-chip" },
+                                        aria_pressed: if act == action { "true" } else { "false" },
+                                        disabled: saving,
+                                        onclick: move |_| h.pick.call(act),
+                                        "{act.label()}"
+                                    }
+                                }
+                            }
+                            if action.needs_schedule() {
+                                div { class: "svc-form",
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-technician", "Technician" }
+                                        select {
+                                            id: "svc-technician",
+                                            class: "svc-input",
+                                            value: "{tech}",
+                                            disabled: saving,
+                                            onchange: move |event| h.tech.call(event.value()),
+                                            option { value: "", "Choose technician" }
+                                            if !job.technician.is_empty() && !roster.people.iter().any(|p| p.id == job.technician) {
+                                                option { value: "{job.technician}", "{job.technician} (current technician)" }
+                                            }
+                                            for person in roster.people.clone() {
+                                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "svc-filter",
+                                        label { class: "svc-label", r#for: "svc-at", "Scheduled at (UTC)" }
+                                        input {
+                                            id: "svc-at",
+                                            class: "svc-input",
+                                            r#type: "datetime-local",
+                                            value: "{at}",
+                                            disabled: saving,
+                                            oninput: move |event| h.at.call(event.value()),
+                                        }
+                                    }
+                                    if roster.people.is_empty() && job.technician.is_empty() {
+                                        p { class: "svc-muted", "No eligible technicians are listed for this workspace." }
+                                    }
+                                }
+                            }
+                            if !action.needs_schedule() {
+                                p { class: "svc-muted", "Technician: {tech_label}" }
+                            }
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-reason", "Reason" }
+                                    input {
+                                        id: "svc-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is this change being made?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "{action.label()}" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+fn source_line(source: &Value, key: &str) -> String {
+    match scalar_of(source.get(key)) {
+        Some(text) if !text.is_empty() => text,
+        _ => "\u{2014}".to_owned(),
+    }
+}
+
+fn exception_detail(detail: &ExceptionDetail) -> Element {
+    let exc = &detail.exception;
+    let src_kind = source_line(&detail.source, "kind");
+    let src_title = source_line(&detail.source, "title");
+    let src_status = source_line(&detail.source, "status");
+    let src_version = source_line(&detail.source, "version");
+    let src_id = source_line(&detail.source, "id");
+    let owner = detail
+        .owner_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("\u{2014}");
+    rsx! {
+        div {
+            dl { class: "svc-fields",
+                div { class: "svc-field", dt { "Title" } dd { "{exception_title(exc)}" } }
+                div { class: "svc-field", dt { "Issue" } dd { "{exc.issue}" } }
+                div { class: "svc-field", dt { "Area" } dd { "{exc.area}" } }
+                div { class: "svc-field", dt { "Status" } dd { "{exc.status}" } }
+                div { class: "svc-field", dt { "Priority" } dd { "{exc.priority}" } }
+                div { class: "svc-field", dt { "Source" } dd { "{exc.source_id}" } }
+                div { class: "svc-field", dt { "Owner" } dd { "{owner}" } }
+                div { class: "svc-field", dt { "Version" } dd { "{exc.version}" } }
+                div { class: "svc-field", dt { "Write access" } dd { if detail.can_write { "Allowed" } else { "View only" } } }
+                div { class: "svc-field", dt { "Review access" } dd { if detail.can_review { "Allowed" } else { "Not allowed" } } }
+            }
+            div { class: "svc-section",
+                h3 { class: "svc-h3", "Source record" }
+                dl { class: "svc-fields",
+                    div { class: "svc-field", dt { "Type" } dd { "{src_kind}" } }
+                    div { class: "svc-field", dt { "Title" } dd { "{src_title}" } }
+                    div { class: "svc-field", dt { "Status" } dd { "{src_status}" } }
+                    div { class: "svc-field", dt { "Version" } dd { "{src_version}" } }
+                    div { class: "svc-field", dt { "Id" } dd { "{src_id}" } }
+                }
+            }
+            {section("History", &detail.history, "No history recorded yet.")}
+        }
+    }
+}
+
+pub struct ExceptionHandlers {
+    pub pick: Callback<ExceptionAction>,
+    pub owner: Callback<String>,
+    pub resolution: Callback<String>,
+    pub priority: Callback<String>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exception_action_view(
+    shown: &Exception,
+    can_write: bool,
+    can_review: bool,
+    owner_id: Option<&str>,
+    roster: View<DispatchRoster>,
+    owner: &str,
+    resolution: &str,
+    priority: &str,
+    reason: &str,
+    action: ExceptionAction,
+    saving: bool,
+    saved: Option<&Exception>,
+    error: Option<&ServiceError>,
+    h: ExceptionHandlers,
+) -> Element {
+    let actions = exception_actions(&shown.status, can_review);
+    let state_count = ExceptionAction::ALL
+        .iter()
+        .filter(|act| act.allows(&shown.status))
+        .count();
+    let ready_ok = exception_draft_ok(action, owner, resolution, priority, reason);
+    let people: Vec<Person> = match &roster {
+        View::Ready(ready) => ready.people.clone(),
+        _ => Vec::new(),
+    };
+    let roster_wait = matches!(&roster, View::Wait);
+    let roster_error = match &roster {
+        View::Fail(roster_err) => Some((*roster_err).clone()),
+        _ => None,
+    };
+    let current_owner = owner_id.filter(|value| !value.is_empty());
+    let owner_missing =
+        current_owner.is_some_and(|cur| !people.iter().any(|person| person.id == cur));
+    let owner_label = if action == ExceptionAction::Assign {
+        "Owner"
+    } else {
+        "Escalation owner"
+    };
+    rsx! {
+        section { class: "svc-card", aria_label: "Exception actions",
+            h2 { class: "svc-h2", "Exception actions" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload history and the source record." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh exception" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if !can_write {
+                div { class: "svc-notice",
+                    p { class: "svc-notice-title", "View only" }
+                    p { class: "svc-muted", "You do not have write access in this workspace, so this exception cannot be updated here. You can still view it." }
+                }
+            } else if actions.is_empty() {
+                if state_count > 0 {
+                    p { class: "svc-muted", "The actions available for this exception need the review permission, which your role does not grant." }
+                } else {
+                    p { class: "svc-muted", "No actions are available while this exception is {shown.status}." }
+                }
+            } else {
+                div { class: "svc-chips", role: "group", aria_label: "Exception action",
+                    for act in actions.clone() {
+                        button {
+                            key: "{act.wire()}",
+                            class: if act == action { "svc-chip svc-chip-on" } else { "svc-chip" },
+                            aria_pressed: if act == action { "true" } else { "false" },
+                            disabled: saving,
+                            onclick: move |_| h.pick.call(act),
+                            "{act.label()}"
+                        }
+                    }
+                }
+                if action.needs_owner() {
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-exc-owner", "{owner_label}" }
+                            select {
+                                id: "svc-exc-owner",
+                                class: "svc-input",
+                                value: "{owner}",
+                                disabled: saving,
+                                onchange: move |event| h.owner.call(event.value()),
+                                option { value: "", "Choose person" }
+                                if owner_missing {
+                                    option { value: "{current_owner.unwrap_or_default()}", "{current_owner.unwrap_or_default()} (current owner)" }
+                                }
+                                for person in people.clone() {
+                                    option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                                }
+                            }
+                        }
+                    }
+                    if roster_wait {
+                        p { class: "svc-muted", "Loading people…" }
+                    }
+                    if let Some(roster_err) = &roster_error {
+                        {fail_block(roster_err, h.retry_roster)}
+                    }
+                    if !roster_wait && roster_error.is_none() && people.is_empty() && !owner_missing {
+                        p { class: "svc-muted", "No eligible people are listed for this workspace." }
+                    }
+                }
+                if action.needs_resolution() {
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-exc-resolution", "Resolution" }
+                            input {
+                                id: "svc-exc-resolution",
+                                class: "svc-input",
+                                r#type: "text",
+                                placeholder: "How was this resolved?",
+                                value: "{resolution}",
+                                disabled: saving,
+                                oninput: move |event| h.resolution.call(event.value()),
+                            }
+                        }
+                    }
+                }
+                if action.needs_priority() {
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-exc-priority", "Priority" }
+                            select {
+                                id: "svc-exc-priority",
+                                class: "svc-input",
+                                value: "{priority}",
+                                disabled: saving,
+                                onchange: move |event| h.priority.call(event.value()),
+                                for (value, label) in [("normal", "Normal"), ("high", "High"), ("critical", "Critical")] {
+                                    option { key: "{value}", value: "{value}", "{label}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "svc-form",
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-exc-reason", "Reason" }
+                        input {
+                            id: "svc-exc-reason",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Why is this change being made?",
+                            value: "{reason}",
+                            disabled: saving,
+                            oninput: move |event| h.reason.call(event.value()),
+                        }
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: saving || !ready_ok,
+                        onclick: move |_| h.submit.call(()),
+                        if saving { "Saving…" } else { "{action.label()}" }
+                    }
+                    if saving {
+                        span { class: "svc-muted", role: "status", "Saving…" }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh exception" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
         }
     }
 }
@@ -219,6 +911,11 @@ pub fn ServiceHome(port: Arc<dyn ServicePort>, holding_slug: String) -> Element 
         tile(view((*got_exceptions).as_ref()), |page: &ExceptionPage| {
             page.items.len()
         });
+    let (open_n, scheduled_n, dispatched_n) = match view((*got_jobs).as_ref()) {
+        View::Ready(page) => queue_counts(page),
+        View::Fail(_) => (0, 0, 0),
+        View::Wait => (0, 0, 0),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -233,6 +930,21 @@ pub fn ServiceHome(port: Arc<dyn ServicePort>, holding_slug: String) -> Element 
                     span { class: "svc-tile-label", "Exceptions" }
                     span { class: "svc-tile-value", "{exc_value}" }
                     span { class: "svc-tile-caption", "{exc_caption}" }
+                }
+                div { class: "svc-tile",
+                    span { class: "svc-tile-label", "Awaiting scheduling" }
+                    span { class: "svc-tile-value", "{open_n}" }
+                    span { class: "svc-tile-caption", "Open jobs" }
+                }
+                div { class: "svc-tile",
+                    span { class: "svc-tile-label", "Ready to dispatch" }
+                    span { class: "svc-tile-value", "{scheduled_n}" }
+                    span { class: "svc-tile-caption", "Scheduled jobs" }
+                }
+                div { class: "svc-tile",
+                    span { class: "svc-tile-label", "Dispatched" }
+                    span { class: "svc-tile-value", "{dispatched_n}" }
+                    span { class: "svc-tile-caption", "On the way" }
                 }
             }
         }
@@ -262,20 +974,118 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_job(&id).await,
+                Some(id) => p.get_job_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let roster = use_resource(move || {
+        let p = third.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut queue_pick = use_signal(|| "all".to_owned());
+    let mut query = use_signal(String::new);
+    let mut tech = use_signal(String::new);
+    let mut at_text = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut action_pick = use_signal(|| DispatchAction::Schedule);
+    let mut draft = use_signal(|| None::<VisitDraft>);
+    let mut attempts = use_signal(|| 0_u64);
+    let fourth = port.clone();
+    let visit = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .visit_action(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        want.technician_id.as_deref(),
+                        want.scheduled_at,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (job_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, total) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            filter_jobs(page, &queue_pick.read().clone(), &query.read().clone()),
+            None,
+            page.items.len(),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), 0),
+        View::Wait => (Vec::new(), None, 0),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_roster = roster.read();
+    let got_visit = visit.read();
+    let detail_job = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.job.clone()),
+        _ => None,
+    };
+    let saved_job = match view((*got_visit).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let visit_error = match view((*got_visit).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_job.clone().or_else(|| detail_job.clone());
+    let saving = draft.read().is_some() && (*got_visit).is_none();
+    let (open_n, scheduled_n, dispatched_n, other_n) = {
+        let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
+        if let View::Ready(page) = view((*got).as_ref()) {
+            let (o, s, d) = queue_counts(page);
+            counts = (o, s, d, page.items.len() - o - s - d);
+        }
+        counts
+    };
+    let queue_now = queue_pick.read().clone();
+    let query_now = query.read().clone();
+    let filtered = total > 0 && rows.len() != total;
+    let row_list: Vec<Row> = rows.iter().map(job_row).collect();
+    let tech_now = {
+        let held = tech.read().clone();
+        if held.trim().is_empty() {
+            shown_job
+                .as_ref()
+                .map(|job| job.technician.clone())
+                .unwrap_or_default()
+        } else {
+            held
+        }
+    };
+    let at_now = {
+        let held = at_text.read().clone();
+        if held.trim().is_empty() {
+            shown_job
+                .as_ref()
+                .map(|job| stamp_at(&job.scheduled_at))
+                .unwrap_or_default()
+        } else {
+            held
+        }
+    };
+    let action_now = {
+        let held = action_pick.read().clone();
+        let allowed = shown_job.as_ref().map(actions_for);
+        match allowed {
+            Some(list) if list.contains(&held) => held,
+            Some(mut list) if !list.is_empty() => list.remove(0),
+            _ => held,
+        }
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -283,6 +1093,71 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+    });
+    let retry_roster = Callback::new(move |_: ()| {
+        let mut r = roster;
+        r.restart();
+    });
+    let retry_visit = Callback::new(move |_: ()| {
+        let mut r = visit;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+        draft.set(None);
+        tech.set(String::new());
+        at_text.set(String::new());
+        reason.set(String::new());
+    });
+    let handlers = DispatchHandlers {
+        pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
+        tech: Callback::new(move |value: String| tech.set(value)),
+        at: Callback::new(move |value: String| at_text.set(value)),
+        reason: Callback::new(move |value: String| reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let tech_for_submit = tech_now.clone();
+            let at_for_submit = at_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                let text = reason.read().clone();
+                if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
+                    return;
+                }
+                let next = attempts.read().saturating_add(1);
+                attempts.set(next);
+                draft.set(Some(VisitDraft {
+                    id: job.id.clone(),
+                    action: action_now,
+                    expected_version: job.version,
+                    technician_id: if action_now.needs_schedule() {
+                        Some(tech_for_submit.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    scheduled_at: if action_now.needs_schedule() {
+                        epoch_at(&at_for_submit)
+                    } else {
+                        None
+                    },
+                    reason: text.trim().to_owned(),
+                    key: format!("svc:{}:{}:{}", job.id, job.version, next),
+                }));
+            })
+        },
+        refresh,
+        retry: retry_visit,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| draft.set(None)),
+    };
+    let clear_filters = Callback::new(move |_: ()| {
+        queue_pick.set("all".to_owned());
+        query.set(String::new());
     });
     rsx! {
         div { class: "svc-root",
@@ -296,19 +1171,69 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && total > 0 {
+                    div { class: "svc-filters", role: "search",
+                        div { class: "svc-filter",
+                            label { class: "svc-label", r#for: "svc-search", "Search jobs" }
+                            input {
+                                id: "svc-search",
+                                class: "svc-input",
+                                r#type: "search",
+                                placeholder: "Issue, site, technician or status",
+                                value: "{query_now}",
+                                oninput: move |event| query.set(event.value()),
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Escape) {
+                                        query.set(String::new());
+                                    }
+                                },
+                            }
+                        }
+                        div { class: "svc-filter",
+                            span { class: "svc-label", "Queue" }
+                            div { class: "svc-chips", role: "group", aria_label: "Job queue",
+                                for (value, label, count) in [("all", "All", total), ("open", "Open", open_n), ("scheduled", "Scheduled", scheduled_n), ("dispatched", "Dispatched", dispatched_n), ("other", "Other", other_n)] {
+                                    button {
+                                        key: "{value}",
+                                        class: if queue_now == value { "svc-chip svc-chip-on" } else { "svc-chip" },
+                                        aria_pressed: if queue_now == value { "true" } else { "false" },
+                                        onclick: move |_| queue_pick.set(value.to_owned()),
+                                        "{label} ({count})"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p { class: "svc-muted svc-count", aria_live: "polite", "{rows.len()} of {total} jobs" }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "svc-empty",
                         p { class: "svc-empty-title", "No jobs yet" }
                         p { class: "svc-muted", "New jobs will appear here as soon as they arrive." }
                     }
                 }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "svc-empty",
+                        p { class: "svc-empty-title", "No jobs match your search" }
+                        p { class: "svc-muted", "Try a different queue or search term." }
+                        if filtered {
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| clear_filters.call(()), "Clear search" }
+                        }
+                    }
+                }
                 div { class: "svc-rows",
-                    for row in rows.clone() {
+                    for row in row_list.clone() {
                         button {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "svc-row svc-row-active" } else { "svc-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                draft.set(None);
+                                tech.set(String::new());
+                                at_text.set(String::new());
+                                reason.set(String::new());
+                            },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
                                 span { class: "svc-row-sub", "{row.sub}" }
@@ -324,7 +1249,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(job)) => job_detail(job),
+                        View::Ready(Some(detail)) => rsx! {
+                            div {
+                                {job_detail(detail)}
+                                if let Some(shown) = &shown_job {
+                                    {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), handlers)}
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found("Job not found"),
                     }
                 }
@@ -340,13 +1272,152 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_job(&want).await }
+        async move { p.get_job_detail(&want).await }
+    });
+    let second = port.clone();
+    let roster = use_resource(move || {
+        let p = second.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut tech = use_signal(String::new);
+    let mut at_text = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut action_pick = use_signal(|| DispatchAction::Schedule);
+    let mut draft = use_signal(|| None::<VisitDraft>);
+    let mut attempts = use_signal(|| 0_u64);
+    let third = port.clone();
+    let visit = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .visit_action(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        want.technician_id.as_deref(),
+                        want.scheduled_at,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
     });
     let got = record.read();
+    let got_roster = roster.read();
+    let got_visit = visit.read();
+    let detail_job = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.job.clone()),
+        _ => None,
+    };
+    let saved_job = match view((*got_visit).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let visit_error = match view((*got_visit).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_job.clone().or_else(|| detail_job.clone());
+    let saving = draft.read().is_some() && (*got_visit).is_none();
+    let tech_now = {
+        let held = tech.read().clone();
+        if held.trim().is_empty() {
+            shown_job
+                .as_ref()
+                .map(|job| job.technician.clone())
+                .unwrap_or_default()
+        } else {
+            held
+        }
+    };
+    let at_now = {
+        let held = at_text.read().clone();
+        if held.trim().is_empty() {
+            shown_job
+                .as_ref()
+                .map(|job| stamp_at(&job.scheduled_at))
+                .unwrap_or_default()
+        } else {
+            held
+        }
+    };
+    let action_now = {
+        let held = action_pick.read().clone();
+        let allowed = shown_job.as_ref().map(actions_for);
+        match allowed {
+            Some(list) if list.contains(&held) => held,
+            Some(mut list) if !list.is_empty() => list.remove(0),
+            _ => held,
+        }
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let retry_roster = Callback::new(move |_: ()| {
+        let mut r = roster;
+        r.restart();
+    });
+    let retry_visit = Callback::new(move |_: ()| {
+        let mut r = visit;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        draft.set(None);
+        tech.set(String::new());
+        at_text.set(String::new());
+        reason.set(String::new());
+    });
+    let handlers = DispatchHandlers {
+        pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
+        tech: Callback::new(move |value: String| tech.set(value)),
+        at: Callback::new(move |value: String| at_text.set(value)),
+        reason: Callback::new(move |value: String| reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let tech_for_submit = tech_now.clone();
+            let at_for_submit = at_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                let text = reason.read().clone();
+                if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
+                    return;
+                }
+                let next = attempts.read().saturating_add(1);
+                attempts.set(next);
+                draft.set(Some(VisitDraft {
+                    id: job.id.clone(),
+                    action: action_now,
+                    expected_version: job.version,
+                    technician_id: if action_now.needs_schedule() {
+                        Some(tech_for_submit.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    scheduled_at: if action_now.needs_schedule() {
+                        epoch_at(&at_for_submit)
+                    } else {
+                        None
+                    },
+                    reason: text.trim().to_owned(),
+                    key: format!("svc:{}:{}:{}", job.id, job.version, next),
+                }));
+            })
+        },
+        refresh,
+        retry: retry_visit,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| draft.set(None)),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -355,7 +1426,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(job)) => job_detail(job),
+                    View::Ready(Some(detail)) => rsx! {
+                        div {
+                            {job_detail(detail)}
+                            if let Some(shown) = &shown_job {
+                                {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), handlers)}
+                            }
+                        }
+                    },
                     View::Ready(None) => not_found("Job not found"),
                 }
             }
@@ -377,7 +1455,42 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_exception(&id).await,
+                Some(id) => p.get_exception_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let roster = use_resource(move || {
+        let p = third.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut owner_pick = use_signal(String::new);
+    let mut resolution = use_signal(String::new);
+    let mut priority_pick = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut action_pick = use_signal(|| ExceptionAction::Acknowledge);
+    let mut draft = use_signal(|| None::<ExceptionDraft>);
+    let mut attempts = use_signal(|| 0_u64);
+    let fourth = port.clone();
+    let excact = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .exception_action(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        want.owner_id.as_deref(),
+                        want.resolution.as_deref(),
+                        want.priority.as_deref(),
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         }
@@ -391,6 +1504,55 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_roster = roster.read();
+    let got_act = excact.read();
+    let detail_exc = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.exception.clone()),
+        _ => None,
+    };
+    let detail_review = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => detail.can_review,
+        _ => false,
+    };
+    let saved_exc = match view((*got_act).as_ref()) {
+        View::Ready(Some(exc)) => Some(exc.clone()),
+        _ => None,
+    };
+    let action_error = match view((*got_act).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_exc = saved_exc.clone().or_else(|| detail_exc.clone());
+    let saving = draft.read().is_some() && (*got_act).is_none();
+    let owner_now = owner_pick.read().clone();
+    let priority_now = {
+        let held = priority_pick.read().clone();
+        if held.trim().is_empty() {
+            shown_exc
+                .as_ref()
+                .map(|exc| {
+                    if matches!(exc.priority.as_str(), "normal" | "high" | "critical") {
+                        exc.priority.clone()
+                    } else {
+                        "normal".to_owned()
+                    }
+                })
+                .unwrap_or_else(|| "normal".to_owned())
+        } else {
+            held
+        }
+    };
+    let action_now = {
+        let held = action_pick.read().clone();
+        let allowed = shown_exc
+            .as_ref()
+            .map(|exc| exception_actions(&exc.status, detail_review));
+        match allowed {
+            Some(list) if list.contains(&held) => held,
+            Some(mut list) if !list.is_empty() => list.remove(0),
+            _ => held,
+        }
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -399,6 +1561,81 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         let mut r = record;
         r.restart();
     });
+    let retry_roster = Callback::new(move |_: ()| {
+        let mut r = roster;
+        r.restart();
+    });
+    let retry_act = Callback::new(move |_: ()| {
+        let mut r = excact;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+        draft.set(None);
+        owner_pick.set(String::new());
+        resolution.set(String::new());
+        priority_pick.set(String::new());
+        reason.set(String::new());
+    });
+    let handlers = ExceptionHandlers {
+        pick: Callback::new(move |act: ExceptionAction| action_pick.set(act)),
+        owner: Callback::new(move |value: String| owner_pick.set(value)),
+        resolution: Callback::new(move |value: String| resolution.set(value)),
+        priority: Callback::new(move |value: String| priority_pick.set(value)),
+        reason: Callback::new(move |value: String| reason.set(value)),
+        submit: {
+            let exc_for_submit = shown_exc.clone();
+            let owner_for_submit = owner_now.clone();
+            let priority_for_submit = priority_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(exc) = exc_for_submit.clone() else {
+                    return;
+                };
+                let text = reason.read().clone();
+                let res_text = resolution.read().clone();
+                if !exception_draft_ok(
+                    action_now,
+                    &owner_for_submit,
+                    &res_text,
+                    &priority_for_submit,
+                    &text,
+                ) {
+                    return;
+                }
+                let next = attempts.read().saturating_add(1);
+                attempts.set(next);
+                draft.set(Some(ExceptionDraft {
+                    id: exc.id.clone(),
+                    action: action_now,
+                    expected_version: exc.version,
+                    owner_id: if action_now.needs_owner() {
+                        Some(owner_for_submit.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    resolution: if action_now.needs_resolution() {
+                        Some(res_text.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    priority: if action_now.needs_priority() {
+                        Some(priority_for_submit.clone())
+                    } else {
+                        None
+                    },
+                    reason: text.trim().to_owned(),
+                    key: format!("svc-exc:{}:{}:{}", exc.id, exc.version, next),
+                }));
+            })
+        },
+        refresh,
+        retry: retry_act,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| draft.set(None)),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -423,7 +1660,14 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "svc-row svc-row-active" } else { "svc-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                draft.set(None);
+                                owner_pick.set(String::new());
+                                resolution.set(String::new());
+                                priority_pick.set(String::new());
+                                reason.set(String::new());
+                            },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
                                 span { class: "svc-row-sub", "{row.sub}" }
@@ -439,7 +1683,14 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(exc)) => exception_detail(exc),
+                        View::Ready(Some(detail)) => rsx! {
+                            div {
+                                {exception_detail(detail)}
+                                if let Some(shown) = &shown_exc {
+                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found("Exception not found"),
                     }
                 }
@@ -455,13 +1706,170 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_exception(&want).await }
+        async move { p.get_exception_detail(&want).await }
+    });
+    let second = port.clone();
+    let roster = use_resource(move || {
+        let p = second.clone();
+        async move { p.dispatch_roster().await }
+    });
+    let mut owner_pick = use_signal(String::new);
+    let mut resolution = use_signal(String::new);
+    let mut priority_pick = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut action_pick = use_signal(|| ExceptionAction::Acknowledge);
+    let mut draft = use_signal(|| None::<ExceptionDraft>);
+    let mut attempts = use_signal(|| 0_u64);
+    let third = port.clone();
+    let excact = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => p
+                    .exception_action(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        want.owner_id.as_deref(),
+                        want.resolution.as_deref(),
+                        want.priority.as_deref(),
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
     });
     let got = record.read();
+    let got_roster = roster.read();
+    let got_act = excact.read();
+    let detail_exc = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.exception.clone()),
+        _ => None,
+    };
+    let detail_review = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => detail.can_review,
+        _ => false,
+    };
+    let saved_exc = match view((*got_act).as_ref()) {
+        View::Ready(Some(exc)) => Some(exc.clone()),
+        _ => None,
+    };
+    let action_error = match view((*got_act).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_exc = saved_exc.clone().or_else(|| detail_exc.clone());
+    let saving = draft.read().is_some() && (*got_act).is_none();
+    let owner_now = owner_pick.read().clone();
+    let priority_now = {
+        let held = priority_pick.read().clone();
+        if held.trim().is_empty() {
+            shown_exc
+                .as_ref()
+                .map(|exc| {
+                    if matches!(exc.priority.as_str(), "normal" | "high" | "critical") {
+                        exc.priority.clone()
+                    } else {
+                        "normal".to_owned()
+                    }
+                })
+                .unwrap_or_else(|| "normal".to_owned())
+        } else {
+            held
+        }
+    };
+    let action_now = {
+        let held = action_pick.read().clone();
+        let allowed = shown_exc
+            .as_ref()
+            .map(|exc| exception_actions(&exc.status, detail_review));
+        match allowed {
+            Some(list) if list.contains(&held) => held,
+            Some(mut list) if !list.is_empty() => list.remove(0),
+            _ => held,
+        }
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let retry_roster = Callback::new(move |_: ()| {
+        let mut r = roster;
+        r.restart();
+    });
+    let retry_act = Callback::new(move |_: ()| {
+        let mut r = excact;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        draft.set(None);
+        owner_pick.set(String::new());
+        resolution.set(String::new());
+        priority_pick.set(String::new());
+        reason.set(String::new());
+    });
+    let handlers = ExceptionHandlers {
+        pick: Callback::new(move |act: ExceptionAction| action_pick.set(act)),
+        owner: Callback::new(move |value: String| owner_pick.set(value)),
+        resolution: Callback::new(move |value: String| resolution.set(value)),
+        priority: Callback::new(move |value: String| priority_pick.set(value)),
+        reason: Callback::new(move |value: String| reason.set(value)),
+        submit: {
+            let exc_for_submit = shown_exc.clone();
+            let owner_for_submit = owner_now.clone();
+            let priority_for_submit = priority_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(exc) = exc_for_submit.clone() else {
+                    return;
+                };
+                let text = reason.read().clone();
+                let res_text = resolution.read().clone();
+                if !exception_draft_ok(
+                    action_now,
+                    &owner_for_submit,
+                    &res_text,
+                    &priority_for_submit,
+                    &text,
+                ) {
+                    return;
+                }
+                let next = attempts.read().saturating_add(1);
+                attempts.set(next);
+                draft.set(Some(ExceptionDraft {
+                    id: exc.id.clone(),
+                    action: action_now,
+                    expected_version: exc.version,
+                    owner_id: if action_now.needs_owner() {
+                        Some(owner_for_submit.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    resolution: if action_now.needs_resolution() {
+                        Some(res_text.trim().to_owned())
+                    } else {
+                        None
+                    },
+                    priority: if action_now.needs_priority() {
+                        Some(priority_for_submit.clone())
+                    } else {
+                        None
+                    },
+                    reason: text.trim().to_owned(),
+                    key: format!("svc-exc:{}:{}:{}", exc.id, exc.version, next),
+                }));
+            })
+        },
+        refresh,
+        retry: retry_act,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| draft.set(None)),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -470,10 +1878,269 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(exc)) => exception_detail(exc),
+                    View::Ready(Some(detail)) => rsx! {
+                        div {
+                            {exception_detail(detail)}
+                            if let Some(shown) = &shown_exc {
+                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                            }
+                        }
+                    },
                     View::Ready(None) => not_found("Exception not found"),
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn job(id: &str, status: &str) -> Job {
+        Job {
+            id: id.to_owned(),
+            issue: "Compressor fault".to_owned(),
+            site: "Plant 2".to_owned(),
+            status: status.to_owned(),
+            technician: "tech1".to_owned(),
+            scheduled_at: Some(1_700_003_600_000),
+            version: 3,
+            exception_reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn actions_follow_status() {
+        assert_eq!(
+            actions_for(&job("j1", "open")),
+            vec![DispatchAction::Schedule]
+        );
+        assert_eq!(
+            actions_for(&job("j1", "scheduled")),
+            vec![DispatchAction::Schedule, DispatchAction::Dispatch]
+        );
+        assert_eq!(
+            actions_for(&job("j1", "dispatched")),
+            vec![DispatchAction::Start]
+        );
+        assert!(actions_for(&job("j1", "in_visit")).is_empty());
+        assert!(actions_for(&job("j1", "completed")).is_empty());
+    }
+
+    #[test]
+    fn queue_counts_split_statuses() {
+        let page = JobPage {
+            items: vec![
+                job("a", "open"),
+                job("b", "scheduled"),
+                job("c", "scheduled"),
+                job("d", "dispatched"),
+                job("e", "completed"),
+            ],
+        };
+        assert_eq!(queue_counts(&page), (1, 2, 1));
+    }
+
+    #[test]
+    fn filter_jobs_matches_queue_and_text() {
+        let mut other = job("c", "completed");
+        other.issue = "Pump leak".to_owned();
+        let page = JobPage {
+            items: vec![job("a", "open"), job("b", "scheduled"), other],
+        };
+        assert_eq!(filter_jobs(&page, "scheduled", "").len(), 1);
+        assert_eq!(filter_jobs(&page, "other", "").len(), 1);
+        assert_eq!(filter_jobs(&page, "all", "pump").len(), 1);
+        assert_eq!(filter_jobs(&page, "all", "TECH1").len(), 3);
+        assert!(filter_jobs(&page, "open", "pump").is_empty());
+    }
+
+    #[test]
+    fn epoch_and_stamp_round_trip_utc() {
+        assert_eq!(epoch_at("2023-11-14T22:00:00"), Some(1_699_999_200_000));
+        assert_eq!(stamp_at(&Some(1_699_999_200_000)), "2023-11-14T22:00:00");
+        assert_eq!(
+            epoch_at(&stamp_at(&Some(1_700_003_600_000))),
+            Some(1_700_003_600_000)
+        );
+        assert_eq!(stamp_at(&None), "");
+        assert_eq!(stamp_at(&Some(0)), "");
+    }
+
+    #[test]
+    fn epoch_rejects_invalid_dates() {
+        assert_eq!(epoch_at("2023-02-29T10:00:00"), None);
+        assert_eq!(epoch_at("2024-02-29T10:00:00"), Some(1_709_200_800_000));
+        assert_eq!(epoch_at("2024-13-01T10:00:00"), None);
+        assert_eq!(epoch_at("2024-01-01T24:00:00"), None);
+        assert_eq!(epoch_at("not-a-date"), None);
+        assert_eq!(epoch_at(""), None);
+    }
+
+    #[test]
+    fn draft_ok_mirrors_wire_rules() {
+        assert!(draft_ok(
+            DispatchAction::Schedule,
+            "tech1",
+            "2024-03-01T09:00:00",
+            "Book it"
+        ));
+        assert!(!draft_ok(
+            DispatchAction::Schedule,
+            "",
+            "2024-03-01T09:00:00",
+            "Book it"
+        ));
+        assert!(!draft_ok(DispatchAction::Schedule, "tech1", "", "Book it"));
+        assert!(!draft_ok(DispatchAction::Dispatch, "", "", "no"));
+        assert!(draft_ok(DispatchAction::Dispatch, "", "", "Ready now"));
+        assert!(draft_ok(DispatchAction::Start, "", "", "Begin work"));
+    }
+
+    #[test]
+    fn line_of_prefers_named_scalars() {
+        let row = json!({"sku": "S1", "product_name": "Valve", "available_milli": 42, "warehouse_name": "Main"});
+        assert_eq!(line_of(&row), "Valve · S1 · 42");
+        assert_eq!(line_of(&json!({"id": "x1"})), "x1");
+        assert_eq!(line_of(&json!([1, 2])), "—");
+        assert_eq!(line_of(&json!({})), "—");
+    }
+
+    fn exc(status: &str) -> Exception {
+        Exception {
+            id: "e1".to_owned(),
+            title: "Missed visit".to_owned(),
+            issue: "No answer".to_owned(),
+            status: status.to_owned(),
+            priority: "high".to_owned(),
+            area: "field".to_owned(),
+            source_id: "job1".to_owned(),
+            version: 3,
+        }
+    }
+
+    #[test]
+    fn exception_actions_follow_status_and_review() {
+        assert_eq!(
+            exception_actions("open", false),
+            vec![ExceptionAction::Acknowledge, ExceptionAction::Escalate]
+        );
+        assert_eq!(
+            exception_actions("open", true),
+            vec![
+                ExceptionAction::Acknowledge,
+                ExceptionAction::Assign,
+                ExceptionAction::Prioritize,
+                ExceptionAction::Escalate,
+                ExceptionAction::Cancel,
+            ]
+        );
+        assert_eq!(
+            exception_actions("acknowledged", false),
+            vec![ExceptionAction::Start]
+        );
+        assert_eq!(
+            exception_actions("in_progress", false),
+            vec![ExceptionAction::Resolve, ExceptionAction::Escalate]
+        );
+        assert_eq!(
+            exception_actions("awaiting_review", true),
+            vec![
+                ExceptionAction::Approve,
+                ExceptionAction::Reject,
+                ExceptionAction::Assign,
+                ExceptionAction::Cancel,
+            ]
+        );
+        assert!(exception_actions("awaiting_review", false).is_empty());
+        assert_eq!(
+            exception_actions("resolved", true),
+            vec![ExceptionAction::Close]
+        );
+        assert_eq!(
+            exception_actions("closed", true),
+            vec![ExceptionAction::Reopen]
+        );
+        assert!(exception_actions("cancelled", true).is_empty());
+        assert_eq!(exc("open").status, "open");
+    }
+
+    #[test]
+    fn exception_draft_ok_mirrors_decode() {
+        assert!(exception_draft_ok(
+            ExceptionAction::Assign,
+            "user2",
+            "",
+            "",
+            "Taking this one"
+        ));
+        assert!(!exception_draft_ok(
+            ExceptionAction::Assign,
+            "",
+            "",
+            "",
+            "Taking this one"
+        ));
+        assert!(exception_draft_ok(
+            ExceptionAction::Escalate,
+            "user9",
+            "",
+            "",
+            "Needs backup"
+        ));
+        assert!(!exception_draft_ok(
+            ExceptionAction::Resolve,
+            "",
+            "no",
+            "",
+            "Work finished"
+        ));
+        assert!(exception_draft_ok(
+            ExceptionAction::Resolve,
+            "",
+            "Site fixed",
+            "",
+            "Work finished"
+        ));
+        assert!(exception_draft_ok(
+            ExceptionAction::Prioritize,
+            "",
+            "",
+            "critical",
+            "Raise it now"
+        ));
+        assert!(!exception_draft_ok(
+            ExceptionAction::Prioritize,
+            "",
+            "",
+            "urgent",
+            "Raise it now"
+        ));
+        assert!(!exception_draft_ok(
+            ExceptionAction::Acknowledge,
+            "",
+            "",
+            "",
+            "no"
+        ));
+        assert!(exception_draft_ok(
+            ExceptionAction::Acknowledge,
+            "",
+            "",
+            "",
+            "Seen now"
+        ));
+    }
+
+    #[test]
+    fn conflict_error_line_and_retry() {
+        let err = ServiceError::Conflict("Refresh the service order before continuing.".to_owned());
+        assert_eq!(
+            error_line(&err),
+            "Refresh the service order before continuing."
+        );
+        assert!(!retryable(&err));
     }
 }

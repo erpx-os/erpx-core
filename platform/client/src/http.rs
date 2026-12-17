@@ -1,7 +1,8 @@
 use std::fmt;
 
 use crate::{
-    Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, WorkContext,
+    ApiMatch, Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, WorkContext,
+    negotiate_server_api,
 };
 
 pub struct TransportResponse {
@@ -62,10 +63,7 @@ impl Browser {
         .map_err(text)?;
         Ok(TransportResponse {
             status: xhr.status().map_err(text)?,
-            body: xhr
-                .response_text()
-                .map_err(text)?
-                .unwrap_or_default(),
+            body: xhr.response_text().map_err(text)?.unwrap_or_default(),
         })
     }
 }
@@ -167,6 +165,7 @@ impl ClientProbe {
 struct Pending {
     wire_id: String,
     key: String,
+    stamp: Option<(String, String)>,
 }
 
 pub struct HttpInbox<T: Transport> {
@@ -265,14 +264,11 @@ impl<T: Transport> HttpInbox<T> {
             Ok(parsed) => parsed,
             Err(error) => return Err(self.fail(error)),
         };
-        let stamp = context.as_ref().map(|held| {
-            (
-                held.company().to_owned(),
-                held.assignment().to_owned(),
-            )
-        });
-        let moved = self.loaded_once
-            && ((work.valid() && stamp != self.items_stamp) || !work.valid());
+        let stamp = context
+            .as_ref()
+            .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
+        let moved =
+            self.loaded_once && ((work.valid() && stamp != self.items_stamp) || !work.valid());
         self.work_error = None;
         self.work_context = Some(work.clone());
         if work.valid() {
@@ -345,6 +341,16 @@ impl<T: Transport> HttpInbox<T> {
         if self.conflict {
             return Err(Self::blocked());
         }
+        match self.fetch_preference_once() {
+            Err(error) if error.is_context_conflict() => {
+                self.recover(&error)?;
+                self.fetch_preference_once()
+            }
+            result => result,
+        }
+    }
+
+    fn fetch_preference_once(&mut self) -> Result<Option<Preference>, HttpError> {
         if self.slug.is_empty() {
             return Err(HttpError::Invalid("holding slug is required".into()));
         }
@@ -379,6 +385,13 @@ impl<T: Transport> HttpInbox<T> {
     ) -> Result<Preference, HttpError> {
         if self.conflict {
             return Err(Self::blocked());
+        }
+        let probe = match &self.probe {
+            Some(probe) => probe.clone(),
+            None => self.run_probe(),
+        };
+        if !probe.allows_writes() {
+            return Err(HttpError::Blocked(probe.reason));
         }
         if self.slug.is_empty() {
             return Err(HttpError::Invalid("holding slug is required".into()));
@@ -502,6 +515,7 @@ impl<T: Transport> HttpInbox<T> {
         self.pending.push(Pending {
             wire_id: wire_id.to_owned(),
             key: format!("erpx-client-{wire_id}"),
+            stamp: self.held_stamp(),
         });
     }
 
@@ -511,10 +525,18 @@ impl<T: Transport> HttpInbox<T> {
         }
     }
 
+    fn held_stamp(&self) -> Option<(String, String)> {
+        self.context.as_ref().map(|context| {
+            (
+                context.company().to_owned(),
+                context.assignment().to_owned(),
+            )
+        })
+    }
+
     fn clear_loaded(&mut self) {
         self.items = Vec::new();
         self.wire_ids = Vec::new();
-        self.pending = Vec::new();
         self.next_cursor = None;
         self.has_more = false;
         self.loaded_once = false;
@@ -531,9 +553,48 @@ impl<T: Transport> HttpInbox<T> {
 
     fn blocked() -> HttpError {
         HttpError::Blocked(
-            "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
-                .into(),
+            "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing".into(),
         )
+    }
+
+    fn recover(&mut self, stale: &HttpError) -> Result<WorkContext, HttpError> {
+        self.poison();
+        match self.bootstrap() {
+            Ok(Some(work)) if work.valid() => Ok(work),
+            Ok(_) => {
+                self.poison();
+                self.work_error = Some(stale.to_string());
+                Err(stale.clone())
+            }
+            Err(_) => {
+                self.conflict = true;
+                self.work_error = Some(stale.to_string());
+                Err(stale.clone())
+            }
+        }
+    }
+
+    fn fetch_fresh(&mut self, cursor: Option<&str>) -> Result<WirePage, HttpError> {
+        match self.fetch(cursor) {
+            Ok(page) => Ok(page),
+            Err(error) if error.is_context_conflict() => {
+                self.recover(&error)?;
+                match self.fetch(None) {
+                    Ok(page) => Ok(page),
+                    Err(retry_error) => {
+                        self.note(&retry_error);
+                        if retry_error.is_context_conflict() {
+                            self.poison();
+                        }
+                        Err(retry_error)
+                    }
+                }
+            }
+            Err(error) => {
+                self.note(&error);
+                Err(error)
+            }
+        }
     }
 
     fn post_state(&mut self, wire_id: &str, key: &str) -> Result<(), HttpError> {
@@ -578,6 +639,11 @@ impl<T: Transport> HttpInbox<T> {
 
     pub fn flush_pending(&mut self) -> Result<(), HttpError> {
         while let Some(entry) = self.pending.first().cloned() {
+            if entry.stamp != self.held_stamp() {
+                return Err(HttpError::Blocked(
+                    "pending write belongs to a changed work context".into(),
+                ));
+            }
             self.post_state(&entry.wire_id, &entry.key)?;
             self.pending.remove(0);
             self.mark_done(&entry.wire_id);
@@ -602,6 +668,11 @@ impl<T: Transport> HttpInbox<T> {
             )));
         };
         let key = self.pending[position].key.clone();
+        if self.pending[position].stamp != self.held_stamp() {
+            return Err(HttpError::Blocked(
+                "pending write belongs to a changed work context".into(),
+            ));
+        }
         self.post_state(&wire_id, &key)?;
         self.pending.remove(position);
         self.items[index].done = true;
@@ -683,10 +754,7 @@ impl<T: Transport> HttpInbox<T> {
         self.next_cursor = page.next_cursor;
         self.has_more = page.has_more;
         self.loaded_once = true;
-        self.items_stamp = self
-            .context
-            .as_ref()
-            .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
+        self.items_stamp = self.held_stamp();
         added
     }
 
@@ -704,16 +772,7 @@ impl<T: Transport> HttpInbox<T> {
             }
             return Err(error);
         }
-        let page = match self.fetch(None) {
-            Ok(page) => page,
-            Err(error) => {
-                self.note(&error);
-                if error.is_context_conflict() {
-                    self.poison();
-                }
-                return Err(error);
-            }
-        };
+        let page = self.fetch_fresh(None)?;
         self.expired = false;
         self.items = Vec::new();
         self.wire_ids = Vec::new();
@@ -723,6 +782,14 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn load_more(&mut self) -> Result<usize, HttpError> {
+        if self.conflict {
+            return Err(Self::blocked());
+        }
+        if let Some(probe) = &self.probe {
+            if !probe.compatible {
+                return Err(HttpError::Blocked(probe.reason.clone()));
+            }
+        }
         if let Err(error) = self.flush_pending() {
             if error.is_context_conflict() {
                 self.poison();
@@ -736,16 +803,7 @@ impl<T: Transport> HttpInbox<T> {
             Some(cursor) if !cursor.is_empty() => cursor.to_owned(),
             _ => return Err(HttpError::Invalid("next cursor is missing".into())),
         };
-        let page = match self.fetch(Some(&cursor)) {
-            Ok(page) => page,
-            Err(error) => {
-                self.note(&error);
-                if error.is_context_conflict() {
-                    self.poison();
-                }
-                return Err(error);
-            }
-        };
+        let page = self.fetch_fresh(Some(&cursor))?;
         self.expired = false;
         Ok(self.append(page))
     }
@@ -798,6 +856,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
 
     fn probe(&self) -> Option<&ClientProbe> {
         HttpInbox::probe(self)
+    }
+
+    fn probe_required(&self) -> bool {
+        true
     }
 
     fn work_context(&self) -> Option<&WorkContext> {
@@ -897,10 +959,7 @@ fn int_field(client: &Json, key: &str) -> Option<i64> {
 fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
     let degraded = response.status == 503;
     if response.status != 200 && !degraded {
-        return ClientProbe::blocked(format!(
-            "server unavailable: http {}",
-            response.status
-        ));
+        return ClientProbe::blocked(format!("server unavailable: http {}", response.status));
     }
     let root = match parse_json(&response.body) {
         Ok(root) => root,
@@ -936,7 +995,8 @@ fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
         Some(value) => value,
         None => return ClientProbe::unverified("missing or invalid writesAllowed"),
     };
-    if api_min > CLIENT_MAX_API_VERSION || CLIENT_MIN_API_VERSION > api_max {
+    let negotiated = negotiate_server_api(api_min, api_max);
+    if matches!(negotiated, ApiMatch::Incompatible) {
         return ClientProbe::blocked(format!(
             "client api {CLIENT_MIN_API_VERSION}..{CLIENT_MAX_API_VERSION} does not overlap server api {api_min}..{api_max}"
         ));
@@ -945,6 +1005,15 @@ fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
         return ClientProbe::blocked(format!(
             "server schema {schema_version} outside supported range {schema_min}..{schema_max}"
         ));
+    }
+    if let ApiMatch::Previous(version) = negotiated {
+        return ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: format!(
+                "server api downgrade: negotiated {version} inside server {api_min}..{api_max}, writes disabled"
+            ),
+        };
     }
     if !writes_allowed {
         return ClientProbe {
@@ -1234,11 +1303,7 @@ fn parse_preference(body: &str) -> Result<Preference, HttpError> {
     let section_id = match data.get("sectionId") {
         Some(Json::Str(value)) if !value.is_empty() => Some(value.clone()),
         Some(Json::Null) | None => None,
-        _ => {
-            return Err(HttpError::Malformed(
-                "invalid sectionId".to_owned(),
-            ))
-        }
+        _ => return Err(HttpError::Malformed("invalid sectionId".to_owned())),
     };
     Ok(Preference::new(section_id, revision as u64))
 }
@@ -1527,7 +1592,8 @@ impl Parser {
                 let second = self.hex4()?;
                 if (0xdc00..0xe000).contains(&second) {
                     let combined = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
-                    return char::from_u32(combined).ok_or_else(|| "invalid unicode escape".to_owned());
+                    return char::from_u32(combined)
+                        .ok_or_else(|| "invalid unicode escape".to_owned());
                 }
                 return Err("invalid surrogate pair".into());
             }
@@ -1540,7 +1606,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_work_context, HttpInbox, Transport, TransportResponse, WorkContext,
+        ClientProbe, HttpInbox, Transport, TransportResponse, WorkContext, evaluate_probe,
+        parse_work_context,
     };
     use crate::InboxPort;
     use std::cell::RefCell;
@@ -1668,7 +1735,11 @@ mod tests {
             _headers: &[(String, String)],
         ) -> Result<TransportResponse, String> {
             self.calls.borrow_mut().push(url.to_owned());
-            Ok(self.queue.borrow_mut().pop_front().expect("scripted response"))
+            Ok(self
+                .queue
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted response"))
         }
 
         fn post(
@@ -1678,7 +1749,11 @@ mod tests {
             _body: &str,
         ) -> Result<TransportResponse, String> {
             self.calls.borrow_mut().push(url.to_owned());
-            Ok(self.queue.borrow_mut().pop_front().expect("scripted response"))
+            Ok(self
+                .queue
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted response"))
         }
     }
 
@@ -1708,6 +1783,10 @@ mod tests {
             ok(PAGE_A),
             ok(HEALTH),
             conflict,
+            TransportResponse {
+                status: 500,
+                body: String::new(),
+            },
         ]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
         inbox.bootstrap().unwrap().unwrap();
@@ -1716,17 +1795,20 @@ mod tests {
         assert_eq!(inbox.company_id(), Some("co-a"));
 
         let error = inbox.refresh().unwrap_err();
-        assert!(error.to_string().contains("WORK_CONTEXT_CHANGED"), "{error}");
+        assert!(
+            error.to_string().contains("WORK_CONTEXT_CHANGED"),
+            "{error}"
+        );
         assert!(inbox.context_conflict());
         assert!(inbox.items().is_empty());
         assert!(inbox.work_context().is_none());
         assert!(inbox.context().is_none());
-        assert_eq!(calls.borrow().len(), 6);
+        assert_eq!(calls.borrow().len(), 7);
 
         assert!(inbox.complete(1).is_err());
         assert!(inbox.save_preference(Some("x"), 1).is_err());
         assert!(inbox.fetch_preference().is_err());
-        assert_eq!(calls.borrow().len(), 6);
+        assert_eq!(calls.borrow().len(), 7);
 
         inbox
             .transport
@@ -1765,14 +1847,285 @@ mod tests {
     }
 
     #[test]
+    fn read_retry_succeeds_under_fresh_context_without_replaying_writes() {
+        let conflict = || TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            conflict(),
+            ok(HEALTH),
+            ok(CTX_B),
+            ok(PAGE_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items()[0].title, "A row");
+
+        inbox.refresh().unwrap();
+
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.items()[0].title, "B row");
+        assert_eq!(calls.borrow().len(), 9);
+        assert!(!calls.borrow().iter().any(|url| url.contains("/state")));
+    }
+
+    #[test]
+    fn write_conflict_never_replays_and_pending_is_preserved() {
+        let conflict = || TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            ok(HEALTH),
+            conflict(),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].key, "erpx-client-n-a");
+
+        let error = inbox.refresh().unwrap_err();
+        assert!(
+            error.to_string().contains("WORK_CONTEXT_CHANGED"),
+            "{error}"
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].wire_id, "n-a");
+        assert_eq!(inbox.pending[0].key, "erpx-client-n-a");
+        assert_eq!(calls.borrow().len(), 7);
+
+        inbox.transport.queue.borrow_mut().extend([ok(CTX_B)]);
+        inbox.fetch_work_context().unwrap();
+        assert_eq!(inbox.company_id(), Some("co-b"));
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("changed work context"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 8);
+    }
+
+    #[test]
+    fn preference_read_retries_once_after_fresh_bootstrap() {
+        let conflict = || TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            conflict(),
+            ok(HEALTH),
+            ok(CTX_B),
+            ok(r#"{"data":{"sectionId":"inbox","revision":3}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+
+        let preference = inbox.fetch_preference().unwrap().unwrap();
+
+        assert_eq!(preference.section_id(), Some("inbox"));
+        assert_eq!(preference.revision(), 3);
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert_eq!(calls.borrow().len(), 6);
+        assert!(!calls.borrow().iter().any(|url| url.contains("/state")));
+    }
+
+    #[test]
+    fn load_more_discards_stale_cursor_and_retries_first_page() {
+        let conflict = || TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        const PAGE_A_MORE: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c1","hasMore":true}}"#;
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A_MORE),
+            conflict(),
+            ok(HEALTH),
+            ok(CTX_B),
+            ok(PAGE_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.has_more());
+
+        assert_eq!(inbox.load_more().unwrap(), 1);
+
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.items()[0].title, "B row");
+        assert_eq!(calls.borrow().len(), 8);
+        assert!(calls.borrow()[7].ends_with("/notifications?limit=100"));
+    }
+
+    fn health(api_min: i64, api_max: i64, writes: bool) -> TransportResponse {
+        ok(&format!(
+            r#"{{"client":{{"apiMin":{api_min},"apiMax":{api_max},"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":{writes}}}}}"#
+        ))
+    }
+
+    #[test]
+    fn probe_negotiation_allows_overlap_and_blocks_incompatible() {
+        let current = evaluate_probe(&health(1, 1, true));
+        assert!(current.compatible);
+        assert!(current.allows_writes());
+
+        let widened = evaluate_probe(&health(0, 1, true));
+        assert!(widened.compatible);
+        assert!(widened.allows_writes());
+
+        let silent = evaluate_probe(&health(1, 1, false));
+        assert!(silent.compatible);
+        assert!(!silent.allows_writes());
+
+        let future = evaluate_probe(&health(2, 3, true));
+        assert!(!future.compatible);
+        assert!(!future.allows_writes());
+        assert!(
+            future.reason.contains("does not overlap"),
+            "{}",
+            future.reason
+        );
+
+        let retired = evaluate_probe(&health(0, 0, true));
+        assert!(!retired.compatible);
+        assert!(!retired.allows_writes());
+    }
+
+    #[test]
+    fn blocked_probe_prevents_preference_write_without_transport() {
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: "server api downgrade: negotiated 0, writes disabled".into(),
+        });
+
+        let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+
+        assert!(error.to_string().contains("downgrade"), "{error}");
+        assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn pending_write_never_replays_when_probe_blocks_writes() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 5);
+
+        inbox.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: "server api downgrade: negotiated 0, writes disabled".into(),
+        });
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(error.to_string().contains("downgrade"), "{error}");
+        let retry = inbox.retry_pending(1).unwrap_err();
+        assert!(retry.to_string().contains("downgrade"), "{retry}");
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].wire_id, "n-a");
+        assert_eq!(calls.borrow().len(), 5);
+    }
+
+    #[test]
+    fn unprobed_preference_write_probes_first_and_posts() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"inbox","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+
+        let saved = inbox.save_preference(Some("inbox"), 1).unwrap();
+
+        assert_eq!(saved.section_id(), Some("inbox"));
+        assert!(inbox.probe().is_some_and(|probe| probe.allows_writes()));
+        assert_eq!(calls.borrow().len(), 2);
+        assert!(calls.borrow()[0].ends_with("/api/health"));
+        assert!(calls.borrow()[1].ends_with("/workspace-preference"));
+    }
+
+    #[test]
+    fn unprobed_preference_write_denies_unknown_contract_without_post() {
+        for (body, reason) in [
+            (health(2, 3, true).body, "does not overlap"),
+            ("not json".to_owned(), "version unverified"),
+        ] {
+            let (seq, calls) = Seq::new(vec![TransportResponse { status: 200, body }]);
+            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+
+            let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(calls.borrow().len(), 1);
+            assert!(calls.borrow()[0].ends_with("/api/health"));
+            assert!(!inbox.probe().is_some_and(|probe| probe.allows_writes()));
+        }
+    }
+
+    #[test]
+    fn load_more_denies_fetch_under_incompatible_probe() {
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.probe = Some(ClientProbe {
+            compatible: false,
+            writes_allowed: false,
+            reason: "client api 1..1 does not overlap server api 2..3".into(),
+        });
+
+        let error = inbox.load_more().unwrap_err();
+
+        assert!(error.to_string().contains("does not overlap"), "{error}");
+        assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
     fn selection_assignment_absent_from_options_is_malformed() {
         let error = parse_work_context(
             r#"{"data":{"valid":true,"companyId":"co-a","options":[{"id":"as-a","modules":[]}],"selection":{"assignmentId":"as-x","revision":1,"assignmentVersion":1}}}"#,
         )
         .unwrap_err();
-        assert!(
-            error.to_string().contains("not among options"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("not among options"), "{error}");
     }
 }

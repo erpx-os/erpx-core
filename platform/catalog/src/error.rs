@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::manifest::{ProductId, Version};
+use crate::manifest::{ChangeRejection, ProductId, Version};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TrustError {
@@ -59,6 +59,7 @@ pub enum Error {
         reason: &'static str,
     },
     Trust(TrustError),
+    ChangeDenied(ChangeRejection),
 }
 
 impl fmt::Display for Error {
@@ -114,6 +115,9 @@ impl fmt::Display for Error {
                 write!(formatter, "access denied for {product}: {reason}")
             }
             Self::Trust(error) => write!(formatter, "trust check failed: {error}"),
+            Self::ChangeDenied(rejection) => {
+                write!(formatter, "manifest change denied: {rejection}")
+            }
         }
     }
 }

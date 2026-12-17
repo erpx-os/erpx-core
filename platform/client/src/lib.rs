@@ -1,12 +1,87 @@
 pub mod http;
 
 pub use http::{
-    ClientProbe, HttpError, HttpInbox, Transport, TransportResponse, CLIENT_MAX_API_VERSION,
-    CLIENT_MIN_API_VERSION,
+    CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, Transport,
+    TransportResponse,
 };
 
 #[cfg(target_arch = "wasm32")]
 pub use http::Browser;
+
+pub fn new_intent_nonce() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    random_bytes(&mut bytes)?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut nonce = String::with_capacity(32);
+    for byte in bytes {
+        nonce.push(char::from(HEX[usize::from(byte >> 4)]));
+        nonce.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    Some(nonce)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn random_bytes(bytes: &mut [u8]) -> Option<()> {
+    let crypto = web_sys::window()?.crypto().ok()?;
+    crypto.get_random_values_with_u8_array(bytes).ok()?;
+    Some(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn random_bytes(bytes: &mut [u8]) -> Option<()> {
+    getrandom::fill(bytes).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiMatch {
+    Current(i64),
+    Previous(i64),
+    Incompatible,
+}
+
+impl ApiMatch {
+    pub fn negotiated(self) -> Option<i64> {
+        match self {
+            Self::Current(version) | Self::Previous(version) => Some(version),
+            Self::Incompatible => None,
+        }
+    }
+
+    pub fn allows_writes(self, server_writes_allowed: bool) -> bool {
+        matches!(self, Self::Current(_)) && server_writes_allowed
+    }
+}
+
+pub fn negotiate_api(
+    client_min: i64,
+    client_max: i64,
+    server_min: i64,
+    server_max: i64,
+) -> ApiMatch {
+    if client_min > client_max || server_min > server_max {
+        return ApiMatch::Incompatible;
+    }
+    let floor = client_min.max(client_max.saturating_sub(1));
+    let hi = client_max.min(server_max);
+    let lo = client_min.max(server_min);
+    if lo > hi || hi < floor {
+        return ApiMatch::Incompatible;
+    }
+    if hi == client_max {
+        ApiMatch::Current(hi)
+    } else {
+        ApiMatch::Previous(hi)
+    }
+}
+
+pub fn negotiate_server_api(server_min: i64, server_max: i64) -> ApiMatch {
+    negotiate_api(
+        CLIENT_MIN_API_VERSION,
+        CLIENT_MAX_API_VERSION,
+        server_min,
+        server_max,
+    )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -70,15 +145,11 @@ pub struct Context {
 }
 
 fn printable(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.chars().all(|ch| (' '..='~').contains(&ch))
+    !value.is_empty() && value.len() <= 256 && value.chars().all(|ch| (' '..='~').contains(&ch))
 }
 
 fn header_safe(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 8192
-        && value.chars().all(|ch| (' '..='~').contains(&ch))
+    !value.is_empty() && value.len() <= 8192 && value.chars().all(|ch| (' '..='~').contains(&ch))
 }
 
 pub fn normalize_fingerprint(value: &str) -> Option<String> {
@@ -107,10 +178,7 @@ fn slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || byte == b'_'
-                || byte == b'-'
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
         })
 }
 
@@ -426,6 +494,14 @@ pub trait InboxPort {
         None
     }
 
+    fn probe_required(&self) -> bool {
+        false
+    }
+
+    fn context_conflict(&self) -> bool {
+        false
+    }
+
     fn work_context(&self) -> Option<&WorkContext> {
         None
     }
@@ -572,6 +648,8 @@ impl InboxPort for MemoryInbox {
 
 pub struct Inbox<P = MemoryInbox> {
     inner: P,
+    server: Option<String>,
+    reconnect: bool,
 }
 
 impl Inbox {
@@ -582,7 +660,53 @@ impl Inbox {
 
 impl<P: InboxPort> Inbox<P> {
     pub fn new(inner: P) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            server: None,
+            reconnect: false,
+        }
+    }
+
+    pub fn change_server(&mut self, server: impl Into<String>) {
+        let server = server.into().trim_end_matches('/').to_owned();
+        if server.is_empty() || self.server.as_deref() == Some(server.as_str()) {
+            return;
+        }
+        if self.server.is_some() {
+            self.reconnect = true;
+        }
+        self.server = Some(server);
+    }
+
+    pub fn reconnect(&mut self) -> Result<(), String> {
+        if !self.reconnect {
+            return Ok(());
+        }
+        match self.inner.probe() {
+            Some(probe) if probe.compatible => {}
+            Some(probe) => return Err(format!("writes blocked: {}", probe.reason)),
+            None => {
+                return Err(
+                    "writes blocked: version unverified: no probe has completed".to_owned(),
+                )
+            }
+        }
+        if let Some(work) = self.inner.fetch_work_context()? {
+            if !work.valid() {
+                let reason = self
+                    .inner
+                    .work_error()
+                    .unwrap_or("stale work context after server change")
+                    .to_owned();
+                return Err(format!("writes blocked: {reason}"));
+            }
+        }
+        self.reconnect = false;
+        Ok(())
+    }
+
+    pub fn context_conflict(&self) -> bool {
+        self.reconnect || self.inner.context_conflict()
     }
 
     pub fn items(&self) -> &[Item] {
@@ -590,18 +714,22 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn complete(&mut self, id: u64) -> Result<(), String> {
+        self.gate_write()?;
         self.inner.complete(id)
     }
 
     pub fn refresh(&mut self) -> Result<(), String> {
+        self.gate_stale()?;
         self.inner.refresh()
     }
 
     pub fn flush_pending(&mut self) -> Result<(), String> {
+        self.gate_write()?;
         self.inner.flush_pending()
     }
 
     pub fn retry_pending(&mut self, id: u64) -> Result<(), String> {
+        self.gate_write()?;
         self.inner.retry_pending(id)
     }
 
@@ -621,11 +749,46 @@ impl<P: InboxPort> Inbox<P> {
         self.inner.probe()
     }
 
+    pub fn writes_allowed(&self) -> bool {
+        !self.reconnect
+            && !self.inner.context_conflict()
+            && self.inner.probe().is_some_and(ClientProbe::allows_writes)
+    }
+
+    fn gate_stale(&self) -> Result<(), String> {
+        if self.reconnect {
+            return Err(
+                "writes blocked: stale work context after server change: reconnect required"
+                    .to_owned(),
+            );
+        }
+        if self.inner.context_conflict() {
+            return Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn gate_write(&self) -> Result<(), String> {
+        self.gate_stale()?;
+        match self.inner.probe() {
+            Some(probe) if probe.allows_writes() => Ok(()),
+            Some(probe) => Err(format!("writes blocked: {}", probe.reason)),
+            None if self.inner.probe_required() => {
+                Err("writes blocked: version unverified: no probe has completed".to_owned())
+            }
+            None => Ok(()),
+        }
+    }
+
     pub fn has_more(&self) -> bool {
         self.inner.has_more()
     }
 
     pub fn load_more(&mut self) -> Result<usize, String> {
+        self.gate_stale()?;
         self.inner.load_more()
     }
 
@@ -674,6 +837,7 @@ impl<P: InboxPort> Inbox<P> {
         section_id: Option<&str>,
         expected_revision: u64,
     ) -> Result<Preference, String> {
+        self.gate_write()?;
         self.inner.save_preference(section_id, expected_revision)
     }
 }
@@ -681,9 +845,25 @@ impl<P: InboxPort> Inbox<P> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Context, DESTINATION_HEADER, Inbox, InboxPort, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
-        Preference, Section, WorkContext, fingerprint_matches, normalize_fingerprint,
+        ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
+        DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
+        Preference, Section, WorkContext, fingerprint_matches, negotiate_api, negotiate_server_api,
+        new_intent_nonce, normalize_fingerprint,
     };
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new_intent_nonce_is_fresh_lowercase_hex() {
+        let first = new_intent_nonce().unwrap();
+        let second = new_intent_nonce().unwrap();
+        assert_eq!(first.len(), 32);
+        assert!(
+            first
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert_ne!(first, second);
+    }
 
     #[test]
     fn normalize_fingerprint_accepts_plain_and_colon_hex() {
@@ -740,12 +920,9 @@ mod tests {
     fn sample_items_carry_no_link_source_or_created_at() {
         let inbox = Inbox::sample();
 
-        assert!(inbox
-            .items()
-            .iter()
-            .all(|item| item.href.is_none()
-                && item.source_id.is_none()
-                && item.created_at.is_none()));
+        assert!(inbox.items().iter().all(|item| item.href.is_none()
+            && item.source_id.is_none()
+            && item.created_at.is_none()));
     }
 
     #[test]
@@ -845,14 +1022,7 @@ mod tests {
             None
         );
         assert_eq!(
-            Context::new(
-                "co-acme",
-                "as-7",
-                42,
-                3,
-                Some("a".repeat(129)),
-                None
-            ),
+            Context::new("co-acme", "as-7", 42, 3, Some("a".repeat(129)), None),
             None
         );
         assert_eq!(
@@ -868,12 +1038,14 @@ mod tests {
         assert_eq!(context.module(), None);
         assert_eq!(context.destination(), None);
         assert_eq!(context.proof(), None);
-        assert!(!context
-            .headers()
-            .iter()
-            .any(|(name, _)| name == MODULE_HEADER
-                || name == DESTINATION_HEADER
-                || name == PROOF_HEADER));
+        assert!(
+            !context
+                .headers()
+                .iter()
+                .any(|(name, _)| name == MODULE_HEADER
+                    || name == DESTINATION_HEADER
+                    || name == PROOF_HEADER)
+        );
     }
 
     #[test]
@@ -888,16 +1060,21 @@ mod tests {
         assert_eq!(context.destination(), Some("pos"));
         assert_eq!(context.proof(), Some("__Host-erpx-product=abc123"));
         let headers = context.headers();
-        assert!(headers
-            .iter()
-            .any(|(name, value)| name == MODULE_HEADER && value == "pos"));
-        assert!(headers
-            .iter()
-            .any(|(name, value)| name == DESTINATION_HEADER && value == "pos"));
-        assert!(headers
-            .iter()
-            .any(|(name, value)| name == PROOF_HEADER
-                && value == "__Host-erpx-product=abc123"));
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == MODULE_HEADER && value == "pos")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == DESTINATION_HEADER && value == "pos")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == PROOF_HEADER && value == "__Host-erpx-product=abc123")
+        );
     }
 
     #[test]
@@ -967,6 +1144,344 @@ mod tests {
         assert_eq!(saved.revision(), 7);
         assert_eq!(absent.section_id(), None);
         assert_eq!(absent.revision(), 0);
+    }
+
+    #[test]
+    fn negotiate_server_api_matches_compiled_client_overlap() {
+        assert_eq!(
+            negotiate_server_api(CLIENT_MIN_API_VERSION, CLIENT_MAX_API_VERSION),
+            ApiMatch::Current(CLIENT_MAX_API_VERSION)
+        );
+        for (server_min, server_max) in [
+            (CLIENT_MIN_API_VERSION, CLIENT_MAX_API_VERSION * 9),
+            (CLIENT_MIN_API_VERSION - 1, CLIENT_MAX_API_VERSION),
+            (CLIENT_MIN_API_VERSION - 1, CLIENT_MAX_API_VERSION * 9),
+        ] {
+            assert_eq!(
+                negotiate_server_api(server_min, server_max),
+                ApiMatch::Current(CLIENT_MAX_API_VERSION),
+                "server {server_min}..{server_max}"
+            );
+        }
+        for (server_min, server_max) in [
+            (CLIENT_MAX_API_VERSION + 1, CLIENT_MAX_API_VERSION + 1),
+            (CLIENT_MIN_API_VERSION - 1, CLIENT_MIN_API_VERSION - 1),
+            (CLIENT_MAX_API_VERSION + 2, CLIENT_MAX_API_VERSION + 4),
+        ] {
+            assert_eq!(
+                negotiate_server_api(server_min, server_max),
+                ApiMatch::Incompatible,
+                "server {server_min}..{server_max}"
+            );
+        }
+    }
+
+    #[test]
+    fn negotiate_api_applies_n_n_minus_one_rules() {
+        let n = CLIENT_MAX_API_VERSION + 2;
+        let prev = n - 1;
+        assert_eq!(negotiate_api(prev, n, n, n), ApiMatch::Current(n));
+        assert_eq!(negotiate_api(prev, n, prev, prev), ApiMatch::Previous(prev));
+        assert_eq!(negotiate_api(prev, n, prev, n), ApiMatch::Current(n));
+        assert_eq!(negotiate_api(prev, n, n, n + 1), ApiMatch::Current(n));
+        assert_eq!(negotiate_api(prev, prev, n, n), ApiMatch::Current(prev));
+        assert_eq!(
+            negotiate_api(prev - 1, n, prev - 1, prev - 1),
+            ApiMatch::Incompatible
+        );
+        assert_eq!(negotiate_api(prev, n, n + 1, n + 1), ApiMatch::Incompatible);
+        assert_eq!(negotiate_api(prev, n, n, prev), ApiMatch::Incompatible);
+        assert_eq!(negotiate_api(n, prev, prev, n), ApiMatch::Incompatible);
+    }
+
+    #[test]
+    fn previous_match_blocks_writes_until_current_semantics_return() {
+        assert!(!ApiMatch::Previous(CLIENT_MAX_API_VERSION - 1).allows_writes(true));
+        assert!(!ApiMatch::Incompatible.allows_writes(true));
+        assert!(ApiMatch::Current(CLIENT_MAX_API_VERSION).allows_writes(true));
+        assert!(!ApiMatch::Current(CLIENT_MAX_API_VERSION).allows_writes(false));
+        assert_eq!(ApiMatch::Incompatible.negotiated(), None);
+    }
+
+    struct ProbeStub {
+        probe: Option<ClientProbe>,
+        required: bool,
+        conflict: bool,
+        work: Option<WorkContext>,
+        inner: MemoryInbox,
+    }
+
+    impl InboxPort for ProbeStub {
+        fn items(&self) -> &[Item] {
+            self.inner.items()
+        }
+
+        fn complete(&mut self, id: u64) -> Result<(), String> {
+            self.inner.complete(id)
+        }
+
+        fn probe(&self) -> Option<&ClientProbe> {
+            self.probe.as_ref()
+        }
+
+        fn probe_required(&self) -> bool {
+            self.required
+        }
+
+        fn context_conflict(&self) -> bool {
+            self.conflict
+        }
+
+        fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+            Ok(self.work.clone())
+        }
+
+        fn save_preference(
+            &mut self,
+            _section_id: Option<&str>,
+            _expected_revision: u64,
+        ) -> Result<Preference, String> {
+            Ok(Preference::new(None, 7))
+        }
+    }
+
+    #[test]
+    fn wrapper_blocks_writes_on_blocked_probe_without_delegating() {
+        let stub = ProbeStub {
+            probe: Some(ClientProbe {
+                compatible: true,
+                writes_allowed: false,
+                reason: "server api downgraded".to_owned(),
+            }),
+            required: false,
+            conflict: false,
+            work: None,
+            inner: MemoryInbox::sample(),
+        };
+        let mut inbox = Inbox::new(stub);
+
+        assert!(!inbox.writes_allowed());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: server api downgraded".to_string())
+        );
+        assert!(!inbox.items()[0].done);
+        assert_eq!(
+            inbox.save_preference(None, 0),
+            Err("writes blocked: server api downgraded".to_string())
+        );
+        assert_eq!(
+            inbox.retry_pending(1),
+            Err("writes blocked: server api downgraded".to_string())
+        );
+    }
+
+    #[test]
+    fn wrapper_delegates_writes_on_allowed_or_absent_probe() {
+        let allowed = ProbeStub {
+            probe: Some(ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            }),
+            required: false,
+            conflict: false,
+            work: None,
+            inner: MemoryInbox::sample(),
+        };
+        let mut inbox = Inbox::new(allowed);
+
+        assert!(inbox.writes_allowed());
+        assert_eq!(inbox.complete(1), Ok(()));
+        assert!(inbox.items()[0].done);
+        assert_eq!(inbox.save_preference(None, 0), Ok(Preference::new(None, 7)));
+    }
+
+    #[test]
+    fn wrapper_blocks_writes_when_required_probe_is_absent() {
+        let stub = ProbeStub {
+            probe: None,
+            required: true,
+            conflict: false,
+            work: None,
+            inner: MemoryInbox::sample(),
+        };
+        let mut inbox = Inbox::new(stub);
+        let blocked = "writes blocked: version unverified: no probe has completed";
+
+        assert!(!inbox.writes_allowed());
+        assert_eq!(inbox.complete(1), Err(blocked.to_string()));
+        assert!(!inbox.items()[0].done);
+        assert_eq!(inbox.save_preference(None, 0), Err(blocked.to_string()));
+        assert_eq!(inbox.retry_pending(1), Err(blocked.to_string()));
+        assert_eq!(inbox.flush_pending(), Err(blocked.to_string()));
+    }
+
+    fn allowed_stub() -> ProbeStub {
+        ProbeStub {
+            probe: Some(ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            }),
+            required: false,
+            conflict: false,
+            work: Some(WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+            )),
+            inner: MemoryInbox::sample(),
+        }
+    }
+
+    #[test]
+    fn server_change_blocks_writes_until_reconnect_with_fresh_context() {
+        let mut inbox = Inbox::new(allowed_stub());
+        let stale =
+            "writes blocked: stale work context after server change: reconnect required";
+
+        inbox.change_server("https://a.example");
+        assert_eq!(inbox.complete(1), Ok(()));
+        inbox.change_server("https://b.example");
+        assert!(inbox.context_conflict());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(inbox.complete(2), Err(stale.to_string()));
+        assert!(!inbox.items()[1].done);
+        assert_eq!(inbox.refresh(), Err(stale.to_string()));
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.complete(2), Ok(()));
+        assert!(inbox.items()[1].done);
+    }
+
+    #[test]
+    fn reconnect_stays_pending_under_incompatible_probe() {
+        let mut stub = allowed_stub();
+        stub.probe = Some(ClientProbe {
+            compatible: false,
+            writes_allowed: false,
+            reason: "client api 1..1 does not overlap server api 2..3".to_owned(),
+        });
+        stub.work = Some(WorkContext::new(
+            false,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: client api 1..1 does not overlap server api 2..3".to_string())
+        );
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        inbox.inner.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: true,
+            reason: String::new(),
+        });
+        inbox.inner.work = Some(WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    #[test]
+    fn reconnect_stays_pending_without_any_probe() {
+        let mut stub = allowed_stub();
+        stub.probe = None;
+        stub.required = true;
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: version unverified: no probe has completed".to_string())
+        );
+        assert!(inbox.context_conflict());
+    }
+
+    #[test]
+    fn reconnect_stays_pending_until_fresh_work_context_is_valid() {
+        let mut stub = allowed_stub();
+        stub.work = Some(WorkContext::new(
+            false,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: stale work context after server change".to_string())
+        );
+        assert!(!inbox.items()[0].done);
+        inbox.inner.work = Some(WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    #[test]
+    fn same_server_change_keeps_writes_open() {
+        let mut inbox = Inbox::new(allowed_stub());
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://a.example/");
+        inbox.change_server("");
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    #[test]
+    fn conflict_port_blocks_writes_despite_allowed_probe() {
+        let mut stub = allowed_stub();
+        stub.conflict = true;
+        let mut inbox = Inbox::new(stub);
+
+        assert!(inbox.context_conflict());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing".to_string())
+        );
+        assert!(!inbox.items()[0].done);
     }
 
     #[test]

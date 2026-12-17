@@ -43,11 +43,74 @@ pub struct ScenarioPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecLine {
+    pub product_id: String,
+    pub quantity: String,
+    pub substitution_group: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecOp {
+    pub resource_id: String,
+    pub name: String,
+    pub setup_minutes: i64,
+    pub run_minutes_per_batch: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateSpec {
+    pub name: String,
+    pub mode: String,
+    pub output_product_id: String,
+    pub batch_quantity: String,
+    pub expected_yield_bps: i64,
+    pub lines: Vec<SpecLine>,
+    pub operations: Vec<SpecOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalculateScenario {
+    pub warehouse_id: String,
+    pub specification_id: String,
+    pub specification_version: i64,
+    pub demand_quantity: String,
+    pub due_date: String,
+    pub start_date: Option<String>,
+    pub capacity_minutes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalculateCommand {
+    pub id: String,
+    pub recommendation_id: String,
+    pub status: String,
+    pub version: i64,
+    pub feasible_date: String,
+    pub required_minutes: i64,
+    pub shortage_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManufacturingError {
     Unauthorized,
     NotFound,
     Unavailable(String),
     Invalid(String),
+    Conflict(String),
 }
 
 impl fmt::Display for ManufacturingError {
@@ -57,6 +120,7 @@ impl fmt::Display for ManufacturingError {
             ManufacturingError::NotFound => write!(f, "not found"),
             ManufacturingError::Unavailable(message) => write!(f, "unavailable: {message}"),
             ManufacturingError::Invalid(message) => write!(f, "invalid request: {message}"),
+            ManufacturingError::Conflict(message) => write!(f, "conflict: {message}"),
         }
     }
 }
@@ -70,6 +134,55 @@ pub trait ManufacturingPort: Send + Sync {
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>>;
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage>;
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>>;
+
+    fn create_spec<'a>(&'a self, _input: &'a CreateSpec, _key: &'a str) -> Fut<'a, SpecCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "specification creation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn review_spec<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, SpecCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "specification review is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn calculate_scenario<'a>(
+        &'a self,
+        _input: &'a CalculateScenario,
+        _key: &'a str,
+    ) -> Fut<'a, CalculateCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning scenario calculation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_scenario<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ScenarioCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "planning scenario cancellation is unavailable here".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -173,6 +286,34 @@ impl<T: Transport> HttpManufacturingPort<T> {
         Err(map_status(reply.status, &reply.body))
     }
 
+    fn post(
+        &self,
+        suffix: &str,
+        key: &str,
+        body: &Value,
+    ) -> Result<TransportResponse, ManufacturingError> {
+        if self.slug.is_empty() {
+            return Err(ManufacturingError::Invalid(
+                "holding slug is required".into(),
+            ));
+        }
+        check_key(key)?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let text = serde_json::to_string(body)
+            .map_err(|error| ManufacturingError::Unavailable(error.to_string()))?;
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, &text)
+            .map_err(ManufacturingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
     fn check_record(&self, id: &str, missing: &str) -> Result<(), ManufacturingError> {
         if id.is_empty() {
             return Err(ManufacturingError::Invalid(missing.into()));
@@ -186,11 +327,26 @@ impl<T: Transport> HttpManufacturingPort<T> {
     }
 }
 
+fn check_key(key: &str) -> Result<(), ManufacturingError> {
+    let valid = (8..=180).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte));
+    if valid {
+        Ok(())
+    } else {
+        Err(ManufacturingError::Invalid(
+            "Use a valid Idempotency-Key for this action.".to_owned(),
+        ))
+    }
+}
+
 fn map_status(status: u16, body: &str) -> ManufacturingError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
         401 | 403 => ManufacturingError::Unauthorized,
         404 => ManufacturingError::NotFound,
+        409 => ManufacturingError::Conflict(message),
         400 | 422 => ManufacturingError::Invalid(message),
         _ => ManufacturingError::Unavailable(message),
     }
@@ -295,6 +451,93 @@ fn scenarios_of(rows: &[Value]) -> Result<Vec<Scenario>, ManufacturingError> {
         .collect()
 }
 
+fn command_of(body: &str) -> Result<SpecCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed = || ManufacturingError::Unavailable("malformed specification command result".to_owned());
+    Ok(SpecCommand {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        status: data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        version: data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?,
+    })
+}
+
+fn calculate_of(body: &str) -> Result<CalculateCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed = || ManufacturingError::Unavailable("malformed planning command result".to_owned());
+    Ok(CalculateCommand {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        recommendation_id: data
+            .get("recommendationId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        status: data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        version: data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?,
+        feasible_date: data
+            .get("feasibleDate")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?
+            .to_owned(),
+        required_minutes: data
+            .get("requiredMinutes")
+            .and_then(Value::as_i64)
+            .ok_or_else(malformed)?,
+        shortage_count: data
+            .get("shortages")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .ok_or_else(malformed)?,
+    })
+}
+
+fn scenario_command_of(body: &str) -> Result<ScenarioCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed = || ManufacturingError::Unavailable("malformed planning command result".to_owned());
+    Ok(ScenarioCommand {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        status: data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?
+            .to_owned(),
+        version: data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?,
+    })
+}
+
+fn reason_ok(reason: &str) -> bool {
+    let trimmed = reason.trim();
+    (3..=3000).contains(&trimmed.chars().count())
+        && trimmed.len() <= 3000
+        && !trimmed.chars().any(char::is_control)
+}
+
 fn data_of(body: &str) -> Result<Value, ManufacturingError> {
     let root: Value = serde_json::from_str(body)
         .map_err(|error| ManufacturingError::Unavailable(error.to_string()))?;
@@ -341,6 +584,168 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 Err(ManufacturingError::NotFound) => Ok(None),
                 Err(error) => Err(error),
             }
+        })
+    }
+
+    fn create_spec<'a>(&'a self, input: &'a CreateSpec, key: &'a str) -> Fut<'a, SpecCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            let lines: Vec<Value> = input
+                .lines
+                .iter()
+                .map(|line| {
+                    let mut row = serde_json::json!({
+                        "productId": line.product_id,
+                        "quantity": line.quantity,
+                    });
+                    if let Some(group) = &line.substitution_group {
+                        row["substitutionGroup"] = Value::String(group.clone());
+                    }
+                    row
+                })
+                .collect();
+            let operations: Vec<Value> = input
+                .operations
+                .iter()
+                .map(|operation| {
+                    serde_json::json!({
+                        "resourceId": operation.resource_id,
+                        "name": operation.name,
+                        "setupMinutes": operation.setup_minutes,
+                        "runMinutesPerBatch": operation.run_minutes_per_batch,
+                    })
+                })
+                .collect();
+            let body = serde_json::json!({
+                "name": input.name,
+                "mode": input.mode,
+                "outputProductId": input.output_product_id,
+                "batchQuantity": input.batch_quantity,
+                "expectedYieldBps": input.expected_yield_bps,
+                "lines": lines,
+                "operations": operations,
+            });
+            let reply = self.post("/manufacturing/specifications", key, &body)?;
+            command_of(&reply.body)
+        })
+    }
+
+    fn review_spec<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SpecCommand> {
+        Box::pin(async move {
+            self.check_record(id, "specification id is required")?;
+            check_key(key)?;
+            if !matches!(action, "approve" | "reject" | "retire") {
+                return Err(ManufacturingError::Invalid(
+                    "choose approve, reject or retire".to_owned(),
+                ));
+            }
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the specification before reviewing".to_owned(),
+                ));
+            }
+            if !reason_ok(reason) {
+                return Err(ManufacturingError::Invalid(
+                    "give a review reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": action,
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+            });
+            let suffix = format!("/manufacturing/specifications/{}", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            command_of(&reply.body)
+        })
+    }
+
+    fn calculate_scenario<'a>(
+        &'a self,
+        input: &'a CalculateScenario,
+        key: &'a str,
+    ) -> Fut<'a, CalculateCommand> {
+        Box::pin(async move {
+            check_key(key)?;
+            if input.warehouse_id.trim().is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "warehouse id is required".to_owned(),
+                ));
+            }
+            if input.specification_id.trim().is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "specification id is required".to_owned(),
+                ));
+            }
+            if input.specification_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the approved specification before calculating".to_owned(),
+                ));
+            }
+            if input.demand_quantity.trim().is_empty() {
+                return Err(ManufacturingError::Invalid(
+                    "demand quantity is required".to_owned(),
+                ));
+            }
+            if input.due_date.trim().is_empty() {
+                return Err(ManufacturingError::Invalid("due date is required".to_owned()));
+            }
+            if input.capacity_minutes < 0 {
+                return Err(ManufacturingError::Invalid(
+                    "capacity minutes must be zero or more".to_owned(),
+                ));
+            }
+            let mut body = serde_json::json!({
+                "warehouseId": input.warehouse_id,
+                "specificationId": input.specification_id,
+                "specificationVersion": input.specification_version,
+                "demandQuantity": input.demand_quantity,
+                "dueDate": input.due_date,
+                "capacityMinutes": input.capacity_minutes,
+            });
+            if let Some(start) = &input.start_date {
+                body["startDate"] = Value::String(start.clone());
+            }
+            let reply = self.post("/planning/scenarios", key, &body)?;
+            calculate_of(&reply.body)
+        })
+    }
+
+    fn cancel_scenario<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ScenarioCommand> {
+        Box::pin(async move {
+            self.check_record(id, "planning scenario id is required")?;
+            check_key(key)?;
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the planning scenario before cancelling".to_owned(),
+                ));
+            }
+            if !reason_ok(reason) {
+                return Err(ManufacturingError::Invalid(
+                    "give a cancellation reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": "cancel",
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+            });
+            let suffix = format!("/planning/scenarios/{}", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            scenario_command_of(&reply.body)
         })
     }
 }

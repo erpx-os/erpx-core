@@ -169,6 +169,108 @@ pub fn pick_run(page: &RunPage, id: &str) -> Pick {
     }
 }
 
+pub fn is_restricted(person: &Person) -> bool {
+    person.name.trim().is_empty()
+        && person.email.trim().is_empty()
+        && person.job_title.trim().is_empty()
+        && person.branch.trim().is_empty()
+        && person.state.trim().is_empty()
+}
+
+fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let value = value.trim().to_owned();
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn branches_of(page: &PersonPage) -> Vec<String> {
+    distinct(page.items.iter().map(|person| person.branch.clone()))
+}
+
+pub fn states_of(page: &PersonPage) -> Vec<String> {
+    distinct(page.items.iter().map(|person| person.state.clone()))
+}
+
+pub fn filter_people(page: &PersonPage, query: &str, branch: &str, state: &str) -> Vec<Person> {
+    let needle = query.trim().to_lowercase();
+    let branch = branch.trim();
+    let state = state.trim();
+    page.items
+        .iter()
+        .filter(|person| branch.is_empty() || person.branch == branch)
+        .filter(|person| state.is_empty() || person.state.eq_ignore_ascii_case(state))
+        .filter(|person| {
+            needle.is_empty()
+                || [person.id.as_str(), person.name.as_str(), person.email.as_str(), person.job_title.as_str(), person.branch.as_str(), person.state.as_str()]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn run_states_of(page: &RunPage) -> Vec<String> {
+    distinct(page.items.iter().map(|run| run.state.clone()))
+}
+
+pub fn filter_runs(page: &RunPage, query: &str, state: &str) -> Vec<Run> {
+    let needle = query.trim().to_lowercase();
+    let state = state.trim();
+    page.items
+        .iter()
+        .filter(|run| state.is_empty() || run.state.eq_ignore_ascii_case(state))
+        .filter(|run| {
+            needle.is_empty()
+                || [
+                    run.id.as_str(),
+                    run.period_start.as_str(),
+                    run.period_end.as_str(),
+                    run.pay_date.as_str(),
+                    run.currency.as_str(),
+                    run.state.as_str(),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub const PAGE_SIZE: usize = 20;
+
+pub fn page_count(total: usize) -> usize {
+    if total == 0 {
+        0
+    } else {
+        total.div_ceil(PAGE_SIZE)
+    }
+}
+
+pub fn clamp_page(total: usize, page: usize) -> usize {
+    let count = page_count(total);
+    if count == 0 {
+        0
+    } else {
+        page.min(count - 1)
+    }
+}
+
+pub fn page_slice<T: Clone>(items: &[T], page: usize) -> Vec<T> {
+    let page = clamp_page(items.len(), page);
+    let start = page * PAGE_SIZE;
+    if start >= items.len() {
+        return Vec::new();
+    }
+    let end = (start + PAGE_SIZE).min(items.len());
+    items[start..end].to_vec()
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -238,6 +340,72 @@ fn run_detail(run: &Run) -> Element {
     }
 }
 
+fn restricted_notice() -> Element {
+    rsx! {
+        div { class: "ppl-notice", role: "note",
+            p { class: "ppl-notice-title", "Restricted profile" }
+            p { class: "ppl-muted", "The full personnel record is restricted for your access. Only the personnel reference is available." }
+        }
+    }
+}
+
+fn directory_detail(person: &Person, note: &str, retry: Callback<()>, show_retry: bool) -> Element {
+    rsx! {
+        div {
+            p { class: "ppl-notice-text", role: "note", "{note}" }
+            if show_retry {
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try full record again"
+                }
+            }
+            {person_detail(person)}
+        }
+    }
+}
+
+fn run_directory_detail(run: &Run, note: &str, retry: Callback<()>, show_retry: bool) -> Element {
+    rsx! {
+        div {
+            p { class: "ppl-notice-text", role: "note", "{note}" }
+            if show_retry {
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try full record again"
+                }
+            }
+            {run_detail(run)}
+        }
+    }
+}
+
+fn pager(total: usize, page: usize, prev: Callback<()>, next: Callback<()>) -> Element {
+    let count = page_count(total);
+    let page = clamp_page(total, page);
+    let label = page + 1;
+    rsx! {
+        if count > 1 {
+            div { class: "ppl-pager",
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    disabled: page == 0,
+                    onclick: move |_| prev.call(()),
+                    "Previous"
+                }
+                span { class: "ppl-pager-label", aria_live: "polite", "Page {label} of {count}" }
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    disabled: page + 1 >= count,
+                    onclick: move |_| next.call(()),
+                    "Next"
+                }
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "ppl-empty",
@@ -295,6 +463,10 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         async move { p.list_people().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let mut branch_pick = use_signal(String::new);
+    let mut state_pick = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -307,14 +479,58 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
+    let query_text = query.read().clone();
+    let branch_text = branch_pick.read().clone();
+    let state_text = state_pick.read().clone();
+    let filtered_active = !query_text.trim().is_empty()
+        || !branch_text.trim().is_empty()
+        || !state_text.trim().is_empty();
+    let (page_people, branches, states) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            filter_people(page, &query_text, &branch_text, &state_text),
+            branches_of(page),
+            states_of(page),
+        ),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let total = match view((*got).as_ref()) {
+        View::Ready(page) => page.items.len(),
+        _ => 0,
+    };
+    let filtered_total = page_people.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
     let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (person_rows(page), None),
+        View::Ready(_) => (
+            page_slice(&page_people, page_now)
+                .iter()
+                .map(person_row)
+                .collect::<Vec<Row>>(),
+            None,
+        ),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let listed = match (&want, view((*got).as_ref())) {
+        (Some(id), View::Ready(page)) => find_person(page, id).cloned(),
+        _ => None,
+    };
     let got_record = record.read();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        branch_pick.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -335,10 +551,89 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && total > 0 {
+                    div { class: "ppl-filters", role: "search",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-search", "Search people" }
+                            input {
+                                id: "ppl-search",
+                                class: "ppl-input",
+                                r#type: "search",
+                                placeholder: "Name, email, job, branch or state",
+                                value: "{query_text}",
+                                oninput: move |event| {
+                                    query.set(event.value());
+                                    page_no.set(0);
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Escape) {
+                                        query.set(String::new());
+                                        page_no.set(0);
+                                    }
+                                },
+                            }
+                        }
+                        if branches.len() > 1 {
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-branch", "Branch" }
+                                select {
+                                    id: "ppl-branch",
+                                    class: "ppl-input",
+                                    value: "{branch_text}",
+                                    onchange: move |event| {
+                                        branch_pick.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    option { value: "", "All branches" }
+                                    for branch in branches.clone() {
+                                        option { key: "{branch}", value: "{branch}", "{branch}" }
+                                    }
+                                }
+                            }
+                        }
+                        if states.len() > 1 {
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-state", "State" }
+                                select {
+                                    id: "ppl-state",
+                                    class: "ppl-input",
+                                    value: "{state_text}",
+                                    onchange: move |event| {
+                                        state_pick.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    option { value: "", "All states" }
+                                    for state in states.clone() {
+                                        option { key: "{state}", value: "{state}", "{state}" }
+                                    }
+                                }
+                            }
+                        }
+                        if filtered_active {
+                            button {
+                                class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                onclick: move |_| clear_filters.call(()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                    p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {total} people" }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ppl-empty",
                         p { class: "ppl-empty-title", "No people yet" }
                         p { class: "ppl-muted", "People will appear here as soon as they arrive." }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "No people match" }
+                        p { class: "ppl-muted", "Try a different search or clear the filters." }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| clear_filters.call(()),
+                            "Clear search"
+                        }
                     }
                 }
                 div { class: "ppl-rows",
@@ -356,15 +651,46 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if !waiting && list_error.is_none() {
+                    {pager(filtered_total, page_now, prev_page, next_page)}
+                }
             }
             if let Some(id) = &want {
-                section { class: "ppl-card", aria_label: "Person record",
-                    h2 { class: "ppl-h2", "Person {id}" }
+                section { class: "ppl-card ppl-detail", aria_label: "Person record",
+                    div { class: "ppl-detail-head",
+                        h2 { class: "ppl-h2", "Person {id}" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| picked.set(None),
+                            "Close"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(person)) => person_detail(person),
-                        View::Ready(None) => not_found("Person not found"),
+                        View::Wait => match &listed {
+                            Some(person) => directory_detail(person, "Loading full record…", retry_record, false),
+                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
+                        View::Fail(error) => match (&listed, error) {
+                            (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
+                            (Some(person), _) => directory_detail(person, "Full record unavailable. Showing directory details.", retry_record, true),
+                            (None, _) => fail_block(error, retry_record),
+                        },
+                        View::Ready(Some(person)) => {
+                            if is_restricted(person) {
+                                rsx! {
+                                    {restricted_notice()}
+                                    dl { class: "ppl-fields",
+                                        div { class: "ppl-field", dt { "Person ID" } dd { "{person.id}" } }
+                                    }
+                                }
+                            } else {
+                                person_detail(person)
+                            }
+                        }
+                        View::Ready(None) => match &listed {
+                            Some(person) => directory_detail(person, "Full record not found. Showing directory details.", retry_record, true),
+                            None => not_found("Person not found"),
+                        },
                     }
                 }
             }
@@ -400,7 +726,18 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(person)) => person_detail(person),
+                    View::Ready(Some(person)) => {
+                        if is_restricted(person) {
+                            rsx! {
+                                {restricted_notice()}
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Person ID" } dd { "{person.id}" } }
+                                }
+                            }
+                        } else {
+                            person_detail(person)
+                        }
+                    }
                     View::Ready(None) => not_found("Person not found"),
                 }
             }
@@ -416,6 +753,9 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         async move { p.list_runs().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let mut state_pick = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -428,14 +768,50 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
+    let query_text = query.read().clone();
+    let state_text = state_pick.read().clone();
+    let filtered_active = !query_text.trim().is_empty() || !state_text.trim().is_empty();
+    let (page_runs, state_options) = match view((*got).as_ref()) {
+        View::Ready(page) => (filter_runs(page, &query_text, &state_text), run_states_of(page)),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let total = match view((*got).as_ref()) {
+        View::Ready(page) => page.items.len(),
+        _ => 0,
+    };
+    let filtered_total = page_runs.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
     let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (run_rows(page), None),
+        View::Ready(_) => (
+            page_slice(&page_runs, page_now)
+                .iter()
+                .map(run_row)
+                .collect::<Vec<Row>>(),
+            None,
+        ),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let listed = match (&want, view((*got).as_ref())) {
+        (Some(id), View::Ready(page)) => find_run(page, id).cloned(),
+        _ => None,
+    };
     let got_record = record.read();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -456,10 +832,71 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && total > 0 {
+                    div { class: "ppl-filters", role: "search",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ppl-run-search", "Search payroll runs" }
+                            input {
+                                id: "ppl-run-search",
+                                class: "ppl-input",
+                                r#type: "search",
+                                placeholder: "Period, pay date, currency or state",
+                                value: "{query_text}",
+                                oninput: move |event| {
+                                    query.set(event.value());
+                                    page_no.set(0);
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Escape) {
+                                        query.set(String::new());
+                                        page_no.set(0);
+                                    }
+                                },
+                            }
+                        }
+                        if state_options.len() > 1 {
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-run-state", "State" }
+                                select {
+                                    id: "ppl-run-state",
+                                    class: "ppl-input",
+                                    value: "{state_text}",
+                                    onchange: move |event| {
+                                        state_pick.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    option { value: "", "All states" }
+                                    for state in state_options.clone() {
+                                        option { key: "{state}", value: "{state}", "{state}" }
+                                    }
+                                }
+                            }
+                        }
+                        if filtered_active {
+                            button {
+                                class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                onclick: move |_| clear_filters.call(()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                    p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {total} payroll runs" }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ppl-empty",
                         p { class: "ppl-empty-title", "No payroll runs yet" }
                         p { class: "ppl-muted", "New payroll runs will appear here as soon as they arrive." }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "No payroll runs match" }
+                        p { class: "ppl-muted", "Try a different search or clear the filters." }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| clear_filters.call(()),
+                            "Clear search"
+                        }
                     }
                 }
                 div { class: "ppl-rows",
@@ -477,15 +914,35 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if !waiting && list_error.is_none() {
+                    {pager(filtered_total, page_now, prev_page, next_page)}
+                }
             }
             if let Some(id) = &want {
-                section { class: "ppl-card", aria_label: "Payroll run record",
-                    h2 { class: "ppl-h2", "Payroll run {id}" }
+                section { class: "ppl-card ppl-detail", aria_label: "Payroll run record",
+                    div { class: "ppl-detail-head",
+                        h2 { class: "ppl-h2", "Payroll run {id}" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| picked.set(None),
+                            "Close"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Wait => match &listed {
+                            Some(run) => run_directory_detail(run, "Loading full record…", retry_record, false),
+                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
+                        View::Fail(error) => match (&listed, error) {
+                            (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
+                            (Some(run), _) => run_directory_detail(run, "Full record unavailable. Showing directory details.", retry_record, true),
+                            (None, _) => fail_block(error, retry_record),
+                        },
                         View::Ready(Some(run)) => run_detail(run),
-                        View::Ready(None) => not_found("Payroll run not found"),
+                        View::Ready(None) => match &listed {
+                            Some(run) => run_directory_detail(run, "Full record not found. Showing directory details.", retry_record, true),
+                            None => not_found("Payroll run not found"),
+                        },
                     }
                 }
             }

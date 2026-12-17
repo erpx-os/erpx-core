@@ -6,7 +6,8 @@ use crate::domain::field_sharing::{
     AppGrantBatchOutcome, CommandIntent, CommandReceipt, FieldAccess, FieldAccessGrant, FieldClass,
     FieldDisposition, FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair,
     PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
-    PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness, app_grant_invalid,
+    PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
+    app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
     field_policy_invalid, pair_revision_stale, transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -23,6 +24,15 @@ fn stored_invalid() -> FieldSharingError {
         FailureKind::Unavailable,
         "FIELD_SHARING_STORED_INVALID",
         "The stored installation pair record is unavailable.",
+    )
+    .into()
+}
+
+fn command_conflict() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAIR_COMMAND_CONFLICT",
+        "This pair command was already recorded with different content.",
     )
     .into()
 }
@@ -470,7 +480,7 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
                  effective_at=EXCLUDED.effective_at,expires_at=EXCLUDED.expires_at,\
                  decided_at=EXCLUDED.decided_at,terminal_at=EXCLUDED.terminal_at,\
                  updated_at=EXCLUDED.updated_at \
-                 WHERE installation_pairs.version = EXCLUDED.version - 1",
+                 WHERE installation_pairs.version = EXCLUDED.version - 1 AND installation_pairs.state NOT IN ('revoked', 'detached')",
             )
             .bind(pair.id.as_str())
             .bind(pair.holding_id.as_str())
@@ -545,19 +555,22 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
 
     fn save_app_grants<'a>(
         &'a mut self,
-        _pair_id: &'a str,
+        pair_id: &'a str,
         grants: &'a [PairAppGrant],
     ) -> PairFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             for grant in grants {
                 grant.validate()?;
+                if grant.pair_id.as_str() != pair_id {
+                    return Err(app_grant_invalid().into());
+                }
                 let directions: Vec<&str> = grant
                     .directions
                     .iter()
                     .map(|value| value.as_str())
                     .collect();
-                sqlx::query(
+                let written = sqlx::query(
                     "INSERT INTO installation_pair_app_grants(pair_id,package_id,directions,\
                      permission_ids,grant_revision,state,version,created_at,updated_at) \
                      VALUES($1,$2,$3,$4,$5,$6,$7,\
@@ -567,11 +580,12 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
                      directions=EXCLUDED.directions,permission_ids=EXCLUDED.permission_ids,\
                      grant_revision=EXCLUDED.grant_revision,state=EXCLUDED.state,\
                      version=EXCLUDED.version,updated_at=EXCLUDED.updated_at \
-                     WHERE installation_pair_app_grants.directions IS DISTINCT FROM EXCLUDED.directions \
+                     WHERE (installation_pair_app_grants.directions IS DISTINCT FROM EXCLUDED.directions \
                      OR installation_pair_app_grants.permission_ids IS DISTINCT FROM EXCLUDED.permission_ids \
                      OR installation_pair_app_grants.grant_revision IS DISTINCT FROM EXCLUDED.grant_revision \
                      OR installation_pair_app_grants.state IS DISTINCT FROM EXCLUDED.state \
-                     OR installation_pair_app_grants.version IS DISTINCT FROM EXCLUDED.version",
+                     OR installation_pair_app_grants.version IS DISTINCT FROM EXCLUDED.version) \
+                     AND EXCLUDED.version > installation_pair_app_grants.version",
                 )
                 .bind(grant.pair_id.as_str())
                 .bind(&grant.package_id)
@@ -582,6 +596,20 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
                 .bind(grant.version)
                 .execute(&mut *self.connection)
                 .await?;
+                if written.rows_affected() == 0 {
+                    let row = sqlx::query(
+                        "SELECT pair_id,package_id,directions,permission_ids,grant_revision,state,version \
+                         FROM installation_pair_app_grants WHERE pair_id=$1 AND package_id=$2",
+                    )
+                    .bind(grant.pair_id.as_str())
+                    .bind(&grant.package_id)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+                    let stored = row.as_ref().map(map_grant).transpose()?;
+                    if stored.as_ref() != Some(grant) {
+                        return Err(app_grant_version_stale().into());
+                    }
+                }
             }
             Ok(())
         })
@@ -631,16 +659,23 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             else {
                 return Err(app_grant_invalid().into());
             };
+            for grant in &receipt.outcome.grants {
+                grant.validate()?;
+                if grant.pair_id.as_str() != pair_id {
+                    return Err(app_grant_invalid().into());
+                }
+            }
             let payload = serde_json::json!({
                 "revision": receipt.outcome.revision,
                 "grants": receipt.outcome.grants,
             });
             let grants = serde_json::to_string(&payload).map_err(|_| app_grant_invalid())?;
-            sqlx::query(
+            let written = sqlx::query(
                 "INSERT INTO installation_pair_app_grant_batches(idempotency_key,digest,pair_id,\
                  revision,grants,created_at) \
                  VALUES($1,$2,$3,$4,$5::jsonb,\
-                 floor(extract(epoch from clock_timestamp())*1000)::bigint)",
+                 floor(extract(epoch from clock_timestamp())*1000)::bigint) \
+                 ON CONFLICT(idempotency_key) DO NOTHING",
             )
             .bind(&receipt.key)
             .bind(&receipt.digest)
@@ -649,6 +684,28 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             .bind(grants)
             .execute(&mut *self.connection)
             .await?;
+            if written.rows_affected() == 0 {
+                let row = sqlx::query(
+                    "SELECT digest,grants FROM installation_pair_app_grant_batches \
+                     WHERE idempotency_key=$1",
+                )
+                .bind(&receipt.key)
+                .fetch_optional(&mut *self.connection)
+                .await?;
+                let Some(row) = row else {
+                    return Err(stored_invalid());
+                };
+                let stored: StoredOutcome =
+                    serde_json::from_value(row.try_get::<serde_json::Value, _>("grants")?)
+                        .map_err(|_| stored_invalid())?;
+                let digest: String = row.try_get("digest")?;
+                if digest != receipt.digest
+                    || stored.revision != receipt.outcome.revision
+                    || stored.grants != receipt.outcome.grants
+                {
+                    return Err(app_grant_idempotency_conflict().into());
+                }
+            }
             Ok(())
         })
     }
@@ -778,16 +835,44 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             .bind(fields_json)
             .execute(&mut *self.connection)
             .await?;
-            if let Some(sent_at) = intent.sent_at {
-                sqlx::query(
-                    "UPDATE installation_pair_commands SET sent_at=$1 \
-                     WHERE command_id=$2 AND payload_hash=$3 AND sent_at IS NULL",
-                )
-                .bind(sent_at)
-                .bind(&intent.command_id)
-                .bind(&intent.payload_hash)
-                .execute(&mut *self.connection)
-                .await?;
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,company_id,package_id,kind,purpose,payload_hash,\
+                 grant_revision,prepared_at,sent_at,fields \
+                 FROM installation_pair_commands WHERE command_id=$1 FOR UPDATE",
+            )
+            .bind(&intent.command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(stored_invalid());
+            };
+            let stored = map_intent(&row)?;
+            let exact = stored.pair_id == intent.pair_id
+                && stored.company_id == intent.company_id
+                && stored.package_id == intent.package_id
+                && stored.kind == intent.kind
+                && stored.purpose == intent.purpose
+                && stored.payload_hash == intent.payload_hash
+                && stored.grant_revision == intent.grant_revision
+                && stored.prepared_at == intent.prepared_at
+                && stored.fields == intent.fields;
+            let restamped = stored.sent_at.is_some()
+                && intent.sent_at.is_some()
+                && intent.sent_at != stored.sent_at;
+            if !exact && !restamped {
+                return Err(command_conflict());
+            }
+            if exact && stored.sent_at.is_none() {
+                if let Some(sent_at) = intent.sent_at {
+                    sqlx::query(
+                        "UPDATE installation_pair_commands SET sent_at=$1 \
+                         WHERE command_id=$2 AND sent_at IS NULL",
+                    )
+                    .bind(sent_at)
+                    .bind(&intent.command_id)
+                    .execute(&mut *self.connection)
+                    .await?;
+                }
             }
             Ok(())
         })
@@ -818,7 +903,7 @@ impl PairCommandRepository for PgFieldSharing<'_> {
         Box::pin(async move {
             self.ready().await?;
             receipt.validate()?;
-            sqlx::query(
+            let written = sqlx::query(
                 "INSERT INTO installation_pair_command_receipts(command_id,pair_id,package_id,\
                  kind,payload_hash,outcome,reason,recorded_at,checked_at) \
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) \
@@ -835,7 +920,61 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             .bind(receipt.checked_at)
             .execute(&mut *self.connection)
             .await?;
+            if written.rows_affected() == 1 {
+                return Ok(());
+            }
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,package_id,kind,payload_hash,outcome,reason,\
+                 recorded_at,checked_at FROM installation_pair_command_receipts \
+                 WHERE command_id=$1 FOR UPDATE",
+            )
+            .bind(&receipt.command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(stored_invalid());
+            };
+            let stored = map_receipt(&row)?;
+            if stored.pair_id != receipt.pair_id
+                || stored.package_id != receipt.package_id
+                || stored.kind != receipt.kind
+                || stored.payload_hash != receipt.payload_hash
+                || stored.outcome != receipt.outcome
+            {
+                return Err(command_conflict());
+            }
+            if receipt.checked_at > stored.checked_at {
+                sqlx::query(
+                    "UPDATE installation_pair_command_receipts SET checked_at=$1 \
+                     WHERE command_id=$2 AND checked_at < $1",
+                )
+                .bind(receipt.checked_at)
+                .bind(&receipt.command_id)
+                .execute(&mut *self.connection)
+                .await?;
+            }
             Ok(())
+        })
+    }
+
+    fn load_queued_command_intents<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<CommandIntent>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let rows = sqlx::query(
+                "SELECT c.command_id,c.pair_id,c.company_id,c.package_id,c.kind,c.purpose,\
+                 c.payload_hash,c.grant_revision,c.prepared_at,c.sent_at,c.fields \
+                 FROM installation_pair_commands c WHERE c.pair_id=$1 AND NOT EXISTS \
+                 (SELECT 1 FROM installation_pair_command_receipts r \
+                 WHERE r.command_id=c.command_id) \
+                 ORDER BY c.prepared_at,c.command_id FOR UPDATE OF c SKIP LOCKED",
+            )
+            .bind(pair_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            rows.iter().map(map_intent).collect()
         })
     }
 }

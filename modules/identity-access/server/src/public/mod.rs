@@ -91,6 +91,17 @@ pub mod work_admission;
 
 pub mod effective_authority;
 pub mod field_sharing;
+pub mod field_sharing_replay {
+    pub use crate::application::field_sharing::{
+        QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, drain_pair_command_queue,
+        reconcile_queued_pair_commands,
+    };
+    pub use crate::domain::field_sharing::{
+        CentralCopyRetention, FieldRevocationTombstone, RevocationScope, field_revoked,
+        pending_tombstones_since, require_field_not_revoked, revocation_tombstone_invalid,
+        validate_revocation_tombstones,
+    };
+}
 pub mod release_reviewers;
 
 pub mod account_revocation;

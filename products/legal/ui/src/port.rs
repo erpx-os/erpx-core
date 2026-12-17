@@ -36,6 +36,21 @@ pub struct LegalDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordFacts {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub can_edit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
     NotFound,
@@ -58,11 +73,149 @@ impl std::error::Error for LegalError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, LegalError>> + Send + 'a>>;
 
+pub const KINDS: [&str; 12] = [
+    "request",
+    "matter",
+    "contract",
+    "obligation",
+    "compliance",
+    "license",
+    "corporate",
+    "ip",
+    "privacy",
+    "counsel",
+    "template",
+    "rule",
+];
+
+pub fn valid_kind(kind: &str) -> bool {
+    KINDS.contains(&kind)
+}
+
+const TRANSITIONS: [(&str, &[&str]); 11] = [
+    ("draft", &["review", "cancelled"]),
+    ("review", &["draft", "approval", "rejected"]),
+    ("approval", &["draft", "approved", "rejected"]),
+    ("approved", &["active", "draft"]),
+    ("active", &["completed", "closed", "expired", "terminated"]),
+    ("completed", &["active", "archived"]),
+    ("closed", &["active", "archived"]),
+    ("expired", &["draft", "archived"]),
+    ("terminated", &["archived"]),
+    ("rejected", &["draft", "archived"]),
+    ("cancelled", &["draft", "archived"]),
+];
+
+pub fn next_states(kind: &str, state: &str) -> Vec<&'static str> {
+    if kind == "contract" {
+        match state {
+            "approval" => return vec!["draft", "approved", "rejected"],
+            "approved" => return vec!["draft"],
+            "signing" => return vec!["cancelled"],
+            "executed" => return vec!["active"],
+            "active" => return vec!["expired", "terminated"],
+            _ => {}
+        }
+    }
+    TRANSITIONS
+        .iter()
+        .find(|(current, _)| *current == state)
+        .map(|(_, states)| states.to_vec())
+        .unwrap_or_default()
+}
+
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{0085}'))
+}
+
+pub fn checked_reason(reason: &str) -> Option<String> {
+    let reason = js_trim(reason);
+    if (3..=4000).contains(&reason.chars().count()) {
+        Some(reason.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn transition_key(id: &str, expected_version: i64, state: &str, reason: &str) -> String {
+    let version = expected_version.to_string();
+    let reason = js_trim(reason);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [id, version.as_str(), state, reason] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("legal-transition-{hash:016x}")
+}
+
 pub trait LegalPort: Send + Sync {
-    fn list_requests<'a>(&'a self, page: i64) -> Fut<'a, RecordPage>;
-    fn get_request<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>>;
-    fn list_contracts<'a>(&'a self, page: i64) -> Fut<'a, RecordPage>;
-    fn get_contract<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>>;
+    fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        match kind {
+            "request" => self.list_requests(page),
+            "contract" => self.list_contracts(page),
+            _ => Box::pin(async move {
+                Err(LegalError::Invalid(format!(
+                    "unsupported legal kind: {kind}"
+                )))
+            }),
+        }
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        match kind {
+            "request" => self.get_request(id),
+            "contract" => self.get_contract(id),
+            _ => Box::pin(async move {
+                Err(LegalError::Invalid(format!(
+                    "unsupported legal kind: {kind}"
+                )))
+            }),
+        }
+    }
+
+    fn list_requests<'a>(&'a self, page: i64) -> Fut<'a, RecordPage> {
+        self.list_kind("request", page)
+    }
+
+    fn get_request<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        self.get_kind("request", id)
+    }
+
+    fn list_contracts<'a>(&'a self, page: i64) -> Fut<'a, RecordPage> {
+        self.list_kind("contract", page)
+    }
+
+    fn get_contract<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        self.get_kind("contract", id)
+    }
+
+    fn facts_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordFacts>> {
+        let _ = (kind, id);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record state checks are unavailable".into(),
+            ))
+        })
+    }
+
+    fn transition_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        state: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, TransitionReceipt> {
+        let _ = (kind, id, state, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record state changes are unavailable".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -191,7 +344,12 @@ impl<T: Transport> HttpLegalPort<T> {
         }
     }
 
-    fn list_kind(&self, kind: &str, page: i64) -> Result<RecordPage, LegalError> {
+    fn fetch_list(&self, kind: &str, page: i64) -> Result<RecordPage, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
         if page < 1 {
             return Err(LegalError::Invalid("page must be at least 1".into()));
         }
@@ -230,7 +388,12 @@ impl<T: Transport> HttpLegalPort<T> {
         })
     }
 
-    fn get_kind(&self, kind: &str, id: &str) -> Result<Option<LegalDetail>, LegalError> {
+    fn fetch_get(&self, kind: &str, id: &str) -> Result<Option<LegalDetail>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
         if id.is_empty() {
             return Err(LegalError::Invalid("record id is required".into()));
         }
@@ -260,6 +423,151 @@ impl<T: Transport> HttpLegalPort<T> {
             comment_count: count_of(&data, "comments")?,
             record,
         }))
+    }
+
+    fn fetch_facts(&self, kind: &str, id: &str) -> Result<Option<RecordFacts>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let suffix = format!("/records/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let item = data
+            .get("item")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| LegalError::Unavailable("missing item in Legal response".into()))?;
+        let record = record_of(item).ok_or_else(|| {
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        })?;
+        if record.kind != kind {
+            return Ok(None);
+        }
+        if record.id != id {
+            return Err(LegalError::Unavailable(
+                "record id mismatch in Legal response".into(),
+            ));
+        }
+        let version = item
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|version| *version > 0)
+            .ok_or_else(|| {
+                LegalError::Unavailable("missing version in Legal response".into())
+            })?;
+        let can_edit = data
+            .get("can_edit")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                LegalError::Unavailable("missing can_edit in Legal response".into())
+            })?;
+        Ok(Some(RecordFacts {
+            id: record.id,
+            version,
+            state: record.state,
+            can_edit,
+        }))
+    }
+
+    fn post_command(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        if self.slug.is_empty() {
+            return Err(LegalError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url("/commands"), &headers, body)
+            .map_err(|message| LegalError::Unavailable(message))?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        let code = error_code(&reply.body);
+        let message = error_message(&reply.body).unwrap_or_else(|| format!("http {status}"));
+        if matches!(
+            code.as_deref(),
+            Some("PERMISSION_REQUIRED" | "ORIGIN_FORBIDDEN")
+        ) {
+            return Err(LegalError::Invalid(message));
+        }
+        Err(FetchError::Http {
+            status,
+            code,
+            message,
+        }
+        .into_error())
+    }
+
+    fn fetch_transition(
+        &self,
+        kind: &str,
+        id: &str,
+        state: &str,
+        reason: &str,
+    ) -> Result<TransitionReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        if state.is_empty() || state.len() > 40 || state.chars().any(char::is_control) {
+            return Err(LegalError::Invalid("choose the next state".into()));
+        }
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot change this record's state".into(),
+            ));
+        }
+        if !next_states(kind, &facts.state).contains(&state) {
+            return Err(LegalError::Invalid(format!(
+                "this record cannot move to {state} from {}",
+                facts.state
+            )));
+        }
+        let Some(next_version) = facts.version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "transition",
+            "id": id,
+            "expectedVersion": facts.version,
+            "state": state,
+            "reason": reason,
+        })
+        .to_string();
+        let key = transition_key(id, facts.version, state, &reason);
+        let reply = self.post_command(&body, &key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id) || seen_version != Some(next_version) || seen_state != Some(state) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal transition response".into(),
+            ));
+        }
+        Ok(TransitionReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: state.to_owned(),
+        })
     }
 }
 
@@ -362,19 +670,25 @@ fn data_of(body: &str) -> Result<Value, LegalError> {
 }
 
 impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
-    fn list_requests<'a>(&'a self, page: i64) -> Fut<'a, RecordPage> {
-        Box::pin(async move { self.list_kind("request", page) })
+    fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move { self.fetch_list(kind, page) })
     }
 
-    fn get_request<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
-        Box::pin(async move { self.get_kind("request", id) })
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        Box::pin(async move { self.fetch_get(kind, id) })
     }
 
-    fn list_contracts<'a>(&'a self, page: i64) -> Fut<'a, RecordPage> {
-        Box::pin(async move { self.list_kind("contract", page) })
+    fn facts_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordFacts>> {
+        Box::pin(async move { self.fetch_facts(kind, id) })
     }
 
-    fn get_contract<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
-        Box::pin(async move { self.get_kind("contract", id) })
+    fn transition_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        state: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, TransitionReceipt> {
+        Box::pin(async move { self.fetch_transition(kind, id, state, reason) })
     }
 }

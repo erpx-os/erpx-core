@@ -25,3 +25,13 @@
 .sup-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .sup-field dt{color:#62748a}
 .sup-field dd{margin:0;font-variant-numeric:tabular-nums}
+.sup-actions{margin-top:16px;border-top:1px solid #d8e0ea;padding-top:12px}
+.sup-action{display:flex;flex-direction:column;gap:2px;background:#fff;border:1px solid #b9cbdf;border-radius:10px;padding:12px;cursor:pointer;text-align:left;width:100%;color:#17202b;font-family:inherit;font-size:14px;margin-top:8px}
+.sup-action-active{background:#eef4fc;border-color:#1d5fb8}
+.sup-action:disabled{cursor:not-allowed;opacity:.6}
+.sup-action:focus-visible,.sup-btn:focus-visible,.sup-input:focus-visible,.sup-row:focus-visible{outline:2px solid #1d5fb8;outline-offset:1px}
+.sup-action-note{display:block;font-size:13px;color:#62748a}
+.sup-form-label{display:block;font-size:14px;font-weight:600;margin:12px 0;color:#17202b}
+.sup-input{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:10px 12px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;font-family:inherit;color:#17202b;background:#fff}
+.sup-done{padding:12px 0}
+@media (max-width:560px){.sup-field{flex-direction:column;gap:2px}.sup-root{padding:16px 12px 40px}}

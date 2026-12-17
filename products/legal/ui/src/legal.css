@@ -25,3 +25,17 @@
 .leg-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .leg-field dt{color:#62748a}
 .leg-field dd{margin:0;font-variant-numeric:tabular-nums}
+.leg-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+.leg-tools-hint{margin-left:auto}
+.leg-toggle{background:none;color:#1d5fb8;border:1px solid #b9cbdf;border-radius:999px;padding:8px 14px;cursor:pointer;font-size:13px}
+.leg-toggle[aria-pressed="true"]{background:#eef4fc;border-color:#1d5fb8;color:#17202b;font-weight:600}
+.leg-pager{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid #e6ecf2}
+.leg-btn:disabled{opacity:.45;cursor:not-allowed}
+.leg-row:focus-visible,.leg-btn:focus-visible,.leg-toggle:focus-visible,.leg-input:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.leg-transition{border-top:1px solid #e6ecf2;margin-top:16px;padding-top:4px}
+.leg-h3{font-size:16px;margin:16px 0 8px}
+.leg-form-label{display:block;font-size:13px;color:#62748a;margin-top:12px}
+.leg-input{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px 12px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;font-family:inherit;color:#17202b;background:#fff}
+.leg-form-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.leg-done{padding:12px 0}
+@media (max-width:640px){.leg-root{padding:16px 12px 40px}.leg-title{font-size:24px}.leg-field{flex-direction:column;gap:2px}.leg-row{align-items:flex-start}.leg-tools-hint{margin-left:0}}

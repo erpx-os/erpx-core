@@ -6,17 +6,22 @@ use axum::{
     routing::{get, post},
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandEnvelope, CommandIntent, CommandReceipt, FieldSharingError, FieldSharingKey,
-    PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PgFieldSharing,
-    ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
+    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, FieldSharingError,
+    FieldSharingKey, PairCommandRepository, PairCommandTransport, PairDirection, PairFuture,
+    PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
     command_payload_hash, cross_company_forbidden, decide_field_sharing, field_not_registered,
     field_write_denied, fingerprint_mismatch, project_publication, transport_command_not_found,
     transport_invalid,
+};
+use erpx_identity_access_server::public::field_sharing_replay::{
+    QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, reconcile_queued_pair_commands,
+    require_field_not_revoked,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId};
+use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -70,11 +75,63 @@ fn sender_unauthenticated() -> BusinessError {
     )
 }
 
+fn peer_not_configured() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PAIR_PEER_NOT_CONFIGURED",
+        "No peer endpoint is configured for this pair.",
+    )
+}
+
+fn peer_config_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PAIR_PEER_CONFIG_INVALID",
+        "The configured peer endpoint or trust pin is invalid.",
+    )
+}
+
 fn hex64(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn unhex(value: &str) -> Option<Vec<u8>> {
+    if !hex64(value) {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let high = (bytes[index] as char).to_digit(16)?;
+        let low = (bytes[index + 1] as char).to_digit(16)?;
+        out.push(((high << 4) | low) as u8);
+        index += 2;
+    }
+    Some(out)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn pin_matches(pinned: &str, der: &[u8]) -> bool {
+    if !hex64(pinned) {
+        return false;
+    }
+    let presented = sha256_hex(der);
+    presented
+        .bytes()
+        .zip(pinned.bytes())
+        .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+        == 0
 }
 
 fn business(error: FieldSharingError) -> BusinessError {
@@ -121,6 +178,112 @@ impl PairInstallationIdentity {
             ),
         ]
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairPeerDestination {
+    pub base_url: String,
+    pub tls_fingerprint: Option<String>,
+}
+
+impl PairPeerDestination {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            tls_fingerprint: None,
+        }
+    }
+
+    pub fn pinned(base_url: impl Into<String>, tls_fingerprint: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            tls_fingerprint: Some(tls_fingerprint.into()),
+        }
+    }
+
+    pub fn try_new(
+        base_url: impl Into<String>,
+        tls_fingerprint: Option<String>,
+    ) -> Result<Self, BusinessError> {
+        let destination = Self {
+            base_url: base_url.into(),
+            tls_fingerprint,
+        };
+        destination.validate()?;
+        let parsed = peer_base(&destination.base_url).map_err(|_| peer_config_invalid())?;
+        Ok(Self {
+            base_url: parsed.to_string(),
+            tls_fingerprint: destination.tls_fingerprint,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        let parsed = peer_base(&self.base_url).map_err(|_| peer_config_invalid())?;
+        match parsed.scheme() {
+            "https" => match &self.tls_fingerprint {
+                Some(pin) if hex64(pin) => Ok(()),
+                _ => Err(peer_config_invalid()),
+            },
+            "http" => match &self.tls_fingerprint {
+                None => Ok(()),
+                Some(_) => Err(peer_config_invalid()),
+            },
+            _ => Err(peer_config_invalid()),
+        }
+    }
+}
+
+pub const PAIR_PEER_CONFIG_ENV: &str = "ERPX_PAIR_PEER_CONFIG";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairPeerDestinationInput {
+    pub pair_id: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub tls_fingerprint: Option<String>,
+}
+
+pub fn pair_peer_destinations(
+    inputs: Vec<PairPeerDestinationInput>,
+) -> Result<BTreeMap<String, PairPeerDestination>, BusinessError> {
+    let mut peers = BTreeMap::new();
+    for input in inputs {
+        RecordId::new(&input.pair_id).map_err(|_| peer_config_invalid())?;
+        let destination = PairPeerDestination::try_new(input.base_url, input.tls_fingerprint)?;
+        if peers.insert(input.pair_id, destination).is_some() {
+            return Err(peer_config_invalid());
+        }
+    }
+    Ok(peers)
+}
+
+pub fn pair_peer_destinations_from_json(
+    raw: &str,
+) -> Result<BTreeMap<String, PairPeerDestination>, BusinessError> {
+    if raw.trim().is_empty() {
+        return Err(peer_config_invalid());
+    }
+    let inputs: Vec<PairPeerDestinationInput> =
+        serde_json::from_str(raw).map_err(|_| peer_config_invalid())?;
+    pair_peer_destinations(inputs)
+}
+
+pub fn pair_peer_destinations_from_env()
+-> Result<BTreeMap<String, PairPeerDestination>, BusinessError> {
+    match std::env::var(PAIR_PEER_CONFIG_ENV) {
+        Ok(raw) => pair_peer_destinations_from_json(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(BTreeMap::new()),
+        Err(_) => Err(peer_config_invalid()),
+    }
+}
+
+fn validate_peer_map(peers: &BTreeMap<String, PairPeerDestination>) -> Result<(), BusinessError> {
+    for (pair_id, destination) in peers {
+        RecordId::new(pair_id).map_err(|_| peer_config_invalid())?;
+        destination.validate()?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,12 +468,12 @@ fn authenticate_sender(
     if !hex64(&sender.fingerprint) {
         return Err(sender_unauthenticated());
     }
-    if sender
-        .public_key
-        .as_deref()
-        .is_some_and(|value| !hex64(value))
-    {
-        return Err(sender_unauthenticated());
+    if let Some(public_key) = &sender.public_key {
+        let bound = unhex(public_key)
+            .is_some_and(|bytes| sha256_hex(&bytes) == sender.fingerprint);
+        if !bound {
+            return Err(sender_unauthenticated());
+        }
     }
     let is_initiator = sender.installation_id == pair.initiator_installation_id.as_str();
     let is_peer = sender.installation_id == pair.peer_installation_id.as_str();
@@ -385,6 +548,7 @@ where
         return Err(transport_invalid().into());
     }
     let policies = repo.load_policies(pair.id.as_str()).await?;
+    let tombstones = repo.load_revocation_tombstones(pair.id.as_str()).await?;
     let access_grants = repo.load_field_access(pair.id.as_str()).await?;
     for field in &envelope.fields {
         decide_field_sharing(
@@ -399,6 +563,7 @@ where
             .iter()
             .find(|row| row.pair_id == pair.id && row.key() == field.key)
             .ok_or_else(field_not_registered)?;
+        require_field_not_revoked(&tombstones, policy)?;
         let access = access_grants
             .iter()
             .find(|grant| grant.key == field.key)
@@ -431,12 +596,33 @@ where
         .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
     authenticate_sender(&pair, sender, local)?;
     if let Some(existing) = repo.load_command_receipt(&envelope.command_id).await? {
+        if existing.pair_id.as_str() != pair_id {
+            return Err(transport_invalid().into());
+        }
         return Ok(existing);
     }
     let existing_intent = repo.load_command_intent(&envelope.command_id).await?;
-    let conflict = existing_intent.as_ref().is_some_and(|intent| {
+    if let Some(stored) = existing_intent.as_ref().filter(|intent| {
         intent.payload_hash != envelope.payload_hash || intent.pair_id != envelope.pair_id
-    });
+    }) {
+        let receipt = CommandReceipt {
+            command_id: stored.command_id.clone(),
+            pair_id: stored.pair_id.clone(),
+            package_id: stored.package_id.clone(),
+            kind: stored.kind.clone(),
+            payload_hash: stored.payload_hash.clone(),
+            outcome: ReceiptOutcome::Conflicted,
+            reason: Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+            recorded_at: now,
+            checked_at: now,
+        };
+        receipt.validate()?;
+        repo.save_command_receipt(&receipt).await?;
+        return Ok(repo
+            .load_command_receipt(&envelope.command_id)
+            .await?
+            .unwrap_or(receipt));
+    }
     let intent = CommandIntent {
         command_id: envelope.command_id.clone(),
         pair_id: envelope.pair_id.clone(),
@@ -451,19 +637,12 @@ where
         fields: envelope.fields.clone(),
     };
     repo.save_command_intent(&intent).await?;
-    let (outcome, reason) = if conflict {
-        (
-            ReceiptOutcome::Conflicted,
-            Some("PAIR_COMMAND_CONFLICTED".to_owned()),
-        )
-    } else {
-        match destination_gate(repo, &pair, envelope, now).await {
-            Ok(()) => owner.execute(envelope).await,
-            Err(FieldSharingError::Business(error)) => {
-                (ReceiptOutcome::Denied, Some(error.code.to_owned()))
-            }
-            Err(error) => return Err(error),
+    let (outcome, reason) = match destination_gate(repo, &pair, envelope, now).await {
+        Ok(()) => owner.execute(envelope).await,
+        Err(FieldSharingError::Business(error)) => {
+            (ReceiptOutcome::Denied, Some(error.code.to_owned()))
         }
+        Err(error) => return Err(error),
     };
     let receipt = CommandReceipt {
         command_id: envelope.command_id.clone(),
@@ -503,6 +682,121 @@ where
     Ok(receipt.filter(|row| row.pair_id.as_str() == pair_id))
 }
 
+fn replay_held_outcome(intent: &CommandIntent, code: &str) -> QueuedReplayOutcome {
+    QueuedReplayOutcome {
+        command_id: intent.command_id.clone(),
+        status: intent.status_without_receipt(),
+        payload_hash: intent.payload_hash.clone(),
+        receipt: None,
+        held: Some(code.to_owned()),
+        resent: false,
+    }
+}
+
+fn replay_error_code(error: &FieldSharingError) -> String {
+    match error {
+        FieldSharingError::Business(business) => business.code.to_owned(),
+        FieldSharingError::Persistence(_) => "PAIR_TRANSPORT_UNAVAILABLE".to_owned(),
+    }
+}
+
+fn replay_receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
+    receipt.command_id == intent.command_id
+        && receipt.pair_id == intent.pair_id
+        && receipt.package_id == intent.package_id
+        && receipt.kind == intent.kind
+        && receipt.payload_hash == intent.payload_hash
+}
+
+async fn persist_conflicted_replay_receipt<R>(
+    repository: &mut R,
+    intent: &CommandIntent,
+    outcome: &mut QueuedReplayOutcome,
+    now: i64,
+) -> Result<(), FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+{
+    if outcome.status != CommandStatus::Conflicted {
+        return Ok(());
+    }
+    let Some(peer_receipt) = outcome.receipt.as_ref() else {
+        return Ok(());
+    };
+    if replay_receipt_matches(intent, peer_receipt) {
+        return Ok(());
+    }
+    if repository
+        .load_command_receipt(&intent.command_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let receipt = CommandReceipt {
+        command_id: intent.command_id.clone(),
+        pair_id: intent.pair_id.clone(),
+        package_id: intent.package_id.clone(),
+        kind: intent.kind.clone(),
+        payload_hash: intent.payload_hash.clone(),
+        outcome: ReceiptOutcome::Conflicted,
+        reason: Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+        recorded_at: now,
+        checked_at: now,
+    };
+    receipt.validate()?;
+    repository.save_command_receipt(&receipt).await?;
+    if let Some(stored) = repository.load_command_receipt(&intent.command_id).await? {
+        outcome.receipt = Some(stored);
+    }
+    Ok(())
+}
+
+pub async fn drain_pair_command_queue_per_command<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_id: &str,
+    trigger: QueuedReplayTrigger,
+    now: i64,
+) -> Result<QueuedReplayReport, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+    T: PairCommandTransport<Error = FieldSharingError>,
+{
+    let mut queued = repository.load_queued_command_intents(pair_id).await?;
+    queued.retain(|intent| intent.pair_id.as_str() == pair_id);
+    queued.sort_by(|left, right| {
+        left.prepared_at
+            .cmp(&right.prepared_at)
+            .then_with(|| left.command_id.cmp(&right.command_id))
+    });
+    let mut outcomes = Vec::with_capacity(queued.len());
+    for intent in &queued {
+        let command_ids = [intent.command_id.clone()];
+        match reconcile_queued_pair_commands(
+            repository,
+            transport,
+            pair_id,
+            &command_ids,
+            trigger,
+            now,
+        )
+        .await
+        {
+            Ok(mut report) => {
+                for outcome in &mut report.outcomes {
+                    persist_conflicted_replay_receipt(repository, intent, outcome, now).await?;
+                }
+                outcomes.extend(report.outcomes);
+            }
+            Err(error) => {
+                outcomes.push(replay_held_outcome(intent, &replay_error_code(&error)));
+            }
+        }
+    }
+    Ok(QueuedReplayReport { trigger, outcomes })
+}
+
 pub type PairDestinationFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -528,7 +822,7 @@ pub struct PairCommandBackend {
     holdings: BTreeMap<String, DatabasePool>,
     owner: Arc<dyn PairCommandOwner>,
     local: Option<PairInstallationIdentity>,
-    peers: BTreeMap<String, String>,
+    peers: BTreeMap<String, PairPeerDestination>,
 }
 
 impl PairCommandBackend {
@@ -536,7 +830,7 @@ impl PairCommandBackend {
         holdings: impl IntoIterator<Item = (String, DatabasePool)>,
         owner: Arc<dyn PairCommandOwner>,
         local: Option<PairInstallationIdentity>,
-        peers: BTreeMap<String, String>,
+        peers: BTreeMap<String, PairPeerDestination>,
     ) -> Self {
         Self {
             holdings: holdings.into_iter().collect(),
@@ -546,8 +840,104 @@ impl PairCommandBackend {
         }
     }
 
+    pub fn try_new(
+        holdings: impl IntoIterator<Item = (String, DatabasePool)>,
+        owner: Arc<dyn PairCommandOwner>,
+        local: Option<PairInstallationIdentity>,
+        peers: BTreeMap<String, PairPeerDestination>,
+    ) -> Result<Self, BusinessError> {
+        validate_peer_map(&peers)?;
+        Ok(Self::new(holdings, owner, local, peers))
+    }
+
     pub fn transport(&self) -> HttpPairCommandTransport {
-        HttpPairCommandTransport::new(self.peers.clone(), self.local.clone())
+        HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone())
+    }
+
+    pub async fn replay_pair_commands(
+        &self,
+        pair_id: &str,
+        trigger: QueuedReplayTrigger,
+        now: i64,
+    ) -> Result<QueuedReplayReport, BusinessError> {
+        validate_peer_map(&self.peers)?;
+        let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
+        destination.validate()?;
+        let pool = self.pool_for_pair(pair_id).await?;
+        let pair_owned = pair_id.to_owned();
+        let queued = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let pair_owned = pair_owned.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    let mut queued = repo.load_queued_command_intents(&pair_owned).await?;
+                    queued.retain(|intent| intent.pair_id.as_str() == pair_owned.as_str());
+                    queued.sort_by(|left, right| {
+                        left.prepared_at
+                            .cmp(&right.prepared_at)
+                            .then_with(|| left.command_id.cmp(&right.command_id))
+                    });
+                    Ok(queued)
+                })
+            })
+            .await
+            .map_err(business)?;
+        let mut outcomes = Vec::with_capacity(queued.len());
+        for intent in &queued {
+            let transport =
+                match HttpPairCommandTransport::validated(self.peers.clone(), self.local.clone()) {
+                    Ok(transport) => transport,
+                    Err(error) => {
+                        outcomes.push(replay_held_outcome(intent, error.code));
+                        continue;
+                    }
+                };
+            let pair_owned = pair_id.to_owned();
+            let intent_owned = intent.clone();
+            let result = PgUnitOfWork::new(pool.clone())
+                .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let pair_owned = pair_owned.clone();
+                    let intent_owned = intent_owned.clone();
+                    Box::pin(async move {
+                        let mut repo = PgFieldSharing::new(&mut *connection);
+                        let mut transport = transport;
+                        let command_ids = [intent_owned.command_id.clone()];
+                        let mut report = reconcile_queued_pair_commands(
+                            &mut repo,
+                            &mut transport,
+                            &pair_owned,
+                            &command_ids,
+                            trigger,
+                            now,
+                        )
+                        .await?;
+                        for outcome in &mut report.outcomes {
+                            persist_conflicted_replay_receipt(
+                                &mut repo,
+                                &intent_owned,
+                                outcome,
+                                now,
+                            )
+                            .await?;
+                        }
+                        Ok(report)
+                    })
+                })
+                .await;
+            match result {
+                Ok(report) => outcomes.extend(report.outcomes),
+                Err(error) => {
+                    let code = match &error {
+                        PgTransactionError::Business(business) => business.code.to_owned(),
+                        PgTransactionError::Persistence(_) => {
+                            "PAIR_TRANSPORT_UNAVAILABLE".to_owned()
+                        }
+                    };
+                    outcomes.push(replay_held_outcome(intent, &code));
+                }
+            }
+        }
+        Ok(QueuedReplayReport { trigger, outcomes })
     }
 
     async fn pool_for_pair(&self, pair_id: &str) -> Result<DatabasePool, BusinessError> {
@@ -668,8 +1058,147 @@ fn tls_config() -> Result<rustls::ClientConfig, FieldSharingError> {
     .with_no_client_auth())
 }
 
-fn loopback_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost")
+#[derive(Debug)]
+struct PinMismatch;
+
+impl std::fmt::Display for PinMismatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("peer certificate fingerprint mismatch")
+    }
+}
+
+impl std::error::Error for PinMismatch {}
+
+#[derive(Debug)]
+struct PinnedPeerVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+    pin: String,
+}
+
+impl ServerCertVerifier for PinnedPeerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        if pin_matches(&self.pin, end_entity.as_ref()) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(Arc::new(
+                    PinMismatch,
+                ))),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn pinned_tls_config(pin: &str) -> Result<rustls::ClientConfig, FieldSharingError> {
+    if !hex64(pin) {
+        return Err(unavailable().into());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(rustls::RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        )),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| unavailable())?;
+    let verifier = PinnedPeerVerifier {
+        inner,
+        pin: pin.to_owned(),
+    };
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| unavailable())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth())
+}
+
+fn host_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(host)) => host == "localhost",
+        None => false,
+    }
+}
+
+fn host_unspecified(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_unspecified(),
+        Some(url::Host::Ipv6(address)) => address.is_unspecified(),
+        _ => false,
+    }
+}
+
+fn peer_base(base: &str) -> Result<url::Url, FieldSharingError> {
+    let authority = base.split("://").nth(1).unwrap_or_default();
+    let host_port = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    let raw_host = host_port.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default();
+    if raw_host.ends_with('.') {
+        return Err(unavailable().into());
+    }
+    let parsed = url::Url::parse(base).map_err(|_| unavailable())?;
+    if parsed.host_str().is_some_and(|host| host.ends_with('.')) {
+        return Err(unavailable().into());
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || host_unspecified(&parsed)
+    {
+        return Err(unavailable().into());
+    }
+    let allowed =
+        parsed.scheme() == "https" || (parsed.scheme() == "http" && host_loopback(&parsed));
+    if !allowed {
+        return Err(unavailable().into());
+    }
+    Ok(parsed)
+}
+
+fn request_allowed(url: &url::Url) -> bool {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || host_unspecified(url)
+    {
+        return false;
+    }
+    url.scheme() == "https" || (url.scheme() == "http" && host_loopback(url))
 }
 
 fn segment(value: &str) -> String {
@@ -690,18 +1219,19 @@ fn peer_url(
     pair_id: &str,
     command_id: Option<&str>,
 ) -> Result<String, FieldSharingError> {
-    let parsed = url::Url::parse(base).map_err(|_| unavailable())?;
-    let host = parsed.host_str().ok_or_else(unavailable)?;
-    let allowed = parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback_host(host));
-    if !allowed {
+    let mut parsed = peer_base(base)?;
+    let prefix = parsed.path().trim_end_matches('/').to_owned();
+    let mut path = format!("{prefix}/internal/installation-pairs/{}", segment(pair_id));
+    if let Some(command_id) = command_id {
+        path.push_str(&format!("/commands/{}", segment(command_id)));
+    }
+    parsed.set_path(&path);
+    if parsed.cannot_be_a_base() || parsed.path() != path {
         return Err(unavailable().into());
     }
-    let root = base.trim_end_matches('/');
-    let mut url = format!("{root}/internal/installation-pairs/{}", segment(pair_id));
-    if let Some(command_id) = command_id {
-        url.push_str(&format!("/commands/{}", segment(command_id)));
-    }
-    Ok(url)
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.to_string())
 }
 
 async fn peer_request(
@@ -709,10 +1239,19 @@ async fn peer_request(
     url: &str,
     identity: Option<&PairInstallationIdentity>,
     body: Option<&PairCommandEnvelopeWire>,
+    tls_fingerprint: Option<&str>,
 ) -> Result<(u16, Vec<u8>), FieldSharingError> {
     let parsed = url::Url::parse(url).map_err(|_| unavailable())?;
+    if !request_allowed(&parsed) {
+        return Err(unavailable().into());
+    }
+    let config = if parsed.scheme() == "https" {
+        pinned_tls_config(tls_fingerprint.ok_or_else(unavailable)?)?
+    } else {
+        tls_config()?
+    };
     let mut builder = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls_config()?)
+        .tls_backend_preconfigured(config)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -745,7 +1284,7 @@ async fn peer_request(
 }
 
 pub struct HttpPairCommandTransport {
-    peers: BTreeMap<String, String>,
+    peers: BTreeMap<String, PairPeerDestination>,
     identity: Option<PairInstallationIdentity>,
     known: BTreeMap<String, String>,
 }
@@ -755,14 +1294,32 @@ impl HttpPairCommandTransport {
         peers: BTreeMap<String, String>,
         identity: Option<PairInstallationIdentity>,
     ) -> Self {
-        Self {
-            peers: peers
+        Self::new_pinned(
+            peers
                 .into_iter()
-                .map(|(pair_id, base)| (pair_id, base.trim_end_matches('/').to_owned()))
+                .map(|(pair_id, base)| (pair_id, PairPeerDestination::new(base)))
                 .collect(),
+            identity,
+        )
+    }
+
+    pub fn new_pinned(
+        peers: BTreeMap<String, PairPeerDestination>,
+        identity: Option<PairInstallationIdentity>,
+    ) -> Self {
+        Self {
+            peers,
             identity,
             known: BTreeMap::new(),
         }
+    }
+
+    pub fn validated(
+        peers: BTreeMap<String, PairPeerDestination>,
+        identity: Option<PairInstallationIdentity>,
+    ) -> Result<Self, BusinessError> {
+        validate_peer_map(&peers)?;
+        Ok(Self::new_pinned(peers, identity))
     }
 }
 
@@ -775,12 +1332,13 @@ impl PairCommandTransport for HttpPairCommandTransport {
     ) -> PairFuture<'a, TransportReply, Self::Error> {
         Box::pin(async move {
             let pair_id = envelope.pair_id.as_str().to_owned();
-            let base = self
+            let destination = self
                 .peers
                 .get(&pair_id)
-                .ok_or_else(|| -> FieldSharingError { unavailable().into() })?
+                .ok_or_else(|| -> FieldSharingError { peer_not_configured().into() })?
                 .clone();
-            let url = peer_url(&base, &pair_id, None)?;
+            destination.validate().map_err(FieldSharingError::from)?;
+            let url = peer_url(&destination.base_url, &pair_id, None)?;
             let base_url = format!("{}/commands", url.trim_end_matches('/'));
             let wire = envelope_wire(envelope);
             let (status, bytes) = peer_request(
@@ -788,6 +1346,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 &base_url,
                 self.identity.as_ref(),
                 Some(&wire),
+                destination.tls_fingerprint.as_deref(),
             )
             .await?;
             self.known.insert(envelope.command_id.clone(), pair_id);
@@ -807,7 +1366,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
     ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
         Box::pin(async move {
             if self.peers.is_empty() {
-                return Err(unavailable().into());
+                return Err(peer_not_configured().into());
             }
             let mut candidates: Vec<String> = Vec::new();
             if let Some(pair_id) = self.known.get(command_id) {
@@ -820,19 +1379,31 @@ impl PairCommandTransport for HttpPairCommandTransport {
             }
             let mut failed = false;
             for pair_id in candidates {
-                let base = self
+                let destination = self
                     .peers
                     .get(&pair_id)
                     .expect("candidate configured")
                     .clone();
-                let url = match peer_url(&base, &pair_id, Some(command_id)) {
+                if destination.validate().is_err() {
+                    failed = true;
+                    continue;
+                }
+                let url = match peer_url(&destination.base_url, &pair_id, Some(command_id)) {
                     Ok(url) => url,
                     Err(_) => {
                         failed = true;
                         continue;
                     }
                 };
-                match peer_request(reqwest::Method::GET, &url, self.identity.as_ref(), None).await {
+                match peer_request(
+                    reqwest::Method::GET,
+                    &url,
+                    self.identity.as_ref(),
+                    None,
+                    destination.tls_fingerprint.as_deref(),
+                )
+                .await
+                {
                     Ok((200, bytes)) => {
                         let receipt_wire: PairCommandReceiptWire =
                             serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
@@ -933,6 +1504,9 @@ mod tests {
         FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant, PairAppGrantState,
         PairState, PublicationRegistry, PublishedField, SharingDisposition, SnapshotFreshness,
         prepare_and_send_pair_command,
+    };
+    use erpx_identity_access_server::public::field_sharing_replay::{
+        CentralCopyRetention, FieldRevocationTombstone,
     };
     use erpx_platform_shared_server::public::{HoldingId, UserId};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1109,6 +1683,8 @@ mod tests {
         access: Vec<FieldAccessGrant>,
         intents: Vec<CommandIntent>,
         receipts: Vec<CommandReceipt>,
+        tombstones: Vec<FieldRevocationTombstone>,
+        fail_next_tombstone_load: bool,
     }
 
     fn repo() -> FakeRepo {
@@ -1158,6 +1734,56 @@ mod tests {
             _pair_id: &'a str,
         ) -> PairFuture<'a, Vec<FieldAccessGrant>, Self::Error> {
             Box::pin(async move { Ok(self.access.clone()) })
+        }
+
+        fn load_revocation_tombstones<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move {
+                if self.fail_next_tombstone_load {
+                    self.fail_next_tombstone_load = false;
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "TEST_TOMBSTONE_LOAD_FAILED",
+                        "Test tombstone load failure.",
+                    )
+                    .into());
+                }
+                Ok(self
+                    .tombstones
+                    .iter()
+                    .filter(|row| row.pair_id.as_str() == pair_id)
+                    .cloned()
+                    .collect())
+            })
+        }
+
+        fn load_queued_command_intents<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<CommandIntent>, Self::Error> {
+            Box::pin(async move {
+                let receipt_ids: Vec<String> = self
+                    .receipts
+                    .iter()
+                    .map(|row| row.command_id.clone())
+                    .collect();
+                let mut queued: Vec<CommandIntent> = self
+                    .intents
+                    .iter()
+                    .filter(|row| {
+                        row.pair_id.as_str() == pair_id && !receipt_ids.contains(&row.command_id)
+                    })
+                    .cloned()
+                    .collect();
+                queued.sort_by(|left, right| {
+                    left.prepared_at
+                        .cmp(&right.prepared_at)
+                        .then_with(|| left.command_id.cmp(&right.command_id))
+                });
+                Ok(queued)
+            })
         }
 
         fn load_command_intent<'a>(
@@ -1526,6 +2152,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum StubMode {
         Confirm,
+        ConfirmAfterLookupMiss,
         HashMismatch,
         NotFound,
         Drop,
@@ -1596,7 +2223,11 @@ mod tests {
                         return;
                     }
                     let (code, payload) = match mode {
-                        StubMode::Confirm => {
+                        StubMode::ConfirmAfterLookupMiss if head.starts_with("GET ") => (
+                            404,
+                            "{\"error\":{\"code\":\"PAIR_COMMAND_NOT_FOUND\"}}".to_owned(),
+                        ),
+                        StubMode::ConfirmAfterLookupMiss | StubMode::Confirm => {
                             let sent: PairCommandEnvelopeWire =
                                 serde_json::from_str(&body).unwrap();
                             (
@@ -1715,6 +2346,584 @@ mod tests {
     async fn pair_command_nonloopback_http_peer_rejected() {
         let mut transport = transport_to("http://example.com:9999".to_owned());
         let error = transport.send(&envelope()).await.unwrap_err();
-        assert_eq!(error_code(&error), "PAIR_TRANSPORT_UNAVAILABLE");
+        assert_eq!(error_code(&error), "PAIR_PEER_CONFIG_INVALID");
+    }
+
+    #[tokio::test]
+    async fn pair_command_https_without_pin_fails_closed() {
+        let mut transport = transport_to("https://peer.example:8443".to_owned());
+        let error = transport.send(&envelope()).await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_PEER_CONFIG_INVALID");
+    }
+
+    #[test]
+    fn pair_peer_url_rejects_credentials_query_fragment_and_unspecified() {
+        for base in [
+            "https://user:secret@peer.example",
+            "https://peer.example?next=/admin",
+            "https://peer.example#fragment",
+            "http://127.0.0.1./",
+            "http://localhost./",
+            "https://0.0.0.0",
+        ] {
+            assert!(peer_url(base, "pair-1", None).is_err(), "{base}");
+        }
+    }
+
+    #[test]
+    fn pair_peer_url_builds_from_parsed_base() {
+        assert_eq!(
+            peer_url("https://peer.example/base/", "pair-1", None).unwrap(),
+            "https://peer.example/base/internal/installation-pairs/pair-1"
+        );
+        assert_eq!(
+            peer_url("http://[0:0:0:0:0:0:0:1]:9999", "pair-1", Some("cmd-1")).unwrap(),
+            "http://[::1]:9999/internal/installation-pairs/pair-1/commands/cmd-1"
+        );
+    }
+
+    #[test]
+    fn pair_tls_pin_requires_exact_sha256_hex() {
+        let der = b"peer-certificate-der";
+        let pin = sha256_hex(der);
+        assert!(pin_matches(&pin, der));
+        assert!(!pin_matches(&"a".repeat(64), der));
+        assert!(!pin_matches(&pin.to_ascii_uppercase(), der));
+        assert!(pinned_tls_config(&pin).is_ok());
+        assert!(pinned_tls_config("not-hex").is_err());
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_inconsistent_public_key_denied_before_owner() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let mut forged = sender();
+        forged.public_key = Some("d".repeat(64));
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &forged,
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(fake.intents.is_empty());
+        assert!(fake.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_consistent_public_key_confirms() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let secret = [7u8; 32];
+        let public_key = sha256_hex(&secret);
+        let mut bound = sender();
+        bound.fingerprint = sha256_hex(&unhex(&public_key).unwrap());
+        bound.public_key = Some(public_key);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &bound,
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pair_peer_destination_try_new_enforces_endpoint_and_trust() {
+        let pin = "a".repeat(64);
+        let pinned =
+            PairPeerDestination::try_new("https://peer.example:8443", Some(pin.clone())).unwrap();
+        assert_eq!(pinned.base_url, "https://peer.example:8443/");
+        assert_eq!(pinned.tls_fingerprint.as_deref(), Some(pin.as_str()));
+        assert!(PairPeerDestination::try_new("http://127.0.0.1:9999", None).is_ok());
+        assert!(PairPeerDestination::try_new("https://peer.example", None).is_err());
+        assert!(
+            PairPeerDestination::try_new("https://peer.example", Some("A".repeat(64))).is_err()
+        );
+        assert!(
+            PairPeerDestination::try_new("https://peer.example", Some("xyz".to_owned())).is_err()
+        );
+        assert!(PairPeerDestination::try_new("http://127.0.0.1:9999", Some(pin.clone())).is_err());
+        assert!(PairPeerDestination::try_new("http://example.com:9999", None).is_err());
+        for base in [
+            "https://user@peer.example",
+            "https://peer.example?next=/admin",
+            "https://peer.example#fragment",
+            "https://0.0.0.0",
+            "http://localhost./",
+            "",
+        ] {
+            assert!(
+                PairPeerDestination::try_new(base, Some(pin.clone())).is_err(),
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn pair_peer_destinations_from_json_validates_mapping() {
+        let pin = "b".repeat(64);
+        let raw = format!(
+            r#"[{{"pair_id":"pair-1","base_url":"https://peer.example:8443","tls_fingerprint":"{pin}"}},{{"pair_id":"pair-2","base_url":"http://127.0.0.1:9999"}}]"#
+        );
+        let peers = pair_peer_destinations_from_json(&raw).unwrap();
+        assert_eq!(peers.len(), 2);
+        assert_eq!(
+            peers["pair-1"].tls_fingerprint.as_deref(),
+            Some(pin.as_str())
+        );
+        assert_eq!(peers["pair-1"].base_url, "https://peer.example:8443/");
+        assert!(pair_peer_destinations_from_json("[]").unwrap().is_empty());
+        for raw in [
+            "".to_owned(),
+            "  ".to_owned(),
+            "not-json".to_owned(),
+            r#"[{"pair_id":"pair-1","base_url":"https://peer.example"}]"#.to_owned(),
+            r#"[{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"zz"}]"#
+                .to_owned(),
+            format!(
+                r#"[{{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"{pin}"}},{{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"{pin}"}}]"#
+            ),
+            format!(
+                r#"[{{"pair_id":"","base_url":"https://peer.example","tls_fingerprint":"{pin}"}}]"#
+            ),
+            format!(
+                r#"[{{"pair_id":"pair-1","base_url":"https://peer.example","tls_fingerprint":"{pin}","extra":true}}]"#
+            ),
+            r#"[{"pair_id":"pair-1","base_url":"http://example.com"}]"#.to_owned(),
+            r#"[{"pair_id":"pair-1","base_url":"http://127.0.0.1:9999","tls_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]"#
+                .to_owned(),
+        ] {
+            assert!(pair_peer_destinations_from_json(&raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn pair_peer_transport_validated_rejects_unpinned_https_eagerly() {
+        let peers = BTreeMap::from([(
+            "pair-1".to_owned(),
+            PairPeerDestination::new("https://peer.example".to_owned()),
+        )]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_err());
+        let peers = BTreeMap::from([(
+            "pair-1".to_owned(),
+            PairPeerDestination::pinned("https://peer.example".to_owned(), "a".repeat(64)),
+        )]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_ok());
+        let peers = BTreeMap::from([(
+            "".to_owned(),
+            PairPeerDestination::pinned("https://peer.example".to_owned(), "a".repeat(64)),
+        )]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn pair_command_send_refuses_unconfigured_peer_distinctly() {
+        let mut transport = HttpPairCommandTransport::new(BTreeMap::new(), Some(source_identity()));
+        let error = transport.send(&envelope()).await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_PEER_NOT_CONFIGURED");
+    }
+
+    #[tokio::test]
+    async fn pair_command_send_refuses_http_pin_before_request() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let peers = BTreeMap::from([(
+            "pair-1".to_owned(),
+            PairPeerDestination::pinned(base, "a".repeat(64)),
+        )]);
+        let mut transport = HttpPairCommandTransport::new_pinned(peers, Some(source_identity()));
+        let error = transport.send(&envelope()).await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_PEER_CONFIG_INVALID");
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    fn queued_intent(command_id: &str, prepared_at: i64) -> CommandIntent {
+        let source = envelope();
+        CommandIntent {
+            command_id: command_id.to_owned(),
+            pair_id: source.pair_id,
+            company_id: source.company_id,
+            package_id: source.package_id,
+            kind: source.kind,
+            purpose: source.purpose,
+            payload_hash: source.payload_hash,
+            grant_revision: source.grant_revision,
+            prepared_at,
+            sent_at: None,
+            fields: source.fields,
+        }
+    }
+
+    fn revoked_tombstone() -> FieldRevocationTombstone {
+        FieldRevocationTombstone::for_field(
+            &policy(),
+            "person-peer",
+            "revoked-for-replay-test",
+            300,
+            CentralCopyRetention::RevokeCentralCopy,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pair_replay_resends_queued_intent_and_confirms() {
+        let (base, requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let mut transport = transport_to(base);
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.command_id, "cmd-0001");
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.held, None);
+        assert!(outcome.resent);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.intents[0].sent_at, Some(300));
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("GET /internal/installation-pairs/pair-1/commands/cmd-0001"));
+        assert!(sent[1].contains("POST /internal/installation-pairs/pair-1/commands"));
+    }
+
+    #[tokio::test]
+    async fn pair_replay_revoked_intent_held_without_send() {
+        let (base, requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        fake.tombstones = vec![revoked_tombstone()];
+        let mut transport = transport_to(base);
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert!(!outcome.resent);
+        assert_eq!(outcome.status, CommandStatus::NotYetSent);
+        assert!(fake.receipts.is_empty());
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].starts_with("GET "));
+    }
+
+    #[tokio::test]
+    async fn pair_replay_per_command_error_holds_one_and_continues() {
+        let (base, _requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+        ];
+        fake.fail_next_tombstone_load = true;
+        let mut transport = transport_to(base);
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].command_id, "cmd-0001");
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("TEST_TOMBSTONE_LOAD_FAILED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(report.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(report.outcomes[1].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[1].resent);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].command_id, "cmd-0002");
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_revoked_field_denied_before_owner() {
+        let mut fake = repo();
+        fake.tombstones = vec![revoked_tombstone()];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(receipt.reason.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_conflicting_replay_keeps_stored_intent() {
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let original = envelope();
+        let mut mutated = envelope();
+        mutated.fields[0].value = 1501;
+        mutated.payload_hash = command_payload_hash(
+            &mutated.pair_id,
+            &mutated.package_id,
+            &mutated.kind,
+            &mutated.purpose,
+            &mutated.fields,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &mutated,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(receipt.reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(receipt.payload_hash, original.payload_hash);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].payload_hash, original.payload_hash);
+        assert_eq!(fake.intents[0].fields, original.fields);
+        assert_eq!(fake.intents[0].sent_at, None);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].payload_hash, original.payload_hash);
+        let replayed = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &original,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, receipt);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_foreign_receipt_not_returned() {
+        let mut fake = repo();
+        fake.receipts = vec![CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-2").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: envelope().payload_hash,
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 200,
+            checked_at: 200,
+        }];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_COMMAND_INVALID");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(fake.intents.is_empty());
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].pair_id.as_str(), "pair-2");
+    }
+
+    struct MismatchTransport {
+        receipt: CommandReceipt,
+        lookup_hit: bool,
+        sent: usize,
+    }
+
+    impl PairCommandTransport for MismatchTransport {
+        type Error = FieldSharingError;
+
+        fn send<'a>(
+            &'a mut self,
+            _envelope: &'a CommandEnvelope,
+        ) -> PairFuture<'a, TransportReply, Self::Error> {
+            self.sent += 1;
+            let receipt = self.receipt.clone();
+            Box::pin(async move { Ok(TransportReply::Receipt(receipt)) })
+        }
+
+        fn lookup_receipt<'a>(
+            &'a mut self,
+            _command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+            let found = if self.lookup_hit {
+                Some(self.receipt.clone())
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    fn mismatched_peer_receipt() -> CommandReceipt {
+        let intent = queued_intent("cmd-0001", 200);
+        CommandReceipt {
+            command_id: intent.command_id,
+            pair_id: intent.pair_id,
+            package_id: intent.package_id,
+            kind: intent.kind,
+            payload_hash: "f".repeat(64),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 250,
+            checked_at: 250,
+        }
+    }
+
+    #[tokio::test]
+    async fn pair_replay_send_hash_mismatch_persists_local_conflicted_receipt() {
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let original_hash = fake.intents[0].payload_hash.clone();
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.held.as_deref(), Some("PAIR_COMMAND_INVALID"));
+        assert!(outcome.resent);
+        assert_eq!(transport.sent, 1);
+        assert_eq!(fake.receipts.len(), 1);
+        let stored = &fake.receipts[0];
+        assert_eq!(stored.outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(stored.reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(stored.payload_hash, original_hash);
+        assert_eq!(stored.pair_id.as_str(), "pair-1");
+        assert_eq!(stored.package_id, "pos");
+        assert_eq!(stored.kind, "charge_to_room");
+        assert_eq!(stored.recorded_at, 300);
+        assert_eq!(outcome.receipt.as_ref(), Some(stored));
+        let again = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert!(again.outcomes.is_empty());
+        assert_eq!(transport.sent, 1);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_lookup_hash_mismatch_persists_local_conflicted_receipt() {
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let original_hash = fake.intents[0].payload_hash.clone();
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: true,
+            sent: 0,
+        };
+        let report = drain_pair_command_queue_per_command(
+            &mut fake,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.held.as_deref(), Some("PAIR_COMMAND_INVALID"));
+        assert!(!outcome.resent);
+        assert_eq!(transport.sent, 0);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(fake.receipts[0].payload_hash, original_hash);
+        assert_eq!(
+            outcome
+                .receipt
+                .as_ref()
+                .map(|row| row.payload_hash.as_str()),
+            Some(original_hash.as_str())
+        );
     }
 }

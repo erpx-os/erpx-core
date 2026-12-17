@@ -53,7 +53,7 @@ const WAREHOUSES_SQL: &str = "SELECT id,name FROM commerce_warehouses WHERE comp
 // starting at `,SUM(l.credit_minor) credit`; the `SELECT l.account_id,
 // SUM(l.debit_minor) debit` prefix is reconstructed from the TS result
 // shape {account_id, debit, credit}. Lead confirms before landing.
-const JOURNAL_LINES_SQL: &str = r#"SELECT l.account_id,SUM(l.debit_minor) debit,SUM(l.credit_minor) credit FROM finance_journal_lines l JOIN (SELECT property_id,journal_id FROM (SELECT "id","property_id","source_key","record_id","journal_id","business_date" FROM pms_postings) pms_postings UNION SELECT property_id,opening_journal_id FROM (SELECT "id","company_id","property_id","cutover_date","property_version","definition_json","report_json","state","created_by","approved_by","opening_journal_id","version","created_at","updated_at" FROM pms_import_batches) pms_import_batches WHERE state='applied' AND opening_journal_id IS NOT NULL) p ON p.journal_id=l.journal_id JOIN finance_journals j ON j.id=l.journal_id WHERE p.property_id=$1 AND j.status='posted' GROUP BY l.account_id"#;
+const JOURNAL_LINES_SQL: &str = r#"SELECT l.account_id,SUM(l.debit_minor)::bigint debit,SUM(l.credit_minor)::bigint credit FROM finance_journal_lines l JOIN (SELECT property_id,journal_id FROM (SELECT "id","property_id","source_key","record_id","journal_id","business_date" FROM pms_postings) pms_postings UNION SELECT property_id,opening_journal_id FROM (SELECT "id","company_id","property_id","cutover_date","property_version","definition_json","report_json","state","created_by","approved_by","opening_journal_id","version","created_at","updated_at" FROM pms_import_batches) pms_import_batches WHERE state='applied' AND opening_journal_id IS NOT NULL) p ON p.journal_id=l.journal_id JOIN finance_journals j ON j.id=l.journal_id WHERE p.property_id=$1 AND j.status='posted' GROUP BY l.account_id"#;
 // Finance `finance_rd_pms_bank_transactions`: same fragment situation;
 // prefix reconstructed from the TS result shape {id, transaction_date,
 // external_id, amount_minor, currency, version}.
@@ -68,10 +68,10 @@ const CONNECT_READY_SQL: &str = "SELECT 1 FROM pos_connections WHERE company_id=
 // embedded newlines preserved from the frozen literal).
 const TOTALS_SQL: &str = concat!(
     "SELECT\n",
-    "    COALESCE(SUM(CASE WHEN s.invoice_id IS NOT NULL THEN s.total_minor ELSE 0 END),0) direct_total,\n",
-    "    COALESCE(SUM(CASE WHEN s.invoice_id IS NULL THEN s.total_minor ELSE 0 END),0) room_total,\n",
-    "    COALESCE(SUM((SELECT SUM(p.amount_minor) FROM pos_payments p WHERE p.sale_id=s.id AND p.method='cash' AND p.state='succeeded')),0) cash_received,\n",
-    "    COALESCE(SUM((SELECT SUM(p.amount_minor) FROM pos_payments p WHERE p.sale_id=s.id AND p.method='transfer' AND p.state='succeeded')),0) transfer_verified\n",
+    "    COALESCE(SUM(CASE WHEN s.invoice_id IS NOT NULL THEN s.total_minor ELSE 0 END),0)::bigint direct_total,\n",
+    "    COALESCE(SUM(CASE WHEN s.invoice_id IS NULL THEN s.total_minor ELSE 0 END),0)::bigint room_total,\n",
+    "    COALESCE(SUM((SELECT SUM(p.amount_minor) FROM pos_payments p WHERE p.sale_id=s.id AND p.method='cash' AND p.state='succeeded')),0)::bigint cash_received,\n",
+    "    COALESCE(SUM((SELECT SUM(p.amount_minor) FROM pos_payments p WHERE p.sale_id=s.id AND p.method='transfer' AND p.state='succeeded')),0)::bigint transfer_verified\n",
     "    FROM pos_sales s WHERE s.company_id=$1 AND s.branch_id=$2 AND s.business_date=$3 AND s.register_id IN (SELECT id FROM pos_registers WHERE property_id=$4) AND s.state='completed'\n",
     "      AND NOT EXISTS(SELECT 1 FROM pos_room_charge_reversals rr WHERE rr.sale_id=s.id)",
 );
@@ -144,8 +144,6 @@ async fn exists(
         .is_some())
 }
 
-/// `SUM(bigint)` decodes as PG numeric text; signed, parsed exactly
-/// (guard `sum` shape). Missing row is a contract break, never zero.
 async fn totals(
     c: &mut PgConnection,
     company: &str,
@@ -162,10 +160,8 @@ async fn totals(
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;
-    let amount = |column: &str| -> Result<i64, BusinessError> {
-        let text: String = row.try_get(column).map_err(|_| unavailable())?;
-        text.parse::<i64>().map_err(|_| unavailable())
-    };
+    let amount =
+        |column: &str| -> Result<i64, BusinessError> { row.try_get(column).map_err(|_| unavailable()) };
     Ok((
         amount("direct_total")?,
         amount("room_total")?,
@@ -488,4 +484,15 @@ pub async fn precompute_workspace_cross_owner(
         booking_email_configured,
         day_controls,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JOURNAL_LINES_SQL, TOTALS_SQL};
+
+    #[test]
+    fn workspace_sums_decode_as_i64() {
+        assert_eq!(JOURNAL_LINES_SQL.matches("::bigint").count(), 2);
+        assert_eq!(TOTALS_SQL.matches("::bigint").count(), 4);
+    }
 }

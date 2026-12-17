@@ -67,6 +67,7 @@ fn map_order(row: &sqlx::postgres::PgRow) -> Result<SalesOrderRow, sqlx::Error> 
         kind: row.try_get("kind")?,
         number: row.try_get("number")?,
         party_id: row.try_get("party_id")?,
+        party_name: row.try_get("party_name")?,
         warehouse_id: row.try_get("warehouse_id")?,
         currency: row.try_get("currency")?,
         order_date: row.try_get("order_date")?,
@@ -180,23 +181,25 @@ impl<'c> PgCommerceOrders<'c> {
         self.ready().await?;
         let (branch, department) = scope(actor);
         let sql = if lock {
-            "SELECT id,company_id,branch_id,department_id,kind,number,party_id,\
-             warehouse_id,currency,order_date,due_date,note,state,subtotal_minor,tax_minor,\
-             source_id,version,created_by,approved_by,created_at,updated_at,price_list_id,\
-             price_list_version,discount_reason,discount_approval_required,\
-             discount_approved_by,discount_approved_at FROM commerce_orders \
-             WHERE id=$1 AND company_id=$2 AND kind IN ('quote','sales','purchase') \
-             AND ($3::text IS NULL OR branch_id=$3) \
-             AND ($4::text IS NULL OR department_id=$4) FOR UPDATE"
+            "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+             o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+             o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+             o.price_list_version,o.discount_reason,o.discount_approval_required,\
+             o.discount_approved_by,o.discount_approved_at FROM commerce_orders o \
+             JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+             WHERE o.id=$1 AND o.company_id=$2 AND o.kind IN ('quote','sales','purchase') \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4) FOR UPDATE OF o"
         } else {
-            "SELECT id,company_id,branch_id,department_id,kind,number,party_id,\
-             warehouse_id,currency,order_date,due_date,note,state,subtotal_minor,tax_minor,\
-             source_id,version,created_by,approved_by,created_at,updated_at,price_list_id,\
-             price_list_version,discount_reason,discount_approval_required,\
-             discount_approved_by,discount_approved_at FROM commerce_orders \
-             WHERE id=$1 AND company_id=$2 AND kind IN ('quote','sales','purchase') \
-             AND ($3::text IS NULL OR branch_id=$3) \
-             AND ($4::text IS NULL OR department_id=$4)"
+            "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+             o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+             o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+             o.price_list_version,o.discount_reason,o.discount_approval_required,\
+             o.discount_approved_by,o.discount_approved_at FROM commerce_orders o \
+             JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+             WHERE o.id=$1 AND o.company_id=$2 AND o.kind IN ('quote','sales','purchase') \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4)"
         };
         let row = sqlx::query(sql)
             .bind(id)
@@ -526,17 +529,19 @@ impl CommerceOrderCommandRepository for PgCommerceOrders<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,\
-                 currency,order_date,due_date,note,state,subtotal_minor,tax_minor,source_id,\
-                 version,created_by,approved_by,created_at,updated_at,price_list_id,\
-                 price_list_version,discount_reason,discount_approval_required,\
-                 discount_approved_by,discount_approved_at,\
+                "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+                 o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+                 o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+                 o.price_list_version,o.discount_reason,o.discount_approval_required,\
+                 o.discount_approved_by,o.discount_approved_at,\
                  (SELECT count(*) FROM commerce_order_lines l WHERE l.order_id=o.id) line_count,\
                  (SELECT COALESCE(sum(l.subtotal_minor),0)::bigint \
                    FROM commerce_order_lines l WHERE l.order_id=o.id) line_subtotal_minor,\
                  (SELECT COALESCE(sum(l.tax_minor),0)::bigint \
                    FROM commerce_order_lines l WHERE l.order_id=o.id) line_tax_minor \
-                 FROM commerce_orders o WHERE o.id=$1 AND o.company_id=$2",
+                 FROM commerce_orders o \
+                 JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+                 WHERE o.id=$1 AND o.company_id=$2",
             )
             .bind(sales_id)
             .bind(company.as_str())

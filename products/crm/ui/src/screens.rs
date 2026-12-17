@@ -3,12 +3,17 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Activity, ActivityPage, CrmError, CrmPort, Lead, LeadPage,
+    Activity, ActivityContext, ActivityCreate, ActivityPage, CrmError, CrmPort, Lead, LeadPage,
+    Opportunity, OpportunityChange, valid_activity_date,
 };
 
 const CSS: &str = include_str!("crm.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const NONCE_BLOCKED_ACTIVITY: &str =
+    "A secure reference could not be created, so no activity was created. Try again.";
+const NONCE_BLOCKED_OPPORTUNITY: &str =
+    "A secure reference could not be created, so no change was recorded. Try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -62,13 +67,15 @@ pub fn error_line(error: &CrmError) -> String {
         CrmError::NotFound => "That record was not found.".to_owned(),
         CrmError::Unavailable(message) => message.clone(),
         CrmError::Invalid(message) => message.clone(),
+        CrmError::Denied(message) => message.clone(),
+        CrmError::Conflict(message) => message.clone(),
     }
 }
 
 pub fn retryable(error: &CrmError) -> bool {
     matches!(
         error,
-        CrmError::Unauthorized | CrmError::Unavailable(_)
+        CrmError::Unauthorized | CrmError::Unavailable(_) | CrmError::Conflict(_)
     )
 }
 
@@ -123,6 +130,275 @@ pub fn qualified_count(page: &LeadPage) -> usize {
         .iter()
         .filter(|lead| lead.expected_minor.is_some())
         .count()
+}
+
+pub const OPEN_STAGES: [&str; 3] = ["discovery", "proposal", "negotiation"];
+pub const LOSS_REASONS: [&str; 6] = [
+    "price",
+    "availability",
+    "competitor",
+    "timing",
+    "no_response",
+    "other",
+];
+
+pub fn stage_index(stage: &str) -> Option<usize> {
+    OPEN_STAGES.iter().position(|known| *known == stage)
+}
+
+pub fn is_open_stage(stage: &str) -> bool {
+    stage_index(stage).is_some()
+}
+
+pub fn is_closed_stage(stage: &str) -> bool {
+    matches!(stage, "won" | "lost")
+}
+
+pub fn stage_label(stage: &str) -> String {
+    match stage {
+        "discovery" => "Discovery".to_owned(),
+        "proposal" => "Proposal".to_owned(),
+        "negotiation" => "Negotiation".to_owned(),
+        "won" => "Won".to_owned(),
+        "lost" => "Lost".to_owned(),
+        "" => "No stage".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn open_opportunity_count(page: &LeadPage) -> usize {
+    page.items
+        .iter()
+        .filter(|lead| is_open_stage(&lead.state))
+        .count()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageAction {
+    pub action: String,
+    pub label: String,
+    pub target: String,
+    pub ready: bool,
+    pub blocked: String,
+}
+
+fn versions_ready(opp: &Opportunity) -> bool {
+    opp.lead_version.is_some_and(|version| version >= 1)
+        && opp.opportunity_version.is_some_and(|version| version >= 1)
+}
+
+const VERSIONS_BLOCKED: &str =
+    "Record versions are unavailable — reload the record before changing the stage.";
+
+pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
+    if opp.opportunity_id.is_none() {
+        return Vec::new();
+    }
+    let ready = versions_ready(opp);
+    let version_note = if ready { String::new() } else { VERSIONS_BLOCKED.to_owned() };
+    let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| StageAction {
+        action: action.to_owned(),
+        label: label.to_owned(),
+        target: target.to_owned(),
+        ready: can && ready,
+        blocked: if can { version_note.clone() } else { blocked.to_owned() },
+    };
+    if opp.stage == "lost" {
+        return vec![act("reopen", "Reopen opportunity", "discovery", true, "")];
+    }
+    if opp.stage == "won" || !is_open_stage(&opp.stage) {
+        return Vec::new();
+    }
+    let quote_ready = opp.quote_id.is_some()
+        && opp.quote_version.is_some_and(|version| version >= 1);
+    let sales_ready = opp.sales_id.is_some()
+        && opp.sales_version.is_some_and(|version| version >= 1);
+    vec![
+        act(
+            "link-quote",
+            "Link quote — move to proposal",
+            "proposal",
+            opp.stage == "discovery" && quote_ready,
+            if opp.stage != "discovery" {
+                "Only a discovery opportunity moves to proposal."
+            } else {
+                "No linked quote with a current version is attached to this opportunity."
+            },
+        ),
+        act(
+            "negotiate",
+            "Move to negotiation",
+            "negotiation",
+            opp.stage != "negotiation",
+            "This opportunity is already in negotiation.",
+        ),
+        act(
+            "win",
+            "Record win — close opportunity",
+            "won",
+            sales_ready,
+            "Winning needs a linked sales order with its current version.",
+        ),
+        act(
+            "lose",
+            "Record loss — close opportunity",
+            "lost",
+            true,
+            "",
+        ),
+    ]
+}
+
+pub fn closing_readiness(opp: &Opportunity) -> Vec<(String, bool)> {
+    vec![
+        (
+            "Opportunity exists".to_owned(),
+            opp.opportunity_id.is_some(),
+        ),
+        ("Record versions loaded".to_owned(), versions_ready(opp)),
+        (
+            "Quote attached with current version".to_owned(),
+            opp.quote_id.is_some()
+                && opp.quote_version.is_some_and(|version| version >= 1),
+        ),
+        (
+            "Sales order attached with current version".to_owned(),
+            opp.sales_id.is_some()
+                && opp.sales_version.is_some_and(|version| version >= 1),
+        ),
+    ]
+}
+
+pub fn build_change(
+    opp: &Opportunity,
+    action: &str,
+    reason: &str,
+    loss_reason: Option<&str>,
+) -> Result<OpportunityChange, String> {
+    if opp.opportunity_id.is_none() {
+        return Err("This lead has no opportunity to change yet.".to_owned());
+    }
+    let picked = stage_actions(opp)
+        .into_iter()
+        .find(|item| item.action == action)
+        .ok_or_else(|| "Choose an available opportunity action.".to_owned())?;
+    if !picked.ready {
+        return Err(if picked.blocked.is_empty() {
+            "This action is not available for the current stage.".to_owned()
+        } else {
+            picked.blocked.clone()
+        });
+    }
+    let trimmed = reason.trim();
+    let reason_len = trimmed.encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(
+            "Add a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let loss = match action {
+        "lose" => {
+            let value = loss_reason.unwrap_or("").trim();
+            if !LOSS_REASONS.contains(&value) {
+                return Err("Choose a loss reason.".to_owned());
+            }
+            Some(value.to_owned())
+        }
+        _ => None,
+    };
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_OPPORTUNITY.to_owned())?;
+    Ok(OpportunityChange {
+        action: action.to_owned(),
+        expected_version: opp.opportunity_version.unwrap_or_default(),
+        lead_version: opp.lead_version.unwrap_or_default(),
+        quote_id: if action == "link-quote" { opp.quote_id.clone() } else { None },
+        quote_version: if action == "link-quote" {
+            opp.quote_version
+        } else {
+            None
+        },
+        loss_reason: loss,
+        sales_id: if action == "win" { opp.sales_id.clone() } else { None },
+        sales_version: if action == "win" { opp.sales_version } else { None },
+        reservation_id: None,
+        property_id: None,
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
+pub const ACTIVITY_TYPES: [&str; 4] = ["call", "email", "meeting", "task"];
+
+pub fn activity_type_label(kind: &str) -> String {
+    match kind {
+        "call" => "Call".to_owned(),
+        "email" => "Email".to_owned(),
+        "meeting" => "Meeting".to_owned(),
+        "task" => "Task".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn mint() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(nonce)
+    } else {
+        None
+    }
+}
+
+pub fn build_activity_create(
+    context: &ActivityContext,
+    activity_type: &str,
+    subject: &str,
+    details: &str,
+    owner_id: &str,
+    due_date: &str,
+) -> Result<ActivityCreate, String> {
+    if !context.can_create {
+        return Err(
+            "Creating activities is not available for your role or this lead's state."
+                .to_owned(),
+        );
+    }
+    let expected_version = context.lead_version.unwrap_or_default();
+    if expected_version < 1 {
+        return Err(
+            "Record versions are unavailable — reload the record before creating an activity."
+                .to_owned(),
+        );
+    }
+    if !ACTIVITY_TYPES.contains(&activity_type) {
+        return Err("Choose a call, email, meeting or task activity.".to_owned());
+    }
+    let owner = owner_id.trim();
+    if owner.is_empty() || !context.recipients.iter().any(|item| item.id == owner) {
+        return Err("Choose an eligible owner.".to_owned());
+    }
+    let subject_len = subject.trim().chars().count();
+    if !(3..=200).contains(&subject_len) {
+        return Err("Use a subject of 3 to 200 characters.".to_owned());
+    }
+    let details_len = details.trim().chars().count();
+    if !(3..=2_000).contains(&details_len) {
+        return Err("Use details of 3 to 2,000 characters.".to_owned());
+    }
+    if !valid_activity_date(due_date) {
+        return Err("Use a valid due date.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_ACTIVITY.to_owned())?;
+    Ok(ActivityCreate {
+        lead_id: context.lead_id.clone(),
+        expected_version,
+        activity_type: activity_type.to_owned(),
+        subject: subject.trim().to_owned(),
+        details: details.trim().to_owned(),
+        owner_id: owner.to_owned(),
+        due_date: due_date.to_owned(),
+        intent,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +512,325 @@ fn activity_detail(activity: &Activity) -> Element {
     }
 }
 
+fn opp_steps(opp: &Opportunity) -> Element {
+    let current = stage_index(&opp.stage);
+    rsx! {
+        ol { class: "crm-steps", aria_label: "Pipeline stages",
+            for (index, stage) in OPEN_STAGES.iter().enumerate() {
+                li {
+                    key: "{stage}",
+                    class: if current == Some(index) {
+                        "crm-step crm-step-now"
+                    } else if current.is_some_and(|now| index < now) {
+                        "crm-step crm-step-done"
+                    } else {
+                        "crm-step"
+                    },
+                    aria_current: if current == Some(index) { "step" } else { "false" },
+                    "{stage_label(stage)}"
+                }
+            }
+            if opp.stage == "won" {
+                li { class: "crm-step crm-step-now", aria_current: "step", "Won" }
+            }
+            if opp.stage == "lost" {
+                li { class: "crm-step crm-step-now", aria_current: "step", "Lost" }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OppPort(Arc<dyn CrmPort>);
+
+impl PartialEq for OppPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn LeadOpportunity(port: OppPort, holding_slug: String, lead_id: String) -> Element {
+    OpportunityPanel(port.0, holding_slug, lead_id)
+}
+
+#[allow(non_snake_case)]
+pub fn OpportunityPanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    lead_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_lead = lead_id.clone();
+    let opp_res = use_resource(move || {
+        let p = first.clone();
+        let want_lead = want_lead.clone();
+        async move { p.get_opportunity(&want_lead).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let mut loss = use_signal(String::new);
+    let mut intent = use_signal(|| None::<OpportunityChange>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit_lead = lead_id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let submit_lead = submit_lead.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => p
+                    .change_opportunity(&submit_lead, &change)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_opp = opp_res.read();
+    let opp_waiting = (*got_opp).is_none();
+    let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
+        None => (None, None, false),
+        Some(Ok(Some(opp))) => (Some(opp.clone()), None, false),
+        Some(Ok(None)) => (None, None, true),
+        Some(Err(error)) => (None, Some(error.clone()), false),
+    };
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let actions = opportunity
+        .as_ref()
+        .map(stage_actions)
+        .unwrap_or_default();
+    let picked_now = picked.read().clone();
+    let loss_now = loss.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_opp = Callback::new(move |_: ()| {
+        let mut r = opp_res;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut r = submit;
+        r.restart();
+    });
+    let opp_for_submit = opportunity.clone();
+    let expected_text = match opportunity.as_ref() {
+        Some(opp) => match opp.expected_minor {
+            Some(minor) => money(minor, &opp.currency),
+            None => "—".to_owned(),
+        },
+        None => "—".to_owned(),
+    };
+    let readiness: Vec<(String, bool)> = opportunity
+        .as_ref()
+        .map(|opp| {
+            closing_readiness(opp)
+                .into_iter()
+                .map(|(label, done)| {
+                    let mark = if done { "Ready" } else { "Missing" };
+                    (format!("{mark} — {label}"), done)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Opportunity", &holding_slug)}
+            section { class: "crm-card", aria_label: "Opportunity stage",
+                h2 { class: "crm-h2", "Opportunity stage" }
+                if opp_waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &opp_error {
+                    {fail_block(error, retry_opp)}
+                }
+                if opp_missing {
+                    {not_found("Opportunity not found")}
+                }
+                if let Some(opp) = &opportunity {
+                    {opp_steps(opp)}
+                    dl { class: "crm-fields",
+                        div { class: "crm-field", dt { "Stage" } dd { "{stage_label(&opp.stage)}" } }
+                        div { class: "crm-field", dt { "Lead status" } dd { "{opp.status}" } }
+                        div { class: "crm-field", dt { "Expected" } dd { "{expected_text}" } }
+                        div { class: "crm-field", dt { "Close date" } dd {
+                            if opp.close_date.is_empty() { "—" } else { "{opp.close_date}" }
+                        } }
+                    }
+                    if opp.opportunity_id.is_none() {
+                        div { class: "crm-empty",
+                            p { class: "crm-empty-title", "No opportunity yet" }
+                            p { class: "crm-muted",
+                                "Qualifying this lead creates its opportunity at the discovery stage."
+                            }
+                        }
+                    } else if !is_open_stage(&opp.stage) && !is_closed_stage(&opp.stage) {
+                        p { class: "crm-muted", role: "alert",
+                            "Stage “{opp.stage}” is not a recognised pipeline stage, so no stage change is offered."
+                        }
+                    } else if opp.stage == "won" {
+                        p { class: "crm-muted", role: "status",
+                            "This opportunity was won and is closed."
+                        }
+                    } else {
+                        ul { class: "crm-readiness", aria_label: "Closing readiness",
+                            for (text, done) in &readiness {
+                                li { class: if *done { "crm-ok" } else { "crm-no" },
+                                    "{text}"
+                                }
+                            }
+                        }
+                        div { class: "crm-actions", role: "group", aria_label: "Opportunity actions",
+                            for act in actions.clone() {
+                                button {
+                                    key: "{act.action}",
+                                    type: "button",
+                                    class: if picked_now.as_ref() == Some(&act.action) {
+                                        "crm-action crm-action-active"
+                                    } else {
+                                        "crm-action"
+                                    },
+                                    aria_pressed: if picked_now.as_ref() == Some(&act.action) {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    },
+                                    disabled: !act.ready,
+                                    onclick: move |_| {
+                                        picked.set(Some(act.action.clone()));
+                                        validation.set(None);
+                                    },
+                                    span { class: "crm-row-title", "{act.label}" }
+                                    span { class: "crm-row-sub",
+                                        "Moves to {stage_label(&act.target)}"
+                                    }
+                                    if !act.ready && !act.blocked.is_empty() {
+                                        span { class: "crm-action-note", "{act.blocked}" }
+                                    }
+                                }
+                            }
+                        }
+                        if picked_now.as_deref() == Some("lose") {
+                            label { class: "crm-form-label", r#for: "crm-loss",
+                                "Loss reason"
+                                select {
+                                    id: "crm-loss",
+                                    class: "crm-input",
+                                    value: "{loss_now}",
+                                    onchange: move |event| loss.set(event.value()),
+                                    option { value: "", "Choose a loss reason" }
+                                    for item in LOSS_REASONS {
+                                        option { key: "{item}", value: "{item}", "{item}" }
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-reason",
+                            "Reason"
+                            input {
+                                id: "crm-reason",
+                                class: "crm-input",
+                                value: "{reason_now}",
+                                oninput: move |event| reason.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &submit_error {
+                            {fail_block(error, retry_submit)}
+                        }
+                        if let Some(done) = &receipt {
+                            div { class: "crm-done", role: "status",
+                                p { class: "crm-empty-title", "Change recorded" }
+                                p { class: "crm-muted",
+                                    "New stage: {stage_label(&done.stage)} (opportunity version {done.version})."
+                                }
+                                button {
+                                    class: "crm-btn crm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        intent.set(None);
+                                        picked.set(None);
+                                        reason.set(String::new());
+                                        loss.set(String::new());
+                                        let mut s = submit;
+                                        s.restart();
+                                        let mut o = opp_res;
+                                        o.restart();
+                                    },
+                                    "Reload record"
+                                }
+                            }
+                        } else {
+                            button {
+                                class: "crm-btn",
+                                type: "button",
+                                disabled: submitting,
+                                onclick: move |_| {
+                                    let Some(opp) = opp_for_submit.clone() else {
+                                        return;
+                                    };
+                                    let Some(action) = picked.read().clone() else {
+                                        validation.set(Some(
+                                            "Choose an action first.".to_owned(),
+                                        ));
+                                        return;
+                                    };
+                                    match build_change(
+                                        &opp,
+                                        &action,
+                                        &reason.read(),
+                                        Some(&loss.read()),
+                                    ) {
+                                        Ok(mut change) => {
+                                            validation.set(None);
+                                            if let Some(prev) = intent.read().clone() {
+                                                let mut held = change.clone();
+                                                held.intent = prev.intent.clone();
+                                                if held == prev {
+                                                    change.intent = prev.intent;
+                                                } else if held_uncertain {
+                                                    let mut same = change.clone();
+                                                    same.intent = prev.intent.clone();
+                                                    same.expected_version =
+                                                        prev.expected_version;
+                                                    same.lead_version = prev.lead_version;
+                                                    if same == prev {
+                                                        change = prev;
+                                                    }
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => validation.set(Some(message)),
+                                    }
+                                },
+                                if submitting { "Recording…" } else { "Record change" }
+                            }
+                        }
+                        if picked_now.is_none() && receipt.is_none() {
+                            p { class: "crm-muted",
+                                "Choose an action, add a reason, then record the change."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "crm-empty",
@@ -259,6 +854,9 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let (qual_value, qual_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
         (qualified_count(page), false)
     });
+    let (open_value, open_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
+        (open_opportunity_count(page), false)
+    });
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -273,6 +871,13 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     span { class: "crm-tile-label", "Qualified" }
                     span { class: "crm-tile-value", "{qual_value}" }
                     span { class: "crm-tile-caption", "{qual_caption}" }
+                }
+                div { class: "crm-tile",
+                    span { class: "crm-tile-label", "Open opportunities" }
+                    span { class: "crm-tile-value", "{open_value}" }
+                    span { class: "crm-tile-caption",
+                        "Discovery, proposal or negotiation · {open_caption}"
+                    }
                 }
             }
         }
@@ -376,6 +981,14 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(id) = &activities_id {
+                LeadOpportunity {
+                    key: "opp-{id}",
+                    port: OppPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+            if let Some(id) = &activities_id {
                 LeadActivities {
                     key: "{id}",
                     port: ActivitiesPort(port.clone()),
@@ -401,6 +1014,7 @@ pub fn LeadRecord(
         async move { p.get_lead(&want).await }
     });
     let got = record.read();
+    let lead_shown = matches!((*got).as_ref(), Some(Ok(Some(_))));
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -415,6 +1029,13 @@ pub fn LeadRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(lead)) => lead_detail(lead),
                     View::Ready(None) => not_found("Lead not found"),
+                }
+            }
+            if lead_shown {
+                LeadOpportunity {
+                    port: OppPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
                 }
             }
         }
@@ -446,6 +1067,30 @@ pub fn ActivityList(
             }
         }
     });
+    let third = port.clone();
+    let context_lead = lead_id.clone();
+    let context = use_resource(move || {
+        let p = third.clone();
+        let context_lead = context_lead.clone();
+        async move { p.get_activity_context(&context_lead).await }
+    });
+    let mut act_type = use_signal(|| "call".to_owned());
+    let mut act_subject = use_signal(String::new);
+    let mut act_details = use_signal(String::new);
+    let mut act_owner = use_signal(String::new);
+    let mut act_due = use_signal(String::new);
+    let mut act_intent = use_signal(|| None::<ActivityCreate>);
+    let mut act_validation = use_signal(|| None::<String>);
+    let fourth = port.clone();
+    let submit = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match act_intent.read().clone() {
+                Some(create) => p.create_activity(&create).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (activity_rows(page), None),
@@ -455,6 +1100,41 @@ pub fn ActivityList(
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_context = context.read();
+    let (act_context, act_error, act_missing) = match (*got_context).as_ref() {
+        None => (None, None, false),
+        Some(Ok(Some(found))) => (Some(found.clone()), None, false),
+        Some(Ok(None)) => (None, None, true),
+        Some(Err(error)) => (None, Some(error.clone()), false),
+    };
+    let got_submit = submit.read();
+    let (act_receipt, act_submit_error) = match ((*got_submit).as_ref(), act_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let act_submitting = act_intent.read().is_some() && (*got_submit).is_none();
+    let act_held_uncertain = matches!(&act_submit_error, Some(CrmError::Unavailable(_)));
+    let act_type_now = act_type.read().clone();
+    let act_subject_now = act_subject.read().clone();
+    let act_details_now = act_details.read().clone();
+    let act_owner_now = act_owner.read().clone();
+    let act_due_now = act_due.read().clone();
+    let act_validation_now = act_validation.read().clone();
+    let retry_context = Callback::new(move |_: ()| {
+        let mut r = context;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        act_validation.set(None);
+        let mut s = submit;
+        s.restart();
+        let mut c = context;
+        c.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let act_context_for_submit = act_context.clone();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -493,6 +1173,158 @@ pub fn ActivityList(
                                 span { class: "crm-row-sub", "{row.sub}" }
                             }
                             span { class: "crm-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            section { class: "crm-card", aria_label: "New activity",
+                h2 { class: "crm-h2", "New activity" }
+                if (*got_context).is_none() {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_context)}
+                }
+                if act_missing {
+                    {not_found("Lead not found")}
+                }
+                if let Some(ctx) = &act_context {
+                    if !ctx.can_create {
+                        p { class: "crm-muted", role: "status",
+                            "Creating activities is not available for your role or this lead's current state."
+                        }
+                    } else if ctx.recipients.is_empty() {
+                        p { class: "crm-muted", role: "status",
+                            "No eligible sales owner is available for a new activity."
+                        }
+                    } else if let Some(done) = &act_receipt {
+                        div { class: "crm-done", role: "status",
+                            p { class: "crm-empty-title", "Activity created" }
+                            p { class: "crm-muted",
+                                "Status: {done.status} (activity version {done.version})."
+                            }
+                            button {
+                                class: "crm-btn crm-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    act_intent.set(None);
+                                    act_subject.set(String::new());
+                                    act_details.set(String::new());
+                                    act_owner.set(String::new());
+                                    act_due.set(String::new());
+                                    let mut s = submit;
+                                    s.restart();
+                                    let mut c = context;
+                                    c.restart();
+                                    let mut l = list;
+                                    l.restart();
+                                },
+                                "Reload activities"
+                            }
+                        }
+                    } else {
+                        label { class: "crm-form-label", r#for: "crm-act-type",
+                            "Activity type"
+                            select {
+                                id: "crm-act-type",
+                                class: "crm-input",
+                                value: "{act_type_now}",
+                                onchange: move |event| act_type.set(event.value()),
+                                for kind in ACTIVITY_TYPES {
+                                    option { key: "{kind}", value: "{kind}", "{activity_type_label(kind)}" }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-act-subject",
+                            "Subject"
+                            input {
+                                id: "crm-act-subject",
+                                class: "crm-input",
+                                value: "{act_subject_now}",
+                                oninput: move |event| act_subject.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-act-details",
+                            "Details"
+                            textarea {
+                                id: "crm-act-details",
+                                class: "crm-input crm-area",
+                                value: "{act_details_now}",
+                                oninput: move |event| act_details.set(event.value()),
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-act-owner",
+                            "Owner"
+                            select {
+                                id: "crm-act-owner",
+                                class: "crm-input",
+                                value: "{act_owner_now}",
+                                onchange: move |event| act_owner.set(event.value()),
+                                option { value: "", "Choose an owner" }
+                                for person in ctx.recipients.clone() {
+                                    option { key: "{person.id}", value: "{person.id}",
+                                        if person.name.is_empty() { "{person.id}" } else { "{person.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "crm-form-label", r#for: "crm-act-due",
+                            "Due date"
+                            input {
+                                id: "crm-act-due",
+                                class: "crm-input",
+                                type: "date",
+                                value: "{act_due_now}",
+                                oninput: move |event| act_due.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &act_validation_now {
+                            p { class: "crm-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &act_submit_error {
+                            {fail_block(error, retry_submit)}
+                        }
+                        button {
+                            class: "crm-btn",
+                            type: "button",
+                            disabled: act_submitting,
+                            onclick: move |_| {
+                                let Some(found) = act_context_for_submit.clone() else {
+                                    return;
+                                };
+                                match build_activity_create(
+                                    &found,
+                                    &act_type.read(),
+                                    &act_subject.read(),
+                                    &act_details.read(),
+                                    &act_owner.read(),
+                                    &act_due.read(),
+                                ) {
+                                    Ok(mut create) => {
+                                        act_validation.set(None);
+                                        if let Some(prev) = act_intent.read().clone() {
+                                            let mut held = create.clone();
+                                            held.intent = prev.intent.clone();
+                                            if held == prev {
+                                                create.intent = prev.intent;
+                                            } else if act_held_uncertain {
+                                                let mut same = create.clone();
+                                                same.intent = prev.intent.clone();
+                                                same.expected_version =
+                                                    prev.expected_version;
+                                                if same == prev {
+                                                    create = prev;
+                                                }
+                                            }
+                                        }
+                                        act_intent.set(Some(create));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => act_validation.set(Some(message)),
+                                }
+                            },
+                            if act_submitting { "Creating…" } else { "Create activity" }
                         }
                     }
                 }

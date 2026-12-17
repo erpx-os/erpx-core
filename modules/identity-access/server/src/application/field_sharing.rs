@@ -1,11 +1,14 @@
 use crate::domain::field_sharing::{
     AppGrantBatch, AppGrantBatchOutcome, CommandEnvelope, CommandInput, CommandIntent,
-    CommandReceipt, CommandStatus, DecidePair, FieldAccessGrant, FieldSharingKey,
+    CommandReceipt, CommandStatus, DecidePair, FieldAccessGrant, FieldRevocationTombstone,
+    FieldSharingKey,
     FieldSharingPolicy, InstallationPair, PairAppGrant, PairDirection, ProposePair,
     PublicationRegistry, SharingDecision, TransportReply, admit_field_write, admits,
     app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
-    command_payload_hash, decide_field_sharing, field_not_registered, field_write_denied,
-    project_publication, propose_pair, transport_command_not_found,
+    command_payload_hash, cross_company_forbidden, decide_field_sharing, field_not_registered,
+    field_policy_stale, field_write_denied, project_publication, propose_pair,
+    require_field_not_revoked,
+    transport_command_not_found, transport_invalid,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -31,6 +34,16 @@ pub trait InstallationPairRepository {
         &'a mut self,
         pair: &'a InstallationPair,
     ) -> PairFuture<'a, InstallationPair, Self::Error>;
+
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(revocation_register_unsupported().into())
+        })
+    }
 }
 
 fn pair_not_found() -> BusinessError {
@@ -39,6 +52,29 @@ fn pair_not_found() -> BusinessError {
         "INSTALLATION_PAIR_NOT_FOUND",
         "Installation pair not found for this Company.",
     )
+}
+
+fn revocation_register_unsupported() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "FIELD_REVOCATION_UNSUPPORTED",
+        "This repository cannot load field revocation tombstones.",
+    )
+}
+
+fn require_intent_not_revoked(
+    intent: &CommandIntent,
+    policies: &[FieldSharingPolicy],
+    tombstones: &[FieldRevocationTombstone],
+) -> Result<(), BusinessError> {
+    for field in &intent.fields {
+        let policy = policies
+            .iter()
+            .find(|row| row.pair_id == intent.pair_id && row.key() == field.key)
+            .ok_or_else(field_not_registered)?;
+        require_field_not_revoked(tombstones, policy)?;
+    }
+    Ok(())
 }
 
 pub async fn propose_installation_pair<R: InstallationPairRepository>(
@@ -130,14 +166,16 @@ pub async fn field_sharing_decision<R: InstallationPairRepository>(
         .await?
         .ok_or_else(pair_not_found)?;
     let policies = repository.load_policies(pair_id).await?;
-    Ok(decide_field_sharing(
-        &pair,
-        &policies,
-        key,
-        purpose,
-        grant_revision,
-        now,
-    )?)
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
+    let decision = decide_field_sharing(&pair, &policies, key, purpose, grant_revision, now)?;
+    let policy = policies
+        .iter()
+        .find(|row| row.pair_id == pair.id && row.key() == *key)
+        .ok_or_else(field_not_registered)?;
+    require_field_not_revoked(&tombstones, policy)?;
+    Ok(decision)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +299,16 @@ pub trait PairCommandRepository {
         pair_id: &'a str,
     ) -> PairFuture<'a, Vec<FieldAccessGrant>, Self::Error>;
 
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(revocation_register_unsupported().into())
+        })
+    }
+
     fn load_command_intent<'a>(
         &'a mut self,
         command_id: &'a str,
@@ -280,6 +328,21 @@ pub trait PairCommandRepository {
         &'a mut self,
         receipt: &'a CommandReceipt,
     ) -> PairFuture<'a, (), Self::Error>;
+
+    fn load_queued_command_intents<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<CommandIntent>, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(BusinessError::new(
+                FailureKind::Conflict,
+                "PAIR_COMMAND_QUEUE_UNSUPPORTED",
+                "This repository cannot list queued pair commands.",
+            )
+            .into())
+        })
+    }
 }
 
 pub trait PairCommandTransport {
@@ -297,12 +360,11 @@ pub trait PairCommandTransport {
 }
 
 fn receipt_outcome(intent: &CommandIntent, receipt: CommandReceipt) -> CommandTransportOutcome {
-    let status =
-        if receipt.command_id == intent.command_id && receipt.payload_hash == intent.payload_hash {
-            receipt.status()
-        } else {
-            CommandStatus::Conflicted
-        };
+    let status = if receipt_matches(intent, &receipt) {
+        receipt.status()
+    } else {
+        CommandStatus::Conflicted
+    };
     CommandTransportOutcome {
         command_id: intent.command_id.clone(),
         status,
@@ -350,6 +412,9 @@ where
     }
     let policies = repository.load_policies(pair.id.as_str()).await?;
     let access_grants = repository.load_field_access(pair.id.as_str()).await?;
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
     for field in &projected {
         decide_field_sharing(
             &pair,
@@ -363,6 +428,7 @@ where
             .iter()
             .find(|row| row.pair_id == pair.id && row.key() == field.key)
             .ok_or_else(field_not_registered)?;
+        require_field_not_revoked(&tombstones, policy)?;
         let access = access_grants
             .iter()
             .find(|grant| grant.key == field.key)
@@ -396,12 +462,20 @@ where
         let receipt = repository.load_command_receipt(&input.command_id).await?;
         return Ok(conflicted_outcome(existing.as_ref().unwrap(), receipt));
     }
+    if let Some(intent) = &existing {
+        if intent.grant_revision != pair.grant_revision {
+            return Err(field_policy_stale().into());
+        }
+    }
     if let Some(receipt) = repository.load_command_receipt(&input.command_id).await? {
         return Ok(match &existing {
             Some(intent) => receipt_outcome(intent, receipt),
             None => CommandTransportOutcome {
                 command_id: input.command_id.clone(),
                 status: if receipt.command_id == input.command_id
+                    && receipt.pair_id == pair.id
+                    && receipt.package_id == input.package_id
+                    && receipt.kind == input.kind
                     && receipt.payload_hash == payload_hash
                 {
                     receipt.status()
@@ -445,9 +519,7 @@ where
             receipt: None,
         }),
         Ok(TransportReply::Receipt(receipt)) => {
-            if receipt.command_id != intent.command_id
-                || receipt.payload_hash != intent.payload_hash
-            {
+            if !receipt_matches(&intent, &receipt) {
                 Ok(conflicted_outcome(&intent, Some(receipt)))
             } else {
                 repository.save_command_receipt(&receipt).await?;
@@ -471,30 +543,371 @@ where
         .load_command_intent(command_id)
         .await?
         .ok_or_else(transport_command_not_found)?;
+    let pair = repository
+        .load_pair(intent.pair_id.as_str())
+        .await?
+        .ok_or_else(pair_not_found)?;
+    let policies = repository.load_policies(pair.id.as_str()).await?;
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
+    let revoked = require_intent_not_revoked(&intent, &policies, &tombstones);
     if let Some(receipt) = repository.load_command_receipt(command_id).await? {
+        revoked?;
         return Ok(receipt_outcome(&intent, receipt));
     }
     match transport.lookup_receipt(command_id).await {
         Ok(Some(mut receipt)) => {
-            if receipt.command_id != intent.command_id
-                || receipt.payload_hash != intent.payload_hash
-            {
+            if !receipt_matches(&intent, &receipt) {
                 Ok(conflicted_outcome(&intent, Some(receipt)))
             } else {
                 if receipt.checked_at < now {
                     receipt.checked_at = now;
                 }
                 repository.save_command_receipt(&receipt).await?;
+                revoked?;
                 Ok(receipt_outcome(&intent, receipt))
             }
         }
-        Ok(None) | Err(_) => Ok(CommandTransportOutcome {
-            command_id: intent.command_id.clone(),
-            status: intent.status_without_receipt(),
-            payload_hash: intent.payload_hash.clone(),
-            receipt: None,
-        }),
+        Ok(None) | Err(_) => {
+            revoked?;
+            Ok(CommandTransportOutcome {
+                command_id: intent.command_id.clone(),
+                status: intent.status_without_receipt(),
+                payload_hash: intent.payload_hash.clone(),
+                receipt: None,
+            })
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueuedReplayTrigger {
+    NetworkRecovered,
+    PolicyChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedReplayOutcome {
+    pub command_id: String,
+    pub status: CommandStatus,
+    pub payload_hash: String,
+    pub receipt: Option<CommandReceipt>,
+    pub held: Option<String>,
+    pub resent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedReplayReport {
+    pub trigger: QueuedReplayTrigger,
+    pub outcomes: Vec<QueuedReplayOutcome>,
+}
+
+fn held_outcome(intent: &CommandIntent, code: &str) -> QueuedReplayOutcome {
+    QueuedReplayOutcome {
+        command_id: intent.command_id.clone(),
+        status: intent.status_without_receipt(),
+        payload_hash: intent.payload_hash.clone(),
+        receipt: None,
+        held: Some(code.to_owned()),
+        resent: false,
+    }
+}
+
+fn receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
+    receipt.command_id == intent.command_id
+        && receipt.pair_id == intent.pair_id
+        && receipt.package_id == intent.package_id
+        && receipt.kind == intent.kind
+        && receipt.payload_hash == intent.payload_hash
+}
+
+fn revalidate_queued_intent(
+    pair: &InstallationPair,
+    grants: &[PairAppGrant],
+    registry: &PublicationRegistry,
+    policies: &[FieldSharingPolicy],
+    tombstones: &[FieldRevocationTombstone],
+    access_grants: &[FieldAccessGrant],
+    intent: &CommandIntent,
+    now: i64,
+) -> Result<(), BusinessError> {
+    intent.validate()?;
+    if intent.pair_id != pair.id || intent.company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    if intent.grant_revision != pair.grant_revision {
+        return Err(field_policy_stale());
+    }
+    admits(pair, grants, &intent.package_id, PairDirection::Transact)?;
+    let input_fields: Vec<(FieldSharingKey, i64)> = intent
+        .fields
+        .iter()
+        .map(|field| (field.key.clone(), field.value))
+        .collect();
+    let projected = project_publication(pair, registry, &intent.purpose, now, &input_fields)?;
+    if projected != intent.fields {
+        return Err(field_not_registered());
+    }
+    if command_payload_hash(
+        &pair.id,
+        &intent.package_id,
+        &intent.kind,
+        &intent.purpose,
+        &intent.fields,
+    )? != intent.payload_hash
+    {
+        return Err(transport_invalid());
+    }
+    for field in &intent.fields {
+        decide_field_sharing(
+            pair,
+            policies,
+            &field.key,
+            &intent.purpose,
+            &pair.grant_revision,
+            now,
+        )?;
+        let policy = policies
+            .iter()
+            .find(|row| row.pair_id == pair.id && row.key() == field.key)
+            .ok_or_else(field_not_registered)?;
+        require_field_not_revoked(&tombstones, policy)?;
+        let access = access_grants
+            .iter()
+            .find(|grant| grant.key == field.key)
+            .map(|grant| &grant.access)
+            .ok_or_else(field_write_denied)?;
+        admit_field_write(
+            pair,
+            policy,
+            access,
+            field.value,
+            &pair.grant_revision,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+async fn reconcile_queued_command<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_id: &str,
+    command_id: &str,
+    now: i64,
+) -> Result<QueuedReplayOutcome, R::Error>
+where
+    R: PairCommandRepository,
+    T: PairCommandTransport<Error = R::Error>,
+{
+    let Some(intent) = repository.load_command_intent(command_id).await? else {
+        return Ok(QueuedReplayOutcome {
+            command_id: command_id.to_owned(),
+            status: CommandStatus::Conflicted,
+            payload_hash: String::new(),
+            receipt: None,
+            held: Some(transport_command_not_found().code.to_owned()),
+            resent: false,
+        });
+    };
+    if intent.pair_id.as_str() != pair_id {
+        return Ok(held_outcome(&intent, pair_not_found().code));
+    }
+    let Some(pair) = repository.load_pair(intent.pair_id.as_str()).await? else {
+        if let Some(receipt) = repository.load_command_receipt(command_id).await? {
+            let outcome = receipt_outcome(&intent, receipt);
+            return Ok(QueuedReplayOutcome {
+                command_id: outcome.command_id,
+                status: outcome.status,
+                payload_hash: outcome.payload_hash,
+                receipt: outcome.receipt,
+                held: Some(pair_not_found().code.to_owned()),
+                resent: false,
+            });
+        }
+        return Ok(held_outcome(&intent, pair_not_found().code));
+    };
+    if let Some(receipt) = repository.load_command_receipt(command_id).await? {
+        let matches = receipt_matches(&intent, &receipt);
+        let outcome = receipt_outcome(&intent, receipt);
+        let policies = repository.load_policies(pair.id.as_str()).await?;
+        let tombstones = repository
+            .load_revocation_tombstones(pair.id.as_str())
+            .await?;
+        let held = require_intent_not_revoked(&intent, &policies, &tombstones)
+            .err()
+            .map(|error| error.code.to_owned())
+            .or_else(|| (!matches).then(|| transport_invalid().code.to_owned()));
+        return Ok(QueuedReplayOutcome {
+            command_id: outcome.command_id,
+            status: outcome.status,
+            payload_hash: outcome.payload_hash,
+            receipt: outcome.receipt,
+            held,
+            resent: false,
+        });
+    }
+    match transport.lookup_receipt(command_id).await {
+        Err(_) => return Ok(held_outcome(&intent, "PAIR_TRANSPORT_UNAVAILABLE")),
+        Ok(Some(mut receipt)) => {
+            if !receipt_matches(&intent, &receipt) {
+                let outcome = conflicted_outcome(&intent, Some(receipt));
+                return Ok(QueuedReplayOutcome {
+                    command_id: outcome.command_id,
+                    status: outcome.status,
+                    payload_hash: outcome.payload_hash,
+                    receipt: outcome.receipt,
+                    held: Some(transport_invalid().code.to_owned()),
+                    resent: false,
+                });
+            }
+            if receipt.checked_at < now {
+                receipt.checked_at = now;
+            }
+            repository.save_command_receipt(&receipt).await?;
+            let held = {
+                let policies = repository.load_policies(pair.id.as_str()).await?;
+                let tombstones = repository
+                    .load_revocation_tombstones(pair.id.as_str())
+                    .await?;
+                require_intent_not_revoked(&intent, &policies, &tombstones)
+                    .err()
+                    .map(|error| error.code.to_owned())
+            };
+            let outcome = receipt_outcome(&intent, receipt);
+            return Ok(QueuedReplayOutcome {
+                command_id: outcome.command_id,
+                status: outcome.status,
+                payload_hash: outcome.payload_hash,
+                receipt: outcome.receipt,
+                held,
+                resent: false,
+            });
+        }
+        Ok(None) => {}
+    }
+    let grants = repository.load_app_grants(pair.id.as_str()).await?;
+    let Some(registry) = repository
+        .load_publication_registry(pair.id.as_str())
+        .await?
+    else {
+        return Ok(held_outcome(&intent, field_not_registered().code));
+    };
+    let policies = repository.load_policies(pair.id.as_str()).await?;
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
+    let access_grants = repository.load_field_access(pair.id.as_str()).await?;
+    if let Err(error) = revalidate_queued_intent(
+        &pair,
+        &grants,
+        &registry,
+        &policies,
+        &tombstones,
+        &access_grants,
+        &intent,
+        now,
+    ) {
+        let mut outcome = held_outcome(&intent, error.code);
+        if error.code == transport_invalid().code {
+            outcome.status = CommandStatus::Conflicted;
+        }
+        return Ok(outcome);
+    }
+    let envelope = intent.envelope();
+    if let Err(error) = envelope.validate() {
+        let mut outcome = held_outcome(&intent, error.code);
+        outcome.status = CommandStatus::Conflicted;
+        return Ok(outcome);
+    }
+    let mut sent_intent = intent.clone();
+    if sent_intent.sent_at.is_none() {
+        sent_intent.sent_at = Some(now);
+    }
+    let reply = transport.send(&envelope).await;
+    repository.save_command_intent(&sent_intent).await?;
+    match reply {
+        Err(_) | Ok(TransportReply::Unknown) => Ok(QueuedReplayOutcome {
+            command_id: sent_intent.command_id.clone(),
+            status: sent_intent.status_without_receipt(),
+            payload_hash: sent_intent.payload_hash.clone(),
+            receipt: None,
+            held: None,
+            resent: true,
+        }),
+        Ok(TransportReply::Receipt(receipt)) => {
+            if !receipt_matches(&intent, &receipt) {
+                let outcome = conflicted_outcome(&intent, Some(receipt));
+                Ok(QueuedReplayOutcome {
+                    command_id: outcome.command_id,
+                    status: outcome.status,
+                    payload_hash: outcome.payload_hash,
+                    receipt: outcome.receipt,
+                    held: Some(transport_invalid().code.to_owned()),
+                    resent: true,
+                })
+            } else {
+                repository.save_command_receipt(&receipt).await?;
+                let outcome = receipt_outcome(&intent, receipt);
+                Ok(QueuedReplayOutcome {
+                    command_id: outcome.command_id,
+                    status: outcome.status,
+                    payload_hash: outcome.payload_hash,
+                    receipt: outcome.receipt,
+                    held: None,
+                    resent: true,
+                })
+            }
+        }
+    }
+}
+
+pub async fn reconcile_queued_pair_commands<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_id: &str,
+    command_ids: &[String],
+    trigger: QueuedReplayTrigger,
+    now: i64,
+) -> Result<QueuedReplayReport, R::Error>
+where
+    R: PairCommandRepository,
+    T: PairCommandTransport<Error = R::Error>,
+{
+    let mut outcomes = Vec::with_capacity(command_ids.len());
+    for command_id in command_ids {
+        outcomes.push(
+            reconcile_queued_command(repository, transport, pair_id, command_id, now).await?,
+        );
+    }
+    Ok(QueuedReplayReport { trigger, outcomes })
+}
+
+pub async fn drain_pair_command_queue<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_id: &str,
+    trigger: QueuedReplayTrigger,
+    now: i64,
+) -> Result<QueuedReplayReport, R::Error>
+where
+    R: PairCommandRepository,
+    T: PairCommandTransport<Error = R::Error>,
+{
+    let mut queued = repository.load_queued_command_intents(pair_id).await?;
+    queued.retain(|intent| intent.pair_id.as_str() == pair_id);
+    queued.sort_by(|left, right| {
+        left.prepared_at
+            .cmp(&right.prepared_at)
+            .then_with(|| left.command_id.cmp(&right.command_id))
+    });
+    let command_ids: Vec<String> = queued
+        .iter()
+        .map(|intent| intent.command_id.clone())
+        .collect();
+    reconcile_queued_pair_commands(repository, transport, pair_id, &command_ids, trigger, now)
+        .await
 }
 
 #[cfg(test)]
@@ -502,8 +915,10 @@ mod tests {
     use super::*;
     use crate::domain::field_sharing::{
         AppGrantChange, CommandEnvelope, CommandInput, CommandIntent, CommandReceipt,
-        CommandStatus, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
-        FieldSharingPolicy, InstallationId, PairAppGrant, PairDirection, PairState, ProjectedField,
+        CentralCopyRetention, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
+        FieldDisposition,
+        FieldRevocationTombstone, FieldSharingPolicy, InstallationId, PairAppGrant,
+        PairDirection, PairState, ProjectedField,
         PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
         TransportReply, command_payload_hash, pair_app_grant_revision, propose_pair,
     };
@@ -578,10 +993,23 @@ mod tests {
         }
     }
 
+    fn tombstone_for(candidate: &FieldSharingPolicy) -> FieldRevocationTombstone {
+        FieldRevocationTombstone::for_field(
+            candidate,
+            "person-peer",
+            "withdrawn",
+            300,
+            CentralCopyRetention::RevokeCentralCopy,
+            false,
+        )
+        .unwrap()
+    }
+
     #[derive(Default)]
     struct Fake {
         pair: Option<InstallationPair>,
         policies: Vec<FieldSharingPolicy>,
+        tombstones: Vec<FieldRevocationTombstone>,
         saves: usize,
     }
 
@@ -600,6 +1028,20 @@ mod tests {
             _pair_id: &'a str,
         ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
             Box::pin(async move { Ok(self.policies.clone()) })
+        }
+
+        fn load_revocation_tombstones<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move {
+                Ok(self
+                    .tombstones
+                    .iter()
+                    .filter(|row| row.pair_id.as_str() == pair_id)
+                    .cloned()
+                    .collect())
+            })
         }
 
         fn save_pair<'a>(
@@ -1016,6 +1458,7 @@ mod tests {
         pair: Option<InstallationPair>,
         grants: Vec<PairAppGrant>,
         policies: Vec<FieldSharingPolicy>,
+        tombstones: Vec<FieldRevocationTombstone>,
         registry: Option<PublicationRegistry>,
         access: Vec<FieldAccessGrant>,
         intents: Vec<CommandIntent>,
@@ -1055,6 +1498,20 @@ mod tests {
             _pair_id: &'a str,
         ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
             Box::pin(async move { Ok(self.policies.clone()) })
+        }
+
+        fn load_revocation_tombstones<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move {
+                Ok(self
+                    .tombstones
+                    .iter()
+                    .filter(|row| row.pair_id.as_str() == pair_id)
+                    .cloned()
+                    .collect())
+            })
         }
 
         fn load_publication_registry<'a>(
@@ -1130,6 +1587,28 @@ mod tests {
                 Ok(())
             })
         }
+
+        fn load_queued_command_intents<'a>(
+            &'a mut self,
+            pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<CommandIntent>, Self::Error> {
+            Box::pin(async move {
+                let done: Vec<String> = self
+                    .receipts
+                    .iter()
+                    .map(|row| row.command_id.clone())
+                    .collect();
+                Ok(self
+                    .intents
+                    .iter()
+                    .filter(|intent| {
+                        intent.pair_id.as_str() == pair_id
+                            && !done.contains(&intent.command_id)
+                    })
+                    .cloned()
+                    .collect())
+            })
+        }
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1147,6 +1626,7 @@ mod tests {
         sent: Vec<CommandEnvelope>,
         lookups: usize,
         lookup_miss: bool,
+        lookup_fail: bool,
         dest_company: CompanyId,
     }
 
@@ -1158,6 +1638,7 @@ mod tests {
                 sent: Vec::new(),
                 lookups: 0,
                 lookup_miss: false,
+                lookup_fail: false,
                 dest_company: CompanyId::new("company-1").unwrap(),
             }
         }
@@ -1233,6 +1714,12 @@ mod tests {
         ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
             Box::pin(async move {
                 self.lookups += 1;
+                if self.lookup_fail {
+                    return Err(BusinessError::invalid(
+                        "PAIR_TRANSPORT_UNAVAILABLE",
+                        "The peer installation did not answer.",
+                    ));
+                }
                 if self.lookup_miss {
                     return Ok(None);
                 }
@@ -1379,6 +1866,23 @@ mod tests {
         assert_eq!(error.code, "FIELD_SHARING_POLICY_STALE");
         assert_eq!(transport.sent.len(), 0);
         assert!(repo.intents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_of_stale_revision_intent_is_denied_before_send() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let rotated = "d".repeat(64);
+        repo.pair.as_mut().unwrap().grant_revision = rotated.clone();
+        repo.policies[0].grant_revision = rotated.clone();
+        repo.registry.as_mut().unwrap().grant_revision = rotated;
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 400)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_STALE");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -1704,5 +2208,608 @@ mod tests {
         assert!(transport.dest.is_empty());
         assert!(repo.intents.is_empty());
         assert!(repo.receipts.is_empty());
+    }
+    #[tokio::test]
+    async fn queued_replay_resends_unsent_once_and_never_after_receipt() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.trigger, QueuedReplayTrigger::NetworkRecovered);
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.command_id, "cmd-0001");
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert!(outcome.resent);
+        assert_eq!(outcome.held, None);
+        assert_eq!(repo.intents[0].sent_at, Some(400));
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.dest.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            500,
+        )
+        .await
+        .unwrap();
+        assert!(report.outcomes.is_empty());
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::PolicyChanged,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.dest.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_replay_reconciles_remote_receipt_without_resending() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, None);
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(report.outcomes[0].held, None);
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(transport.dest.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].checked_at, 400);
+        assert_eq!(repo.intents[0].sent_at, None);
+
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, Some(210))];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[0].resent);
+        assert_eq!(repo.intents[0].sent_at, Some(210));
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.dest.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_replay_lookup_failure_holds_without_sending() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_fail = true;
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_TRANSPORT_UNAVAILABLE")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(transport.dest.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn policy_change_holds_revoked_stale_expired_and_masked_without_sending() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, Some(210))];
+        repo.policies[0].sharing = SharingDisposition::NotShareable;
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_NOT_SHAREABLE")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.pair.as_mut().unwrap().grant_revision = "d".repeat(64);
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_POLICY_STALE")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.policies[0].fresh_until = Some(300);
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_POLICY_EXPIRED")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.registry.as_mut().unwrap().fields[0].sharing =
+            SharingDisposition::ShareableMasked;
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_NOT_REGISTERED")
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_replay_isolates_missing_pair_conflict_and_tampered_intents() {
+        let mut repo = cmd_repo();
+        repo.pair = None;
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_NOT_FOUND")
+        );
+        assert_eq!(transport.lookups, 0);
+        assert_eq!(transport.sent.len(), 0);
+
+        let mut repo = cmd_repo();
+        let mut tampered = cmd_intent(1500, None);
+        tampered.command_id = "cmd-0002".to_owned();
+        tampered.payload_hash = "f".repeat(64);
+        repo.intents = vec![cmd_intent(1500, None), tampered];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &[
+                "cmd-unknown".to_owned(),
+                "cmd-0002".to_owned(),
+                "cmd-0001".to_owned(),
+            ],
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 3);
+        assert_eq!(report.outcomes[0].command_id, "cmd-unknown");
+        assert_eq!(report.outcomes[0].status, CommandStatus::Conflicted);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_COMMAND_NOT_FOUND")
+        );
+        assert!(report.outcomes[0].payload_hash.is_empty());
+        assert_eq!(report.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(report.outcomes[1].status, CommandStatus::Conflicted);
+        assert_eq!(
+            report.outcomes[1].held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert!(!report.outcomes[1].resent);
+        assert_eq!(report.outcomes[2].command_id, "cmd-0001");
+        assert_eq!(report.outcomes[2].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[2].resent);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.sent[0].command_id, "cmd-0001");
+        assert_eq!(transport.dest.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    struct UnsupportedPairRepo {
+        pair: Option<InstallationPair>,
+        policies: Vec<FieldSharingPolicy>,
+    }
+
+    impl InstallationPairRepository for UnsupportedPairRepo {
+        type Error = BusinessError;
+
+        fn load_pair<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+            Box::pin(async move { Ok(self.pair.clone()) })
+        }
+
+        fn load_policies<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+            Box::pin(async move { Ok(self.policies.clone()) })
+        }
+
+        fn save_pair<'a>(
+            &'a mut self,
+            pair: &'a InstallationPair,
+        ) -> PairFuture<'a, InstallationPair, Self::Error> {
+            Box::pin(async move { Ok(pair.clone()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_register_unsupported_fails_closed() {
+        let mut repo = UnsupportedPairRepo {
+            pair: Some(active_pair()),
+            policies: vec![policy()],
+        };
+        let error =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_REVOCATION_UNSUPPORTED");
+    }
+
+    #[tokio::test]
+    async fn revoke_tombstone_denies_read_decision_and_write_before_send() {
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            policies: vec![policy()],
+            tombstones: vec![tombstone_for(&policy())],
+            ..Fake::default()
+        };
+        let error =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 200)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+
+        let mut successor = policy();
+        successor.version = 2;
+        successor.effective_at = 400;
+        repo.policies = vec![successor];
+        let decision =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 400)
+                .await
+                .unwrap();
+        assert_eq!(decision, SharingDecision::Share);
+
+        let mut repo = cmd_repo();
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 400)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+        assert_eq!(transport.sent.len(), 0);
+        assert!(transport.dest.is_empty());
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoke_tombstone_holds_queued_replay_and_receipt_paths() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_REVOKED")
+        );
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_REVOKED")
+        );
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[0].receipt.is_some());
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, None);
+        repo.intents = vec![intent.clone()];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_REVOKED")
+        );
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revoke_tombstone_blocks_verify_receipts() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+        assert_eq!(transport.sent.len(), 0);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn revoke_successor_policy_allows_queued_replay() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        repo.policies[0].version = 2;
+        repo.policies[0].effective_at = 400;
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].held, None);
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prepare_stored_receipt_with_mismatched_pair_is_conflicted_without_resending() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.pair_id = RecordId::new("pair-2").unwrap();
+        repo.intents = vec![intent];
+        repo.receipts = vec![receipt];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 300)
+                .await
+                .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_ne!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.receipt.as_ref().unwrap().pair_id.as_str(), "pair-2");
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prepare_stale_revision_with_stored_receipt_is_denied_before_adoption() {
+        let mut repo = cmd_repo();
+        let mut intent = cmd_intent(1500, Some(210));
+        intent.grant_revision = "rev-stale".to_owned();
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 300)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_STALE");
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prepare_send_reply_with_mismatched_kind_is_conflicted_and_not_persisted() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, None);
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.kind = "other_kind".to_owned();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![receipt];
+        let outcome =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+                .await
+                .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_ne!(outcome.status, CommandStatus::Confirmed);
+        assert!(outcome.receipt.is_some());
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_local_receipt_with_mismatched_package_is_conflicted_not_confirmed() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.package_id = "other".to_owned();
+        repo.intents = vec![intent];
+        repo.receipts = vec![receipt];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_ne!(outcome.status, CommandStatus::Confirmed);
+        assert!(outcome.receipt.is_some());
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_remote_receipt_with_mismatched_pair_is_conflicted_and_not_persisted() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.pair_id = RecordId::new("pair-2").unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![receipt];
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_ne!(outcome.status, CommandStatus::Confirmed);
+        assert!(outcome.receipt.is_some());
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn queued_local_receipt_mismatch_is_held_invalid_with_receipt_preserved() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.package_id = "other".to_owned();
+        repo.intents = vec![intent];
+        repo.receipts = vec![receipt];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Conflicted);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert!(report.outcomes[0].receipt.is_some());
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
     }
 }

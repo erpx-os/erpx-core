@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::aurora::Aurora;
+use crate::aurora::{Aurora, EmptyState, RetryState};
 
 const CSS: &str = include_str!("foundation.css");
 const REVIEW_ID: &str = "fx-review";
@@ -111,13 +111,23 @@ fn is_origin_error(message: &str) -> bool {
 }
 
 fn is_conflict_message(message: &str) -> bool {
-    message.contains("http 409")
+    message.contains("WORKSPACE_PREFERENCE_CHANGED")
 }
 
 fn is_context_conflict_message(message: &str) -> bool {
     message.contains("WORK_CONTEXT_CHANGED")
         || message.contains("COMPANY_REQUIRED")
         || message.contains("COMPANY_CONTEXT_REQUIRED")
+}
+
+fn auth_failure_message(message: &str) -> Option<String> {
+    is_expiry_message(message).then(|| SIGN_IN_TEXT.to_owned())
+}
+
+fn preserved_error(message: Option<&str>) -> Option<String> {
+    message
+        .filter(|message| !is_expiry_message(message))
+        .map(str::to_owned)
 }
 
 fn visible_sections(work: Option<&erpx_client::WorkContext>) -> Vec<erpx_client::Section> {
@@ -191,6 +201,65 @@ fn visible_draft(
         .any(|section| section.id() == draft);
     kept.then(|| draft.to_owned())
         .or_else(|| landing(work, preference))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NavItem {
+    term: String,
+    label: String,
+}
+
+fn nav_items(
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Vec<NavItem> {
+    let mut items: Vec<NavItem> = Vec::new();
+    for section in ordered_sections(work, preference) {
+        if !items.iter().any(|item| item.term == section.id()) {
+            items.push(NavItem {
+                term: section.id().to_owned(),
+                label: section.label().to_owned(),
+            });
+        }
+    }
+    for tile in area_tiles(work) {
+        let term = area_term(&tile);
+        if !items.iter().any(|item| item.term == term) {
+            items.push(NavItem {
+                term,
+                label: tile.label.clone(),
+            });
+        }
+    }
+    items
+}
+
+fn denied_area(
+    requested: Option<&str>,
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Option<String> {
+    let requested = requested?;
+    let work = work.filter(|work| work.valid())?;
+    let items = nav_items(Some(work), preference);
+    (!items.iter().any(|item| item.term == requested)).then(|| requested.to_owned())
+}
+
+fn draft_is_stale(base_revision: u64, saved: Option<&erpx_client::Preference>) -> bool {
+    saved.is_some_and(|saved| saved.revision() != base_revision)
+}
+
+fn draft_sync(
+    draft: Option<&str>,
+    origin: Option<&str>,
+    base_revision: u64,
+    saved: Option<&erpx_client::Preference>,
+) -> Option<(Option<String>, u64)> {
+    let saved = saved?;
+    if saved.revision() == base_revision || draft != origin {
+        return None;
+    }
+    Some((saved.section_id().map(str::to_owned), saved.revision()))
 }
 
 fn finance_active(
@@ -791,15 +860,63 @@ fn close_drawer(mut drawer: Signal<bool>) {
 }
 
 fn refresh_task<P: erpx_client::InboxPort + 'static>(
+    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    selected: Signal<Option<u64>>,
+    error: Signal<Option<String>>,
+    notice: Signal<Option<String>>,
+    gone: Signal<Option<String>>,
+) {
+    refresh_task_ctx(state, selected, error, notice, gone, false);
+}
+
+fn refresh_context_task<P: erpx_client::InboxPort + 'static>(
+    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    selected: Signal<Option<u64>>,
+    error: Signal<Option<String>>,
+    notice: Signal<Option<String>>,
+    gone: Signal<Option<String>>,
+) {
+    refresh_task_ctx(state, selected, error, notice, gone, true);
+}
+
+fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
+    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut selected: Signal<Option<u64>>,
+    mut error: Signal<Option<String>>,
+    mut notice: Signal<Option<String>>,
+) {
+    let result = state.write().0.refresh();
+    match result {
+        Ok(()) => {
+            state.write().1 = None;
+            error.set(None);
+            notice.set(None);
+            let rows = snapshot(state.read().0.items());
+            if selected
+                .read()
+                .is_none_or(|id| !rows.iter().any(|row| row.id == id))
+            {
+                selected.set(rows.first().map(|row| row.id));
+            }
+        }
+        Err(message) => {
+            error.set(Some(message));
+            notice.set(None);
+        }
+    }
+}
+
+fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
     mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
     mut selected: Signal<Option<u64>>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
     mut gone: Signal<Option<String>>,
+    force_context: bool,
 ) {
     let result = {
         let mut inbox = state.write();
-        if inbox.0.work_context().is_none_or(|work| !work.valid()) {
+        if force_context || inbox.0.work_context().is_none_or(|work| !work.valid()) {
             let _ = inbox.0.fetch_work_context();
         }
         let result = inbox.0.refresh();
@@ -882,11 +999,30 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
 fn save_choice<P: erpx_client::InboxPort + 'static>(
     mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
     mut draft: Signal<Option<String>>,
+    mut draft_origin: Signal<Option<String>>,
+    mut draft_base: Signal<u64>,
     mut message: Signal<Option<String>>,
 ) {
     let choice = draft.read().clone();
     {
         let guard = state.read();
+        if draft_is_stale(*draft_base.read(), guard.0.preference()) {
+            let latest = guard
+                .0
+                .preference()
+                .and_then(|saved| saved.section_id().map(str::to_owned));
+            let revision = guard
+                .0
+                .preference()
+                .map(|saved| saved.revision())
+                .unwrap_or(0);
+            drop(guard);
+            draft_origin.set(latest.clone());
+            draft.set(latest);
+            draft_base.set(revision);
+            message.set(Some(STALE_CHOICE_TEXT.to_owned()));
+            return;
+        }
         let effective = visible_draft(
             choice.as_deref(),
             guard.0.work_context(),
@@ -899,30 +1035,37 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
             return;
         }
     }
-    let expected = state
-        .read()
-        .0
-        .preference()
-        .map(|saved| saved.revision())
-        .unwrap_or(0);
+    let expected = *draft_base.read();
     let result = state.write().0.save_preference(choice.as_deref(), expected);
     match result {
         Ok(saved) => {
-            draft.set(saved.section_id().map(str::to_owned));
+            let saved_choice = saved.section_id().map(str::to_owned);
+            draft_origin.set(saved_choice.clone());
+            draft.set(saved_choice);
+            draft_base.set(saved.revision());
             message.set(Some(SAVED_CHOICE_TEXT.to_owned()));
         }
         Err(text) => {
-            if is_conflict_message(&text) {
-                draft.set(
-                    state
-                        .read()
-                        .0
-                        .preference()
-                        .and_then(|saved| saved.section_id().map(str::to_owned)),
-                );
+            if is_context_conflict_message(&text) {
+                message.set(Some(text));
+            } else if is_conflict_message(&text) {
+                let latest = state
+                    .read()
+                    .0
+                    .preference()
+                    .and_then(|saved| saved.section_id().map(str::to_owned));
+                let revision = state
+                    .read()
+                    .0
+                    .preference()
+                    .map(|saved| saved.revision())
+                    .unwrap_or(*draft_base.read());
+                draft_origin.set(latest.clone());
+                draft.set(latest);
+                draft_base.set(revision);
                 message.set(Some(STALE_CHOICE_TEXT.to_owned()));
-            } else if is_expiry_message(&text) || state.read().0.session_expired() {
-                message.set(Some(SIGN_IN_TEXT.to_owned()));
+            } else if let Some(sign_in) = auth_failure_message(&text) {
+                message.set(Some(sign_in));
             } else {
                 message.set(Some(text));
             }
@@ -1085,6 +1228,113 @@ fn drain_limited(mut pipe: impl std::io::Read, limit: usize) -> (Vec<u8>, bool) 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn trusted_tool_candidate(
+    env_value: Option<String>,
+    candidates: &[std::path::PathBuf],
+) -> Option<std::path::PathBuf> {
+    let usable = |path: &std::path::Path| {
+        if !path.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    };
+    if let Some(value) = env_value.filter(|value| !value.is_empty()) {
+        let path = std::path::PathBuf::from(value);
+        return path.is_absolute().then(|| path).filter(|path| usable(path));
+    }
+    candidates.iter().find(|path| usable(path)).cloned()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn trusted_tool(name: &str, env: &str, probe_arg: &str) -> Option<std::path::PathBuf> {
+    let candidates: Vec<std::path::PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        .iter()
+        .map(|dir| std::path::Path::new(dir).join(name))
+        .collect();
+    let path = trusted_tool_candidate(std::env::var(env).ok(), &candidates)?;
+    std::process::Command::new(&path)
+        .arg(probe_arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+        .then_some(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn openssl_tool() -> Option<std::path::PathBuf> {
+    static CACHE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| trusted_tool("openssl", "ERPX_OPENSSL_PATH", "version"))
+        .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn curl_tool() -> Option<std::path::PathBuf> {
+    static CACHE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| trusted_tool("curl", "ERPX_CURL_PATH", "--version"))
+        .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn curl_config(headers: &[(String, String)]) -> Result<String, String> {
+    let mut out = String::new();
+    for (name, value) in headers {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            || value.chars().any(|ch| ch.is_control())
+        {
+            return Err("curl header is invalid".into());
+        }
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        out.push_str(&format!("header = \"{name}: {escaped}\"\n"));
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_private_temp(data: &[u8]) -> Result<PinnedCert, String> {
+    use std::io::Write;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
+    for _ in 0..16 {
+        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = pinned_temp_path(serial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(data) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error.to_string());
+                }
+                return Ok(PinnedCert(path));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("private temp file unavailable".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn openssl_run(
     args: &[&str],
     stdin_data: Option<&[u8]>,
@@ -1092,9 +1342,14 @@ fn openssl_run(
     require_success: bool,
 ) -> Result<Vec<u8>, String> {
     use std::io::Write;
-    let mut cmd = std::process::Command::new("openssl");
+    let tool = openssl_tool().ok_or_else(|| "openssl unavailable at a trusted path".to_owned())?;
+    let mut cmd = std::process::Command::new(tool);
     cmd.args(args)
-        .stdin(std::process::Stdio::piped())
+        .stdin(if stdin_data.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd
@@ -1260,12 +1515,32 @@ fn pinned_temp_path(serial: u64) -> std::path::PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, PinnedCert), String> {
+fn pin_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<(String, String, u16, String), (String, std::path::PathBuf)>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<(String, String, u16, String), (String, std::path::PathBuf)>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, std::path::PathBuf), String> {
     use std::io::Write;
     let (scheme, host, port) =
         url_host_port(url).ok_or_else(|| "pinned request URL is invalid".to_owned())?;
     if scheme != "https" {
         return Err("trust anchor fingerprint requires an https request".into());
+    }
+    let key = (scheme.clone(), host.clone(), port, pin.to_owned());
+    if let Ok(cache) = pin_cache().lock() {
+        if let Some((pin_arg, path)) = cache.get(&key) {
+            if path.is_file() {
+                return Ok((pin_arg.clone(), path.clone()));
+            }
+        }
     }
     let target = connect_target(&host, port);
     let shown = openssl_run(
@@ -1323,7 +1598,11 @@ fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, PinnedCert), String
                     let _ = std::fs::remove_file(&path);
                     return Err(error.to_string());
                 }
-                return Ok((format!("sha256//{}", b64_encode(&hashed)), PinnedCert(path)));
+                let pin_arg = format!("sha256//{}", b64_encode(&hashed));
+                if let Ok(mut cache) = pin_cache().lock() {
+                    cache.insert(key, (pin_arg.clone(), path.clone()));
+                }
+                return Ok((pin_arg, path));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.to_string()),
@@ -1341,14 +1620,21 @@ impl Live {
         headers: &[(String, String)],
         body: Option<&str>,
     ) -> Result<erpx_client::TransportResponse, String> {
+        use std::io::Write;
         if let Some(error) = &self.blocked {
             return Err(error.clone());
         }
+        let tool = curl_tool().ok_or_else(|| "curl unavailable at a trusted path".to_owned())?;
         let pinned = match &self.fingerprint {
             Some(pin) => Some(pinned_curl_args(url, pin)?),
             None => None,
         };
-        let mut cmd = std::process::Command::new("curl");
+        let config = curl_config(headers)?;
+        let body_file = match body {
+            Some(data) => Some(write_private_temp(data.as_bytes())?),
+            None => None,
+        };
+        let mut cmd = std::process::Command::new(tool);
         cmd.args([
             "-q",
             "-sS",
@@ -1362,19 +1648,35 @@ impl Live {
             "20",
             "--max-filesize",
             "16777216",
+            "-K",
+            "-",
         ]);
         if let Some((pin_arg, cert)) = &pinned {
             cmd.args(["--pinnedpubkey", pin_arg, "--cacert"]);
-            cmd.arg(cert.0.as_os_str());
+            cmd.arg(cert.as_os_str());
         }
-        for (name, value) in headers {
-            cmd.args(["-H", &format!("{name}: {value}")]);
+        if let Some(file) = &body_file {
+            cmd.arg("--data-binary");
+            cmd.arg(format!("@{}", file.0.display()));
         }
-        if let Some(body) = body {
-            cmd.args(["--data-raw", body]);
-        }
-        cmd.arg(url);
-        let output = cmd.output().map_err(|error| error.to_string())?;
+        cmd.arg(url)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|error| format!("curl unavailable: {error}"))?;
+        let mut stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || {
+            if let Some(mut pipe) = stdin.take() {
+                let _ = pipe.write_all(config.as_bytes());
+            }
+        });
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        let _ = writer.join();
+        drop(body_file);
         if !output.status.success() {
             let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(if text.is_empty() {
@@ -3158,8 +3460,32 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
     let land = landing(state.read().0.work_context(), state.read().0.preference());
+    let land_rev = state
+        .read()
+        .0
+        .preference()
+        .map(|saved| saved.revision())
+        .unwrap_or(0);
     let mut area = use_signal(|| land.clone());
     let mut draft = use_signal(|| land.clone());
+    let mut draft_origin = use_signal(|| land.clone());
+    let mut draft_base = use_signal(|| land_rev);
+    use_effect(move || {
+        let saved = state.read().0.preference().cloned();
+        let draft_now = draft.read().clone();
+        let origin_now = draft_origin.read().clone();
+        let base_now = *draft_base.read();
+        if let Some((choice, revision)) = draft_sync(
+            draft_now.as_deref(),
+            origin_now.as_deref(),
+            base_now,
+            saved.as_ref(),
+        ) {
+            draft_origin.set(choice.clone());
+            draft.set(choice);
+            draft_base.set(revision);
+        }
+    });
     let choice_message = use_signal(|| None::<String>);
     let finance_port = use_signal(live_finance_port);
     let sales_port = use_signal(live_sales_port);
@@ -3344,12 +3670,32 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         held_preference.as_ref(),
     );
     let recovery = needs_recovery(work.as_ref());
+    let ctx_nav = nav_items(work.as_ref(), held_preference.as_ref());
+    let denied = denied_area(area.read().as_deref(), work.as_ref(), held_preference.as_ref());
+    let denied_line = denied
+        .as_ref()
+        .map(|term| {
+            format!(
+                "Area {term} isn't available for your role in this workspace. Your permitted areas are offered above instead."
+            )
+        })
+        .unwrap_or_default();
+    let start_term = landing(work.as_ref(), held_preference.as_ref());
+    let start_label = start_term
+        .as_ref()
+        .and_then(|term| ctx_nav.iter().find(|item| &item.term == term))
+        .map(|item| item.label.clone());
     let origin_error = state
         .read()
         .0
         .work_error()
         .filter(|message| is_origin_error(message))
         .map(str::to_owned);
+    let denied = if recovery || expired || conflict || origin_error.is_some() {
+        None
+    } else {
+        denied
+    };
     let slug = state.read().2.clone();
     let panel_slug = slug.clone();
     let user = if slug.is_empty() {
@@ -3403,6 +3749,25 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     };
     let shown_ids: Vec<u64> = shown.iter().map(|row| row.id).collect();
     let query_text = query.read().clone();
+    let detail_error = preserved_error(error.read().clone().as_deref());
+    let load_retry = preserved_error(load_error.as_deref())
+        .filter(|message| Some(message.as_str()) != conflict_message.as_deref());
+    let retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
+        refresh_inbox_task(state, selected, error, notice)
+    }));
+    let context_retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
+        refresh_context_task(state, selected, error, notice, gone)
+    }));
+    let view_label: Option<String> = (total > 0).then(|| "View all tasks".to_owned());
+    let view_all: Option<EventHandler<MouseEvent>> = (total > 0).then(move || {
+        EventHandler::new(move |_| {
+            filter.set(Filter::All);
+            query.set(String::new());
+            pending.set(None);
+            area.set(None);
+            gone.set(None);
+        })
+    });
 
     rsx! {
         div {
@@ -3425,6 +3790,38 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     p { class: "fx-eyebrow", "Shell workspace" }
                     h1 { class: "fx-title", "My inbox" }
+                }
+            }
+            if !ctx_nav.is_empty() {
+                nav { class: "fx-tiles", aria_label: "Work context",
+                    button {
+                        class: if area_now.is_none() { "fx-tile fx-tile-active" } else { "fx-tile" },
+                        aria_pressed: if area_now.is_none() { "true" } else { "false" },
+                        aria_label: "Open area: All tasks",
+                        onclick: move |_| {
+                            area.set(None);
+                            focus_id(TASKS_ID);
+                        },
+                        span { class: "fx-tile-label", "All tasks" }
+                        if let Some(label) = &workspace {
+                            span { class: "fx-tile-caption", "{label}" }
+                        }
+                        span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    }
+                    for item in ctx_nav.clone() {
+                        button {
+                            key: "{item.term}",
+                            class: if area_now.as_deref() == Some(item.term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
+                            aria_pressed: if area_now.as_deref() == Some(item.term.as_str()) { "true" } else { "false" },
+                            aria_label: "Open area: {item.label}",
+                            onclick: move |_| {
+                                area.set(Some(item.term.clone()));
+                                focus_id(TASKS_ID);
+                            },
+                            span { class: "fx-tile-label", "{item.label}" }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                        }
+                    }
                 }
             }
             section { class: "fx-tiles", aria_label: "Task summary",
@@ -3466,6 +3863,42 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 div { class: "fx-signin", role: "alert",
                     p { class: "fx-signin-title", "Choose a workspace" }
                     p { class: "fx-muted", "Your saved workspace is no longer valid. Choose a workspace to continue." }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        onclick: move |_| refresh_task(state, selected, error, notice, gone),
+                        "Try again"
+                    }
+                }
+            }
+            if denied.is_some() {
+                div { class: "fx-signin", role: "alert",
+                    p { class: "fx-signin-title", "Area not available" }
+                    p { class: "fx-muted", "{denied_line}" }
+                    div { class: "fx-actions",
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            onclick: move |_| {
+                                area.set(None);
+                                gone.set(None);
+                                focus_id(TASKS_ID);
+                            },
+                            "View all tasks"
+                        }
+                        if let Some(start) = start_term.clone() {
+                            if let Some(label) = start_label.clone() {
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    aria_label: "Open start page: {label}",
+                                    onclick: move |_| {
+                                        area.set(Some(start.clone()));
+                                        gone.set(None);
+                                        focus_id(TASKS_ID);
+                                    },
+                                    "Go to {label}"
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if !areas.is_empty() {
@@ -3540,7 +3973,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     button {
                         class: "fx-btn",
-                        onclick: move |_| save_choice(state, draft, choice_message),
+                        onclick: move |_| save_choice(state, draft, draft_origin, draft_base, choice_message),
                         "Save start page"
                     }
                     if let Some(text) = choice_message.read().clone() {
@@ -3549,13 +3982,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
             }
             if let Some(message) = origin_error.clone() {
-                div { class: "fx-load-error",
-                    p { class: "fx-error", role: "alert", "{message}" }
-                    button {
-                        class: "fx-btn fx-btn-ghost",
-                        onclick: move |_| refresh_task(state, selected, error, notice, gone),
-                        "Try again"
-                    }
+                RetryState {
+                    title: "Couldn't load tasks".to_owned(),
+                    message: message,
+                    retry_label: "Try again".to_owned(),
+                    on_retry: context_retry.clone(),
+                    busy: false,
                 }
             }
             if let Some(message) = notice.read().clone() {
@@ -3644,26 +4076,22 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     if conflict {
                         if let Some(message) = conflict_message.clone() {
-                            div { class: "fx-load-error",
-                                p { class: "fx-error", role: "alert", "{message}" }
-                                button {
-                                    class: "fx-btn fx-btn-ghost",
-                                    onclick: move |_| refresh_task(state, selected, error, notice, gone),
-                                    "Try again"
-                                }
+                            RetryState {
+                                title: "Couldn't load tasks".to_owned(),
+                                message: message,
+                                retry_label: "Try again".to_owned(),
+                                on_retry: context_retry.clone(),
+                                busy: false,
                             }
                         }
                     }
-                    if !expired && !conflict {
-                        if let Some(message) = load_error.clone() {
-                            div { class: "fx-load-error",
-                                p { class: "fx-error", role: "alert", "{message}" }
-                                button {
-                                    class: "fx-btn fx-btn-ghost",
-                                    onclick: move |_| refresh_task(state, selected, error, notice, gone),
-                                    "Try again"
-                                }
-                            }
+                    if let Some(message) = load_retry.clone() {
+                        RetryState {
+                            title: "Couldn't load tasks".to_owned(),
+                            message: message,
+                            retry_label: "Try again".to_owned(),
+                            on_retry: retry.clone(),
+                            busy: false,
                         }
                     }
                     if gone.read().is_some() {
@@ -3708,22 +4136,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         }
                     }
                     if shown.is_empty() {
-                        div { class: "fx-empty",
-                            p { class: "fx-empty-title", "{empty_title}" }
-                            p { class: "fx-muted", "{empty_text}" }
-                            if total > 0 {
-                                button {
-                                    class: "fx-btn fx-btn-ghost",
-                                    onclick: move |_| {
-                                        filter.set(Filter::All);
-                                        query.set(String::new());
-                                        pending.set(None);
-                                        area.set(None);
-                                        gone.set(None);
-                                    },
-                                    "View all tasks"
-                                }
-                            }
+                        EmptyState {
+                            title: empty_title.to_owned(),
+                            detail: Some(empty_text.to_owned()),
+                            action_label: view_label.clone(),
+                            on_action: view_all.clone(),
                         }
                     }
                     ul {
@@ -3844,10 +4261,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         if expired {
                             p { class: "fx-signin-required", role: "alert", "{SIGN_IN_TEXT}" }
                         }
-                        if !expired {
-                            if let Some(message) = error.read().clone() {
-                                p { class: "fx-error", role: "alert", "{message}" }
-                            }
+                        if let Some(message) = detail_error.clone() {
+                            p { class: "fx-error", role: "alert", "{message}" }
                         }
                         div { class: "fx-actions",
                             if let Some(url) = active_href.clone() {
@@ -3955,10 +4370,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         if expired {
                             p { class: "fx-signin-required", role: "alert", "{SIGN_IN_TEXT}" }
                         }
-                        if !expired {
-                            if let Some(message) = error.read().clone() {
-                                p { class: "fx-error", role: "alert", "{message}" }
-                            }
+                        if let Some(message) = detail_error.clone() {
+                            p { class: "fx-error", role: "alert", "{message}" }
                         }
                     }
                     div { class: "fx-drawer-foot",
@@ -4243,6 +4656,25 @@ mod tests {
         assert!(!is_conflict_message(
             "http 401 UNAUTHENTICATED: Sign in to continue."
         ));
+        assert!(!is_conflict_message("http 409 WORK_CONTEXT_CHANGED: changed"));
+        assert!(!is_conflict_message("http 409 REVISION_CONFLICT: stale"));
+        assert!(!is_conflict_message("http 409: generic conflict"));
+    }
+
+    #[test]
+    fn draft_sync_follows_a_newer_saved_choice_only_when_untouched() {
+        let saved = erpx_client::Preference::new(Some("payroll".to_owned()), 4);
+
+        assert_eq!(
+            draft_sync(Some("finance"), Some("finance"), 3, Some(&saved)),
+            Some((Some("payroll".to_owned()), 4))
+        );
+        assert_eq!(draft_sync(Some("records"), Some("finance"), 3, Some(&saved)), None);
+        assert_eq!(draft_sync(Some("finance"), Some("finance"), 4, Some(&saved)), None);
+        assert_eq!(draft_sync(None, None, 3, None), None);
+        assert!(draft_is_stale(3, Some(&saved)));
+        assert!(!draft_is_stale(4, Some(&saved)));
+        assert!(!draft_is_stale(3, None));
     }
 
     #[test]
@@ -4260,6 +4692,68 @@ mod tests {
         assert_eq!(landing(Some(&work), Some(&absent)), None);
         assert_eq!(landing(Some(&work), None), None);
         assert_eq!(landing(None, Some(&saved)), None);
+    }
+
+    #[test]
+    fn nav_items_offer_permitted_sections_first_then_new_tiles() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let tile_work = work_context(true, &["finance.read", "inventory.read"]);
+
+        let items = nav_items(Some(&work), Some(&saved));
+        let tile_items = nav_items(Some(&tile_work), None);
+
+        assert_eq!(
+            items.iter().map(|item| item.term.clone()).collect::<Vec<_>>(),
+            vec![
+                "finance".to_owned(),
+                "payroll".to_owned(),
+                "records".to_owned(),
+                "home".to_owned()
+            ]
+        );
+        assert_eq!(items[0].label, "Finance");
+        assert_eq!(
+            tile_items
+                .iter()
+                .map(|item| item.term.clone())
+                .collect::<Vec<_>>(),
+            vec!["finance".to_owned(), "inventory".to_owned()]
+        );
+        assert_eq!(tile_items[1].label, "Inventory");
+    }
+
+    #[test]
+    fn nav_items_are_empty_without_a_valid_work_context() {
+        let invalid = work_context(false, &["finance.read"]);
+
+        assert!(nav_items(Some(&invalid), None).is_empty());
+        assert!(nav_items(None, None).is_empty());
+    }
+
+    #[test]
+    fn denied_area_flags_only_areas_the_role_cannot_open() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let tile_work = work_context(true, &["finance.read"]);
+
+        assert_eq!(denied_area(Some("payroll"), Some(&work), Some(&saved)), None);
+        assert_eq!(
+            denied_area(Some("finance"), Some(&tile_work), None),
+            None
+        );
+        assert_eq!(
+            denied_area(Some("admin"), Some(&work), Some(&saved)),
+            Some("admin".to_owned())
+        );
+        assert_eq!(
+            denied_area(Some("gone"), Some(&work), Some(&saved)),
+            Some("gone".to_owned())
+        );
+        assert_eq!(denied_area(None, Some(&work), Some(&saved)), None);
+        assert_eq!(denied_area(Some("finance"), None, None), None);
+        let invalid = work_context(false, &["finance.read"]);
+        assert_eq!(denied_area(Some("finance"), Some(&invalid), None), None);
     }
 
     #[test]
@@ -6098,6 +6592,31 @@ mod tests {
     }
 
     #[test]
+    fn auth_failure_preserves_validation_errors() {
+        assert_eq!(
+            auth_failure_message("http 422 VALIDATION_FAILED: pick a permitted start page"),
+            None
+        );
+        assert_eq!(
+            auth_failure_message("http 401 SESSION_EXPIRED: sign in"),
+            Some(SIGN_IN_TEXT.to_owned())
+        );
+        assert_eq!(
+            preserved_error(Some("http 422 VALIDATION_FAILED: bad choice")),
+            Some("http 422 VALIDATION_FAILED: bad choice".to_owned())
+        );
+        assert_eq!(
+            preserved_error(Some("http 409 WORK_CONTEXT_CHANGED: changed")),
+            Some("http 409 WORK_CONTEXT_CHANGED: changed".to_owned())
+        );
+        assert_eq!(
+            preserved_error(Some("http 401 UNAUTHENTICATED: sign in")),
+            None
+        );
+        assert_eq!(preserved_error(None), None);
+    }
+
+    #[test]
     fn context_conflict_detection_covers_stale_stamp_codes_only() {
         assert!(is_context_conflict_message(
             "http 409 WORK_CONTEXT_CHANGED: changed"
@@ -6964,6 +7483,41 @@ mod tests {
             start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             start.elapsed()
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn curl_config_escapes_headers_and_refuses_controls() {
+        let config = curl_config(&[
+            ("Cookie".to_owned(), "a=1; b=\"x\\y\"".to_owned()),
+            ("X-Test".to_owned(), "plain".to_owned()),
+        ])
+        .unwrap();
+
+        assert!(config.contains("header = \"Cookie: a=1; b=\\\"x\\\\y\\\"\""));
+        assert!(config.contains("header = \"X-Test: plain\""));
+        assert!(curl_config(&[("Bad Name".to_owned(), "v".to_owned())]).is_err());
+        assert!(curl_config(&[("X-Test".to_owned(), "a\nb".to_owned())]).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn trusted_tool_candidate_refuses_relative_env_and_prefers_absolute() {
+        let candidates = vec![std::path::PathBuf::from("/usr/bin/openssl")];
+
+        assert_eq!(
+            trusted_tool_candidate(Some("/usr/bin/openssl".to_owned()), &candidates),
+            Some(std::path::PathBuf::from("/usr/bin/openssl"))
+        );
+        assert_eq!(trusted_tool_candidate(Some("openssl".to_owned()), &candidates), None);
+        assert_eq!(
+            trusted_tool_candidate(Some("/nonexistent/openssl".to_owned()), &candidates),
+            None
+        );
+        assert_eq!(
+            trusted_tool_candidate(None, &candidates),
+            Some(std::path::PathBuf::from("/usr/bin/openssl"))
         );
     }
 

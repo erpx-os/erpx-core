@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{PmsError, PmsPort, Room, RoomPage, Stay, StayPage};
+use crate::port::{
+    PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
+    StayFilter, StayPage, nights_between, page_no, prev_cursor,
+};
 
 const CSS: &str = include_str!("pms.css");
 const SIGN_IN_TEXT: &str =
@@ -202,6 +205,7 @@ fn room_detail(room: &Room) -> Element {
 }
 
 fn stay_detail(stay: &Stay) -> Element {
+    let nights = nights_between(&stay.arrival, &stay.departure).filter(|nights| *nights >= 0);
     rsx! {
         dl { class: "pms-fields",
             div { class: "pms-field", dt { "State" } dd { "{stay.state}" } }
@@ -209,6 +213,9 @@ fn stay_detail(stay: &Stay) -> Element {
             div { class: "pms-field", dt { "Room" } dd { "{stay.room_id}" } }
             div { class: "pms-field", dt { "Arrival" } dd { "{stay.arrival}" } }
             div { class: "pms-field", dt { "Departure" } dd { "{stay.departure}" } }
+            if let Some(nights) = nights {
+                div { class: "pms-field", dt { "Nights" } dd { "{nights}" } }
+            }
             div { class: "pms-field", dt { "Adults" } dd { "{stay.adults}" } }
             div { class: "pms-field", dt { "Total" } dd { "{money(stay.total_minor, &stay.currency)}" } }
         }
@@ -264,12 +271,108 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+fn opt_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+pub fn stay_status_label(status: &str) -> &str {
+    match status {
+        "" => "All stays",
+        "arrivals" => "Arrivals",
+        "departures" => "Departures",
+        "reserved" => "Reserved",
+        "in_house" => "In house",
+        "checked_out" => "Checked out",
+        "cancelled" => "Cancelled",
+        "no_show" => "No show",
+        "completed" => "Completed",
+        other => other,
+    }
+}
+
+pub fn room_status_label(status: &str) -> &str {
+    match status {
+        "" => "Any cleanliness",
+        "dirty" => "Dirty",
+        "clean" => "Clean",
+        "inspected" => "Inspected",
+        other => other,
+    }
+}
+
+#[allow(non_snake_case)]
+fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
+    let mut shown = use_signal(|| false);
+    let first = port.clone();
+    let room_id = stay.room_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let room_id = room_id.clone();
+        async move {
+            if !shown.read().clone() || room_id.trim().is_empty() {
+                Ok(None)
+            } else {
+                p.get_room(&room_id).await
+            }
+        }
+    });
+    let is_shown = shown.read().clone();
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "pms-room-link",
+            if stay.room_id.trim().is_empty() {
+                p { class: "pms-muted", "No room assigned yet." }
+            } else {
+                if !is_shown {
+                    button {
+                        class: "pms-btn pms-btn-ghost",
+                        onclick: move |_| shown.set(true),
+                        "View room {stay.room_id}"
+                    }
+                }
+                if is_shown {
+                    h3 { class: "pms-h3", "Room {stay.room_id}" }
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(Some(room)) => room_detail(room),
+                        View::Ready(None) => not_found("Room not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut d_status = use_signal(|| String::new());
+    let mut d_q = use_signal(|| String::new());
+    let mut d_building = use_signal(|| String::new());
+    let mut d_floor = use_signal(|| String::new());
+    let mut d_type = use_signal(|| String::new());
+    let mut d_from = use_signal(|| String::new());
+    let mut d_to = use_signal(|| String::new());
+    let mut applied = use_signal(|| RoomFilter::default());
+    let mut form_error = use_signal(|| None::<String>);
+    let mut cursor = use_signal(|| None::<String>);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_rooms(None).await }
+        async move {
+            let filter = applied.read().clone();
+            let cur = cursor.read().clone();
+            p.list_rooms_in(&filter, cur.as_deref()).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -284,14 +387,23 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (room_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, next_cursor) = match view((*got).as_ref()) {
+        View::Ready(page) => (room_rows(page), None, page.next_cursor.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
+    let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
+    let form_message = form_error.read().clone();
+    let status_now = d_status.read().clone();
+    let q_now = d_q.read().clone();
+    let building_now = d_building.read().clone();
+    let floor_now = d_floor.read().clone();
+    let type_now = d_type.read().clone();
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -300,10 +412,137 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let cursor_now = cursor.read().clone();
+    let page_now = page_no(cursor_now.as_deref());
+    let has_next = next_cursor.is_some();
+    let next_now = next_cursor.clone();
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
             {head("Rooms", &holding_slug)}
+            section { class: "pms-card", aria_label: "Find a room",
+                h2 { class: "pms-h2", "Find a room" }
+                p { class: "pms-muted", "Filter rooms by dates, cleanliness, building and floor." }
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-room-from",
+                        "From"
+                        input {
+                            id: "pms-room-from",
+                            class: "pms-input",
+                            r#type: "date",
+                            value: "{from_now}",
+                            oninput: move |event| d_from.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-to",
+                        "To"
+                        input {
+                            id: "pms-room-to",
+                            class: "pms-input",
+                            r#type: "date",
+                            value: "{to_now}",
+                            oninput: move |event| d_to.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-status",
+                        "Cleanliness"
+                        select {
+                            id: "pms-room-status",
+                            class: "pms-input",
+                            value: "{status_now}",
+                            onchange: move |event| d_status.set(event.value()),
+                            for status in ROOM_STATUSES {
+                                option { key: "{status}", value: "{status}", "{room_status_label(status)}" }
+                            }
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-building",
+                        "Building"
+                        input {
+                            id: "pms-room-building",
+                            class: "pms-input",
+                            value: "{building_now}",
+                            oninput: move |event| d_building.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-floor",
+                        "Floor"
+                        input {
+                            id: "pms-room-floor",
+                            class: "pms-input",
+                            value: "{floor_now}",
+                            oninput: move |event| d_floor.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-type",
+                        "Room type"
+                        input {
+                            id: "pms-room-type",
+                            class: "pms-input",
+                            value: "{type_now}",
+                            oninput: move |event| d_type.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-q",
+                        "Search"
+                        input {
+                            id: "pms-room-q",
+                            class: "pms-input",
+                            r#type: "search",
+                            placeholder: "Room number",
+                            value: "{q_now}",
+                            oninput: move |event| d_q.set(event.value()),
+                        }
+                    }
+                }
+                if let Some(message) = &form_message {
+                    p { class: "pms-error", role: "alert", "{message}" }
+                }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn",
+                        onclick: move |_| {
+                            match RoomFilter::new(
+                                d_status.read().clone(),
+                                d_q.read().clone(),
+                                d_building.read().clone(),
+                                d_floor.read().clone(),
+                                opt_text(&d_type.read()),
+                                opt_text(&d_from.read()),
+                                opt_text(&d_to.read()),
+                            ) {
+                                Ok(filter) => {
+                                    form_error.set(None);
+                                    picked.set(None);
+                                    cursor.set(None);
+                                    applied.set(filter);
+                                }
+                                Err(error) => form_error.set(Some(error_line(&error))),
+                            }
+                        },
+                        "Show rooms"
+                    }
+                    if is_filtered || !from_now.is_empty() || !to_now.is_empty() || !q_now.is_empty() || !status_now.is_empty() || !building_now.is_empty() || !floor_now.is_empty() || !type_now.is_empty() {
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            onclick: move |_| {
+                                d_status.set(String::new());
+                                d_q.set(String::new());
+                                d_building.set(String::new());
+                                d_floor.set(String::new());
+                                d_type.set(String::new());
+                                d_from.set(String::new());
+                                d_to.set(String::new());
+                                form_error.set(None);
+                                picked.set(None);
+                                cursor.set(None);
+                                applied.set(RoomFilter::default());
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
+            }
             section { class: "pms-card", aria_label: "Rooms",
                 h2 { class: "pms-h2", "Rooms" }
                 if waiting {
@@ -314,8 +553,13 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "pms-empty",
-                        p { class: "pms-empty-title", "No rooms yet" }
-                        p { class: "pms-muted", "New rooms will appear here as soon as they arrive." }
+                        if is_filtered {
+                            p { class: "pms-empty-title", "No rooms match these filters" }
+                            p { class: "pms-muted", "Try another date range or clear the filters." }
+                        } else {
+                            p { class: "pms-empty-title", "No rooms yet" }
+                            p { class: "pms-muted", "New rooms will appear here as soon as they arrive." }
+                        }
                     }
                 }
                 div { class: "pms-rows",
@@ -330,6 +574,30 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                                 span { class: "pms-row-sub", "{row.sub}" }
                             }
                             span { class: "pms-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() {
+                    nav { class: "pms-pager", aria_label: "Rooms pages",
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: cursor_now.is_none(),
+                            onclick: move |_| {
+                                picked.set(None);
+                                let cur = cursor.read().clone();
+                                cursor.set(prev_cursor(cur.as_deref()));
+                            },
+                            "Previous"
+                        }
+                        span { class: "pms-muted", "Page {page_now}" }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: !has_next,
+                            onclick: move |_| {
+                                picked.set(None);
+                                cursor.set(next_now.clone());
+                            },
+                            "Next"
                         }
                     }
                 }
@@ -391,10 +659,21 @@ pub fn RoomRecord(
 
 #[allow(non_snake_case)]
 pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut d_status = use_signal(|| String::new());
+    let mut d_q = use_signal(|| String::new());
+    let mut d_from = use_signal(|| String::new());
+    let mut d_to = use_signal(|| String::new());
+    let mut applied = use_signal(|| StayFilter::default());
+    let mut form_error = use_signal(|| None::<String>);
+    let mut cursor = use_signal(|| None::<String>);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_stays(None).await }
+        async move {
+            let filter = applied.read().clone();
+            let cur = cursor.read().clone();
+            p.list_stays_in(&filter, cur.as_deref()).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -409,14 +688,20 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (stay_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, next_cursor) = match view((*got).as_ref()) {
+        View::Ready(page) => (stay_rows(page), None, page.next_cursor.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
+    let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
+    let form_message = form_error.read().clone();
+    let status_now = d_status.read().clone();
+    let q_now = d_q.read().clone();
+    let from_now = d_from.read().clone();
+    let to_now = d_to.read().clone();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -425,10 +710,104 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let cursor_now = cursor.read().clone();
+    let page_now = page_no(cursor_now.as_deref());
+    let has_next = next_cursor.is_some();
+    let next_now = next_cursor.clone();
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
-            {head("Front desk stays", &holding_slug)}
+            {head("Reservations & front desk", &holding_slug)}
+            section { class: "pms-card", aria_label: "Find a reservation",
+                h2 { class: "pms-h2", "Find a reservation" }
+                p { class: "pms-muted", "Filter stays by arrival dates and queue, then open a reservation to see its room." }
+                div { class: "pms-form",
+                    label { class: "pms-form-field", for: "pms-stay-from",
+                        "From"
+                        input {
+                            id: "pms-stay-from",
+                            class: "pms-input",
+                            r#type: "date",
+                            value: "{from_now}",
+                            oninput: move |event| d_from.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-stay-to",
+                        "To"
+                        input {
+                            id: "pms-stay-to",
+                            class: "pms-input",
+                            r#type: "date",
+                            value: "{to_now}",
+                            oninput: move |event| d_to.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-stay-status",
+                        "Queue"
+                        select {
+                            id: "pms-stay-status",
+                            class: "pms-input",
+                            value: "{status_now}",
+                            onchange: move |event| d_status.set(event.value()),
+                            for status in STAY_STATUSES {
+                                option { key: "{status}", value: "{status}", "{stay_status_label(status)}" }
+                            }
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-stay-q",
+                        "Search"
+                        input {
+                            id: "pms-stay-q",
+                            class: "pms-input",
+                            r#type: "search",
+                            placeholder: "Guest or stay reference",
+                            value: "{q_now}",
+                            oninput: move |event| d_q.set(event.value()),
+                        }
+                    }
+                }
+                if let Some(message) = &form_message {
+                    p { class: "pms-error", role: "alert", "{message}" }
+                }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn",
+                        onclick: move |_| {
+                            match StayFilter::new(
+                                d_status.read().clone(),
+                                d_q.read().clone(),
+                                opt_text(&d_from.read()),
+                                opt_text(&d_to.read()),
+                            ) {
+                                Ok(filter) => {
+                                    form_error.set(None);
+                                    picked.set(None);
+                                    cursor.set(None);
+                                    applied.set(filter);
+                                }
+                                Err(error) => form_error.set(Some(error_line(&error))),
+                            }
+                        },
+                        "Show stays"
+                    }
+                    if is_filtered || !from_now.is_empty() || !to_now.is_empty() || !q_now.is_empty() || !status_now.is_empty() {
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            onclick: move |_| {
+                                d_status.set(String::new());
+                                d_q.set(String::new());
+                                d_from.set(String::new());
+                                d_to.set(String::new());
+                                form_error.set(None);
+                                picked.set(None);
+                                cursor.set(None);
+                                applied.set(StayFilter::default());
+                            },
+                            "Clear filters"
+                        }
+                    }
+                }
+            }
             section { class: "pms-card", aria_label: "Front desk stays",
                 h2 { class: "pms-h2", "Front desk stays" }
                 if waiting {
@@ -439,8 +818,13 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "pms-empty",
-                        p { class: "pms-empty-title", "No stays yet" }
-                        p { class: "pms-muted", "New stays will appear here as soon as they arrive." }
+                        if is_filtered {
+                            p { class: "pms-empty-title", "No stays match these filters" }
+                            p { class: "pms-muted", "Try a wider date range, another queue, or clear the filters." }
+                        } else {
+                            p { class: "pms-empty-title", "No stays yet" }
+                            p { class: "pms-muted", "New stays will appear here as soon as they arrive." }
+                        }
                     }
                 }
                 div { class: "pms-rows",
@@ -458,6 +842,30 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if !waiting && list_error.is_none() {
+                    nav { class: "pms-pager", aria_label: "Stays pages",
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: cursor_now.is_none(),
+                            onclick: move |_| {
+                                picked.set(None);
+                                let cur = cursor.read().clone();
+                                cursor.set(prev_cursor(cur.as_deref()));
+                            },
+                            "Previous"
+                        }
+                        span { class: "pms-muted", "Page {page_now}" }
+                        button {
+                            class: "pms-btn pms-btn-ghost",
+                            disabled: !has_next,
+                            onclick: move |_| {
+                                picked.set(None);
+                                cursor.set(next_now.clone());
+                            },
+                            "Next"
+                        }
+                    }
+                }
             }
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Stay record",
@@ -465,7 +873,10 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(stay)) => stay_detail(stay),
+                        View::Ready(Some(stay)) => rsx! {
+                            {stay_detail(stay)}
+                            {StayWithRoom(port.clone(), stay.clone())}
+                        },
                         View::Ready(None) => not_found("Stay not found"),
                     }
                 }
@@ -506,7 +917,10 @@ pub fn StayRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(stay)) => stay_detail(stay),
+                    View::Ready(Some(stay)) => rsx! {
+                        {stay_detail(stay)}
+                        {StayWithRoom(port.clone(), stay.clone())}
+                    },
                     View::Ready(None) => not_found("Stay not found"),
                 }
             }

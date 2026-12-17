@@ -25,3 +25,17 @@
 .sal-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .sal-field dt{color:#62748a}
 .sal-field dd{margin:0;font-variant-numeric:tabular-nums}
+.sal-h3{font-size:15px;margin:16px 0 8px}
+.sal-lines{margin-top:8px}
+.sal-line{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:12px 8px;border-top:1px solid #e6ecf2}
+.sal-actions{margin-top:20px;border-top:1px solid #d8e0ea;padding-top:4px}
+.sal-label{display:block;font-size:13px;color:#62748a;margin:8px 0 4px}
+.sal-input{display:block;width:100%;box-sizing:border-box;margin-top:4px;border:1px solid #b9cbdf;border-radius:8px;padding:10px;font:inherit;font-size:14px;background:#fff;color:#17202b}
+.sal-input:focus-visible,.sal-row:focus-visible,.sal-btn:focus-visible,.sal-tile:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.sal-action-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.sal-btn:disabled{opacity:.55;cursor:not-allowed}
+.sal-hint{font-size:13px;color:#62748a;margin:8px 0 0}
+.sal-notice{color:#146c2e;font-size:14px;margin:16px 0 0}
+.sal-more{margin-top:12px}
+@media (max-width:640px){.sal-field{flex-direction:column;gap:2px}.sal-line{flex-direction:column;align-items:flex-start;gap:4px}.sal-row{flex-direction:column;align-items:flex-start;gap:4px}.sal-title{font-size:24px}}
+@media (prefers-reduced-motion: reduce){.sal-root *{transition:none;animation:none}}

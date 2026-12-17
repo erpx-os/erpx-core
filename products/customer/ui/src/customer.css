@@ -25,3 +25,16 @@
 .cus-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .cus-field dt{color:#62748a}
 .cus-field dd{margin:0;font-variant-numeric:tabular-nums}
+.cus-row-static{cursor:default}
+.cus-link{color:#1d5fb8;text-decoration:none}
+.cus-link:hover{text-decoration:underline}
+.cus-chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.cus-chip{background:#fff;border:1px solid #b9cbdf;border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
+.cus-chip-active{background:#1d5fb8;color:#fff;border-color:#1d5fb8}
+.cus-note{color:#62748a;font-size:13px;margin:8px 0 0}
+.cus-more{display:flex;justify-content:flex-start;margin:12px 0 0}
+.cus-root button:focus-visible,.cus-root a:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+@media (max-width:640px){.cus-field{flex-direction:column;gap:2px}.cus-row{flex-wrap:wrap}.cus-title{font-size:22px}}
+.cus-ack{margin-top:16px;border-top:1px solid #e6ecf2;padding-top:16px}
+.cus-ack-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.cus-btn:disabled{opacity:.55;cursor:default}

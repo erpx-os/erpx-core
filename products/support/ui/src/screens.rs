@@ -3,7 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Incident, IncidentPage, SupportError, SupportPort, Ticket, TicketPage,
+    CreateIncident, CreateTicket, Incident, IncidentChangeInput, IncidentDetail, IncidentPage,
+    IncidentTicketSource, IncidentWorkspace, OrderSource, SupportError, SupportPort, Ticket,
+    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -38,6 +40,8 @@ pub fn error_line(error: &SupportError) -> String {
         SupportError::NotFound => "That record was not found.".to_owned(),
         SupportError::Unavailable(message) => message.clone(),
         SupportError::Invalid(message) => message.clone(),
+        SupportError::Denied(message) => message.clone(),
+        SupportError::Conflict(message) => message.clone(),
     }
 }
 
@@ -46,6 +50,240 @@ pub fn retryable(error: &SupportError) -> bool {
         error,
         SupportError::Unauthorized | SupportError::Unavailable(_)
     )
+}
+
+const ENTROPY_ERROR: &str =
+    "Secure request key is unavailable. Reload the page, then try again.";
+
+fn mint(tag: &str, seq: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("support-{tag}-{nonce}-{seq}"))
+}
+
+pub fn same_order_ticket(a: &CreateTicket, b: &CreateTicket) -> bool {
+    match (a, b) {
+        (
+            CreateTicket::Order {
+                order_id: left_id,
+                title: left_title,
+                issue: left_issue,
+                owner_id: left_owner,
+                due_date: left_due,
+                ..
+            },
+            CreateTicket::Order {
+                order_id: right_id,
+                title: right_title,
+                issue: right_issue,
+                owner_id: right_owner,
+                due_date: right_due,
+                ..
+            },
+        ) => {
+            left_id == right_id
+                && left_title == right_title
+                && left_issue == right_issue
+                && left_owner == right_owner
+                && left_due == right_due
+        }
+        _ => false,
+    }
+}
+
+pub fn same_incident_create(a: &CreateIncident, b: &CreateIncident) -> bool {
+    a.ticket_id == b.ticket_id
+        && a.title == b.title
+        && a.impact == b.impact
+        && a.severity == b.severity
+        && a.owner_id == b.owner_id
+        && a.due_date == b.due_date
+}
+
+pub fn same_ticket_change(a: &TicketChangeInput, b: &TicketChangeInput) -> bool {
+    match (a, b) {
+        (
+            TicketChangeInput::Start { reason: x, .. },
+            TicketChangeInput::Start { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::WaitCustomer { reason: x, .. },
+            TicketChangeInput::WaitCustomer { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::Resume { reason: x, .. },
+            TicketChangeInput::Resume { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::Resolve { reason: x, .. },
+            TicketChangeInput::Resolve { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::RejectResolution { reason: x, .. },
+            TicketChangeInput::RejectResolution { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::Reopen { reason: x, .. },
+            TicketChangeInput::Reopen { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::Cancel { reason: x, .. },
+            TicketChangeInput::Cancel { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::ConfirmGeneral { reason: x, .. },
+            TicketChangeInput::ConfirmGeneral { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::WithdrawReport { reason: x, .. },
+            TicketChangeInput::WithdrawReport { reason: y, .. },
+        )
+        | (
+            TicketChangeInput::AddInformation { reason: x, .. },
+            TicketChangeInput::AddInformation { reason: y, .. },
+        ) => x == y,
+        (
+            TicketChangeInput::Triage {
+                reason: x,
+                owner_id: x_owner,
+                due_date: x_due,
+                ..
+            },
+            TicketChangeInput::Triage {
+                reason: y,
+                owner_id: y_owner,
+                due_date: y_due,
+                ..
+            },
+        )
+        | (
+            TicketChangeInput::Reassign {
+                reason: x,
+                owner_id: x_owner,
+                due_date: x_due,
+                ..
+            },
+            TicketChangeInput::Reassign {
+                reason: y,
+                owner_id: y_owner,
+                due_date: y_due,
+                ..
+            },
+        ) => x == y && x_owner == y_owner && x_due == y_due,
+        (
+            TicketChangeInput::Confirm {
+                reason: x,
+                note_id: x_note,
+                note_version: x_ver,
+                ..
+            },
+            TicketChangeInput::Confirm {
+                reason: y,
+                note_id: y_note,
+                note_version: y_ver,
+                ..
+            },
+        ) => x == y && x_note == y_note && x_ver == y_ver,
+        (
+            TicketChangeInput::EditReport {
+                title: x_title,
+                issue: x_issue,
+                reason: x,
+                ..
+            },
+            TicketChangeInput::EditReport {
+                title: y_title,
+                issue: y_issue,
+                reason: y,
+                ..
+            },
+        ) => x == y && x_title == y_title && x_issue == y_issue,
+        _ => false,
+    }
+}
+
+pub fn same_incident_change(a: &IncidentChangeInput, b: &IncidentChangeInput) -> bool {
+    match (a, b) {
+        (
+            IncidentChangeInput::Start { reason: x, .. },
+            IncidentChangeInput::Start { reason: y, .. },
+        )
+        | (
+            IncidentChangeInput::Update { reason: x, .. },
+            IncidentChangeInput::Update { reason: y, .. },
+        )
+        | (
+            IncidentChangeInput::Reject { reason: x, .. },
+            IncidentChangeInput::Reject { reason: y, .. },
+        )
+        | (
+            IncidentChangeInput::Close { reason: x, .. },
+            IncidentChangeInput::Close { reason: y, .. },
+        )
+        | (
+            IncidentChangeInput::Reopen { reason: x, .. },
+            IncidentChangeInput::Reopen { reason: y, .. },
+        )
+        | (
+            IncidentChangeInput::Cancel { reason: x, .. },
+            IncidentChangeInput::Cancel { reason: y, .. },
+        ) => x == y,
+        (
+            IncidentChangeInput::Mitigate {
+                reason: x,
+                root_cause: x_root,
+                mitigation: x_mit,
+                ..
+            },
+            IncidentChangeInput::Mitigate {
+                reason: y,
+                root_cause: y_root,
+                mitigation: y_mit,
+                ..
+            },
+        ) => x == y && x_root == y_root && x_mit == y_mit,
+        (
+            IncidentChangeInput::Reassign {
+                reason: x,
+                owner_id: x_owner,
+                due_date: x_due,
+                ..
+            },
+            IncidentChangeInput::Reassign {
+                reason: y,
+                owner_id: y_owner,
+                due_date: y_due,
+                ..
+            },
+        ) => x == y && x_owner == y_owner && x_due == y_due,
+        (
+            IncidentChangeInput::Link {
+                reason: x,
+                ticket_id: x_ticket,
+                ..
+            },
+            IncidentChangeInput::Link {
+                reason: y,
+                ticket_id: y_ticket,
+                ..
+            },
+        ) => x == y && x_ticket == y_ticket,
+        (
+            IncidentChangeInput::Unlink {
+                reason: x,
+                ticket_id: x_ticket,
+                ..
+            },
+            IncidentChangeInput::Unlink {
+                reason: y,
+                ticket_id: y_ticket,
+                ..
+            },
+        ) => x == y && x_ticket == y_ticket,
+        _ => false,
+    }
 }
 
 pub fn ticket_row(ticket: &Ticket) -> Row {
@@ -114,6 +352,634 @@ pub fn pick_incident(page: &IncidentPage, id: &str) -> Pick {
         Some(incident) => Pick::Show(incident.id.clone()),
         None => Pick::Missing(id.to_owned()),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketAction {
+    pub action: String,
+    pub label: String,
+    pub target: String,
+    pub ready: bool,
+    pub blocked: String,
+}
+
+pub fn ticket_actions(detail: &TicketDetail) -> Vec<TicketAction> {
+    if detail.ticket.managed {
+        return Vec::new();
+    }
+    let status = detail.ticket.status.as_str();
+    let sales_order = detail.ticket.source_kind == "sales_order";
+    let manage_note = "Choose a role that can manage Support tickets.";
+    let work_note = "This action belongs to the assigned support colleague.";
+    let confirm_note = "Another Support manager must review this resolution.";
+    let no_owner_note = "No eligible support colleague is available.";
+    let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| TicketAction {
+        action: action.to_owned(),
+        label: label.to_owned(),
+        target: target.to_owned(),
+        ready: can,
+        blocked: if can {
+            String::new()
+        } else {
+            blocked.to_owned()
+        },
+    };
+    let mut out = Vec::new();
+    match status {
+        "triage" => {
+            out.push(act(
+                "triage",
+                "Assign issue",
+                "open",
+                detail.can_manage && !detail.recipients.is_empty(),
+                if detail.can_manage {
+                    no_owner_note
+                } else {
+                    manage_note
+                },
+            ));
+        }
+        "open" => {
+            out.push(act(
+                "start",
+                "Accept case",
+                "in_progress",
+                detail.can_work,
+                work_note,
+            ));
+        }
+        "in_progress" => {
+            out.push(act(
+                "wait-customer",
+                if sales_order {
+                    "Request customer information"
+                } else {
+                    "Request more information"
+                },
+                "waiting_customer",
+                detail.can_work,
+                work_note,
+            ));
+            out.push(act(
+                "resolve",
+                "Record proposed resolution",
+                "resolved",
+                detail.can_work,
+                work_note,
+            ));
+        }
+        "waiting_customer" => {
+            out.push(act(
+                "resume",
+                if sales_order {
+                    "Resume after customer reply"
+                } else {
+                    "Resume after new information"
+                },
+                "in_progress",
+                detail.can_work,
+                work_note,
+            ));
+        }
+        "resolved" => {
+            out.push(act(
+                "reject-resolution",
+                "Return for further work",
+                "in_progress",
+                detail.can_manage,
+                manage_note,
+            ));
+            if sales_order {
+                let can = detail.can_manage && detail.can_confirm && !detail.notes.is_empty();
+                let blocked = if !detail.can_manage {
+                    manage_note
+                } else if !detail.can_confirm {
+                    confirm_note
+                } else {
+                    "No recorded customer contact is available to confirm against."
+                };
+                out.push(act("confirm", "Record customer confirmation", "closed", can, blocked));
+            } else {
+                out.push(act(
+                    "confirm-general",
+                    "Confirm outcome and close",
+                    "closed",
+                    detail.can_manage && detail.can_confirm,
+                    if detail.can_manage {
+                        confirm_note
+                    } else {
+                        manage_note
+                    },
+                ));
+            }
+        }
+        "closed" => {
+            out.push(act(
+                "reopen",
+                if sales_order {
+                    "Reopen customer dispute"
+                } else {
+                    "Reopen reported issue"
+                },
+                "in_progress",
+                detail.can_reopen,
+                manage_note,
+            ));
+        }
+        _ => {}
+    }
+    if matches!(
+        status,
+        "open" | "in_progress" | "waiting_customer" | "resolved"
+    ) {
+        out.push(act(
+            "reassign",
+            "Change case responsibility",
+            status,
+            detail.can_manage && !detail.recipients.is_empty(),
+            if detail.can_manage {
+                no_owner_note
+            } else {
+                manage_note
+            },
+        ));
+    }
+    if matches!(
+        status,
+        "triage" | "open" | "in_progress" | "waiting_customer" | "resolved"
+    ) {
+        out.push(act(
+            "cancel",
+            "Cancel case with reason",
+            "cancelled",
+            detail.can_manage,
+            manage_note,
+        ));
+    }
+    if detail.can_report && !matches!(status, "closed" | "cancelled") {
+        out.push(act(
+            "edit-report",
+            "Edit my report",
+            status,
+            status == "triage",
+            "This report is no longer editable. Add current information or ask Support to reopen it.",
+        ));
+        out.push(act("add-information", "Add information", status, true, ""));
+        out.push(act("withdraw-report", "Withdraw my report", "cancelled", true, ""));
+    }
+    out
+}
+
+fn bounded_text(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.trim().len())
+}
+
+pub fn build_ticket_change(
+    detail: &TicketDetail,
+    action: &str,
+    reason: &str,
+    owner_id: &str,
+    due_date: &str,
+    title: &str,
+    issue: &str,
+    note_id: &str,
+) -> Result<TicketChangeInput, String> {
+    let picked = ticket_actions(detail)
+        .into_iter()
+        .find(|item| item.action == action)
+        .ok_or_else(|| "Choose an available ticket action.".to_owned())?;
+    if !picked.ready {
+        return Err(if picked.blocked.is_empty() {
+            "This action is not available for the current ticket state.".to_owned()
+        } else {
+            picked.blocked.clone()
+        });
+    }
+    let reason_trimmed = reason.trim();
+    if !bounded_text(reason_trimmed, 3, 4_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let expected_version = detail.ticket.version;
+    let reason = reason_trimmed.to_owned();
+    match action {
+        "start" => Ok(TicketChangeInput::Start {
+            expected_version,
+            reason,
+        }),
+        "wait-customer" => Ok(TicketChangeInput::WaitCustomer {
+            expected_version,
+            reason,
+        }),
+        "resume" => Ok(TicketChangeInput::Resume {
+            expected_version,
+            reason,
+        }),
+        "resolve" => Ok(TicketChangeInput::Resolve {
+            expected_version,
+            reason,
+        }),
+        "reject-resolution" => Ok(TicketChangeInput::RejectResolution {
+            expected_version,
+            reason,
+        }),
+        "reopen" => Ok(TicketChangeInput::Reopen {
+            expected_version,
+            reason,
+        }),
+        "cancel" => Ok(TicketChangeInput::Cancel {
+            expected_version,
+            reason,
+        }),
+        "confirm-general" => Ok(TicketChangeInput::ConfirmGeneral {
+            expected_version,
+            reason,
+        }),
+        "triage" | "reassign" => {
+            let owner = owner_id.trim();
+            if !bounded_text(owner, 1, 200) {
+                return Err("Choose an eligible support colleague.".to_owned());
+            }
+            let due = due_date.trim();
+            if due.is_empty() {
+                return Err("Choose a follow-up due date.".to_owned());
+            }
+            if action == "triage" {
+                Ok(TicketChangeInput::Triage {
+                    expected_version,
+                    reason,
+                    owner_id: owner.to_owned(),
+                    due_date: due.to_owned(),
+                })
+            } else {
+                Ok(TicketChangeInput::Reassign {
+                    expected_version,
+                    reason,
+                    owner_id: owner.to_owned(),
+                    due_date: due.to_owned(),
+                })
+            }
+        }
+        "confirm" => {
+            let note = detail
+                .notes
+                .iter()
+                .find(|item| item.id == note_id.trim())
+                .ok_or_else(|| "Choose the recorded customer contact evidence.".to_owned())?;
+            Ok(TicketChangeInput::Confirm {
+                expected_version,
+                reason,
+                note_id: note.id.clone(),
+                note_version: note.version,
+            })
+        }
+        "edit-report" => {
+            if !bounded_text(title, 3, 160) {
+                return Err("Use an issue title of at least 3 characters.".to_owned());
+            }
+            if !bounded_text(issue, 3, 4_000) {
+                return Err("Describe the issue in at least 3 characters.".to_owned());
+            }
+            Ok(TicketChangeInput::EditReport {
+                expected_version,
+                title: title.trim().to_owned(),
+                issue: issue.trim().to_owned(),
+                reason,
+            })
+        }
+        "withdraw-report" => Ok(TicketChangeInput::WithdrawReport {
+            expected_version,
+            reason,
+        }),
+        "add-information" => Ok(TicketChangeInput::AddInformation {
+            expected_version,
+            reason,
+        }),
+        _ => Err("Choose an available ticket action.".to_owned()),
+    }
+}
+
+pub fn build_create_general(title: &str, issue: &str) -> Result<CreateTicket, String> {
+    if !bounded_text(title, 3, 160) {
+        return Err("Use an issue title of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(issue, 3, 4_000) {
+        return Err("Describe the issue in at least 3 characters.".to_owned());
+    }
+    Ok(CreateTicket::General {
+        title: title.trim().to_owned(),
+        issue: issue.trim().to_owned(),
+    })
+}
+
+pub fn build_create_order(
+    source: &OrderSource,
+    title: &str,
+    issue: &str,
+    owner_id: &str,
+    due_date: &str,
+) -> Result<CreateTicket, String> {
+    if !bounded_text(title, 3, 160) {
+        return Err("Use an issue title of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(issue, 3, 4_000) {
+        return Err("Describe the issue in at least 3 characters.".to_owned());
+    }
+    if !bounded_text(owner_id, 1, 200) {
+        return Err("Choose an eligible support colleague.".to_owned());
+    }
+    if due_date.trim().is_empty() {
+        return Err("Choose a follow-up due date.".to_owned());
+    }
+    Ok(CreateTicket::Order {
+        order_id: source.id.clone(),
+        source_version: source.version,
+        title: title.trim().to_owned(),
+        issue: issue.trim().to_owned(),
+        owner_id: owner_id.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncidentAction {
+    pub action: String,
+    pub label: String,
+    pub target: String,
+    pub ready: bool,
+    pub blocked: String,
+}
+
+pub fn incident_actions(detail: &IncidentDetail) -> Vec<IncidentAction> {
+    let status = detail.incident.status.as_str();
+    let manage_note = "Choose a role that can manage Support incidents.";
+    let work_note = "This action belongs to the assigned incident owner.";
+    let review_note = "Another Support manager must review this mitigation.";
+    let no_owner_note = "No eligible incident owner is available.";
+    let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| IncidentAction {
+        action: action.to_owned(),
+        label: label.to_owned(),
+        target: target.to_owned(),
+        ready: can,
+        blocked: if can {
+            String::new()
+        } else {
+            blocked.to_owned()
+        },
+    };
+    let mut out = Vec::new();
+    match status {
+        "open" => {
+            out.push(act(
+                "start",
+                "Start investigation",
+                "investigating",
+                detail.can_work,
+                work_note,
+            ));
+            out.push(act(
+                "update",
+                "Record investigation update",
+                status,
+                detail.can_work,
+                work_note,
+            ));
+        }
+        "investigating" => {
+            out.push(act(
+                "update",
+                "Record investigation update",
+                status,
+                detail.can_work,
+                work_note,
+            ));
+            out.push(act(
+                "mitigate",
+                "Propose mitigation",
+                "mitigated",
+                detail.can_work,
+                work_note,
+            ));
+        }
+        "mitigated" => {
+            out.push(act(
+                "close",
+                "Confirm incident mitigation",
+                "closed",
+                detail.can_review,
+                review_note,
+            ));
+            out.push(act(
+                "reject",
+                "Request further investigation",
+                "investigating",
+                detail.can_manage,
+                manage_note,
+            ));
+        }
+        "closed" => {
+            out.push(act(
+                "reopen",
+                "Reopen incident",
+                "investigating",
+                detail.can_reopen,
+                manage_note,
+            ));
+        }
+        _ => {}
+    }
+    if matches!(status, "open" | "investigating" | "mitigated") {
+        out.push(act(
+            "reassign",
+            "Reassign incident",
+            status,
+            detail.can_manage && !detail.recipients.is_empty(),
+            if detail.can_manage {
+                no_owner_note
+            } else {
+                manage_note
+            },
+        ));
+        out.push(act(
+            "cancel",
+            "Cancel incident with evidence",
+            "cancelled",
+            detail.can_manage,
+            manage_note,
+        ));
+    }
+    if matches!(status, "open" | "investigating") {
+        if detail.links.len() > 1 {
+            out.push(act(
+                "unlink",
+                "Correct an incorrectly linked case",
+                status,
+                detail.can_manage,
+                manage_note,
+            ));
+        }
+        if !detail.candidates.is_empty() {
+            out.push(act(
+                "link",
+                "Link affected customer case",
+                status,
+                detail.can_manage,
+                manage_note,
+            ));
+        }
+    }
+    out
+}
+
+pub fn build_incident_change(
+    detail: &IncidentDetail,
+    action: &str,
+    reason: &str,
+    owner_id: &str,
+    due_date: &str,
+    root_cause: &str,
+    mitigation: &str,
+    ticket_id: &str,
+) -> Result<IncidentChangeInput, String> {
+    let picked = incident_actions(detail)
+        .into_iter()
+        .find(|item| item.action == action)
+        .ok_or_else(|| "Choose an available incident action.".to_owned())?;
+    if !picked.ready {
+        return Err(if picked.blocked.is_empty() {
+            "This action is not available for the current incident state.".to_owned()
+        } else {
+            picked.blocked.clone()
+        });
+    }
+    let reason_trimmed = reason.trim();
+    if !bounded_text(reason_trimmed, 3, 4_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let expected_version = detail.incident.version;
+    let reason = reason_trimmed.to_owned();
+    match action {
+        "start" => Ok(IncidentChangeInput::Start {
+            expected_version,
+            reason,
+        }),
+        "update" => Ok(IncidentChangeInput::Update {
+            expected_version,
+            reason,
+        }),
+        "reject" => Ok(IncidentChangeInput::Reject {
+            expected_version,
+            reason,
+        }),
+        "close" => Ok(IncidentChangeInput::Close {
+            expected_version,
+            reason,
+        }),
+        "reopen" => Ok(IncidentChangeInput::Reopen {
+            expected_version,
+            reason,
+        }),
+        "cancel" => Ok(IncidentChangeInput::Cancel {
+            expected_version,
+            reason,
+        }),
+        "mitigate" => {
+            if !bounded_text(root_cause, 3, 4_000) {
+                return Err("Describe the root cause in at least 3 characters.".to_owned());
+            }
+            if !bounded_text(mitigation, 3, 4_000) {
+                return Err("Describe mitigation evidence in at least 3 characters.".to_owned());
+            }
+            Ok(IncidentChangeInput::Mitigate {
+                expected_version,
+                reason,
+                root_cause: root_cause.trim().to_owned(),
+                mitigation: mitigation.trim().to_owned(),
+            })
+        }
+        "reassign" => {
+            let owner = owner_id.trim();
+            if !bounded_text(owner, 1, 200) {
+                return Err("Choose an eligible incident owner.".to_owned());
+            }
+            let due = due_date.trim();
+            if due.is_empty() {
+                return Err("Choose the next update due date.".to_owned());
+            }
+            Ok(IncidentChangeInput::Reassign {
+                expected_version,
+                reason,
+                owner_id: owner.to_owned(),
+                due_date: due.to_owned(),
+            })
+        }
+        "link" => {
+            let candidate = detail
+                .candidates
+                .iter()
+                .find(|item| item.id == ticket_id.trim())
+                .ok_or_else(|| "Choose a customer case in the same scope.".to_owned())?;
+            Ok(IncidentChangeInput::Link {
+                expected_version,
+                reason,
+                ticket_id: candidate.id.clone(),
+                ticket_version: candidate.version,
+            })
+        }
+        "unlink" => {
+            let linked = detail
+                .links
+                .iter()
+                .find(|item| item.id == ticket_id.trim())
+                .ok_or_else(|| "Choose the linked case to unlink.".to_owned())?;
+            Ok(IncidentChangeInput::Unlink {
+                expected_version,
+                reason,
+                ticket_id: linked.id.clone(),
+            })
+        }
+        _ => Err("Choose an available incident action.".to_owned()),
+    }
+}
+
+pub fn build_create_incident(
+    source: &IncidentTicketSource,
+    title: &str,
+    impact: &str,
+    severity: &str,
+    owner_id: &str,
+    due_date: &str,
+) -> Result<CreateIncident, String> {
+    if !bounded_text(title, 3, 160) {
+        return Err("Use an incident title of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(impact, 3, 4_000) {
+        return Err("Describe the customer impact in at least 3 characters.".to_owned());
+    }
+    let severity_trimmed = severity.trim();
+    if !matches!(severity_trimmed, "critical" | "high" | "normal") {
+        return Err("Choose incident severity.".to_owned());
+    }
+    if !bounded_text(owner_id, 1, 200) {
+        return Err("Choose an eligible incident owner.".to_owned());
+    }
+    if due_date.trim().is_empty() {
+        return Err("Choose the next update due date.".to_owned());
+    }
+    Ok(CreateIncident {
+        ticket_id: source.id.clone(),
+        ticket_version: source.version,
+        title: title.trim().to_owned(),
+        impact: impact.trim().to_owned(),
+        severity: severity_trimmed.to_owned(),
+        owner_id: owner_id.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+    })
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
@@ -192,6 +1058,295 @@ fn ticket_detail(ticket: &Ticket) -> Element {
     }
 }
 
+fn ticket_history(detail: &TicketDetail) -> Element {
+    if detail.history.is_empty() {
+        rsx! {
+            p { class: "sup-muted", "No recorded events yet." }
+        }
+    } else {
+        rsx! {
+            div { class: "sup-rows",
+                for event in detail.history.clone() {
+                    div {
+                        key: "{event.id}-v{event.version}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{event.action} · {event.status}" }
+                            span { class: "sup-row-sub", "{event.reason}" }
+                        }
+                        span { class: "sup-row-tag", "v{event.version}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TicketPort(Arc<dyn SupportPort>);
+
+impl PartialEq for TicketPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callback<()>) -> Element {
+    rsx! {
+        {ticket_detail(&detail.ticket)}
+        {ticket_history(&detail)}
+        TicketActionPanel {
+            port: port,
+            detail: detail,
+            on_refresh: on_refresh,
+        }
+    }
+}
+
+#[component]
+fn TicketActionPanel(
+    port: TicketPort,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    ticket_action_panel(port.0, detail, on_refresh)
+}
+
+fn ticket_action_panel(
+    port: Arc<dyn SupportPort>,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut picked = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let owner_start = detail.ticket.owner_id.clone();
+    let mut owner = use_signal(move || owner_start);
+    let mut due = use_signal(String::new);
+    let title_start = detail.ticket.title.clone();
+    let mut title = use_signal(move || title_start);
+    let issue_start = detail.ticket.issue.clone();
+    let mut issue = use_signal(move || issue_start);
+    let mut note = use_signal(String::new);
+    let mut intent = use_signal(|| None::<TicketChangeInput>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let ticket_id = detail.ticket.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let ticket_id = ticket_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => p.change_ticket(&ticket_id, &change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let actions = ticket_actions(&detail);
+    let picked_now = picked.read().clone();
+    let owner_now = owner.read().clone();
+    let due_now = due.read().clone();
+    let title_now = title.read().clone();
+    let issue_now = issue.read().clone();
+    let note_now = note.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let refresh_for_retry = on_refresh.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let detail_for_submit = detail.clone();
+    rsx! {
+        div { class: "sup-actions", aria_label: "Ticket actions",
+            p { class: "sup-empty-title", "Ticket actions" }
+            if actions.is_empty() {
+                p { class: "sup-muted", role: "status", "No further actions are available for this ticket." }
+            } else {
+                div { class: "sup-rows",
+                    for act in actions.clone() {
+                        button {
+                            key: "{act.action}",
+                            type: "button",
+                            class: if picked_now.as_ref() == Some(&act.action) {
+                                "sup-action sup-action-active"
+                            } else {
+                                "sup-action"
+                            },
+                            aria_pressed: if picked_now.as_ref() == Some(&act.action) { "true" } else { "false" },
+                            disabled: !act.ready,
+                            onclick: move |_| {
+                                picked.set(Some(act.action.clone()));
+                                validation.set(None);
+                            },
+                            span {
+                                span { class: "sup-row-title", "{act.label}" }
+                                span { class: "sup-row-sub", "Moves to {act.target}" }
+                            }
+                            if !act.ready && !act.blocked.is_empty() {
+                                span { class: "sup-action-note", "{act.blocked}" }
+                            }
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("triage") || picked_now.as_deref() == Some("reassign") {
+                    label { class: "sup-form-label", for: "sup-act-owner",
+                        "Eligible support colleague"
+                        select {
+                            id: "sup-act-owner",
+                            class: "sup-input",
+                            value: "{owner_now}",
+                            onchange: move |event| owner.set(event.value()),
+                            option { value: "", "Choose colleague" }
+                            for person in detail.recipients.clone() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-act-due",
+                        "Follow-up due"
+                        input {
+                            id: "sup-act-due",
+                            class: "sup-input",
+                            type: "date",
+                            value: "{due_now}",
+                            oninput: move |event| due.set(event.value()),
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("edit-report") {
+                    label { class: "sup-form-label", for: "sup-act-title",
+                        "Issue title"
+                        input {
+                            id: "sup-act-title",
+                            class: "sup-input",
+                            value: "{title_now}",
+                            oninput: move |event| title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-act-issue",
+                        "What happened?"
+                        input {
+                            id: "sup-act-issue",
+                            class: "sup-input",
+                            value: "{issue_now}",
+                            oninput: move |event| issue.set(event.value()),
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("confirm") {
+                    label { class: "sup-form-label", for: "sup-act-note",
+                        "Customer contact evidence"
+                        select {
+                            id: "sup-act-note",
+                            class: "sup-input",
+                            value: "{note_now}",
+                            onchange: move |event| note.set(event.value()),
+                            option { value: "", "Choose contact evidence" }
+                            for item in detail.notes.clone() {
+                                option {
+                                    key: "{item.id}",
+                                    value: "{item.id}",
+                                    "{item.channel} · {item.body} · v{item.version}"
+                                }
+                            }
+                        }
+                    }
+                }
+                label { class: "sup-form-label", for: "sup-act-reason",
+                    "Evidence and reason"
+                    input {
+                        id: "sup-act-reason",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Change recorded" }
+                        p { class: "sup-muted", "New status: {done.status} (ticket version {done.version})." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                picked.set(None);
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let action_now = picked.read().clone();
+                            match build_ticket_change(
+                                &detail_for_submit,
+                                action_now.as_deref().unwrap_or(""),
+                                &reason.read(),
+                                &owner.read(),
+                                &due.read(),
+                                &title.read(),
+                                &issue.read(),
+                                &note.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && same_ticket_change(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        _ => intent.set(Some(change)),
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Record change"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn incident_detail(incident: &Incident) -> Element {
     rsx! {
         dl { class: "sup-fields",
@@ -202,6 +1357,970 @@ fn incident_detail(incident: &Incident) -> Element {
             div { class: "sup-field", dt { "Due" } dd { "{incident.due_date}" } }
             div { class: "sup-field", dt { "Owner" } dd { "{incident.owner_id}" } }
             div { class: "sup-field", dt { "Version" } dd { "{incident.version}" } }
+        }
+    }
+}
+
+fn incident_extra(detail: &IncidentDetail) -> Element {
+    let has_mitigation = !detail.root_cause.trim().is_empty()
+        || !detail.mitigation.trim().is_empty()
+        || !detail.mitigated_by.trim().is_empty();
+    rsx! {
+        if has_mitigation {
+            dl { class: "sup-fields",
+                if !detail.root_cause.trim().is_empty() {
+                    div { class: "sup-field", dt { "Root cause" } dd { "{detail.root_cause}" } }
+                }
+                if !detail.mitigation.trim().is_empty() {
+                    div { class: "sup-field", dt { "Mitigation" } dd { "{detail.mitigation}" } }
+                }
+                if !detail.mitigated_by.trim().is_empty() {
+                    div { class: "sup-field", dt { "Mitigated by" } dd { "{detail.mitigated_by}" } }
+                }
+            }
+        }
+        p { class: "sup-empty-title", "Linked customer cases" }
+        if detail.links.is_empty() {
+            p { class: "sup-muted", "No linked cases are recorded." }
+        } else {
+            div { class: "sup-rows",
+                for link in detail.links.clone() {
+                    div {
+                        key: "{link.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{link.title}" }
+                            span { class: "sup-row-sub", "{link.status}" }
+                        }
+                        span { class: "sup-row-tag", "v{link.version}" }
+                    }
+                }
+            }
+        }
+        p { class: "sup-empty-title", "Incident history" }
+        if detail.history.is_empty() {
+            p { class: "sup-muted", "No recorded events yet." }
+        } else {
+            div { class: "sup-rows",
+                for event in detail.history.clone() {
+                    div {
+                        key: "{event.id}-v{event.version}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{event.action}" }
+                            span { class: "sup-row-sub", "{event.reason}" }
+                        }
+                        span { class: "sup-row-tag", "v{event.version}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn IncidentDetailBlock(
+    port: TicketPort,
+    detail: IncidentDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    rsx! {
+        {incident_detail(&detail.incident)}
+        {incident_extra(&detail)}
+        IncidentActionPanel {
+            port: port,
+            detail: detail,
+            on_refresh: on_refresh,
+        }
+    }
+}
+
+#[component]
+fn IncidentActionPanel(
+    port: TicketPort,
+    detail: IncidentDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    incident_action_panel(port.0, detail, on_refresh)
+}
+
+fn incident_action_panel(
+    port: Arc<dyn SupportPort>,
+    detail: IncidentDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut picked = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let owner_start = detail.incident.owner_id.clone();
+    let mut owner = use_signal(move || owner_start);
+    let due_start = detail.incident.due_date.clone();
+    let mut due = use_signal(move || due_start);
+    let mut root_cause = use_signal(String::new);
+    let mut mitigation = use_signal(String::new);
+    let mut ticket = use_signal(String::new);
+    let mut intent = use_signal(|| None::<IncidentChangeInput>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let incident_id = detail.incident.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let incident_id = incident_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => p.change_incident(&incident_id, &change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let actions = incident_actions(&detail);
+    let picked_now = picked.read().clone();
+    let owner_now = owner.read().clone();
+    let due_now = due.read().clone();
+    let root_now = root_cause.read().clone();
+    let mitigation_now = mitigation.read().clone();
+    let ticket_now = ticket.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let refresh_for_retry = on_refresh.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let detail_for_submit = detail.clone();
+    rsx! {
+        div { class: "sup-actions", aria_label: "Incident actions",
+            p { class: "sup-empty-title", "Incident actions" }
+            if actions.is_empty() {
+                p { class: "sup-muted", role: "status", "No further actions are available for this incident." }
+            } else {
+                div { class: "sup-rows",
+                    for act in actions.clone() {
+                        button {
+                            key: "{act.action}",
+                            type: "button",
+                            class: if picked_now.as_ref() == Some(&act.action) {
+                                "sup-action sup-action-active"
+                            } else {
+                                "sup-action"
+                            },
+                            aria_pressed: if picked_now.as_ref() == Some(&act.action) { "true" } else { "false" },
+                            disabled: !act.ready,
+                            onclick: move |_| {
+                                picked.set(Some(act.action.clone()));
+                                validation.set(None);
+                            },
+                            span {
+                                span { class: "sup-row-title", "{act.label}" }
+                                span { class: "sup-row-sub", "Moves to {act.target}" }
+                            }
+                            if !act.ready && !act.blocked.is_empty() {
+                                span { class: "sup-action-note", "{act.blocked}" }
+                            }
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("reassign") {
+                    label { class: "sup-form-label", for: "sup-inc-owner",
+                        "Incident owner"
+                        select {
+                            id: "sup-inc-owner",
+                            class: "sup-input",
+                            value: "{owner_now}",
+                            onchange: move |event| owner.set(event.value()),
+                            option { value: "", "Choose eligible owner" }
+                            for person in detail.recipients.clone() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-inc-due",
+                        "Next update due"
+                        input {
+                            id: "sup-inc-due",
+                            class: "sup-input",
+                            type: "date",
+                            value: "{due_now}",
+                            oninput: move |event| due.set(event.value()),
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("mitigate") {
+                    label { class: "sup-form-label", for: "sup-inc-root",
+                        "Root cause"
+                        input {
+                            id: "sup-inc-root",
+                            class: "sup-input",
+                            value: "{root_now}",
+                            oninput: move |event| root_cause.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-inc-mitigation",
+                        "Mitigation evidence"
+                        input {
+                            id: "sup-inc-mitigation",
+                            class: "sup-input",
+                            value: "{mitigation_now}",
+                            oninput: move |event| mitigation.set(event.value()),
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("link") {
+                    label { class: "sup-form-label", for: "sup-inc-link",
+                        "Customer case in the same scope"
+                        select {
+                            id: "sup-inc-link",
+                            class: "sup-input",
+                            value: "{ticket_now}",
+                            onchange: move |event| ticket.set(event.value()),
+                            option { value: "", "Choose customer case" }
+                            for item in detail.candidates.clone() {
+                                option { key: "{item.id}", value: "{item.id}", "{item.title} · v{item.version}" }
+                            }
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("unlink") {
+                    label { class: "sup-form-label", for: "sup-inc-unlink",
+                        "Case to unlink"
+                        select {
+                            id: "sup-inc-unlink",
+                            class: "sup-input",
+                            value: "{ticket_now}",
+                            onchange: move |event| ticket.set(event.value()),
+                            option { value: "", "Choose linked case" }
+                            for item in detail.links.clone() {
+                                option { key: "{item.id}", value: "{item.id}", "{item.title}" }
+                            }
+                        }
+                    }
+                }
+                label { class: "sup-form-label", for: "sup-inc-reason",
+                    "Evidence and reason"
+                    input {
+                        id: "sup-inc-reason",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Change recorded" }
+                        p { class: "sup-muted", "New status: {done.status} (incident version {done.version})." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                picked.set(None);
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let action_now = picked.read().clone();
+                            match build_incident_change(
+                                &detail_for_submit,
+                                action_now.as_deref().unwrap_or(""),
+                                &reason.read(),
+                                &owner.read(),
+                                &due.read(),
+                                &root_cause.read(),
+                                &mitigation.read(),
+                                &ticket.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && same_incident_change(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        _ => intent.set(Some(change)),
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Record change"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn IncidentCreatePanel(
+    port: TicketPort,
+    workspace: IncidentWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    incident_create_panel(port.0, workspace, on_created)
+}
+
+fn incident_create_panel(
+    port: Arc<dyn SupportPort>,
+    workspace: IncidentWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    let mut title = use_signal(String::new);
+    let mut impact = use_signal(String::new);
+    let mut severity = use_signal(|| "normal".to_owned());
+    let mut ticket_id = use_signal(String::new);
+    let mut owner = use_signal(String::new);
+    let mut due = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateIncident>);
+    let mut validation = use_signal(|| None::<String>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let first = port.clone();
+    let submit = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.create_incident_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let second = port.clone();
+    let owners = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let wanted = ticket_id.read().clone();
+            if wanted.is_empty() {
+                Ok(Vec::new())
+            } else {
+                match p.get_ticket_detail(&wanted).await {
+                    Ok(Some(detail)) => Ok(detail.recipients),
+                    Ok(None) => Ok(Vec::new()),
+                    Err(error) => Err(error),
+                }
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let got_owners = owners.read();
+    let (owner_list, owners_error, owners_waiting) = match (*got_owners).as_ref() {
+        None => (Vec::new(), None, true),
+        Some(Ok(list)) => (list.clone(), None, false),
+        Some(Err(error)) => (Vec::new(), Some(error.clone()), false),
+    };
+    let title_now = title.read().clone();
+    let impact_now = impact.read().clone();
+    let severity_now = severity.read().clone();
+    let ticket_now = ticket_id.read().clone();
+    let owner_now = owner.read().clone();
+    let due_now = due.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let mut ticket_options: Vec<(String, String)> = Vec::new();
+    for source in &workspace.tickets {
+        let label = join_bits(&[&source.title, &source.status]);
+        ticket_options.push((source.id.clone(), format!("{label} · v{}", source.version)));
+    }
+    let sources = workspace.tickets.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+    });
+    let owners_retry = Callback::new(move |_: ()| {
+        let mut r = owners;
+        r.restart();
+    });
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    rsx! {
+        section { class: "sup-card", aria_label: "Declare shared incident",
+            h2 { class: "sup-h2", "Declare shared incident" }
+            p { class: "sup-muted", "Link a current customer case to a shared incident. Each linked case keeps its own outcome." }
+            label { class: "sup-form-label", for: "sup-inc-new-ticket",
+                "Customer case"
+                select {
+                    id: "sup-inc-new-ticket",
+                    class: "sup-input",
+                    value: "{ticket_now}",
+                    onchange: move |event| {
+                        ticket_id.set(event.value());
+                        owner.set(String::new());
+                        let mut r = owners;
+                        r.restart();
+                    },
+                    option { value: "", "Choose customer case" }
+                    for (value, label) in ticket_options.clone() {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+            }
+            if owners_waiting && !ticket_now.is_empty() {
+                p { class: "sup-muted", "Loading eligible owners…" }
+            }
+            if let Some(error) = &owners_error {
+                {fail_block(error, owners_retry)}
+            }
+            if !owners_waiting && owners_error.is_none() && !ticket_now.is_empty() && owner_list.is_empty() {
+                p { class: "sup-muted", "No eligible incident owner is available for this case." }
+            }
+            label { class: "sup-form-label", for: "sup-inc-new-title",
+                "Incident title"
+                input {
+                    id: "sup-inc-new-title",
+                    class: "sup-input",
+                    value: "{title_now}",
+                    oninput: move |event| title.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-inc-new-impact",
+                "Customer impact"
+                input {
+                    id: "sup-inc-new-impact",
+                    class: "sup-input",
+                    value: "{impact_now}",
+                    oninput: move |event| impact.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-inc-new-severity",
+                "Severity"
+                select {
+                    id: "sup-inc-new-severity",
+                    class: "sup-input",
+                    value: "{severity_now}",
+                    onchange: move |event| severity.set(event.value()),
+                    option { value: "normal", "Normal" }
+                    option { value: "high", "High" }
+                    option { value: "critical", "Critical" }
+                }
+            }
+            label { class: "sup-form-label", for: "sup-inc-new-owner",
+                "Incident owner"
+                select {
+                    id: "sup-inc-new-owner",
+                    class: "sup-input",
+                    value: "{owner_now}",
+                    onchange: move |event| owner.set(event.value()),
+                    option { value: "", "Choose eligible owner" }
+                    for person in owner_list.clone() {
+                        option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                    }
+                }
+            }
+            label { class: "sup-form-label", for: "sup-inc-new-due",
+                "Next update due"
+                input {
+                    id: "sup-inc-new-due",
+                    class: "sup-input",
+                    type: "date",
+                    value: "{due_now}",
+                    oninput: move |event| due.set(event.value()),
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "sup-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+            }
+            if let Some(done) = receipt_done.clone() {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Incident declared" }
+                    p { class: "sup-muted", "New incident {done.id} is {done.status} (version {done.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            title.set(String::new());
+                            impact.set(String::new());
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            on_created.call(done.clone());
+                        },
+                        "Reload incidents"
+                    }
+                }
+            } else {
+                button {
+                    class: "sup-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let wanted = ticket_id.read().clone();
+                        let Some(source) = sources.iter().find(|src| src.id == wanted).cloned() else {
+                            validation.set(Some("Choose a current customer case.".to_owned()));
+                            return;
+                        };
+                        match build_create_incident(
+                            &source,
+                            &title.read(),
+                            &impact.read(),
+                            &severity.read(),
+                            &owner.read(),
+                            &due.read(),
+                        ) {
+                            Ok(input) => {
+                                validation.set(None);
+                                let held = intent.read().clone();
+                                if key.read().is_empty() || held.as_ref() != Some(&input) {
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_incident_create(&input, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("incident", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(input));
+                                        }
+                                    }
+                                } else {
+                                    intent.set(Some(input));
+                                }
+                                let mut s = submit;
+                                s.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    "Declare shared incident"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TicketCreatePanel(
+    port: TicketPort,
+    workspace: TicketWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    ticket_create_panel(port.0, workspace, on_created)
+}
+
+fn ticket_create_panel(
+    port: Arc<dyn SupportPort>,
+    workspace: TicketWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    let mut g_title = use_signal(String::new);
+    let mut g_issue = use_signal(String::new);
+    let mut g_intent = use_signal(|| None::<CreateTicket>);
+    let mut g_validation = use_signal(|| None::<String>);
+    let mut g_key = use_signal(String::new);
+    let mut g_seq = use_signal(|| 0u64);
+    let mut o_source = use_signal(String::new);
+    let mut o_owner = use_signal(String::new);
+    let mut o_due = use_signal(String::new);
+    let mut o_title = use_signal(String::new);
+    let mut o_issue = use_signal(String::new);
+    let mut o_intent = use_signal(|| None::<CreateTicket>);
+    let mut o_validation = use_signal(|| None::<String>);
+    let mut o_key = use_signal(String::new);
+    let mut o_seq = use_signal(|| 0u64);
+    let first = port.clone();
+    let g_submit = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match g_intent.read().clone() {
+                Some(input) => {
+                    let held = g_key.read().clone();
+                    p.create_ticket_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let second = port.clone();
+    let o_submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match o_intent.read().clone() {
+                Some(input) => {
+                    let held = o_key.read().clone();
+                    p.create_ticket_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let recips = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let wanted = o_source.read().clone();
+            if wanted.is_empty() {
+                Ok(Vec::new())
+            } else {
+                p.list_order_recipients(&wanted).await
+            }
+        }
+    });
+    let got_g = g_submit.read();
+    let (g_receipt, g_error) = match ((*got_g).as_ref(), g_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let g_submitting = g_intent.read().is_some() && (*got_g).is_none();
+    let got_o = o_submit.read();
+    let (o_receipt, o_error) = match ((*got_o).as_ref(), o_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let o_submitting = o_intent.read().is_some() && (*got_o).is_none();
+    let got_recips = recips.read();
+    let (order_recipients, recips_error, recips_waiting) = match (*got_recips).as_ref() {
+        None => (Vec::new(), None, true),
+        Some(Ok(list)) => (list.clone(), None, false),
+        Some(Err(error)) => (Vec::new(), Some(error.clone()), false),
+    };
+    let g_title_now = g_title.read().clone();
+    let g_issue_now = g_issue.read().clone();
+    let g_validation_now = g_validation.read().clone();
+    let o_source_now = o_source.read().clone();
+    let o_owner_now = o_owner.read().clone();
+    let o_due_now = o_due.read().clone();
+    let o_title_now = o_title.read().clone();
+    let o_issue_now = o_issue.read().clone();
+    let o_validation_now = o_validation.read().clone();
+    let g_receipt_done = g_receipt.clone();
+    let o_receipt_done = o_receipt.clone();
+    let mut source_options: Vec<(String, String)> = Vec::new();
+    for source in &workspace.sources {
+        let label = join_bits(&[&source.number, &source.customer_name]);
+        source_options.push((source.id.clone(), format!("{label} · v{}", source.version)));
+    }
+    let order_sources = workspace.sources.clone();
+    let created_for_general = on_created.clone();
+    let g_retry = Callback::new(move |_: ()| {
+        g_validation.set(None);
+        let mut s = g_submit;
+        s.restart();
+    });
+    let o_retry = Callback::new(move |_: ()| {
+        o_validation.set(None);
+        let mut s = o_submit;
+        s.restart();
+    });
+    let recips_retry = Callback::new(move |_: ()| {
+        let mut r = recips;
+        r.restart();
+    });
+    let o_held_uncertain = matches!(&o_error, Some(SupportError::Unavailable(_)));
+    rsx! {
+        div {
+            if workspace.can_create {
+                section { class: "sup-card", aria_label: "Report an issue",
+                    h2 { class: "sup-h2", "Report an issue" }
+                    p { class: "sup-muted", "Describe what happened. Support triage will choose the owner and follow-up date." }
+                    label { class: "sup-form-label", for: "sup-new-title",
+                        "Issue title"
+                        input {
+                            id: "sup-new-title",
+                            class: "sup-input",
+                            value: "{g_title_now}",
+                            oninput: move |event| g_title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-new-issue",
+                        "What happened?"
+                        input {
+                            id: "sup-new-issue",
+                            class: "sup-input",
+                            value: "{g_issue_now}",
+                            oninput: move |event| g_issue.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &g_validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &g_error {
+                        {fail_block(error, g_retry)}
+                    }
+                    if let Some(done) = g_receipt_done.clone() {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Ticket created" }
+                            p { class: "sup-muted", "New ticket {done.id} is {done.status} (version {done.version})." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    g_intent.set(None);
+                                    g_key.set(String::new());
+                                    g_title.set(String::new());
+                                    g_issue.set(String::new());
+                                    g_validation.set(None);
+                                    let mut s = g_submit;
+                                    s.restart();
+                                    created_for_general.call(done.clone());
+                                },
+                                "Reload tickets"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: g_submitting,
+                            onclick: move |_| {
+                                match build_create_general(&g_title.read(), &g_issue.read()) {
+                                    Ok(input) => {
+                                        g_validation.set(None);
+                                        if g_key.read().is_empty()
+                                            || g_intent.read().as_ref() != Some(&input)
+                                        {
+                                            let next = g_seq.read().saturating_add(1);
+                                            match mint("ticket", next) {
+                                                Some(fresh) => {
+                                                    g_seq.set(next);
+                                                    g_key.set(fresh);
+                                                }
+                                                None => {
+                                                    g_validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        g_intent.set(Some(input));
+                                        let mut s = g_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => g_validation.set(Some(message)),
+                                }
+                            },
+                            "Send to Support triage"
+                        }
+                    }
+                }
+            }
+            if workspace.can_create_order && !workspace.sources.is_empty() {
+                section { class: "sup-card", aria_label: "Record customer issue from order",
+                    h2 { class: "sup-h2", "Record customer issue from order" }
+                    label { class: "sup-form-label", for: "sup-order-title",
+                        "Case title"
+                        input {
+                            id: "sup-order-title",
+                            class: "sup-input",
+                            value: "{o_title_now}",
+                            oninput: move |event| o_title.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-order-issue",
+                        "Issue reported by customer"
+                        input {
+                            id: "sup-order-issue",
+                            class: "sup-input",
+                            value: "{o_issue_now}",
+                            oninput: move |event| o_issue.set(event.value()),
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-order-source",
+                        "Order"
+                        select {
+                            id: "sup-order-source",
+                            class: "sup-input",
+                            value: "{o_source_now}",
+                            onchange: move |event| {
+                                o_source.set(event.value());
+                                o_owner.set(String::new());
+                                let mut r = recips;
+                                r.restart();
+                            },
+                            option { value: "", "Choose an order" }
+                            for (value, label) in source_options.clone() {
+                                option { key: "{value}", value: "{value}", "{label}" }
+                            }
+                        }
+                    }
+                    if recips_waiting && !o_source_now.is_empty() {
+                        p { class: "sup-muted", "Loading colleagues…" }
+                    }
+                    if let Some(error) = &recips_error {
+                        {fail_block(error, recips_retry)}
+                    }
+                    if !recips_waiting && recips_error.is_none() && !o_source_now.is_empty() && order_recipients.is_empty() {
+                        p { class: "sup-muted", "No eligible support colleague is available for this order." }
+                    }
+                    label { class: "sup-form-label", for: "sup-order-owner",
+                        "Eligible support colleague"
+                        select {
+                            id: "sup-order-owner",
+                            class: "sup-input",
+                            value: "{o_owner_now}",
+                            onchange: move |event| o_owner.set(event.value()),
+                            option { value: "", "Choose colleague" }
+                            for person in order_recipients.clone() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-order-due",
+                        "Next follow-up due"
+                        input {
+                            id: "sup-order-due",
+                            class: "sup-input",
+                            type: "date",
+                            value: "{o_due_now}",
+                            oninput: move |event| o_due.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &o_validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &o_error {
+                        {fail_block(error, o_retry)}
+                    }
+                    if let Some(done) = o_receipt_done.clone() {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Ticket created" }
+                            p { class: "sup-muted", "New ticket {done.id} is {done.status} (version {done.version})." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    o_intent.set(None);
+                                    o_key.set(String::new());
+                                    o_title.set(String::new());
+                                    o_issue.set(String::new());
+                                    o_validation.set(None);
+                                    let mut s = o_submit;
+                                    s.restart();
+                                    on_created.call(done.clone());
+                                },
+                                "Reload tickets"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: o_submitting,
+                            onclick: move |_| {
+                                let wanted = o_source.read().clone();
+                                let Some(source) = order_sources.iter().find(|src| src.id == wanted).cloned() else {
+                                    o_validation.set(Some("Choose a current order source.".to_owned()));
+                                    return;
+                                };
+                                match build_create_order(
+                                    &source,
+                                    &o_title.read(),
+                                    &o_issue.read(),
+                                    &o_owner.read(),
+                                    &o_due.read(),
+                                ) {
+                                    Ok(input) => {
+                                        o_validation.set(None);
+                                        let held = o_intent.read().clone();
+                                        if o_key.read().is_empty()
+                                            || held.as_ref() != Some(&input)
+                                        {
+                                            match held {
+                                                Some(prev)
+                                                    if o_held_uncertain
+                                                        && !o_key.read().is_empty()
+                                                        && same_order_ticket(&input, &prev) =>
+                                                {
+                                                    o_intent.set(Some(prev));
+                                                }
+                                                _ => {
+                                                    let next =
+                                                        o_seq.read().saturating_add(1);
+                                                    match mint("order", next) {
+                                                        Some(fresh) => {
+                                                            o_seq.set(next);
+                                                            o_key.set(fresh);
+                                                        }
+                                                        None => {
+                                                            o_validation.set(Some(
+                                                                ENTROPY_ERROR.to_owned(),
+                                                            ));
+                                                            return;
+                                                        }
+                                                    }
+                                                    o_intent.set(Some(input));
+                                                }
+                                            }
+                                        } else {
+                                            o_intent.set(Some(input));
+                                        }
+                                        let mut s = o_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => o_validation.set(Some(message)),
+                                }
+                            },
+                            "Create linked support case"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -262,7 +2381,7 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_tickets().await }
+        async move { p.ticket_workspace().await }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -271,16 +2390,20 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_ticket(&id).await,
+                Some(id) => p.get_ticket_detail(&id).await,
                 None => Ok(None),
             }
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (ticket_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            page.items.iter().map(ticket_row).collect(),
+            None,
+            Some(page.clone()),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -293,10 +2416,33 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let refresh = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let created = Callback::new(move |done: TicketResult| {
+        picked.set(Some(done.id.clone()));
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Tickets", &holding_slug)}
+            if let Some(ws) = &workspace {
+                if ws.can_create || (ws.can_create_order && !ws.sources.is_empty()) {
+                    TicketCreatePanel {
+                        key: "create-{holding_slug}",
+                        port: TicketPort(port.clone()),
+                        workspace: ws.clone(),
+                        on_created: created.clone(),
+                    }
+                }
+            }
             section { class: "sup-card", aria_label: "Tickets",
                 h2 { class: "sup-h2", "Tickets" }
                 if waiting {
@@ -333,7 +2479,14 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(ticket)) => ticket_detail(ticket),
+                        View::Ready(Some(detail)) => rsx! {
+                            TicketDetailBlock {
+                                key: "act-{detail.ticket.id}",
+                                port: TicketPort(port.clone()),
+                                detail: detail.clone(),
+                                on_refresh: refresh.clone(),
+                            }
+                        },
                         View::Ready(None) => not_found("Ticket not found"),
                     }
                 }
@@ -357,12 +2510,16 @@ pub fn TicketRecord(
             if want.is_empty() {
                 Ok(None)
             } else {
-                p.get_ticket(&want).await
+                p.get_ticket_detail(&want).await
             }
         }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
@@ -374,7 +2531,14 @@ pub fn TicketRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(ticket)) => ticket_detail(ticket),
+                    View::Ready(Some(detail)) => rsx! {
+                        TicketDetailBlock {
+                            key: "act-{detail.ticket.id}",
+                            port: TicketPort(port.clone()),
+                            detail: detail.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    },
                     View::Ready(None) => not_found("Ticket not found"),
                 }
             }
@@ -387,7 +2551,7 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_incidents().await }
+        async move { p.incident_workspace().await }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -396,16 +2560,20 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_incident(&id).await,
+                Some(id) => p.get_incident_detail(&id).await,
                 None => Ok(None),
             }
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (incident_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            page.items.iter().map(incident_row).collect(),
+            None,
+            Some(page.clone()),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -418,10 +2586,33 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
         let mut r = record;
         r.restart();
     });
+    let refresh = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let created = Callback::new(move |done: TicketResult| {
+        picked.set(Some(done.id.clone()));
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Incidents", &holding_slug)}
+            if let Some(ws) = &workspace {
+                if ws.can_manage && !ws.tickets.is_empty() {
+                    IncidentCreatePanel {
+                        key: "create-incident-{holding_slug}",
+                        port: TicketPort(port.clone()),
+                        workspace: ws.clone(),
+                        on_created: created.clone(),
+                    }
+                }
+            }
             section { class: "sup-card", aria_label: "Incidents",
                 h2 { class: "sup-h2", "Incidents" }
                 if waiting {
@@ -458,7 +2649,14 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(incident)) => incident_detail(incident),
+                        View::Ready(Some(detail)) => rsx! {
+                            IncidentDetailBlock {
+                                key: "act-{detail.incident.id}",
+                                port: TicketPort(port.clone()),
+                                detail: detail.clone(),
+                                on_refresh: refresh.clone(),
+                            }
+                        },
                         View::Ready(None) => not_found("Incident not found"),
                     }
                 }
@@ -482,12 +2680,16 @@ pub fn IncidentRecord(
             if want.is_empty() {
                 Ok(None)
             } else {
-                p.get_incident(&want).await
+                p.get_incident_detail(&want).await
             }
         }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
@@ -499,7 +2701,14 @@ pub fn IncidentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(incident)) => incident_detail(incident),
+                    View::Ready(Some(detail)) => rsx! {
+                        IncidentDetailBlock {
+                            key: "act-{detail.incident.id}",
+                            port: TicketPort(port.clone()),
+                            detail: detail.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    },
                     View::Ready(None) => not_found("Incident not found"),
                 }
             }

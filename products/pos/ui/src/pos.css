@@ -25,3 +25,18 @@
 .pos-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .pos-field dt{color:#62748a}
 .pos-field dd{margin:0;font-variant-numeric:tabular-nums}
+.pos-h3{font-size:15px;margin:16px 0 8px}
+.pos-lines{display:flex;flex-direction:column}
+.pos-line{display:flex;align-items:center;gap:12px;padding:10px 8px;border-top:1px solid #e6ecf2;flex-wrap:wrap}
+.pos-line-main{flex:1 1 160px;min-width:0}
+.pos-stepper{display:flex;align-items:center;gap:8px}
+.pos-step{width:40px;height:40px;border:1px solid #b9cbdf;border-radius:8px;background:#fff;color:#1d5fb8;font-size:18px;cursor:pointer}
+.pos-qty{min-width:3ch;text-align:center;font-variant-numeric:tabular-nums;font-weight:650}
+.pos-line-total{font-variant-numeric:tabular-nums;white-space:nowrap}
+.pos-ready{border-top:1px solid #e6ecf2;margin-top:16px;padding-top:4px}
+.pos-ready-ok{color:#137333;font-size:14px;font-weight:600}
+.pos-blockers{margin:8px 0;padding-left:20px;color:#8a5a00;font-size:14px}
+.pos-done{margin:10px 0}
+.pos-btn:disabled,.pos-step:disabled{opacity:.45;cursor:not-allowed}
+.pos-btn:focus-visible,.pos-step:focus-visible,.pos-row:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+@media (max-width:640px){.pos-line{align-items:flex-start}.pos-stepper{order:3}.pos-save{order:4}}

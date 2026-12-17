@@ -1,4 +1,4 @@
-use super::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind};
+use super::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind, MenuFieldRule};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,10 +22,147 @@ pub struct FieldAccess {
     pub readable: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldValueType {
+    String,
+    Integer,
+    Boolean,
+}
+
+impl FieldValueType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::Boolean => "boolean",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldTypeDescriptor {
+    pub kind: MenuFieldKind,
+    pub value_type: FieldValueType,
+    pub money: bool,
+    pub length_bounds: bool,
+    pub value_bounds: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_length: Option<usize>,
+}
+
+pub(crate) const DATE_LENGTH: usize = 10;
+
+pub fn field_type(kind: MenuFieldKind) -> FieldTypeDescriptor {
+    match kind {
+        MenuFieldKind::Text => FieldTypeDescriptor {
+            kind,
+            value_type: FieldValueType::String,
+            money: false,
+            length_bounds: true,
+            value_bounds: false,
+            fixed_length: None,
+        },
+        MenuFieldKind::Number => FieldTypeDescriptor {
+            kind,
+            value_type: FieldValueType::Integer,
+            money: false,
+            length_bounds: false,
+            value_bounds: true,
+            fixed_length: None,
+        },
+        MenuFieldKind::Money => FieldTypeDescriptor {
+            kind,
+            value_type: FieldValueType::Integer,
+            money: true,
+            length_bounds: false,
+            value_bounds: true,
+            fixed_length: None,
+        },
+        MenuFieldKind::Boolean => FieldTypeDescriptor {
+            kind,
+            value_type: FieldValueType::Boolean,
+            money: false,
+            length_bounds: false,
+            value_bounds: false,
+            fixed_length: None,
+        },
+        MenuFieldKind::Date => FieldTypeDescriptor {
+            kind,
+            value_type: FieldValueType::String,
+            money: false,
+            length_bounds: true,
+            value_bounds: false,
+            fixed_length: Some(DATE_LENGTH),
+        },
+    }
+}
+
+pub fn field_types() -> Vec<FieldTypeDescriptor> {
+    [
+        MenuFieldKind::Text,
+        MenuFieldKind::Number,
+        MenuFieldKind::Money,
+        MenuFieldKind::Boolean,
+        MenuFieldKind::Date,
+    ]
+    .into_iter()
+    .map(field_type)
+    .collect()
+}
+
+fn projected_validation(field: &MenuField) -> Option<MenuFieldRule> {
+    let rule = field.validation.as_ref()?;
+    let descriptor = field_type(field.kind);
+    let mut min_length = if descriptor.length_bounds {
+        rule.min_length
+    } else {
+        None
+    };
+    let mut max_length = if descriptor.length_bounds {
+        rule.max_length
+    } else {
+        None
+    };
+    if field.kind == MenuFieldKind::Date {
+        let fits = min_length.map_or(true, |min| min <= DATE_LENGTH as i64)
+            && max_length.map_or(true, |max| max >= DATE_LENGTH as i64);
+        if !fits {
+            min_length = None;
+            max_length = None;
+        }
+    }
+    let projected = MenuFieldRule {
+        min_length,
+        max_length,
+        min_value: if descriptor.value_bounds {
+            rule.min_value
+        } else {
+            None
+        },
+        max_value: if descriptor.value_bounds {
+            rule.max_value
+        } else {
+            None
+        },
+    };
+    if projected.min_length.is_none()
+        && projected.max_length.is_none()
+        && projected.min_value.is_none()
+        && projected.max_value.is_none()
+    {
+        return None;
+    }
+    Some(projected)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectedSchema {
     pub fields: Vec<MenuField>,
+    #[serde(default)]
+    pub field_types: Vec<FieldTypeDescriptor>,
 }
 
 pub fn project_schema(
@@ -39,7 +176,7 @@ pub fn project_schema(
         .map(|field| field.extension_field.clone())
         .collect();
     definition.validate(&approved)?;
-    let fields = definition
+    let fields: Vec<MenuField> = definition
         .fields
         .iter()
         .filter_map(|field| {
@@ -55,14 +192,27 @@ pub fn project_schema(
                 label: field.label.clone(),
                 kind: field.kind,
                 required: field.required,
-                validation: field.validation.clone(),
+                validation: projected_validation(field),
                 default: None,
                 audience: Vec::new(),
                 extension_field: field.extension_field.clone(),
             })
         })
         .collect();
-    Ok(ProjectedSchema { fields })
+    let mut present: Vec<MenuFieldKind> = Vec::new();
+    for field in &fields {
+        if !present.contains(&field.kind) {
+            present.push(field.kind);
+        }
+    }
+    let field_types: Vec<FieldTypeDescriptor> = field_types()
+        .into_iter()
+        .filter(|descriptor| present.contains(&descriptor.kind))
+        .collect();
+    Ok(ProjectedSchema {
+        fields,
+        field_types,
+    })
 }
 
 #[cfg(test)]
@@ -278,5 +428,162 @@ mod tests {
             .map(str::to_owned)
             .collect();
         definition.validate(&approved).unwrap();
+    }
+
+    #[test]
+    fn catalog_describes_every_kind_by_value_type_and_bounds() {
+        let catalog = field_types();
+        let kinds: Vec<MenuFieldKind> = catalog.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MenuFieldKind::Text,
+                MenuFieldKind::Number,
+                MenuFieldKind::Money,
+                MenuFieldKind::Boolean,
+                MenuFieldKind::Date,
+            ]
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Text).value_type,
+            FieldValueType::String
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Date).value_type,
+            FieldValueType::String
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Number).value_type,
+            FieldValueType::Integer
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Money).value_type,
+            FieldValueType::Integer
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Boolean).value_type,
+            FieldValueType::Boolean
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Text).value_type.as_str(),
+            "string"
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Money).value_type.as_str(),
+            "integer"
+        );
+        assert_eq!(
+            field_type(MenuFieldKind::Boolean).value_type.as_str(),
+            "boolean"
+        );
+        assert!(field_type(MenuFieldKind::Money).money);
+        assert!(!field_type(MenuFieldKind::Number).money);
+        assert!(field_type(MenuFieldKind::Text).length_bounds);
+        assert!(!field_type(MenuFieldKind::Text).value_bounds);
+        assert!(field_type(MenuFieldKind::Money).value_bounds);
+        assert!(!field_type(MenuFieldKind::Money).length_bounds);
+        assert!(!field_type(MenuFieldKind::Boolean).length_bounds);
+        assert!(!field_type(MenuFieldKind::Boolean).value_bounds);
+        assert_eq!(field_type(MenuFieldKind::Date).fixed_length, Some(10));
+        assert_eq!(field_type(MenuFieldKind::Text).fixed_length, None);
+    }
+
+    #[test]
+    fn projected_field_types_cover_only_present_kinds_in_catalog_order() {
+        let projected = project_schema(&source(), &access(), true).unwrap();
+        let kinds: Vec<MenuFieldKind> = projected.field_types.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, [MenuFieldKind::Text, MenuFieldKind::Money]);
+        let projected = project_schema(&source(), &access(), false).unwrap();
+        let kinds: Vec<MenuFieldKind> = projected.field_types.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, [MenuFieldKind::Text]);
+        let empty = project_schema(&source(), &BTreeMap::new(), true).unwrap();
+        assert!(empty.field_types.is_empty());
+    }
+
+    #[test]
+    fn strips_bounds_that_do_not_apply_to_the_field_kind() {
+        let mut definition = source();
+        definition.fields[0].validation = Some(MenuFieldRule {
+            min_length: Some(1),
+            max_length: Some(9),
+            min_value: Some(3),
+            max_value: Some(4),
+        });
+        definition.fields[2].validation = Some(MenuFieldRule {
+            min_length: Some(2),
+            max_length: Some(8),
+            min_value: Some(10),
+            max_value: Some(20),
+        });
+        definition
+            .fields
+            .push(field("flag", "Flag", MenuFieldKind::Boolean, "shift.flag"));
+        definition.fields[4].validation = Some(MenuFieldRule {
+            min_length: Some(1),
+            max_length: None,
+            min_value: Some(1),
+            max_value: Some(2),
+        });
+        definition.fields.push(field(
+            "starts_on",
+            "Starts On",
+            MenuFieldKind::Date,
+            "shift.starts_on",
+        ));
+        definition.fields[5].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(5),
+            min_value: None,
+            max_value: None,
+        });
+        let mut grants = access();
+        grants.insert(
+            "flag".to_owned(),
+            FieldAccess {
+                locked: false,
+                readable: true,
+            },
+        );
+        grants.insert(
+            "starts_on".to_owned(),
+            FieldAccess {
+                locked: false,
+                readable: true,
+            },
+        );
+        let projected = project_schema(&definition, &grants, true).unwrap();
+        let by_name: BTreeMap<&str, &MenuField> = projected
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f))
+            .collect();
+        let note = by_name["note"]
+            .validation
+            .as_ref()
+            .expect("text length bounds kept");
+        assert_eq!(note.min_length, Some(1));
+        assert_eq!(note.max_length, Some(9));
+        assert_eq!(note.min_value, None);
+        assert_eq!(note.max_value, None);
+        let amount = by_name["amount"]
+            .validation
+            .as_ref()
+            .expect("money value bounds kept");
+        assert_eq!(amount.min_length, None);
+        assert_eq!(amount.max_length, None);
+        assert_eq!(amount.min_value, Some(10));
+        assert_eq!(amount.max_value, Some(20));
+        assert!(by_name["flag"].validation.is_none());
+        assert!(by_name["starts_on"].validation.is_none());
+        let kinds: Vec<MenuFieldKind> = projected.field_types.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MenuFieldKind::Text,
+                MenuFieldKind::Money,
+                MenuFieldKind::Boolean,
+                MenuFieldKind::Date,
+            ]
+        );
     }
 }

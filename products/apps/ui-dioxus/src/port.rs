@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -37,12 +38,92 @@ pub struct NoticePage {
     pub items: Vec<Notice>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuFieldKind {
+    Text,
+    Number,
+    Money,
+    Boolean,
+    Date,
+}
+
+impl MenuFieldKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "number",
+            Self::Money => "money",
+            Self::Boolean => "boolean",
+            Self::Date => "date",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "text" => Some(Self::Text),
+            "number" => Some(Self::Number),
+            "money" => Some(Self::Money),
+            "boolean" => Some(Self::Boolean),
+            "date" => Some(Self::Date),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuFieldDef {
+    pub name: String,
+    pub label: String,
+    pub kind: MenuFieldKind,
+    pub required: bool,
+    pub min_length: Option<i64>,
+    pub max_length: Option<i64>,
+    pub min_value: Option<i64>,
+    pub max_value: Option<i64>,
+    pub default: Option<Value>,
+    pub audience: Vec<String>,
+}
+
+impl MenuFieldDef {
+    pub fn visible(&self) -> bool {
+        self.audience.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublishedMenu {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub collection: String,
+    pub fields: Vec<MenuFieldDef>,
+}
+
+impl PublishedMenu {
+    pub fn visible_fields(&self) -> Vec<&MenuFieldDef> {
+        self.fields.iter().filter(|field| field.visible()).collect()
+    }
+
+    pub fn submit_blocked(&self) -> bool {
+        self.fields.iter().any(|field| !field.visible())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmittedMenu {
+    pub menu_id: String,
+    pub company_id: String,
+    pub version: i64,
+    pub collection: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppsError {
     Unauthorized,
     NotFound,
     Unavailable(String),
     Invalid(String),
+    Conflict(String),
 }
 
 impl fmt::Display for AppsError {
@@ -52,6 +133,7 @@ impl fmt::Display for AppsError {
             AppsError::NotFound => write!(f, "not found"),
             AppsError::Unavailable(message) => write!(f, "unavailable: {message}"),
             AppsError::Invalid(message) => write!(f, "invalid request: {message}"),
+            AppsError::Conflict(message) => write!(f, "conflict: {message}"),
         }
     }
 }
@@ -65,6 +147,28 @@ pub trait AppsPort: Send + Sync {
     fn get_post<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Post>>;
     fn list_notices<'a>(&'a self) -> Fut<'a, NoticePage>;
     fn get_notice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Notice>>;
+
+    fn get_published_menu<'a>(&'a self, _menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "published menu discovery is unavailable".into(),
+            ))
+        })
+    }
+
+    fn submit_menu<'a>(
+        &'a self,
+        _menu_id: &'a str,
+        _expected_version: i64,
+        _values: &'a BTreeMap<String, Value>,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, SubmittedMenu> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "published menu submission is unavailable".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -119,10 +223,7 @@ impl<T: Transport> HttpAppsPort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -191,6 +292,34 @@ impl<T: Transport> HttpAppsPort<T> {
         }
     }
 
+    fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, AppsError> {
+        if self.slug.is_empty() {
+            return Err(AppsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
     fn check_record(&self, id: &str, missing: &str) -> Result<(), AppsError> {
         if id.is_empty() {
             return Err(AppsError::Invalid(missing.into()));
@@ -222,6 +351,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => AppsError::Unauthorized,
                 404 => AppsError::NotFound,
+                409 => AppsError::Conflict(message),
                 400 | 422 => AppsError::Invalid(message),
                 _ => AppsError::Unavailable(message),
             },
@@ -315,6 +445,217 @@ fn notice_detail_of(row: &Value) -> Option<Notice> {
         accepted: req_int(row, "acceptedCount")?,
         delivered: req_int(row, "completedCount")?,
         created_at: req_int(row, "created_at")?,
+    })
+}
+
+fn menu_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 180 && !value.chars().any(char::is_control)
+}
+
+fn check_menu_ref(slug: &str, menu_id: &str) -> Result<(), AppsError> {
+    if !menu_id_ok(menu_id) {
+        return Err(AppsError::Invalid("menu reference is required".into()));
+    }
+    if slug.is_empty() {
+        return Err(AppsError::Invalid("holding slug is required".into()));
+    }
+    Ok(())
+}
+
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn identifier_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn binding_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && !matches!(value.chars().next_back(), Some('.' | '_' | '-'))
+        && !value.contains("..")
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b'-'
+        })
+        && value.split(['.', '_', '-']).next() != Some("core")
+}
+
+fn default_ok(kind: MenuFieldKind, value: &Value) -> bool {
+    match kind {
+        MenuFieldKind::Text | MenuFieldKind::Date => value.is_string(),
+        MenuFieldKind::Number | MenuFieldKind::Money => value.as_i64().is_some(),
+        MenuFieldKind::Boolean => value.is_boolean(),
+    }
+}
+
+fn rule_of(row: &Value) -> Option<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)> {
+    let rule = match row.get("validation") {
+        None | Some(Value::Null) => return Some((None, None, None, None)),
+        Some(rule) => rule,
+    };
+    let object = rule.as_object()?;
+    let read = |key: &str| -> Option<Option<i64>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::Number(number)) => number.as_i64().map(Some),
+            Some(_) => None,
+        }
+    };
+    let bounds = (
+        read("minLength")?,
+        read("maxLength")?,
+        read("minValue")?,
+        read("maxValue")?,
+    );
+    let negative = [bounds.0, bounds.1, bounds.2, bounds.3]
+        .into_iter()
+        .flatten()
+        .any(|value| value < 0);
+    let inverted = bounds.0.zip(bounds.1).is_some_and(|(min, max)| min > max)
+        || bounds.2.zip(bounds.3).is_some_and(|(min, max)| min > max);
+    if negative || inverted {
+        return None;
+    }
+    Some(bounds)
+}
+
+fn menu_field_of(row: &Value) -> Option<MenuFieldDef> {
+    let name = row.get("name")?.as_str()?;
+    if !identifier_ok(name) {
+        return None;
+    }
+    let label = row.get("label")?.as_str()?;
+    if !bounded_text(label, 120) {
+        return None;
+    }
+    let kind = MenuFieldKind::parse(row.get("kind")?.as_str()?)?;
+    let required = match row.get("required") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return None,
+    };
+    let (min_length, max_length, min_value, max_value) = rule_of(row)?;
+    let default = match row.get("default") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            if !default_ok(kind, value) {
+                return None;
+            }
+            Some(value.clone())
+        }
+    };
+    let mut audience: Vec<String> = Vec::new();
+    if let Some(tags) = row.get("audience") {
+        let tags = tags.as_array()?;
+        if tags.len() > 8 {
+            return None;
+        }
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for tag in tags {
+            let tag = tag.as_str()?;
+            if !bounded_text(tag, 64) || !seen.insert(tag) {
+                return None;
+            }
+            audience.push(tag.to_owned());
+        }
+    }
+    let extension = row.get("extensionField")?.as_str()?;
+    if !binding_ok(extension) {
+        return None;
+    }
+    Some(MenuFieldDef {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        kind,
+        required,
+        min_length,
+        max_length,
+        min_value,
+        max_value,
+        default,
+        audience,
+    })
+}
+
+fn published_of(row: &Value) -> Option<PublishedMenu> {
+    let id = row.get("id")?.as_str()?;
+    if !bounded_text(id, 180) {
+        return None;
+    }
+    let company_id = row.get("companyId")?.as_str()?;
+    if !bounded_text(company_id, 180) {
+        return None;
+    }
+    let title = row.get("title")?.as_str()?;
+    if !bounded_text(title, 200) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    if version < 1 {
+        return None;
+    }
+    if row.get("state")?.as_str()? != "published" {
+        return None;
+    }
+    let collection = row.get("storage")?.get("collection")?.as_str()?;
+    if !binding_ok(collection) {
+        return None;
+    }
+    let rows = row.get("fields")?.as_array()?;
+    if rows.is_empty() || rows.len() > 100 {
+        return None;
+    }
+    let mut fields: Vec<MenuFieldDef> = Vec::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut extensions: BTreeSet<String> = BTreeSet::new();
+    for field_row in rows {
+        let field = menu_field_of(field_row)?;
+        if !names.insert(field.name.clone()) {
+            return None;
+        }
+        let extension = field_row.get("extensionField")?.as_str()?;
+        if !extensions.insert(extension.to_owned()) {
+            return None;
+        }
+        fields.push(field);
+    }
+    Some(PublishedMenu {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        version,
+        collection: collection.to_owned(),
+        fields,
+    })
+}
+
+fn submitted_of(row: &Value, menu_id: &str, version: i64) -> Option<SubmittedMenu> {
+    let got_id = row.get("menuId")?.as_str()?;
+    let company_id = row.get("companyId")?.as_str()?;
+    let got_version = row.get("version")?.as_i64()?;
+    let collection = row.get("collection")?.as_str()?;
+    if got_id != menu_id
+        || got_version != version
+        || !bounded_text(company_id, 180)
+        || !binding_ok(collection)
+    {
+        return None;
+    }
+    Some(SubmittedMenu {
+        menu_id: got_id.to_owned(),
+        company_id: company_id.to_owned(),
+        version: got_version,
+        collection: collection.to_owned(),
     })
 }
 
@@ -432,5 +773,273 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             }
             Ok(Some(notice))
         })
+    }
+
+    fn get_published_menu<'a>(&'a self, menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
+        Box::pin(async move {
+            check_menu_ref(&self.slug, menu_id)?;
+            let suffix = format!("/agent/supplementary-menus/{}/published", escape(menu_id));
+            let Some(reply) = self.get_opt(&suffix, &["MENU_PUBLISHED_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let definition = data
+                .get("definition")
+                .ok_or_else(|| AppsError::Unavailable("missing published definition".into()))?;
+            let menu = published_of(definition)
+                .ok_or_else(|| AppsError::Unavailable("malformed published menu".into()))?;
+            if menu.id != menu_id {
+                return Err(AppsError::Unavailable("published menu id mismatch".into()));
+            }
+            Ok(Some(menu))
+        })
+    }
+
+    fn submit_menu<'a>(
+        &'a self,
+        menu_id: &'a str,
+        expected_version: i64,
+        values: &'a BTreeMap<String, Value>,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, SubmittedMenu> {
+        Box::pin(async move {
+            check_menu_ref(&self.slug, menu_id)?;
+            if expected_version < 1 {
+                return Err(AppsError::Invalid(
+                    "published menu version is required".into(),
+                ));
+            }
+            if values.len() > 100 {
+                return Err(AppsError::Invalid("too many submitted fields".into()));
+            }
+            if !(8..=180).contains(&idempotency_key.len())
+                || !idempotency_key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+            {
+                return Err(AppsError::Invalid(
+                    "a valid submission key is required".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "values": Value::Object(
+                    values.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
+                ),
+            })
+            .to_string();
+            let suffix = format!("/agent/supplementary-menus/{}/submissions", escape(menu_id));
+            let reply = self.post(&suffix, &body, idempotency_key)?;
+            let data = data_of(&reply.body)?;
+            submitted_of(&data, menu_id, expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed submission receipt".into()))
+        })
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Stub {
+        calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        replies: Arc<Mutex<VecDeque<TransportResponse>>>,
+    }
+
+    impl Stub {
+        fn new(replies: Vec<TransportResponse>) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            }
+        }
+
+        fn next(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                method.to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            self.replies
+                .lock()
+                .expect("replies lock")
+                .pop_front()
+                .ok_or_else(|| "no stub reply".to_owned())
+        }
+    }
+
+    impl Transport for Stub {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.next("GET", url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("POST", url, headers, body)
+        }
+    }
+
+    fn reply(status: u16, body: &str) -> TransportResponse {
+        TransportResponse {
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    fn definition(state: &str) -> String {
+        format!(
+            r#"{{"data":{{"definition":{{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"{state}","storage":{{"collection":"ext_shift_records"}},"fields":[{{"name":"note","label":"Note","kind":"text","required":true,"validation":{{"minLength":2,"maxLength":9}},"extensionField":"shift.note"}},{{"name":"hours","label":"Hours","kind":"number","required":false,"validation":{{"minValue":0}},"default":4,"extensionField":"shift.hours"}}]}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn published_menu_parses_and_rejects_non_published_state() {
+        let ok = Stub::new(vec![reply(200, &definition("published"))]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], ok);
+        let menu = run(port.get_published_menu("shift-record"))
+            .expect("published menu")
+            .expect("menu present");
+        assert_eq!(menu.id, "shift-record");
+        assert_eq!(menu.version, 2);
+        assert_eq!(menu.collection, "ext_shift_records");
+        assert_eq!(menu.fields.len(), 2);
+        assert_eq!(menu.fields[0].kind, MenuFieldKind::Text);
+        assert_eq!(menu.fields[0].min_length, Some(2));
+        assert_eq!(menu.fields[1].default, Some(Value::from(4)));
+
+        let draft = Stub::new(vec![reply(200, &definition("draft"))]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], draft);
+        assert_eq!(
+            run(port.get_published_menu("shift-record")),
+            Err(AppsError::Unavailable("malformed published menu".into()))
+        );
+    }
+
+    #[test]
+    fn published_menu_keeps_audience_and_marks_gated_fields_not_visible() {
+        let body = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"},{"name":"pay_band","label":"Pay band","kind":"money","required":true,"audience":["managers"],"default":900,"extensionField":"shift.pay_band"}]}}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let menu = run(port.get_published_menu("shift-record"))
+            .expect("published menu")
+            .expect("menu present");
+        assert!(menu.fields[0].audience.is_empty());
+        assert!(menu.fields[0].visible());
+        assert_eq!(menu.fields[1].audience, vec!["managers".to_owned()]);
+        assert!(!menu.fields[1].visible());
+        assert_eq!(menu.visible_fields().len(), 1);
+        assert_eq!(menu.visible_fields()[0].name, "note");
+        assert!(menu.submit_blocked());
+    }
+
+    #[test]
+    fn published_not_found_is_none_and_bad_ref_is_invalid() {
+        let stub = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"MENU_PUBLISHED_NOT_FOUND","message":"No published supplementary menu exists for this menu."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(run(port.get_published_menu("missing")), Ok(None));
+        assert_eq!(
+            run(port.get_published_menu("bad\nref")),
+            Err(AppsError::Invalid("menu reference is required".into()))
+        );
+    }
+
+    #[test]
+    fn submit_posts_typed_values_with_key_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"},"extensionValues":{"shift.note":"ok"}}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let mut values = BTreeMap::new();
+        values.insert("note".to_owned(), Value::String("ok".to_owned()));
+        let done = run(port.submit_menu("shift-record", 2, &values, "key-00000001"))
+            .expect("submission receipt");
+        assert_eq!(done.version, 2);
+        assert_eq!(done.collection, "ext_shift_records");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/submissions"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["values"]["note"], "ok");
+    }
+
+    #[test]
+    fn submit_maps_conflict_and_unavailable_without_success() {
+        let conflict = Stub::new(vec![reply(
+            409,
+            r#"{"error":{"code":"MENU_SUBMISSION_VERSION_MISMATCH","message":"Submit only against the current published supplementary menu version."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], conflict);
+        let values = BTreeMap::new();
+        assert!(matches!(
+            run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+            Err(AppsError::Conflict(_))
+        ));
+
+        let down = Stub::new(vec![reply(
+            503,
+            r#"{"error":{"code":"MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE","message":"Supplementary menu form submission persistence is unavailable."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], down);
+        assert!(matches!(
+            run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+            Err(AppsError::Unavailable(_))
+        ));
+
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert_eq!(
+            run(port.submit_menu("shift-record", 0, &values, "key-00000001")),
+            Err(AppsError::Invalid(
+                "published menu version is required".into()
+            ))
+        );
     }
 }

@@ -566,6 +566,238 @@ pub fn admit_field_export(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevocationScope {
+    Pair,
+    App { app_id: String },
+    Field { key: FieldSharingKey },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CentralCopyRetention {
+    Retain,
+    RevokeCentralCopy,
+    TakeToBranch,
+}
+
+impl CentralCopyRetention {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Retain => "retain",
+            Self::RevokeCentralCopy => "revoke_central_copy",
+            Self::TakeToBranch => "take_to_branch",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "retain" => Some(Self::Retain),
+            "revoke_central_copy" => Some(Self::RevokeCentralCopy),
+            "take_to_branch" => Some(Self::TakeToBranch),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldRevocationTombstone {
+    pub pair_id: RecordId,
+    pub scope: RevocationScope,
+    pub grant_revision: String,
+    pub field_version: Option<i64>,
+    pub revoked_at: i64,
+    pub approver_person_id: String,
+    pub reason: String,
+    pub retention: CentralCopyRetention,
+    pub evidence_under_hold: bool,
+}
+
+impl FieldRevocationTombstone {
+    pub fn for_pair(
+        pair: &InstallationPair,
+        approver_person_id: &str,
+        reason: &str,
+        revoked_at: i64,
+        retention: CentralCopyRetention,
+        evidence_under_hold: bool,
+    ) -> Result<Self, BusinessError> {
+        if !pair.state.is_terminal() {
+            return Err(revocation_tombstone_invalid());
+        }
+        let tombstone = Self {
+            pair_id: pair.id.clone(),
+            scope: RevocationScope::Pair,
+            grant_revision: pair.grant_revision.clone(),
+            field_version: None,
+            revoked_at,
+            approver_person_id: approver_person_id.to_owned(),
+            reason: reason.to_owned(),
+            retention,
+            evidence_under_hold,
+        };
+        tombstone.validate()?;
+        Ok(tombstone)
+    }
+
+    pub fn for_app(
+        pair_id: RecordId,
+        app_id: &str,
+        grant_revision: &str,
+        field_version: i64,
+        approver_person_id: &str,
+        reason: &str,
+        revoked_at: i64,
+        retention: CentralCopyRetention,
+        evidence_under_hold: bool,
+    ) -> Result<Self, BusinessError> {
+        let tombstone = Self {
+            pair_id,
+            scope: RevocationScope::App {
+                app_id: app_id.to_owned(),
+            },
+            grant_revision: grant_revision.to_owned(),
+            field_version: Some(field_version),
+            revoked_at,
+            approver_person_id: approver_person_id.to_owned(),
+            reason: reason.to_owned(),
+            retention,
+            evidence_under_hold,
+        };
+        tombstone.validate()?;
+        Ok(tombstone)
+    }
+
+    pub fn for_field(
+        policy: &FieldSharingPolicy,
+        approver_person_id: &str,
+        reason: &str,
+        revoked_at: i64,
+        retention: CentralCopyRetention,
+        evidence_under_hold: bool,
+    ) -> Result<Self, BusinessError> {
+        let tombstone = Self {
+            pair_id: policy.pair_id.clone(),
+            scope: RevocationScope::Field { key: policy.key() },
+            grant_revision: policy.grant_revision.clone(),
+            field_version: Some(policy.version),
+            revoked_at,
+            approver_person_id: approver_person_id.to_owned(),
+            reason: reason.to_owned(),
+            retention,
+            evidence_under_hold,
+        };
+        tombstone.validate()?;
+        Ok(tombstone)
+    }
+
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        let scope_valid = match &self.scope {
+            RevocationScope::Pair => self.field_version.is_none(),
+            RevocationScope::App { app_id } => {
+                valid_text(app_id) && self.field_version.is_some_and(|version| version > 0)
+            }
+            RevocationScope::Field { key } => {
+                valid_text(&key.app_id)
+                    && key.module_id.len() <= 200
+                    && !key.module_id.chars().any(char::is_control)
+                    && valid_text(&key.record_type)
+                    && valid_text(&key.field_id)
+                    && self.field_version.is_some_and(|version| version > 0)
+            }
+        };
+        if !scope_valid
+            || !hex64(&self.grant_revision)
+            || self.revoked_at <= 0
+            || !valid_text(&self.approver_person_id)
+            || !valid_text(&self.reason)
+        {
+            return Err(revocation_tombstone_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn scope_matches(&self, candidate: &FieldSharingPolicy) -> bool {
+        if self.pair_id != candidate.pair_id {
+            return false;
+        }
+        match &self.scope {
+            RevocationScope::Pair => true,
+            RevocationScope::App { app_id } => *app_id == candidate.app_id,
+            RevocationScope::Field { key } => *key == candidate.key(),
+        }
+    }
+
+    pub fn blocks_replay(&self, candidate: &FieldSharingPolicy) -> bool {
+        if !self.scope_matches(candidate) {
+            return false;
+        }
+        match &self.scope {
+            RevocationScope::Pair => true,
+            _ => {
+                candidate.version <= self.field_version.unwrap_or(0)
+                    || candidate.effective_at < self.revoked_at
+            }
+        }
+    }
+
+    pub fn requires_central_copy_removal(&self) -> bool {
+        self.retention == CentralCopyRetention::RevokeCentralCopy
+    }
+
+    pub fn allows_central_copy_removal(&self) -> bool {
+        self.requires_central_copy_removal() && !self.evidence_under_hold
+    }
+}
+
+pub fn validate_revocation_tombstones(
+    tombstones: &[FieldRevocationTombstone],
+) -> Result<(), BusinessError> {
+    let mut seen = Vec::with_capacity(tombstones.len());
+    for tombstone in tombstones {
+        tombstone.validate()?;
+        let marker = (
+            tombstone.pair_id.clone(),
+            tombstone.scope.clone(),
+            tombstone.field_version,
+        );
+        if seen.contains(&marker) {
+            return Err(revocation_tombstone_invalid());
+        }
+        seen.push(marker);
+    }
+    Ok(())
+}
+
+pub fn require_field_not_revoked(
+    tombstones: &[FieldRevocationTombstone],
+    candidate: &FieldSharingPolicy,
+) -> Result<(), BusinessError> {
+    validate_revocation_tombstones(tombstones)?;
+    candidate.validate()?;
+    if tombstones
+        .iter()
+        .any(|tombstone| tombstone.blocks_replay(candidate))
+    {
+        return Err(field_revoked());
+    }
+    Ok(())
+}
+
+pub fn pending_tombstones_since(
+    tombstones: &[FieldRevocationTombstone],
+    since_at: i64,
+) -> Result<Vec<FieldRevocationTombstone>, BusinessError> {
+    validate_revocation_tombstones(tombstones)?;
+    let mut pending: Vec<FieldRevocationTombstone> = tombstones
+        .iter()
+        .filter(|tombstone| tombstone.revoked_at > since_at)
+        .cloned()
+        .collect();
+    pending.sort_by_key(|tombstone| (tombstone.revoked_at, tombstone.field_version.unwrap_or(0)));
+    Ok(pending)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldClass {
@@ -1131,6 +1363,21 @@ pub fn snapshot_source_mismatch() -> BusinessError {
         FailureKind::Forbidden,
         "SNAPSHOT_SOURCE_MISMATCH",
         "This snapshot did not come from the paired installation.",
+    )
+}
+
+pub fn field_revoked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "FIELD_SHARING_REVOKED",
+        "This field sharing permission was revoked. A successor grant at a higher field version is required.",
+    )
+}
+
+pub fn revocation_tombstone_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FIELD_REVOCATION_INVALID",
+        "Review the field revocation record and try again.",
     )
 }
 
@@ -3910,5 +4157,202 @@ mod tests {
         assert_eq!(row.status_without_receipt(), CommandStatus::AwaitingOutcome);
         assert_eq!(row.envelope().command_id, "cmd-0001");
         row.envelope().validate().unwrap();
+    }
+
+    fn tombstone_for(candidate: &FieldSharingPolicy) -> FieldRevocationTombstone {
+        FieldRevocationTombstone::for_field(
+            candidate,
+            "person-peer",
+            "withdrawn",
+            300,
+            CentralCopyRetention::RevokeCentralCopy,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn revoke_tombstone_blocks_stale_replay_at_or_below_revoked_version() {
+        let stale = policy(SharingDisposition::Shareable, "customer.phone");
+        let tombstone = tombstone_for(&stale);
+        assert_eq!(
+            code(&require_field_not_revoked(&[tombstone], &stale).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+
+        let mut older_policy = policy(SharingDisposition::Shareable, "customer.phone");
+        older_policy.version = 2;
+        let newer_tombstone = tombstone_for(&older_policy);
+        let mut older = older_policy.clone();
+        older.version = 1;
+        assert_eq!(
+            code(&require_field_not_revoked(&[newer_tombstone], &older).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+    }
+
+    #[test]
+    fn revoke_tombstone_allows_only_higher_version_successor() {
+        let base = policy(SharingDisposition::Shareable, "customer.phone");
+        let tombstone = tombstone_for(&base);
+        let mut successor = base.clone();
+        successor.version = 2;
+        successor.effective_at = 400;
+        require_field_not_revoked(&[tombstone.clone()], &successor).unwrap();
+
+        let mut backdated = successor.clone();
+        backdated.effective_at = 250;
+        assert_eq!(
+            code(&require_field_not_revoked(&[tombstone], &backdated).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+    }
+
+    #[test]
+    fn revoke_pair_tombstone_blocks_every_field_version() {
+        let mut pair = active();
+        pair.revoke(2, 500).unwrap();
+        let tombstone = FieldRevocationTombstone::for_pair(
+            &pair,
+            "person-peer",
+            "withdrawn",
+            500,
+            CentralCopyRetention::RevokeCentralCopy,
+            false,
+        )
+        .unwrap();
+        let mut successor = policy(SharingDisposition::Shareable, "customer.phone");
+        successor.version = 9;
+        successor.effective_at = 600;
+        assert_eq!(
+            code(&require_field_not_revoked(&[tombstone], &successor).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+        assert_eq!(
+            code(
+                &FieldRevocationTombstone::for_pair(
+                    &active(),
+                    "person-peer",
+                    "withdrawn",
+                    500,
+                    CentralCopyRetention::RevokeCentralCopy,
+                    false,
+                )
+                .unwrap_err()
+            ),
+            "FIELD_REVOCATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn revoke_app_tombstone_blocks_only_its_app_and_pair() {
+        let base = policy(SharingDisposition::Shareable, "customer.phone");
+        let tombstone = FieldRevocationTombstone::for_app(
+            base.pair_id.clone(),
+            "crm",
+            &revision(),
+            1,
+            "person-peer",
+            "withdrawn",
+            300,
+            CentralCopyRetention::Retain,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            code(&require_field_not_revoked(&[tombstone.clone()], &base).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+        let mut other_app = base.clone();
+        other_app.app_id = "pos".to_owned();
+        require_field_not_revoked(&[tombstone.clone()], &other_app).unwrap();
+        let mut other_pair = base.clone();
+        other_pair.pair_id = RecordId::new("pair-2").unwrap();
+        require_field_not_revoked(&[tombstone], &other_pair).unwrap();
+    }
+
+    #[test]
+    fn revoke_tombstone_validation_and_register_fail_closed() {
+        let base = policy(SharingDisposition::Shareable, "customer.phone");
+        let mut bad = tombstone_for(&base);
+        bad.reason = "two words".to_owned();
+        assert_eq!(code(&bad.validate().unwrap_err()), "FIELD_REVOCATION_INVALID");
+        let mut bad = tombstone_for(&base);
+        bad.revoked_at = 0;
+        assert_eq!(code(&bad.validate().unwrap_err()), "FIELD_REVOCATION_INVALID");
+        let mut bad = tombstone_for(&base);
+        bad.field_version = Some(0);
+        assert_eq!(code(&bad.validate().unwrap_err()), "FIELD_REVOCATION_INVALID");
+        let mut bad = tombstone_for(&base);
+        bad.grant_revision = "not-hex".to_owned();
+        assert_eq!(
+            code(&require_field_not_revoked(&[bad], &base).unwrap_err()),
+            "FIELD_REVOCATION_INVALID"
+        );
+        let tombstone = tombstone_for(&base);
+        assert_eq!(
+            code(
+                &validate_revocation_tombstones(&[tombstone.clone(), tombstone])
+                    .unwrap_err()
+            ),
+            "FIELD_REVOCATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn revoke_tombstone_retention_never_removes_held_evidence() {
+        let base = policy(SharingDisposition::Shareable, "customer.phone");
+        let held = FieldRevocationTombstone::for_field(
+            &base,
+            "person-peer",
+            "withdrawn",
+            300,
+            CentralCopyRetention::RevokeCentralCopy,
+            true,
+        )
+        .unwrap();
+        assert!(held.requires_central_copy_removal());
+        assert!(!held.allows_central_copy_removal());
+        let plain = tombstone_for(&base);
+        assert!(plain.allows_central_copy_removal());
+        let retained = FieldRevocationTombstone::for_field(
+            &base,
+            "person-peer",
+            "withdrawn",
+            300,
+            CentralCopyRetention::TakeToBranch,
+            false,
+        )
+        .unwrap();
+        assert!(!retained.requires_central_copy_removal());
+        assert!(!retained.allows_central_copy_removal());
+        assert_eq!(
+            CentralCopyRetention::parse("revoke_central_copy"),
+            Some(CentralCopyRetention::RevokeCentralCopy)
+        );
+        assert_eq!(CentralCopyRetention::parse("unknown"), None);
+    }
+
+    #[test]
+    fn revoke_pending_tombstones_since_selects_only_newer_than_backup() {
+        let base = policy(SharingDisposition::Shareable, "customer.phone");
+        let mut later_policy = base.clone();
+        later_policy.version = 2;
+        let first = tombstone_for(&base);
+        let second = FieldRevocationTombstone::for_field(
+            &later_policy,
+            "person-peer",
+            "withdrawn",
+            500,
+            CentralCopyRetention::Retain,
+            false,
+        )
+        .unwrap();
+        let pending = pending_tombstones_since(&[second.clone(), first.clone()], 300).unwrap();
+        assert_eq!(pending, vec![second.clone()]);
+        let all = pending_tombstones_since(&[second, first], 0).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].revoked_at, 300);
+        assert_eq!(all[1].revoked_at, 500);
     }
 }

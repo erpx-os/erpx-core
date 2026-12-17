@@ -5722,6 +5722,252 @@ async fn people_access_gate(
     next.run(request).await
 }
 
+#[cfg(feature = "existing-business")]
+struct MenuAccessVerified {
+    company: String,
+    user: String,
+    assignment: String,
+    permissions: Vec<String>,
+    role: String,
+}
+
+#[cfg(feature = "existing-business")]
+fn menu_access_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPLEMENTARY_MENU_UNAVAILABLE",
+        "The native supplementary menu service is unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn menu_access_error(error: BusinessError) -> Response {
+    (
+        people_access_status(error.kind),
+        Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "existing-business")]
+struct SupplementaryMenuGate {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+impl SupplementaryMenuGate {
+    fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        holding: HoldingId,
+        company: CompanyId,
+    ) -> Self {
+        Self {
+            authorizer,
+            policy,
+            scopes,
+            holding,
+            company,
+        }
+    }
+
+    async fn mint(
+        &self,
+        host: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<MenuAccessVerified, BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(people_access_not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        let workspace = HoldingWorkspaceRequest {
+            company_id: self.company.clone(),
+            branch_slug: branch,
+            department_slug: department,
+            expected: None,
+            mutation: false,
+        };
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                inbound.into_proof(),
+                move || Ok(workspace),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "agent/supplementary-menus".to_owned(),
+                    api: true,
+                },
+                PeopleAccessSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(PgTransactionError::Business(people_access_scope()));
+                        }
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        Ok(MenuAccessVerified {
+                            company: workspace.company_id.as_str().to_owned(),
+                            user: current.user_id().as_str().to_owned(),
+                            assignment: assignment.id.as_str().to_owned(),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            role: assignment.role.clone(),
+                        })
+                    })
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => menu_access_unavailable(),
+            })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn supplementary_menu_gate_slug(path: &str) -> Option<String> {
+    let mut parts = path.split('/');
+    if parts.next() != Some("")
+        || parts.next() != Some("api")
+        || parts.next() != Some("v1")
+        || parts.next() != Some("holdings")
+    {
+        return None;
+    }
+    let slug = parts.next().filter(|value| !value.is_empty())?.to_owned();
+    if parts.next() != Some("agent") || parts.next() != Some("supplementary-menus") {
+        return None;
+    }
+    let tail: Vec<&str> = parts.collect();
+    let gated = matches!(tail.as_slice(), ["publish-initial"] | ["publish"] | ["generate"])
+        || match tail.as_slice() {
+            [menu_id, "pending-review"] | [menu_id, "published"]
+            | [menu_id, "submissions"] => !menu_id.is_empty(),
+            [menu_id, "pending-review", "decisions"] => !menu_id.is_empty(),
+            _ => false,
+        };
+    gated.then_some(slug)
+}
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_COMPANY: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-company");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_USER: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-user");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_ASSIGNMENT: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-assignment");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_PERMISSIONS: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-permissions");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_ROLES: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-roles");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_AUTHORIZED_FIELDS: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-authorized-fields");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_SCOPE_KIND: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-scope-kind");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_SCOPE_NODE: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-scope-node");
+
+#[cfg(feature = "existing-business")]
+fn supplementary_menu_stamp(
+    headers: &mut axum::http::HeaderMap,
+    verified: &MenuAccessVerified,
+) -> Result<(), BusinessError> {
+    if verified.role.is_empty()
+        || verified.role.len() > 64
+        || verified
+            .role
+            .bytes()
+            .any(|byte| byte == b',' || byte <= b' ' || byte == 0x7f)
+    {
+        return Err(menu_access_unavailable());
+    }
+    for name in [
+        MENU_ACCESS_COMPANY,
+        MENU_ACCESS_USER,
+        MENU_ACCESS_ASSIGNMENT,
+        MENU_ACCESS_PERMISSIONS,
+        MENU_ACCESS_ROLES,
+        MENU_ACCESS_AUTHORIZED_FIELDS,
+        MENU_ACCESS_SCOPE_KIND,
+        MENU_ACCESS_SCOPE_NODE,
+    ] {
+        headers.remove(name);
+    }
+    let mut insert =
+        |name: axum::http::HeaderName, value: &str| -> Result<(), BusinessError> {
+            let value =
+                HeaderValue::try_from(value).map_err(|_| menu_access_unavailable())?;
+            headers.insert(name, value);
+            Ok(())
+        };
+    insert(MENU_ACCESS_COMPANY, &verified.company)?;
+    insert(MENU_ACCESS_USER, &verified.user)?;
+    insert(MENU_ACCESS_ASSIGNMENT, &verified.assignment)?;
+    if !verified.permissions.is_empty() {
+        insert(MENU_ACCESS_PERMISSIONS, &verified.permissions.join(","))?;
+    }
+    insert(MENU_ACCESS_ROLES, &verified.role)?;
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+type SupplementaryMenuGates = Arc<BTreeMap<(String, String), Arc<SupplementaryMenuGate>>>;
+
+#[cfg(feature = "existing-business")]
+async fn supplementary_menu_gate(
+    State(gates): State<SupplementaryMenuGates>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(slug) = supplementary_menu_gate_slug(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Some(host) = fa_header_str(request.headers(), "host")
+        .filter(|value| !value.is_empty() && value.len() <= 253)
+        .map(str::to_owned)
+    else {
+        return menu_access_error(people_access_not_found());
+    };
+    let Some(gate) = gates.get(&(host.clone(), slug)).cloned() else {
+        return menu_access_error(people_access_not_found());
+    };
+    let verified = match gate.mint(&host, request.headers()).await {
+        Ok(verified) => verified,
+        Err(error) => return menu_access_error(error),
+    };
+    if let Err(error) = supplementary_menu_stamp(request.headers_mut(), &verified) {
+        return menu_access_error(error);
+    }
+    next.run(request).await
+}
+
 #[cfg(all(test, feature = "existing-business"))]
 mod people_access_gate_tests {
     use super::*;
@@ -9081,6 +9327,9 @@ async fn assemble_checked(
         let mut people_explorer_targets = Vec::new();
         let mut people_evaluation_targets = Vec::new();
         let mut people_access_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut supplementary_menu_gates: Vec<(String, String, Arc<SupplementaryMenuGate>)> =
+            Vec::new();
         #[cfg(feature = "existing-business")]
         let mut workforce_targets = Vec::new();
         let mut asset_targets = Vec::new();
@@ -13634,6 +13883,18 @@ async fn assemble_checked(
                         company.clone(),
                     )),
                 ));
+                #[cfg(feature = "existing-business")]
+                supplementary_menu_gates.push((
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    Arc::new(SupplementaryMenuGate::new(
+                        authorizer.clone(),
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        holding.registration.holding_id.clone(),
+                        company.clone(),
+                    )),
+                ));
                 people_payroll_native_companies
                     .insert(company.as_str().to_owned(), pools[i + 1].clone());
                 #[cfg(feature = "existing-business")]
@@ -17661,13 +17922,37 @@ if !finance_payment_export_stub_targets.is_empty() {
                     std::collections::BTreeSet::new(),
                 ),
             );
-            router = router.merge(
+            let menu_router =
                 crate::agent_supplementary_menu::supplementary_menu_router(
                     menu_backend,
                     menu_targets.clone(),
                 )
-                .map_err(|_| "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?,
-            );
+                .map_err(|_| "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?;
+            #[cfg(feature = "existing-business")]
+            let menu_gates: Option<
+                Arc<BTreeMap<(String, String), Arc<SupplementaryMenuGate>>>,
+            > = if supplementary_menu_gates.is_empty() {
+                None
+            } else {
+                let mut gates = BTreeMap::new();
+                for (host, holding_slug, gate) in supplementary_menu_gates {
+                    if gates.insert((host, holding_slug), gate).is_some() {
+                        return Err(
+                            "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID",
+                        );
+                    }
+                }
+                Some(Arc::new(gates))
+            };
+            #[cfg(feature = "existing-business")]
+            let menu_router = match &menu_gates {
+                Some(gates) => menu_router.layer(middleware::from_fn_with_state(
+                    gates.clone(),
+                    supplementary_menu_gate,
+                )),
+                None => menu_router,
+            };
+            router = router.merge(menu_router);
             let pair_backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
                 agent_pools.clone(),
                 Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
@@ -17698,13 +17983,21 @@ if !finance_payment_export_stub_targets.is_empty() {
                     crate::agent_ai_providers::credential_keys_from_environment(),
                 ),
             );
-            router = router.merge(
+            let generation_router =
                 crate::agent_menu_generation::supplementary_menu_generation_router(
                     generation_backend,
                     menu_targets,
                 )
-                .map_err(|_| "PRIVATE_API_AGENT_MENU_GENERATION_CONFIGURATION_INVALID")?,
-            );
+                .map_err(|_| "PRIVATE_API_AGENT_MENU_GENERATION_CONFIGURATION_INVALID")?;
+            #[cfg(feature = "existing-business")]
+            let generation_router = match &menu_gates {
+                Some(gates) => generation_router.layer(middleware::from_fn_with_state(
+                    gates.clone(),
+                    supplementary_menu_gate,
+                )),
+                None => generation_router,
+            };
+            router = router.merge(generation_router);
         }
         if !agent_pools.is_empty() {
             let cursor_backend = Arc::new(
@@ -22789,6 +23082,162 @@ impl BoundaryDenial {
         }
     }
 }
+fn procurement_admits(method: &str, path: &str, audience: bool) -> bool {
+    if !audience {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match (method, segments.as_slice()) {
+        (
+            "GET",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                _,
+                "procurement",
+                "purchase-orders",
+                order_id,
+                "supplier-promises",
+            ],
+        ) if !order_id.is_empty() => true,
+        (
+            "GET" | "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                _,
+                "supplier-promises",
+                order_id,
+            ],
+        ) if !order_id.is_empty() => true,
+        (
+            "GET" | "POST",
+            ["", "api", "v1", "holdings", _, "supplier-bills", bill_id],
+        ) if !bill_id.is_empty() => true,
+        (
+            "GET" | "POST",
+            ["", "api", "v1", "holdings", _, "supplier-bills"],
+        ) => true,
+        (
+            "GET" | "POST",
+            ["", "api", "v1", "holdings", _, "procurement-rfqs", rfq_id],
+        ) if !rfq_id.is_empty() => true,
+        (
+            "GET" | "POST",
+            ["", "api", "v1", "holdings", _, "procurement-rfqs"],
+        ) => true,
+        _ => false,
+    }
+}
+fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
+    if !audience {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match (method, segments.as_slice()) {
+        (
+            "GET",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "published",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "pending-review",
+                "decisions",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "submissions",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "GET",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "pending-review",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                "publish-initial",
+            ],
+        ) => !slug.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                "publish",
+            ],
+        ) => !slug.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                "generate",
+            ],
+        ) => !slug.is_empty(),
+        _ => false,
+    }
+}
 fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryDenial> {
     let mut values = request.headers().get_all(header::HOST).iter();
     let host = values
@@ -27009,51 +27458,16 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
-    let procurement = match (
-        request.method(),
-        request
-            .uri()
-            .path()
-            .split('/')
-            .collect::<Vec<_>>()
-            .as_slice(),
-    ) {
-        (
-            &axum::http::Method::GET,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                _,
-                "procurement",
-                "purchase-orders",
-                order_id,
-                "supplier-promises",
-            ],
-        ) if !order_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::GET | &axum::http::Method::POST,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                _,
-                "supplier-promises",
-                order_id,
-            ],
-        ) if !order_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::GET | &axum::http::Method::POST,
-            ["", "api", "v1", "holdings", _, "supplier-bills", bill_id],
-        ) if !bill_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::GET | &axum::http::Method::POST,
-            ["", "api", "v1", "holdings", _, "supplier-bills"],
-        ) => state.policy.audience(host).is_some(),
-        _ => false,
-    };
+    let procurement = procurement_admits(
+        request.method().as_str(),
+        request.uri().path(),
+        state.policy.audience(host).is_some(),
+    );
+    let supplementary_menu = supplementary_menu_admits(
+        request.method().as_str(),
+        request.uri().path(),
+        state.policy.audience(host).is_some(),
+    );
     let manufacturing = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -27646,6 +28060,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || planning
         || manufacturing
         || procurement
+        || supplementary_menu
         || ecommerce
         || identity_access
         || inbox
@@ -30406,4 +30821,142 @@ pub fn people_catchall_family_admits(
         || people_advances_admits(method, path, host, targets)
         || people_payment_batches_admits(method, path, host, targets)
         || people_other_remittances_admits(method, path, host, targets)
+}
+
+#[cfg(test)]
+mod procurement_gate_tests {
+    use super::procurement_admits;
+
+    #[test]
+    fn rfq_collection_and_detail_admit_get_and_post() {
+        assert!(procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs", true));
+        assert!(procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs/rfq-1", true));
+        assert!(procurement_admits("GET", "/api/v1/holdings/acme/procurement-rfqs", true));
+        assert!(procurement_admits("GET", "/api/v1/holdings/acme/procurement-rfqs/rfq-1", true));
+    }
+
+    #[test]
+    fn rfq_gate_stays_closed_without_audience_id_or_write_method() {
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs", false));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs/rfq-1", false));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs/", true));
+        assert!(!procurement_admits("DELETE", "/api/v1/holdings/acme/procurement-rfqs", true));
+        assert!(!procurement_admits("PUT", "/api/v1/holdings/acme/procurement-rfqs/rfq-1", true));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement-rfqs/rfq-1/offers", true));
+    }
+
+    #[test]
+    fn existing_procurement_arms_are_preserved() {
+        assert!(procurement_admits("POST", "/api/v1/holdings/acme/supplier-bills", true));
+        assert!(procurement_admits("POST", "/api/v1/holdings/acme/supplier-bills/bill-1", true));
+        assert!(procurement_admits("POST", "/api/v1/holdings/acme/supplier-promises/order-1", true));
+        assert!(procurement_admits("GET", "/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises", true));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises", true));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/supplier-bills/bill-1", false));
+        assert!(!procurement_admits("POST", "/api/v1/holdings/acme/unknown", true));
+    }
+}
+
+#[cfg(test)]
+mod supplementary_menu_gate_tests {
+    use super::supplementary_menu_admits;
+    #[cfg(feature = "existing-business")]
+    use super::*;
+
+    #[test]
+    fn published_and_review_decision_admit_with_audience() {
+        assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
+        assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish-initial", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/generate", true));
+    }
+
+    #[test]
+    fn gate_stays_closed_without_audience_id_or_wrong_method() {
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", false));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus//published", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/pending-review/decisions", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions", true));
+        assert!(!supplementary_menu_admits("DELETE", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//submissions", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/extra", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/publish", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/generate", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish", false));
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn gate_slug_covers_all_menu_routes() {
+        for path in [
+            "/api/v1/holdings/acme/agent/supplementary-menus/publish-initial",
+            "/api/v1/holdings/acme/agent/supplementary-menus/publish",
+            "/api/v1/holdings/acme/agent/supplementary-menus/generate",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions",
+        ] {
+            assert_eq!(supplementary_menu_gate_slug(path).as_deref(), Some("acme"), "{path}");
+        }
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//published"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/other/menu-1/published"), None);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn stamp_replaces_forged_context_headers() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(MENU_ACCESS_COMPANY, HeaderValue::from_static("forged-co"));
+        headers.insert(MENU_ACCESS_USER, HeaderValue::from_static("forged-user"));
+        headers.insert(MENU_ACCESS_ASSIGNMENT, HeaderValue::from_static("forged-a"));
+        headers.insert(MENU_ACCESS_PERMISSIONS, HeaderValue::from_static("agent.menu.publish"));
+        headers.insert(MENU_ACCESS_ROLES, HeaderValue::from_static("auditors"));
+        headers.insert(MENU_ACCESS_AUTHORIZED_FIELDS, HeaderValue::from_static("audit"));
+        headers.insert(MENU_ACCESS_SCOPE_KIND, HeaderValue::from_static("holding"));
+        let verified = MenuAccessVerified {
+            company: "co-1".to_owned(),
+            user: "u-1".to_owned(),
+            assignment: "a-1".to_owned(),
+            permissions: vec!["agent.menu.publish".to_owned()],
+            role: "managers".to_owned(),
+        };
+        supplementary_menu_stamp(&mut headers, &verified).unwrap();
+        assert_eq!(headers.get(MENU_ACCESS_COMPANY).unwrap().to_str().unwrap(), "co-1");
+        assert_eq!(headers.get(MENU_ACCESS_USER).unwrap().to_str().unwrap(), "u-1");
+        assert_eq!(headers.get(MENU_ACCESS_ASSIGNMENT).unwrap().to_str().unwrap(), "a-1");
+        assert_eq!(headers.get(MENU_ACCESS_PERMISSIONS).unwrap().to_str().unwrap(), "agent.menu.publish");
+        assert_eq!(headers.get(MENU_ACCESS_ROLES).unwrap().to_str().unwrap(), "managers");
+        assert!(headers.get(MENU_ACCESS_AUTHORIZED_FIELDS).is_none());
+        assert!(headers.get(MENU_ACCESS_SCOPE_KIND).is_none());
+        assert_eq!(headers.get_all(MENU_ACCESS_USER).iter().count(), 1);
+        assert_eq!(headers.get_all(MENU_ACCESS_ROLES).iter().count(), 1);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn stamp_rejects_unbounded_role() {
+        let mut headers = axum::http::HeaderMap::new();
+        for role in ["", "a,b", "a b", "managers,auditors"] {
+            let verified = MenuAccessVerified {
+                company: "co-1".to_owned(),
+                user: "u-1".to_owned(),
+                assignment: "a-1".to_owned(),
+                permissions: Vec::new(),
+                role: role.to_owned(),
+            };
+            assert!(supplementary_menu_stamp(&mut headers, &verified).is_err(), "{role}");
+        }
+    }
 }

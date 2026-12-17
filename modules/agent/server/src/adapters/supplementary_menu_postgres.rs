@@ -1,7 +1,9 @@
 use crate::application::supplementary_menu::{
-    MenuDraftRecord, MenuPublishGate, SupplementaryMenuPorts,
+    MenuDraftRecord, MenuPublishGate, MenuSubmissionRecord, SupplementaryMenuPorts,
 };
-use crate::domain::supplementary_menu::MenuDefinition;
+use crate::domain::supplementary_menu::{
+    MenuDefinition, MenuDefinitionState, ValidatedMenuSubmission,
+};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -82,6 +84,179 @@ impl<'c> PgSupplementaryMenu<'c> {
         Ok(())
     }
 
+    pub async fn submit_form(
+        &mut self,
+        submission: &ValidatedMenuSubmission,
+        actor_id: &str,
+        idempotency_key: &str,
+    ) -> Result<i64, SupplementaryMenuError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        let level: String = sqlx::query_scalar("SHOW transaction_isolation")
+            .fetch_one(&mut *self.connection)
+            .await?;
+        if level != "serializable" {
+            return Err(
+                PersistenceError::new("SUPPLEMENTARY_MENU_SERIALIZABLE_REQUIRED").into(),
+            );
+        }
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(actor_id, 180) || !bounded(idempotency_key, 200) {
+            return Err(BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide a bounded supplementary menu submission actor and idempotency key.",
+            )
+            .into());
+        }
+        Self::lock(
+            &mut *self.connection,
+            &submission.company_id,
+            &submission.menu_id,
+        )
+        .await?;
+        let row = sqlx::query(
+            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(&submission.company_id)
+        .bind(&submission.menu_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        let definition: MenuDefinition = match row {
+            Some(row) => Self::stored(row.try_get("definition_json")?)?,
+            None => {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "MENU_SUBMISSION_NOT_FOUND",
+                    "No published supplementary menu exists for this menu.",
+                )
+                .into())
+            }
+        };
+        if definition.id != submission.menu_id
+            || definition.company_id != submission.company_id
+            || definition.state != MenuDefinitionState::Published
+            || definition.version != submission.version
+            || definition.storage.collection != submission.collection
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "MENU_SUBMISSION_VERSION_MISMATCH",
+                "Submit only against the current published supplementary menu version.",
+            )
+            .into());
+        }
+        let fields: std::collections::BTreeMap<&str, &crate::domain::supplementary_menu::MenuField> =
+            definition
+                .fields
+                .iter()
+                .map(|field| (field.name.as_str(), field))
+                .collect();
+        let mut expected_ext: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for (name, value) in &submission.values {
+            let field = match fields.get(name.as_str()) {
+                Some(field) => field,
+                None => {
+                    return Err(BusinessError::invalid(
+                        "MENU_SUBMISSION_UNKNOWN_FIELD",
+                        "The submission includes a field that is not in the published supplementary menu.",
+                    )
+                    .into())
+                }
+            };
+            if value.kind() != field.kind {
+                return Err(BusinessError::invalid(
+                    "MENU_SUBMISSION_TYPE_MISMATCH",
+                    "A submission value does not match the published field type.",
+                )
+                .into());
+            }
+            expected_ext.insert(field.extension_field.as_str());
+        }
+        let actual_ext: std::collections::BTreeSet<&str> =
+            submission.extension_values.keys().map(String::as_str).collect();
+        if actual_ext != expected_ext {
+            return Err(BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide supplementary menu extension values matching the submitted fields.",
+            )
+            .into());
+        }
+        for (name, value) in &submission.values {
+            let field = fields[name.as_str()];
+            match submission.extension_values.get(&field.extension_field) {
+                Some(stored) if stored.as_json() == value.as_json() => {}
+                _ => {
+                    return Err(BusinessError::invalid(
+                        "MENU_SUBMISSION_INVALID",
+                        "Provide supplementary menu extension values matching the submitted fields.",
+                    )
+                    .into())
+                }
+            }
+        }
+        let values_json = Value::Object(
+            submission
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_json()))
+                .collect(),
+        );
+        let ext_json = Value::Object(
+            submission
+                .extension_values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_json()))
+                .collect(),
+        );
+        let invalid = || {
+            BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide a valid supplementary menu submission.",
+            )
+        };
+        let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
+        let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
+        let inserted: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,created_at)              VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)              ON CONFLICT(company_id,menu_id,idempotency_key) DO NOTHING RETURNING id",
+        )
+        .bind(&submission.company_id)
+        .bind(&submission.menu_id)
+        .bind(submission.version)
+        .bind(idempotency_key)
+        .bind(actor_id)
+        .bind(&submission.collection)
+        .bind(values_text)
+        .bind(ext_text)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        if let Some(id) = inserted {
+            return Ok(id);
+        }
+        let row = sqlx::query(
+            "SELECT id,menu_version,actor_id,collection,values_json,extension_values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3",
+        )
+        .bind(&submission.company_id)
+        .bind(&submission.menu_id)
+        .bind(idempotency_key)
+        .fetch_one(&mut *self.connection)
+        .await?;
+        let same = row.try_get::<i64, _>("menu_version")? == submission.version
+            && row.try_get::<String, _>("actor_id")? == actor_id
+            && row.try_get::<String, _>("collection")? == submission.collection
+            && row.try_get::<Value, _>("values_json")? == values_json
+            && row.try_get::<Value, _>("extension_values_json")? == ext_json;
+        if !same {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "MENU_SUBMISSION_IDEMPOTENCY_CONFLICT",
+                "This submission was already recorded with different content.",
+            )
+            .into());
+        }
+        Ok(row.try_get("id")?)
+    }
+
     fn stored<T>(value: Value) -> Result<T, SupplementaryMenuError>
     where
         T: serde::de::DeserializeOwned,
@@ -106,6 +281,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         company_id: &str,
     ) -> Result<Option<MenuDefinition>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let row = sqlx::query(
             "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
@@ -125,6 +301,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         company_id: &str,
     ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let row = sqlx::query(
             "SELECT definition_json,gate_json FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
         )
@@ -281,5 +458,18 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             })),
             None => Ok(None),
         }
+    }
+
+    async fn save_submission(
+        &mut self,
+        record: &MenuSubmissionRecord,
+    ) -> Result<(), Self::Error> {
+        self.submit_form(
+            &record.submission,
+            &record.actor_id,
+            &record.idempotency_key,
+        )
+        .await?;
+        Ok(())
     }
 }

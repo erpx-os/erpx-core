@@ -25,3 +25,29 @@
 .lrn-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .lrn-field dt{color:#62748a}
 .lrn-field dd{margin:0;font-variant-numeric:tabular-nums}
+.lrn-h3{font-size:15px;margin:16px 0 8px}
+.lrn-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 16px}
+.lrn-chip{background:#fff;color:#17202b;border:1px solid #b9cbdf;border-radius:999px;padding:6px 14px;cursor:pointer;font-size:13px}
+.lrn-chip-active{background:#1d5fb8;color:#fff;border-color:#1d5fb8}
+.lrn-chip:focus-visible,.lrn-row:focus-visible,.lrn-btn:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.lrn-progress{margin:8px 0 4px}
+.lrn-bar{background:#e6ecf2;border-radius:999px;height:10px;overflow:hidden}
+.lrn-bar-fill{background:#1d5fb8;height:100%}
+.lrn-progress-text{margin:8px 0 0}
+.lrn-timeline{list-style:none;margin:0;padding:0}
+.lrn-event{display:block;padding:10px 0;border-top:1px solid #e6ecf2;font-size:14px}
+.lrn-event-head{display:block;font-weight:600}
+.lrn-event-sub{display:block;color:#62748a;font-size:13px;margin-top:2px}
+.lrn-row-static{cursor:default}
+.lrn-course-progress{margin-top:20px}
+@media (max-width:640px){.lrn-field{flex-direction:column;gap:2px}.lrn-title{font-size:24px}.lrn-row-amount{white-space:normal;text-align:right}.lrn-filter{flex-basis:100%}}
+.lrn-actions-block{margin-top:20px}
+.lrn-form{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
+.lrn-filter{display:flex;flex-direction:column;gap:4px;flex:1 1 180px}
+.lrn-label{font-size:13px;color:#62748a}
+.lrn-input{background:#fff;color:#17202b;border:1px solid #b9cbdf;border-radius:8px;padding:10px 12px;font-size:14px;width:100%;box-sizing:border-box}
+.lrn-input:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.lrn-actions{display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap}
+.lrn-btn:disabled,.lrn-chip:disabled{opacity:.55;cursor:not-allowed}
+.lrn-notice{border:1px solid #b9cbdf;border-radius:12px;padding:12px 16px;margin:12px 0}
+.lrn-notice-title{font-weight:650;margin:0 0 4px}

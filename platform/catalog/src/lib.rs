@@ -4,7 +4,10 @@ mod registry;
 mod store;
 
 pub use error::{Error, TrustError};
-pub use manifest::{Dependency, Manifest, Migration, ProductId, Surface, Version};
+pub use manifest::{
+    ChangeDecision, ChangeRejection, Dependency, Manifest, Migration, ProductId, Surface, Version,
+    VersionRelation,
+};
 pub use registry::{OpenGrant, Receipt, Registry, TrustPort, UninstallReceipt, compatible};
 pub use store::{RegistryStore, StoreError};
 

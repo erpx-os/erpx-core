@@ -25,3 +25,15 @@
 .pms-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .pms-field dt{color:#62748a}
 .pms-field dd{margin:0;font-variant-numeric:tabular-nums}
+.pms-h3{font-size:15px;margin:0 0 8px}
+.pms-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}
+.pms-form-field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#62748a}
+.pms-input{padding:9px 10px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;color:#17202b;background:#fff;width:100%;box-sizing:border-box}
+.pms-form-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.pms-room-link{margin-top:12px;border-top:1px solid #e6ecf2;padding-top:12px}
+.pms-pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.pms-btn:disabled{opacity:.5;cursor:default}
+.pms-btn:focus-visible,.pms-row:focus-visible,.pms-input:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+@media (max-width:640px){.pms-title{font-size:24px}.pms-form{grid-template-columns:1fr 1fr}.pms-field{flex-wrap:wrap}}
+@media (max-width:420px){.pms-form{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.pms-root *{transition:none!important;animation:none!important}}

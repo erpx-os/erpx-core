@@ -5,6 +5,8 @@ DH="$HOME/Library/Application Support/ERPX Local"
 LISTEN="127.0.0.1:3320"
 LAN=""
 LAN_DAYS=""
+DBPORT_RAW=""
+READS=0
 BIN="/usr/local/bin/erpx-server"
 LOAD=0
 DRY=0
@@ -103,7 +105,7 @@ wait_ready() {
   done
 }
 vlogin() {
-  PGPASSWORD="$2" psql -h 127.0.0.1 -U "$1" -d postgres -tAc 'SELECT 1' >/dev/null 2>&1
+  PGPASSWORD="$2" psql -h 127.0.0.1 -p "$DBPORT" -U "$1" -d postgres -tAc 'SELECT 1' >/dev/null 2>&1
 }
 
 usage() {
@@ -114,6 +116,8 @@ Usage: install-local-api.sh [options]
   --lan-listen IP:PORT Opt-in LAN sharing listen (private IPv4 only)
   --lan-days N         LAN sharing expiry in days (requires --lan-listen)
   --binary PATH        erpx-server binary (default: /usr/local/bin/erpx-server)
+  --database-port N    Owned cluster port: 5432 (default) or ephemeral 49152-65535
+  --read-databases     Also create separate control/holding read databases (4-DB setup)
   --load               Bootstrap the LaunchAgent after installing
   --dry-run            Print planned actions and rendered plist; change nothing
   --verify             Read-only checks of an existing install; change nothing
@@ -132,6 +136,7 @@ valid_port() {
   case "$1" in
     ''|*[!0-9]*|0?*) return 1 ;;
   esac
+  [ "${#1}" -le 5 ] || return 1
   if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then
     return 1
   fi
@@ -143,9 +148,9 @@ valid_port() {
 
 busy() {
   if command -v nc >/dev/null 2>&1; then
-    nc -z -w 2 127.0.0.1 5432 >/dev/null 2>&1
+    nc -z -w 2 127.0.0.1 "$DBPORT" >/dev/null 2>&1
   else
-    (exec 3<>"/dev/tcp/127.0.0.1/5432") 2>/dev/null
+    (exec 3<>"/dev/tcp/127.0.0.1/$DBPORT") 2>/dev/null
   fi
 }
 
@@ -208,6 +213,8 @@ while [ $# -gt 0 ]; do
     --listen) dup "$1"; val "$1" "${2:-}"; LISTEN="$2"; shift 2 ;;
     --lan-listen) dup "$1"; val "$1" "${2:-}"; LAN="$2"; shift 2 ;;
     --lan-days) dup "$1"; val "$1" "${2:-}"; LAN_DAYS="$2"; shift 2 ;;
+    --database-port) dup "$1"; val "$1" "${2:-}"; DBPORT_RAW="$2"; shift 2 ;;
+    --read-databases) dup "$1"; READS=1; shift ;;
     --binary) dup "$1"; val "$1" "${2:-}"; BIN="$2"; shift 2 ;;
     --load) dup "$1"; LOAD=1; shift ;;
     --dry-run) dup "$1"; DRY=1; shift ;;
@@ -350,6 +357,23 @@ if [ -n "$LAN_DAYS" ]; then
   EXPIRY=$(( $(date +%s) + 10#$LAN_DAYS * 86400 ))
 fi
 
+if [ -n "$DBPORT_RAW" ]; then
+  case "$DBPORT_RAW" in
+    ''|*[!0-9]*|0?*) die "--database-port must be a port number without leading zeros: $DBPORT_RAW" ;;
+  esac
+  [ "${#DBPORT_RAW}" -le 5 ] || die "--database-port must be between 1 and 65535: $DBPORT_RAW"
+  if [ "$DBPORT_RAW" -lt 1 ] || [ "$DBPORT_RAW" -gt 65535 ]; then
+    die "--database-port must be between 1 and 65535: $DBPORT_RAW"
+  fi
+  if [ "$DBPORT_RAW" != "5432" ] && { [ "$DBPORT_RAW" -lt 49152 ] || [ "$DBPORT_RAW" -gt 65535 ]; }; then
+    die "--database-port must be 5432 or an ephemeral port (49152-65535): $DBPORT_RAW"
+  fi
+  [ "$DBPORT_RAW" != "$PORT" ] || die "--database-port must differ from --listen port: $DBPORT_RAW"
+  if [ -n "$LAN" ]; then
+    [ "$DBPORT_RAW" != "$LAN_PORT" ] || die "--database-port must differ from --lan-listen port: $DBPORT_RAW"
+  fi
+fi
+
 PGD="$DH/pgdata"
 SOCK="$DH/pg-socket"
 LOGD="$DH/logs"
@@ -364,6 +388,10 @@ CTL_DB="erpx_local_control"
 HLD_DB="erpx_local_holding"
 CTL_ROLE="${CTL_DB}_app"
 HLD_ROLE="${HLD_DB}_app"
+CTL_READ_DB="erpx_local_control_read"
+HLD_READ_DB="erpx_local_holding_read"
+CTL_READ_ROLE="${CTL_READ_DB}_app"
+HLD_READ_ROLE="${HLD_READ_DB}_app"
 SDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 TPL="$SDIR/com.erpx.local-api.plist"
 [ -f "$TPL" ] || die "plist template not found: $TPL"
@@ -403,9 +431,30 @@ cfg_listen=""
 cfg_lan=""
 cfg_mismatch=0
 lan_mismatch=0
+cfg_dbport_field=""
+cfg_has_dbport=0
+cfg_rc=0
+cfg_rh=0
+cfg_dbport_eff="5432"
+pgport_eff=""
+DBPORT="5432"
+dbport_mismatch=0
+reads_mismatch=0
+RC=0
+RH=0
 if [ "$have_cfg" = 1 ]; then
   cfg_listen="$(sed -n 's/.*"listen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
   cfg_lan="$(sed -n 's/.*"lanListen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  if grep -q '"databasePort"' "$CFG" 2>/dev/null; then
+    cfg_has_dbport=1
+  fi
+  cfg_dbport_field="$(sed -n 's/.*"databasePort": *\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  if grep -q '"controlReadDatabase"' "$CFG" 2>/dev/null; then
+    cfg_rc=1
+  fi
+  if grep -q '"holdingReadDatabase"' "$CFG" 2>/dev/null; then
+    cfg_rh=1
+  fi
   if [ "$cfg_listen" != "$LISTEN" ]; then
     cfg_mismatch=1
   fi
@@ -417,6 +466,59 @@ if [ "$have_cfg" = 1 ]; then
       lan_mismatch=1
     fi
   fi
+fi
+
+cfg_dbport_eff="5432"
+if [ "$cfg_has_dbport" = 1 ] && [ -n "$cfg_dbport_field" ]; then
+  cfg_dbport_eff="$cfg_dbport_field"
+elif [ "$have_cfg" = 1 ]; then
+  urlport="$(sed -n 's|.*@127\.0\.0\.1:\([0-9][0-9]*\)/erpx_local_control.*|\1|p' "$CFG" 2>/dev/null | head -n 1)"
+  if [ -n "$urlport" ]; then
+    cfg_dbport_eff="$urlport"
+  fi
+fi
+pgport_eff=""
+if [ "$have_pgd" = 1 ]; then
+  pgport_raw="$(sed -n 's/^port[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$PGD/postgresql.conf" 2>/dev/null | tail -n 1)"
+  pgport_eff="${pgport_raw:-5432}"
+fi
+if [ "$have_cfg" = 1 ]; then
+  DBPORT="$cfg_dbport_eff"
+elif [ -n "$pgport_eff" ]; then
+  DBPORT="$pgport_eff"
+elif [ -n "$DBPORT_RAW" ]; then
+  DBPORT="$DBPORT_RAW"
+else
+  DBPORT="5432"
+fi
+dbport_mismatch=0
+if [ -n "$DBPORT_RAW" ] && [ "$DBPORT_RAW" != "$DBPORT" ]; then
+  dbport_mismatch=1
+fi
+if [ "$cfg_has_dbport" = 1 ] && [ -z "$cfg_dbport_field" ]; then
+  dbport_mismatch=1
+fi
+if [ "$have_cfg" = 1 ]; then
+  RC="$cfg_rc"
+  RH="$cfg_rh"
+else
+  RC="$READS"
+  RH="$READS"
+fi
+reads_mismatch=0
+if [ "$READS" = 1 ] && [ "$have_cfg" = 1 ] && { [ "$cfg_rc" = 0 ] || [ "$cfg_rh" = 0 ]; }; then
+  reads_mismatch=1
+fi
+dbport_collision=0
+if [ "$DBPORT" = "$PORT" ]; then
+  dbport_collision=1
+fi
+if [ -n "$LAN" ] && [ "$DBPORT" = "$LAN_PORT" ]; then
+  dbport_collision=1
+fi
+emit_dbport=0
+if [ -n "$DBPORT_RAW" ] || [ "$DBPORT" != "5432" ] || { [ "$have_mark" = 1 ] && [ "$have_pgd" = 1 ]; }; then
+  emit_dbport=1
 fi
 
 if [ "$VER" = 1 ]; then
@@ -479,6 +581,12 @@ if [ "$VER" = 1 ]; then
   else
     vok "data home has no unrelated top-level entries (or is an ERPX Local install)"
   fi
+  if [ "$dbport_collision" = 1 ]; then
+    vbad "effective database port $DBPORT collides with a requested listen port (listen $LISTEN); database and api must bind different ports"
+  fi
+  if [ "$have_mark" = 0 ] && busy; then
+    vbad "127.0.0.1:$DBPORT already accepts connections and no ERPX Local marker exists; a non-Local cluster owns the effective database port"
+  fi
   if [ -f "$MARK" ]; then
     vok "cluster marker exists: $MARK"
   else
@@ -513,6 +621,22 @@ if [ "$VER" = 1 ]; then
     else
       vbad "holding password missing or malformed in $SEC"
     fi
+    if [ "$cfg_rc" = 1 ]; then
+      crp="$(sed -n 's/^ERPX_LOCAL_CONTROL_READ_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$crp"; then
+        vok "control-read password shape in $SEC (64 hex, value not printed)"
+      else
+        vbad "control-read password missing or malformed in $SEC"
+      fi
+    fi
+    if [ "$cfg_rh" = 1 ]; then
+      hrp="$(sed -n 's/^ERPX_LOCAL_HOLDING_READ_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$hrp"; then
+        vok "holding-read password shape in $SEC (64 hex, value not printed)"
+      else
+        vbad "holding-read password missing or malformed in $SEC"
+      fi
+    fi
   else
     vbad "secrets file missing: $SEC"
   fi
@@ -534,10 +658,46 @@ if [ "$VER" = 1 ]; then
     else
       vbad "config dataHome does not match $DH"
     fi
-    if grep -qF "@127.0.0.1:5432/${CTL_DB}" "$CFG" && grep -qF "@127.0.0.1:5432/${HLD_DB}" "$CFG"; then
+    if grep -qF "@127.0.0.1:${cfg_dbport_eff}/${CTL_DB}" "$CFG" && grep -qF "@127.0.0.1:${cfg_dbport_eff}/${HLD_DB}" "$CFG"; then
       vok "config database URLs target the owned loopback databases (passwords not printed)"
     else
       vbad "config database URLs do not match the expected erpx_local_* loopback shape"
+    fi
+    if [ "$cfg_has_dbport" = 1 ] && [ -z "$cfg_dbport_field" ]; then
+      vbad "config databasePort is missing or not a number in $CFG"
+    fi
+    if [ "$cfg_has_dbport" = 0 ] && [ "$have_cfg" = 1 ] && [ "$cfg_dbport_eff" != "5432" ]; then
+      vbad "config databasePort is absent but database URLs use port $cfg_dbport_eff; the server requires an explicit databasePort for ephemeral ports"
+    fi
+    if [ -n "$DBPORT_RAW" ] && [ "$DBPORT_RAW" != "$cfg_dbport_eff" ]; then
+      vbad "config database port is $cfg_dbport_eff, requested $DBPORT_RAW"
+    fi
+    if [ "$have_pgd" = 1 ] && [ "$pgport_eff" != "$cfg_dbport_eff" ]; then
+      vbad "owned cluster port in $PGD/postgresql.conf is $pgport_eff, config port is $cfg_dbport_eff"
+    fi
+    if [ "$cfg_rc" = 1 ]; then
+      if grep -qF "@127.0.0.1:${cfg_dbport_eff}/${CTL_READ_DB}" "$CFG"; then
+        vok "config controlReadDatabase URL targets the owned loopback read database (password not printed)"
+      else
+        vbad "config controlReadDatabase URL does not match the expected erpx_local_control_read loopback shape on port $cfg_dbport_eff"
+      fi
+    fi
+    if [ "$cfg_rh" = 1 ]; then
+      if grep -qF "@127.0.0.1:${cfg_dbport_eff}/${HLD_READ_DB}" "$CFG"; then
+        vok "config holdingReadDatabase URL targets the owned loopback read database (password not printed)"
+      else
+        vbad "config holdingReadDatabase URL does not match the expected erpx_local_holding_read loopback shape on port $cfg_dbport_eff"
+      fi
+    fi
+    if [ "$READS" = 1 ]; then
+      if [ "$cfg_rc" = 0 ]; then
+        vbad "config has no controlReadDatabase but --read-databases was requested"
+      fi
+      if [ "$cfg_rh" = 0 ]; then
+        vbad "config has no holdingReadDatabase but --read-databases was requested"
+      fi
+    elif [ "$cfg_rc" = 1 ] || [ "$cfg_rh" = 1 ]; then
+      vwarn "config enables read databases but no --read-databases was given to compare"
     fi
     if grep -q '"lanSharing": *true' "$CFG"; then
       vok "config enables LAN sharing"
@@ -632,8 +792,22 @@ if [ ! -x "$BIN" ]; then
     die "server binary missing or not executable: $BIN (pass --binary PATH)"
   fi
 fi
+if [ "$dbport_collision" = 1 ]; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned port check would fail, effective database port %s collides with a requested listen port (%s); database and api must bind different ports\n' "$DBPORT" "$LISTEN"
+  else
+    die "effective database port $DBPORT collides with a requested listen port ($LISTEN); database and api must bind different ports (choose a different --database-port or --listen, or a new --data-home)"
+  fi
+fi
 if [ "$have_mark" = 0 ] && [ "$DRY" = 0 ] && busy; then
-  die "127.0.0.1:5432 already accepts connections and $MARK is absent: a cluster that is not ERPX Local owns the port; refusing to share it (stop that cluster or pick another --data-home)"
+  die "127.0.0.1:$DBPORT already accepts connections and $MARK is absent: a cluster that is not ERPX Local owns the port; refusing to share it (stop that cluster or pick another --data-home)"
+fi
+if [ "$have_cfg" = 1 ] && [ "$cfg_has_dbport" = 1 ] && [ -z "$cfg_dbport_field" ]; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned config check would fail, databasePort in %s is missing or not a number; refusing to reuse a malformed config\n' "$CFG"
+  else
+    die "existing $CFG databasePort is missing or not a number; refusing to reuse it (fix or remove $CFG manually)"
+  fi
 fi
 if [ "$have_pgd" = 1 ] && [ "$have_mark" = 0 ]; then
   if [ "$DRY" = 1 ]; then
@@ -674,31 +848,61 @@ fi
 if [ "$DRY" = 1 ]; then
   printf 'DRY-RUN: plan for data home %s (nothing will be executed)\n' "$DH"
   if [ "$have_mark" = 0 ]; then
-    printf 'DRY-RUN: would verify 127.0.0.1:5432 is free (no ERPX Local marker at %s yet)\n' "$MARK"
+    if busy; then
+      printf 'DRY-RUN: WARN planned port check would fail, 127.0.0.1:%s already accepts connections and no ERPX Local marker at %s yet; a real install would refuse to share the port\n' "$DBPORT" "$MARK"
+    else
+      printf 'DRY-RUN: verified 127.0.0.1:%s is free (no ERPX Local marker at %s yet)\n' "$DBPORT" "$MARK"
+    fi
   else
     printf 'DRY-RUN: SKIPPED port ownership check; ERPX Local marker present at %s\n' "$MARK"
   fi
   printf 'DRY-RUN: would create %s (mode 0700), %s and %s\n' "$DH" "$LOGD" "$SOCK"
   if [ "$have_sec" = 1 ]; then
     printf 'DRY-RUN: SKIPPED password generation; %s exists\n' "$SEC"
+    if [ "$RC" = 1 ] && ! grep -q '^ERPX_LOCAL_CONTROL_READ_PASSWORD=' "$SEC"; then
+      printf 'DRY-RUN: would add a missing control-read password to %s (recovered from %s when present)\n' "$SEC" "$CFG"
+    fi
+    if [ "$RH" = 1 ] && ! grep -q '^ERPX_LOCAL_HOLDING_READ_PASSWORD=' "$SEC"; then
+      printf 'DRY-RUN: would add a missing holding-read password to %s (recovered from %s when present)\n' "$SEC" "$CFG"
+    fi
   elif [ "$have_cfg" = 1 ]; then
     printf 'DRY-RUN: SKIPPED password generation; would reuse values from %s into %s\n' "$CFG" "$SEC"
   else
-    printf 'DRY-RUN: would generate two passwords (openssl rand -hex 32) into %s (mode 0600, never printed)\n' "$SEC"
+    if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
+      printf 'DRY-RUN: would generate passwords (openssl rand -hex 32) into %s (mode 0600, never printed)\n' "$SEC"
+    else
+      printf 'DRY-RUN: would generate two passwords (openssl rand -hex 32) into %s (mode 0600, never printed)\n' "$SEC"
+    fi
   fi
   if [ "$have_pgd" = 1 ]; then
     printf 'DRY-RUN: SKIPPED initdb; cluster data exists at %s\n' "$PGD"
   else
     printf 'DRY-RUN: would run: initdb -D "%s" -U postgres --auth-local=trust --auth-host=scram-sha-256\n' "$PGD"
-    printf 'DRY-RUN: would set port=5432, listen_addresses=127.0.0.1, unix_socket_directories=%s in %s\n' "$SOCK" "$PGD/postgresql.conf"
+    printf 'DRY-RUN: would set port=%s, listen_addresses=127.0.0.1, unix_socket_directories=%s in %s\n' "$DBPORT" "$SOCK" "$PGD/postgresql.conf"
   fi
   printf 'DRY-RUN: would write cluster marker %s if absent\n' "$MARK"
   printf 'DRY-RUN: would start owned cluster if not running: pg_ctl -D "%s" -l "%s" -w start (socket dir %s)\n' "$PGD" "$LOGD/postgres.log" "$SOCK"
   printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$CTL_ROLE" "$SEC"
   printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$HLD_ROLE" "$SEC"
+  if [ "$RC" = 1 ]; then
+    printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$CTL_READ_ROLE" "$SEC"
+  fi
+  if [ "$RH" = 1 ]; then
+    printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$HLD_READ_ROLE" "$SEC"
+  fi
   printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$CTL_DB" "$CTL_ROLE"
   printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$HLD_DB" "$HLD_ROLE"
-  printf 'DRY-RUN: would verify both roles log in over TCP with passwords from %s and both databases are owned by their roles\n' "$SEC"
+  if [ "$RC" = 1 ]; then
+    printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$CTL_READ_DB" "$CTL_READ_ROLE"
+  fi
+  if [ "$RH" = 1 ]; then
+    printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$HLD_READ_DB" "$HLD_READ_ROLE"
+  fi
+  if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
+    printf 'DRY-RUN: would verify all roles log in over TCP with passwords from %s and all databases are owned by their roles\n' "$SEC"
+  else
+    printf 'DRY-RUN: would verify both roles log in over TCP with passwords from %s and both databases are owned by their roles\n' "$SEC"
+  fi
   if [ -n "$LAN" ]; then
     if [ "$have_crt" = 1 ]; then
       printf 'DRY-RUN: SKIPPED LAN certificate generation; %s and %s exist (would validate the pair pubkey match before reuse)\n' "$CRT" "$KEY"
@@ -718,8 +922,23 @@ if [ "$DRY" = 1 ]; then
     if [ "$lan_mismatch" = 1 ]; then
       printf 'DRY-RUN: WARN existing config LAN settings (lanListen %s) differ from requested (%s); preserved unchanged\n' "${cfg_lan:-missing}" "$LAN"
     fi
+    if [ "$dbport_mismatch" = 1 ]; then
+      printf 'DRY-RUN: WARN existing config database port (%s) differs from requested (%s); preserved unchanged\n' "$cfg_dbport_eff" "${DBPORT_RAW:-$DBPORT}"
+    fi
+    if [ "$reads_mismatch" = 1 ]; then
+      printf 'DRY-RUN: WARN existing config read databases (controlRead present=%s holdingRead present=%s) differ from requested --read-databases; preserved unchanged\n' "$cfg_rc" "$cfg_rh"
+    fi
   else
-    printf 'DRY-RUN: would write %s (mode 0600): listen %s, database postgres://%s:<password>@127.0.0.1:5432/%s, holdingDatabase postgres://%s:<password>@127.0.0.1:5432/%s\n' "$CFG" "$LISTEN" "$CTL_ROLE" "$CTL_DB" "$HLD_ROLE" "$HLD_DB"
+    printf 'DRY-RUN: would write %s (mode 0600): listen %s, database postgres://%s:<password>@127.0.0.1:%s/%s, holdingDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$CFG" "$LISTEN" "$CTL_ROLE" "$DBPORT" "$CTL_DB" "$HLD_ROLE" "$DBPORT" "$HLD_DB"
+    if [ "$emit_dbport" = 1 ]; then
+      printf 'DRY-RUN: config databasePort=%s (all database URLs use this port)\n' "$DBPORT"
+    fi
+    if [ "$RC" = 1 ]; then
+      printf 'DRY-RUN: config controlReadDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$CTL_READ_ROLE" "$DBPORT" "$CTL_READ_DB"
+    fi
+    if [ "$RH" = 1 ]; then
+      printf 'DRY-RUN: config holdingReadDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$HLD_READ_ROLE" "$DBPORT" "$HLD_READ_DB"
+    fi
     if [ -n "$LAN" ]; then
       if [ -n "$EXPIRY" ]; then
         printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s, lanExpiresAt=%s\n' "$LAN" "$CRT" "$KEY" "$EXPIRY"
@@ -761,22 +980,78 @@ printf 'READY: data home %s (mode 0700)\n' "$DH"
 
 cpw=""
 hpw=""
+crpw=""
+hrpw=""
 if [ "$have_sec" = 1 ]; then
   printf 'SKIPPED: %s exists; reusing passwords\n' "$SEC"
   cpw="$(sed -n 's/^ERPX_LOCAL_CONTROL_PASSWORD=//p' "$SEC" | head -n 1)"
   hpw="$(sed -n 's/^ERPX_LOCAL_HOLDING_PASSWORD=//p' "$SEC" | head -n 1)"
   hexpw "$cpw" || die "secrets file has a missing or malformed control password (expected 64 hex chars); refusing: $SEC"
   hexpw "$hpw" || die "secrets file has a missing or malformed holding password (expected 64 hex chars); refusing: $SEC"
+  if [ "$RC" = 1 ]; then
+    crpw="$(sed -n 's/^ERPX_LOCAL_CONTROL_READ_PASSWORD=//p' "$SEC" | head -n 1)"
+    if hexpw "$crpw"; then
+      :
+    elif grep -q '^ERPX_LOCAL_CONTROL_READ_PASSWORD=' "$SEC"; then
+      die "secrets file has a malformed control-read password (expected 64 hex chars); refusing: $SEC"
+    else
+      crpw="$(sed -n 's|.*erpx_local_control_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1)"
+      if ! hexpw "$crpw"; then
+        crpw="$(openssl rand -hex 32)"
+      fi
+      printf 'ERPX_LOCAL_CONTROL_READ_PASSWORD=%s\n' "$crpw" >> "$SEC"
+      printf 'WROTE: control-read password appended to %s (0600, value never printed)\n' "$SEC"
+    fi
+  fi
+  if [ "$RH" = 1 ]; then
+    hrpw="$(sed -n 's/^ERPX_LOCAL_HOLDING_READ_PASSWORD=//p' "$SEC" | head -n 1)"
+    if hexpw "$hrpw"; then
+      :
+    elif grep -q '^ERPX_LOCAL_HOLDING_READ_PASSWORD=' "$SEC"; then
+      die "secrets file has a malformed holding-read password (expected 64 hex chars); refusing: $SEC"
+    else
+      hrpw="$(sed -n 's|.*erpx_local_holding_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_holding_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1)"
+      if ! hexpw "$hrpw"; then
+        hrpw="$(openssl rand -hex 32)"
+      fi
+      printf 'ERPX_LOCAL_HOLDING_READ_PASSWORD=%s\n' "$hrpw" >> "$SEC"
+      printf 'WROTE: holding-read password appended to %s (0600, value never printed)\n' "$SEC"
+    fi
+  fi
 else
   if [ "$have_cfg" = 1 ]; then
-    cpw="$(sed -n 's|.*erpx_local_control_app:\([^@]*\)@127\.0\.0\.1:5432/erpx_local_control.*|\1|p' "$CFG" | head -n 1)"
-    hpw="$(sed -n 's|.*erpx_local_holding_app:\([^@]*\)@127\.0\.0\.1:5432/erpx_local_holding.*|\1|p' "$CFG" | head -n 1)"
+    cpw="$(sed -n 's|.*erpx_local_control_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control".*|\1|p' "$CFG" | head -n 1)"
+    hpw="$(sed -n 's|.*erpx_local_holding_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_holding".*|\1|p' "$CFG" | head -n 1)"
     hexpw "$cpw" || die "secrets file missing and control password not recoverable as 64 hex chars from $CFG; refusing to overwrite it"
     hexpw "$hpw" || die "secrets file missing and holding password not recoverable as 64 hex chars from $CFG; refusing to overwrite it"
+    if [ "$RC" = 1 ]; then
+      crpw="$(sed -n 's|.*erpx_local_control_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control_read".*|\1|p' "$CFG" | head -n 1)"
+      if [ "$cfg_rc" = 1 ] && ! hexpw "$crpw"; then
+        die "secrets file missing and control-read password not recoverable as 64 hex chars from $CFG; refusing to overwrite it"
+      fi
+      if ! hexpw "$crpw"; then
+        crpw="$(openssl rand -hex 32)"
+      fi
+    fi
+    if [ "$RH" = 1 ]; then
+      hrpw="$(sed -n 's|.*erpx_local_holding_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_holding_read".*|\1|p' "$CFG" | head -n 1)"
+      if [ "$cfg_rh" = 1 ] && ! hexpw "$hrpw"; then
+        die "secrets file missing and holding-read password not recoverable as 64 hex chars from $CFG; refusing to overwrite it"
+      fi
+      if ! hexpw "$hrpw"; then
+        hrpw="$(openssl rand -hex 32)"
+      fi
+    fi
     sec_msg="RECOVERED: passwords extracted from existing $CFG into $SEC (0600)"
   else
     cpw="$(openssl rand -hex 32)"
     hpw="$(openssl rand -hex 32)"
+    if [ "$RC" = 1 ]; then
+      crpw="$(openssl rand -hex 32)"
+    fi
+    if [ "$RH" = 1 ]; then
+      hrpw="$(openssl rand -hex 32)"
+    fi
     sec_msg="WROTE: $SEC (0600, values never printed)"
   fi
   stmp="$SEC.tmp.$$"
@@ -784,6 +1059,12 @@ else
   {
     printf 'ERPX_LOCAL_CONTROL_PASSWORD=%s\n' "$cpw"
     printf 'ERPX_LOCAL_HOLDING_PASSWORD=%s\n' "$hpw"
+    if [ "$RC" = 1 ]; then
+      printf 'ERPX_LOCAL_CONTROL_READ_PASSWORD=%s\n' "$crpw"
+    fi
+    if [ "$RH" = 1 ]; then
+      printf 'ERPX_LOCAL_HOLDING_READ_PASSWORD=%s\n' "$hrpw"
+    fi
   } > "$stmp"
   chmod 600 "$stmp"
   if ! ln "$stmp" "$SEC"; then
@@ -799,7 +1080,7 @@ if [ "$have_pgd" = 1 ]; then
 else
   initdb -D "$PGD" -U postgres --auth-local=trust --auth-host=scram-sha-256
   sq="$(printf '%s' "$SOCK" | sed "s/'/''/g")"
-  printf "port = 5432\n" >> "$PGD/postgresql.conf"
+  printf "port = %s\n" "$DBPORT" >> "$PGD/postgresql.conf"
   printf "listen_addresses = '127.0.0.1'\n" >> "$PGD/postgresql.conf"
   printf "unix_socket_directories = '%s'\n" "$sq" >> "$PGD/postgresql.conf"
   printf 'INITDB: owned cluster at %s (superuser postgres, local socket trust)\n' "$PGD"
@@ -814,17 +1095,39 @@ if pg_ctl -D "$PGD" status >/dev/null 2>&1; then
   printf 'SKIPPED: owned cluster already running\n'
 else
   pg_ctl -D "$PGD" -l "$LOGD/postgres.log" -w start
-  printf 'STARTED: owned cluster on 127.0.0.1:5432 (socket %s)\n' "$SOCK"
+  printf 'STARTED: owned cluster on 127.0.0.1:%s (socket %s)\n' "$DBPORT" "$SOCK"
 fi
 wait_ready
 
 mkrole "$CTL_ROLE" "$cpw"
 mkrole "$HLD_ROLE" "$hpw"
+if [ "$RC" = 1 ]; then
+  mkrole "$CTL_READ_ROLE" "$crpw"
+fi
+if [ "$RH" = 1 ]; then
+  mkrole "$HLD_READ_ROLE" "$hrpw"
+fi
 mkdb "$CTL_DB" "$CTL_ROLE"
 mkdb "$HLD_DB" "$HLD_ROLE"
-vlogin "$CTL_ROLE" "$cpw" || die "role $CTL_ROLE cannot log in over TCP (127.0.0.1:5432) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
-vlogin "$HLD_ROLE" "$hpw" || die "role $HLD_ROLE cannot log in over TCP (127.0.0.1:5432) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
-printf 'VERIFIED: both roles log in over TCP; both databases owned by their roles\n'
+if [ "$RC" = 1 ]; then
+  mkdb "$CTL_READ_DB" "$CTL_READ_ROLE"
+fi
+if [ "$RH" = 1 ]; then
+  mkdb "$HLD_READ_DB" "$HLD_READ_ROLE"
+fi
+vlogin "$CTL_ROLE" "$cpw" || die "role $CTL_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+vlogin "$HLD_ROLE" "$hpw" || die "role $HLD_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+if [ "$RC" = 1 ]; then
+  vlogin "$CTL_READ_ROLE" "$crpw" || die "role $CTL_READ_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+fi
+if [ "$RH" = 1 ]; then
+  vlogin "$HLD_READ_ROLE" "$hrpw" || die "role $HLD_READ_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+fi
+if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
+  printf 'VERIFIED: all roles log in over TCP; all databases owned by their roles\n'
+else
+  printf 'VERIFIED: both roles log in over TCP; both databases owned by their roles\n'
+fi
 
 if [ -n "$LAN" ]; then
   if [ "$have_crt" = 1 ]; then
@@ -865,6 +1168,12 @@ if [ "$have_cfg" = 1 ]; then
   if [ "$lan_mismatch" = 1 ]; then
     warn "existing $CFG LAN settings (lanListen ${cfg_lan:-missing}) differ from requested $LAN; preserved unchanged (LAN changes need a new data home or a manual config edit)"
   fi
+  if [ "$dbport_mismatch" = 1 ]; then
+    warn "existing $CFG database port ($cfg_dbport_eff) differs from requested ${DBPORT_RAW:-$DBPORT}; preserved unchanged (a new --database-port needs a new data home or a manual config edit)"
+  fi
+  if [ "$reads_mismatch" = 1 ]; then
+    warn "existing $CFG read databases (controlReadDatabase present=$cfg_rc holdingReadDatabase present=$cfg_rh) differ from requested --read-databases; preserved unchanged (read databases need a new data home or a manual config edit)"
+  fi
 else
   ctmp="$CFG.tmp.$$"
   rm -f "$ctmp"
@@ -875,9 +1184,34 @@ else
     printf '  "transport": "direct-loopback",\n'
     printf '  "listen": "%s",\n' "$(je "$LISTEN")"
     printf '  "dataHome": "%s",\n' "$(je "$DH")"
-    printf '  "database": {"url": "postgres://%s:%s@127.0.0.1:5432/%s"},\n' "$CTL_ROLE" "$cpw" "$CTL_DB"
+    printf '  "database": {"url": "postgres://%s:%s@127.0.0.1:%s/%s"},\n' "$CTL_ROLE" "$cpw" "$DBPORT" "$CTL_DB"
+    hldcomma=","
+    if [ "$RC" = 0 ] && [ "$RH" = 0 ] && [ "$emit_dbport" = 0 ] && [ -z "$LAN" ]; then
+      hldcomma=""
+    fi
+    printf '  "holdingDatabase": {"url": "postgres://%s:%s@127.0.0.1:%s/%s"}%s\n' "$HLD_ROLE" "$hpw" "$DBPORT" "$HLD_DB" "$hldcomma"
+    if [ "$RC" = 1 ]; then
+      crccomma=","
+      if [ "$RH" = 0 ] && [ "$emit_dbport" = 0 ] && [ -z "$LAN" ]; then
+        crccomma=""
+      fi
+      printf '  "controlReadDatabase": {"url": "postgres://%s:%s@127.0.0.1:%s/%s"}%s\n' "$CTL_READ_ROLE" "$crpw" "$DBPORT" "$CTL_READ_DB" "$crccomma"
+    fi
+    if [ "$RH" = 1 ]; then
+      hrccomma=","
+      if [ "$emit_dbport" = 0 ] && [ -z "$LAN" ]; then
+        hrccomma=""
+      fi
+      printf '  "holdingReadDatabase": {"url": "postgres://%s:%s@127.0.0.1:%s/%s"}%s\n' "$HLD_READ_ROLE" "$hrpw" "$DBPORT" "$HLD_READ_DB" "$hrccomma"
+    fi
+    if [ "$emit_dbport" = 1 ]; then
+      dbpcomma=","
+      if [ -z "$LAN" ]; then
+        dbpcomma=""
+      fi
+      printf '  "databasePort": %s%s\n' "$DBPORT" "$dbpcomma"
+    fi
     if [ -n "$LAN" ]; then
-      printf '  "holdingDatabase": {"url": "postgres://%s:%s@127.0.0.1:5432/%s"},\n' "$HLD_ROLE" "$hpw" "$HLD_DB"
       printf '  "lanSharing": true,\n'
       printf '  "lanListen": "%s",\n' "$(je "$LAN")"
       printf '  "lanTlsCert": "%s",\n' "$(je "$CRT")"
@@ -887,8 +1221,6 @@ else
       else
         printf '  "lanTlsKey": "%s"\n' "$(je "$KEY")"
       fi
-    else
-      printf '  "holdingDatabase": {"url": "postgres://%s:%s@127.0.0.1:5432/%s"}\n' "$HLD_ROLE" "$hpw" "$HLD_DB"
     fi
     printf '}\n'
   } > "$ctmp"
@@ -942,6 +1274,12 @@ fi
 printf 'DONE: ERPX Local installed under %s\n' "$DH"
 printf '  config:  %s\n' "$CFG"
 printf '  listen:  %s\n' "$LISTEN"
+if [ "$emit_dbport" = 1 ]; then
+  printf '  database port: %s\n' "$DBPORT"
+fi
+if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
+  printf '  read databases: control=%s holding=%s\n' "$CTL_READ_DB" "$HLD_READ_DB"
+fi
 if [ -n "$LAN" ]; then
   if [ -n "$EXPIRY" ]; then
     printf '  LAN:     %s (sharing expires at unix %s)\n' "$LAN" "$EXPIRY"

@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 pub const LINES_LIMIT: usize = 200;
 pub const NOTE_LIMIT: usize = 2_000;
 pub const REASON_LIMIT: usize = 1_000;
+pub const PARTY_NAME_LIMIT: usize = 2_000;
 pub const DISCOUNT_REASON_MIN: usize = 5;
 pub const RECEIPT_LIMIT: usize = 4 * 1024;
 
@@ -410,6 +411,7 @@ pub struct SalesOrderRow {
     pub kind: String,
     pub number: String,
     pub party_id: String,
+    pub party_name: String,
     pub warehouse_id: Option<String>,
     pub currency: String,
     pub order_date: String,
@@ -827,6 +829,8 @@ impl SalesOrderRow {
         if !valid_identifier(&self.id)
             || !valid_text(&self.number, 64)
             || !valid_identifier(&self.party_id)
+            || !valid_text(&self.party_name, PARTY_NAME_LIMIT)
+            || js_trim(&self.party_name).is_empty()
             || self
                 .warehouse_id
                 .as_deref()
@@ -882,6 +886,7 @@ impl SalesOrderRow {
             "kind": self.kind,
             "number": self.number,
             "party_id": self.party_id,
+            "party_name": self.party_name,
             "warehouse_id": self.warehouse_id,
             "currency": self.currency,
             "order_date": self.order_date,
@@ -2747,6 +2752,7 @@ mod tests {
             kind: "purchase".into(),
             number: "PO-1".into(),
             party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
             warehouse_id: Some("warehouse-1".into()),
             currency: "THB".into(),
             order_date: "2026-11-01".into(),
@@ -2816,6 +2822,7 @@ mod tests {
             kind: "quote".into(),
             number: "QT-1".into(),
             party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
             warehouse_id: None,
             currency: "THB".into(),
             order_date: "2026-11-01".into(),
@@ -2882,6 +2889,108 @@ mod tests {
                 .code,
             "COMMERCE_ORDER_SOURCE_INVALID"
         );
+    }
+
+    fn read_actor() -> CommerceOrderActor {
+        CommerceOrderActor {
+            user_id: UserId::new("user").unwrap(),
+            person_user_ids: vec![],
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role: None,
+            authority_revision: None,
+            assignment_version: None,
+            permissions: vec!["commerce.read".into()],
+            modules: vec!["sales".into()],
+            expires_at: i64::MAX,
+        }
+    }
+
+    fn detail_order() -> SalesOrderRow {
+        SalesOrderRow {
+            id: "order-1".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            kind: "quote".into(),
+            number: "QT-1".into(),
+            party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
+            warehouse_id: None,
+            currency: "THB".into(),
+            order_date: "2026-11-01".into(),
+            due_date: "2026-11-02".into(),
+            note: String::new(),
+            state: "draft".into(),
+            subtotal_minor: 10_000,
+            tax_minor: 700,
+            source_id: None,
+            version: 1,
+            created_by: "user".into(),
+            approved_by: None,
+            created_at: 1,
+            updated_at: 1,
+            price_list_id: None,
+            price_list_version: None,
+            discount_reason: None,
+            discount_approval_required: 0,
+            discount_approved_by: None,
+            discount_approved_at: None,
+        }
+    }
+
+    #[test]
+    fn detail_wire_carries_party_name() {
+        let order = detail_order();
+        let wire = order.to_wire();
+        assert_eq!(wire["party_id"].as_str(), Some("party-1"));
+        assert_eq!(wire["party_name"].as_str(), Some("Acme Customer"));
+        let line = SalesOrderLineRow {
+            id: "line-1".into(),
+            order_id: "order-1".into(),
+            product_id: "product-1".into(),
+            description: "Service".into(),
+            quantity_milli: 1_000,
+            fulfilled_milli: 0,
+            price_minor: 10_000,
+            tax_bps: 700,
+            subtotal_minor: 10_000,
+            tax_minor: 700,
+            ordinal: 0,
+            list_price_minor: None,
+            discount_bps: 0,
+            item_type: "service".into(),
+            sku: "SVC-1".into(),
+            unit: "each".into(),
+            tracking_mode: "none".into(),
+        };
+        let document =
+            validate_document(&read_actor(), order, vec![line], TimestampMillis::new(1)).unwrap();
+        let wired = document.to_wire();
+        assert_eq!(wired["order"]["party_id"].as_str(), Some("party-1"));
+        assert_eq!(wired["order"]["party_name"].as_str(), Some("Acme Customer"));
+    }
+
+    #[test]
+    fn blank_party_name_is_source_invalid() {
+        let mut order = detail_order();
+        for name in ["", "   ", "Acme\u{0007}Customer"] {
+            order.party_name = name.into();
+            assert_eq!(
+                order.validate_shape().unwrap_err().code,
+                "COMMERCE_ORDER_SOURCE_INVALID"
+            );
+        }
+        order.party_name = "x".repeat(PARTY_NAME_LIMIT + 1);
+        assert_eq!(
+            order.validate_shape().unwrap_err().code,
+            "COMMERCE_ORDER_SOURCE_INVALID"
+        );
+        order.party_name = "Acme Customer".into();
+        assert!(order.validate_shape().is_ok());
     }
 
     fn link_command(

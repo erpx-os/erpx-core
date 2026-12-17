@@ -73,6 +73,9 @@ pub(crate) fn invalid() -> BusinessError {
         "The Service workspace is unavailable or exceeds this bounded read.",
     )
 }
+fn req<T>(value: Option<T>) -> Result<T, BusinessError> {
+    value.ok_or_else(invalid)
+}
 fn string<'a>(row: &'a FieldWorkspaceRow, key: &str) -> Result<&'a str, BusinessError> {
     row.get(key).and_then(|v| v.as_str()).ok_or_else(invalid)
 }
@@ -468,19 +471,14 @@ pub(crate) async fn prepare_workspace<C: Clock>(
     for row in &field.data().orders {
         let mut o = row.clone();
         let id = string(row, "id")?;
-        let Some(ticket) = ticket_map.get(string(row, "ticket_id")?) else {
-            continue;
-        };
-        let Some(customer) = ticket
-            .customer_id
-            .as_deref()
-            .and_then(|id| customer_names.get(id))
-        else {
-            continue;
-        };
-        let agreement = titles
-            .get(string(row, "agreement_id")?)
-            .ok_or_else(invalid)?;
+        let ticket = req(ticket_map.get(string(row, "ticket_id")?))?;
+        let customer = req(
+            ticket
+                .customer_id
+                .as_deref()
+                .and_then(|id| customer_names.get(id)),
+        )?;
+        let agreement = req(titles.get(string(row, "agreement_id")?))?;
         let b = string(row, "branch_id")?;
         let d = optional(row, "department_id")?;
         let asset = optional(row, "asset_id")?;
@@ -819,4 +817,32 @@ pub(crate) async fn build_work<C: Clock>(
         .require_current(c, current, holding, company, catalogue, clock)
         .await?;
     Ok(reply)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn req_passes_present() {
+        assert_eq!(req(Some("x")).unwrap(), "x");
+    }
+    #[test]
+    fn req_fails_missing_ticket() {
+        let tickets: BTreeMap<&str, &str> = BTreeMap::new();
+        let err = req(tickets.get("missing")).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+    }
+    #[test]
+    fn req_fails_null_customer() {
+        let names: BTreeMap<&str, &str> = BTreeMap::from([("c1", "Acme")]);
+        let customer: Option<&str> = None;
+        let err = req(customer.and_then(|id| names.get(id).copied())).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+    #[test]
+    fn req_fails_unknown_customer() {
+        let names: BTreeMap<&str, &str> = BTreeMap::from([("c1", "Acme")]);
+        let err = req(Some("c2").and_then(|id| names.get(id).copied())).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+    }
 }

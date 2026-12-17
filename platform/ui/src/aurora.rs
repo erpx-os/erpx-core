@@ -120,3 +120,56 @@ pub fn Aurora() -> Element {
         }
     }
 }
+
+#[component]
+pub fn LoadingState(label: String, detail: Option<String>) -> Element {
+    rsx! {
+        div { class: "fx-empty", role: "status", aria_live: "polite", aria_busy: "true",
+            p { class: "fx-empty-title", "{label}" }
+            if let Some(detail) = detail.as_deref() {
+                p { class: "fx-muted", "{detail}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn EmptyState(
+    title: String,
+    detail: Option<String>,
+    action_label: Option<String>,
+    on_action: Option<EventHandler<MouseEvent>>,
+) -> Element {
+    rsx! {
+        div { class: "fx-empty",
+            p { class: "fx-empty-title", "{title}" }
+            if let Some(detail) = detail.as_deref() {
+                p { class: "fx-muted", "{detail}" }
+            }
+            if let (Some(text), Some(handler)) = (action_label.as_deref(), on_action.as_ref()) {
+                button { class: "fx-btn fx-btn-ghost", r#type: "button", onclick: handler.clone(), "{text}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn RetryState(
+    title: String,
+    message: String,
+    retry_label: String,
+    on_retry: Option<EventHandler<MouseEvent>>,
+    busy: bool,
+) -> Element {
+    let label = if busy { "Retrying…" } else { retry_label.as_str() };
+    let armed = if busy { "true" } else { "false" };
+    rsx! {
+        div { class: "fx-empty", aria_busy: "{armed}",
+            p { class: "fx-empty-title", "{title}" }
+            p { class: "fx-error", role: "alert", "{message}" }
+            if let Some(handler) = on_retry.as_ref() {
+                button { class: "fx-btn fx-btn-primary", r#type: "button", disabled: busy, onclick: handler.clone(), "{label}" }
+            }
+        }
+    }
+}

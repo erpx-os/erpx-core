@@ -131,7 +131,7 @@ async fn verify(State(cfg): State<Arc<Cfg>>, body: Body) -> Response {
             );
         }
     };
-    let (entries, trust) = match load(&cfg) {
+    let (entries, trust, now) = match load(&cfg) {
         Ok(loaded) => loaded,
         Err(error) => return error.response(),
     };
@@ -142,13 +142,25 @@ async fn verify(State(cfg): State<Arc<Cfg>>, body: Body) -> Response {
     if manifest.validate().is_err() {
         return out(Verdict::InvalidManifest, None);
     }
-    let pinned = entries.iter().any(|entry| {
-        entry.publisher == manifest.publisher
-            && entry.owner == manifest.owner
-            && entry.product_id == manifest.product_id
-    });
-    if !pinned {
+    let pinned: Vec<&TrustedEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.publisher == manifest.publisher
+                && entry.owner == manifest.owner
+                && entry.product_id == manifest.product_id
+        })
+        .collect();
+    if pinned.is_empty() {
         return out(Verdict::UnknownSigner, Some(&manifest));
+    }
+    if pinned.iter().any(|entry| entry.revoked) {
+        return out(Verdict::Revoked, Some(&manifest));
+    }
+    if pinned
+        .iter()
+        .all(|entry| entry.expires_at.is_some_and(|expires_at| now >= expires_at))
+    {
+        return out(Verdict::Expired, Some(&manifest));
     }
     let verdict = match trust.package(&package).verify(&manifest) {
         Ok(_) => Verdict::Valid,
@@ -160,7 +172,7 @@ async fn verify(State(cfg): State<Arc<Cfg>>, body: Body) -> Response {
     out(verdict, Some(&manifest))
 }
 
-fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust), Fail> {
+fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust, u64), Fail> {
     let path = match &cfg.path {
         Some(path) => path.clone(),
         None => match std::env::var(TRUST_ENV) {
@@ -180,6 +192,14 @@ fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust), Fail> {
     let snapshot: Snapshot = serde_json::from_slice(&raw).map_err(|_| Fail::Invalid)?;
     let mut entries = Vec::with_capacity(snapshot.entries.len());
     for entry in snapshot.entries {
+        let valid_text = |value: &str| {
+            !value.is_empty()
+                && value.chars().count() <= 512
+                && !value.chars().any(char::is_control)
+        };
+        if !valid_text(&entry.publisher) || !valid_text(&entry.owner) {
+            return Err(Fail::Invalid);
+        }
         let product_id = ProductId::new(entry.product_id).map_err(|_| Fail::Invalid)?;
         let mut trusted = TrustedEntry::new(
             entry.publisher,
@@ -209,7 +229,7 @@ fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust), Fail> {
         now,
     )
     .map_err(|_| Fail::Stale)?;
-    Ok((entries, trust))
+    Ok((entries, trust, now))
 }
 
 fn out(verdict: Verdict, manifest: Option<&Manifest>) -> Response {

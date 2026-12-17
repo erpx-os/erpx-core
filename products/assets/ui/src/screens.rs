@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Asset, AssetPage, AssetsError, AssetsPort, Work, WorkPage,
+    Asset, AssetDetailView, AssetPage, AssetsError, AssetsPort, PlaceRequest, Work, WorkPage,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -135,6 +135,127 @@ pub fn pick_work(page: &WorkPage, id: &str) -> Pick {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Custody {
+    #[default]
+    All,
+    Named,
+    Unnamed,
+}
+
+pub fn named(asset: &Asset) -> bool {
+    !asset.custodian.trim().is_empty()
+}
+
+pub fn custody_label(asset: &Asset) -> String {
+    if named(asset) {
+        format!("Custodian named · {}", asset.custodian.trim())
+    } else {
+        "No custodian named".to_owned()
+    }
+}
+
+pub fn custody_counts(page: &AssetPage) -> (usize, usize) {
+    let named_count = page.items.iter().filter(|asset| named(asset)).count();
+    (named_count, page.items.len() - named_count)
+}
+
+pub fn custody_assets<'a>(page: &'a AssetPage, filter: Custody) -> Vec<&'a Asset> {
+    page.items
+        .iter()
+        .filter(|asset| match filter {
+            Custody::All => true,
+            Custody::Named => named(asset),
+            Custody::Unnamed => !named(asset),
+        })
+        .collect()
+}
+
+pub fn named_detail(view: &AssetDetailView) -> bool {
+    !view.custodian_id.trim().is_empty() || named(&view.asset)
+}
+
+pub fn place_blocker(view: &AssetDetailView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to assign custody in this workspace.".to_owned(),
+        );
+    }
+    if view.version < 1 {
+        return Some(
+            "This record has no current version to assign against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if view.asset.condition == "unsafe" {
+        return Some(
+            "Resolve the unsafe condition before placing this asset.".to_owned(),
+        );
+    }
+    if !matches!(view.asset.state.as_str(), "registered" | "in_service") {
+        return Some(format!(
+            "Only available assets can be placed. This asset is {}.",
+            view.asset.state
+        ));
+    }
+    if view.people.is_empty() {
+        return Some("No active people are available to assign as custodian.".to_owned());
+    }
+    None
+}
+
+pub fn place_input_error(
+    placement: &str,
+    custodian_id: &str,
+    reason: &str,
+) -> Option<&'static str> {
+    if custodian_id.trim().is_empty() {
+        Some("Choose a custodian.")
+    } else if !(2..=200).contains(&placement.trim().chars().count()) {
+        Some("Enter a placement between 2 and 200 characters.")
+    } else if !(3..=2000).contains(&reason.trim().chars().count()) {
+        Some("Enter a reason between 3 and 2000 characters.")
+    } else {
+        None
+    }
+}
+
+pub fn place_key(
+    asset_id: &str,
+    expected_version: i64,
+    placement: &str,
+    custodian_id: &str,
+    reason: &str,
+) -> String {
+    let version = expected_version.to_string();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [
+        asset_id,
+        version.as_str(),
+        placement.trim(),
+        custodian_id.trim(),
+        reason.trim(),
+    ] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("assets-place-{hash:016x}")
+}
+
+pub fn custody_row(asset: &Asset) -> Row {
+    let label = custody_label(asset);
+    Row {
+        id: asset.id.clone(),
+        title: join_bits(&[&asset.code, &asset.name]),
+        sub: join_bits(&[&label, &asset.placement, &asset.state]),
+        amount: String::new(),
+    }
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -189,17 +310,277 @@ fn fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
     }
 }
 
-fn asset_detail(asset: &Asset) -> Element {
+fn custody_detail(asset: &Asset) -> Element {
+    let status = if named(asset) {
+        "Custodian named"
+    } else {
+        "No custodian named"
+    };
+    let who = if named(asset) {
+        asset.custodian.trim()
+    } else {
+        "Not named on this record"
+    };
+    let placed = if asset.placement.trim().is_empty() {
+        "Not placed"
+    } else {
+        asset.placement.trim()
+    };
     rsx! {
-        dl { class: "ast-fields",
-            div { class: "ast-field", dt { "Code" } dd { "{asset.code}" } }
-            div { class: "ast-field", dt { "Name" } dd { "{asset.name}" } }
-            div { class: "ast-field", dt { "Category" } dd { "{asset.category}" } }
-            div { class: "ast-field", dt { "Condition" } dd { "{asset.condition}" } }
-            div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
-            div { class: "ast-field", dt { "Placement" } dd { "{asset.placement}" } }
-            div { class: "ast-field", dt { "Custodian" } dd { "{asset.custodian}" } }
-            div { class: "ast-field", dt { "Cost" } dd { "{money(asset.cost_minor, &asset.currency)}" } }
+        div { class: "ast-custody", aria_label: "Custody and assignment",
+            h3 { class: "ast-h3", "Custody and assignment" }
+            span {
+                class: if named(asset) { "ast-badge" } else { "ast-badge ast-badge-open" },
+                "{status}"
+            }
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Custodian" } dd { "{who}" } }
+                div { class: "ast-field", dt { "Placement" } dd { "{placed}" } }
+                div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
+            }
+        }
+    }
+}
+
+fn custody_detail_view(view: &AssetDetailView) -> Element {
+    let asset = &view.asset;
+    let has = named_detail(view);
+    let status = if has {
+        "Custodian named"
+    } else {
+        "No custodian named"
+    };
+    let who = if !asset.custodian.trim().is_empty() {
+        asset.custodian.trim()
+    } else if has {
+        "Custodian recorded — name unavailable"
+    } else {
+        "Not named on this record"
+    };
+    let placed = if asset.placement.trim().is_empty() {
+        "Not placed"
+    } else {
+        asset.placement.trim()
+    };
+    rsx! {
+        div { class: "ast-custody", aria_label: "Custody and assignment",
+            h3 { class: "ast-h3", "Custody and assignment" }
+            span {
+                class: if has { "ast-badge" } else { "ast-badge ast-badge-open" },
+                "{status}"
+            }
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Custodian" } dd { "{who}" } }
+                div { class: "ast-field", dt { "Placement" } dd { "{placed}" } }
+                div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
+                div { class: "ast-field", dt { "Version" } dd { "{view.version}" } }
+            }
+        }
+    }
+}
+
+fn asset_detail_view(view: &AssetDetailView) -> Element {
+    let asset = &view.asset;
+    rsx! {
+        div {
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Code" } dd { "{asset.code}" } }
+                div { class: "ast-field", dt { "Name" } dd { "{asset.name}" } }
+                div { class: "ast-field", dt { "Category" } dd { "{asset.category}" } }
+                div { class: "ast-field", dt { "Condition" } dd { "{asset.condition}" } }
+                div { class: "ast-field", dt { "Cost" } dd { "{money(asset.cost_minor, &asset.currency)}" } }
+            }
+            {custody_detail_view(view)}
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AssignPort(Arc<dyn AssetsPort>);
+
+impl PartialEq for AssignPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn AssignCustodyPanel(
+    port: AssignPort,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    AssignCustody(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn AssignCustody(
+    port: Arc<dyn AssetsPort>,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut placement = use_signal(String::new);
+    let mut custodian = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<PlaceRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.asset.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.place_asset(&submit_id, &request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let placement_now = placement.read().clone();
+    let custodian_now = custodian.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        placement.set(String::new());
+        custodian.set(String::new());
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = place_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Assign custody",
+                h3 { class: "ast-h3", "Assign custody" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Assign custody",
+            h3 { class: "ast-h3", "Assign custody" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Assignment recorded" }
+                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}). Reload to review the updated custody detail." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Placing this asset records the custodian and placement. Your permission is checked again when it is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-placement",
+                    "Placement"
+                    input {
+                        id: "ast-placement",
+                        class: "ast-input",
+                        value: "{placement_now}",
+                        oninput: move |event| placement.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-custodian",
+                    "Custodian"
+                    select {
+                        id: "ast-custodian",
+                        class: "ast-input",
+                        value: "{custodian_now}",
+                        onchange: move |event| custodian.set(event.value()),
+                        option { value: "", "Choose a custodian" }
+                        for person in view.people.clone() {
+                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-reason",
+                    "Reason"
+                    textarea {
+                        id: "ast-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let placement_text = placement.read().clone();
+                        let custodian_text = custodian.read().clone();
+                        let reason_text = reason.read().clone();
+                        match place_input_error(&placement_text, &custodian_text, &reason_text) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                validation.set(None);
+                                let request = PlaceRequest {
+                                    expected_version: view_for_submit.version,
+                                    placement: placement_text.trim().to_owned(),
+                                    custodian_id: custodian_text.trim().to_owned(),
+                                    reason: reason_text.trim().to_owned(),
+                                    idempotency_key: place_key(
+                                        &view_for_submit.asset.id,
+                                        view_for_submit.version,
+                                        &placement_text,
+                                        &custodian_text,
+                                        &reason_text,
+                                    ),
+                                };
+                                intent.set(Some(request));
+                                let mut s = submit;
+                                s.restart();
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "Record assignment" }
+                }
+            }
         }
     }
 }
@@ -229,13 +610,51 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_work().await }
     });
+    let mut picked = use_signal(|| None::<String>);
     let got_assets = assets.read();
     let (ast_value, ast_caption) = tile(view((*got_assets).as_ref()), |page: &AssetPage| {
         (page.items.len(), false)
     });
+    let (cus_value, cus_caption) = match view((*got_assets).as_ref()) {
+        View::Wait => ("…".to_owned(), "Loading".to_owned()),
+        View::Fail(error) => ("!".to_owned(), error_line(error)),
+        View::Ready(page) => {
+            let (_, unnamed_count) = custody_counts(page);
+            (
+                custody_counts(page).0.to_string(),
+                format!("{unnamed_count} with no custodian named"),
+            )
+        }
+    };
     let got_work = work.read();
     let (wrk_value, wrk_caption) = tile(view((*got_work).as_ref()), |page: &WorkPage| {
         (page.items.len(), false)
+    });
+    let (named_rows, unnamed_rows, board_waiting, board_error) =
+        match view((*got_assets).as_ref()) {
+            View::Ready(page) => (
+                custody_assets(page, Custody::Named)
+                    .iter()
+                    .map(|asset| custody_row(*asset))
+                    .collect::<Vec<Row>>(),
+                custody_assets(page, Custody::Unnamed)
+                    .iter()
+                    .map(|asset| custody_row(*asset))
+                    .collect::<Vec<Row>>(),
+                false,
+                None,
+            ),
+            View::Fail(error) => (Vec::new(), Vec::new(), false, Some(error.clone())),
+            View::Wait => (Vec::new(), Vec::new(), true, None),
+        };
+    let want = picked.read().clone();
+    let board_asset = match (&want, view((*got_assets).as_ref())) {
+        (Some(id), View::Ready(page)) => find_asset(page, id).cloned(),
+        _ => None,
+    };
+    let retry_assets = Callback::new(move |_: ()| {
+        let mut r = assets;
+        r.restart();
     });
     rsx! {
         div { class: "ast-root",
@@ -248,9 +667,67 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     span { class: "ast-tile-caption", "{ast_caption}" }
                 }
                 div { class: "ast-tile",
+                    span { class: "ast-tile-label", "Custody" }
+                    span { class: "ast-tile-value", "{cus_value}" }
+                    span { class: "ast-tile-caption", "{cus_caption}" }
+                }
+                div { class: "ast-tile",
                     span { class: "ast-tile-label", "Maintenance work" }
                     span { class: "ast-tile-value", "{wrk_value}" }
                     span { class: "ast-tile-caption", "{wrk_caption}" }
+                }
+            }
+            section { class: "ast-card", aria_label: "Custody board",
+                h2 { class: "ast-h2", "Custody board" }
+                if board_waiting {
+                    p { class: "ast-muted", "Loading…" }
+                }
+                if let Some(error) = &board_error {
+                    {fail_block(error, retry_assets)}
+                }
+                if !board_waiting && board_error.is_none() {
+                    p { class: "ast-muted", "Assets with no custodian named need assignment follow-up. Open one to review its custody detail." }
+                    h3 { class: "ast-h3", "No custodian named" }
+                    if unnamed_rows.is_empty() {
+                        p { class: "ast-muted", "None — every listed asset names a custodian." }
+                    }
+                    div { class: "ast-rows",
+                        for row in unnamed_rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "ast-row-title", "{row.title}" }
+                                    span { class: "ast-row-sub", "{row.sub}" }
+                                }
+                                span { class: "ast-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    h3 { class: "ast-h3", "Custodian named" }
+                    if named_rows.is_empty() {
+                        p { class: "ast-muted", "None yet — no listed asset names a custodian." }
+                    }
+                    div { class: "ast-rows",
+                        for row in named_rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "ast-row-title", "{row.title}" }
+                                    span { class: "ast-row-sub", "{row.sub}" }
+                                }
+                                span { class: "ast-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if let Some(asset) = &board_asset {
+                        {custody_detail(asset)}
+                    }
                 }
             }
         }
@@ -274,31 +751,57 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move { p.list_assets().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut filter = use_signal(|| Custody::All);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_asset(&id).await,
+                Some(id) => p.get_asset_detail(&id).await,
                 None => Ok(None),
             }
         }
     });
+    let assign_port = port.clone();
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (asset_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let want_filter = *filter.read();
+    let (rows, list_error, counts) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            custody_assets(page, want_filter)
+                .iter()
+                .map(|asset| asset_row(*asset))
+                .collect::<Vec<Row>>(),
+            None,
+            (page.items.len(), custody_counts(page)),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), (0, (0, 0))),
+        View::Wait => (Vec::new(), None, (0, (0, 0))),
     };
+    let (total, (named_count, unnamed_count)) = counts;
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let hidden = match (&want, view((*got).as_ref())) {
+        (Some(id), View::Ready(page)) => {
+            !custody_assets(page, want_filter)
+                .iter()
+                .any(|asset| &asset.id == id)
+        }
+        _ => false,
+    };
+    let shown_id = if hidden { None } else { want.clone() };
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
     });
     let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
         let mut r = record;
         r.restart();
     });
@@ -314,10 +817,38 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() {
+                    div { class: "ast-chips", aria_label: "Custody filter",
+                        button {
+                            class: if want_filter == Custody::All { "ast-chip ast-chip-on" } else { "ast-chip" },
+                            aria_pressed: if want_filter == Custody::All { "true" } else { "false" },
+                            onclick: move |_| filter.set(Custody::All),
+                            "All · {total}"
+                        }
+                        button {
+                            class: if want_filter == Custody::Named { "ast-chip ast-chip-on" } else { "ast-chip" },
+                            aria_pressed: if want_filter == Custody::Named { "true" } else { "false" },
+                            onclick: move |_| filter.set(Custody::Named),
+                            "Custodian named · {named_count}"
+                        }
+                        button {
+                            class: if want_filter == Custody::Unnamed { "ast-chip ast-chip-on" } else { "ast-chip" },
+                            aria_pressed: if want_filter == Custody::Unnamed { "true" } else { "false" },
+                            onclick: move |_| filter.set(Custody::Unnamed),
+                            "No custodian named · {unnamed_count}"
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
                     div { class: "ast-empty",
                         p { class: "ast-empty-title", "No assets yet" }
                         p { class: "ast-muted", "Registered assets will appear here as soon as they arrive." }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "ast-empty",
+                        p { class: "ast-empty-title", "No assets match this custody filter" }
+                        p { class: "ast-muted", "Try another custody filter." }
                     }
                 }
                 div { class: "ast-rows",
@@ -336,13 +867,28 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            if let Some(id) = &want {
+            if let Some(id) = &shown_id {
                 section { class: "ast-card", aria_label: "Asset record",
-                    h2 { class: "ast-h2", "Asset {id}" }
+                    div { class: "ast-detail-head",
+                        h2 { class: "ast-h2", "Asset {id}" }
+                        button {
+                            class: "ast-btn ast-btn-ghost ast-clear",
+                            onclick: move |_| picked.set(None),
+                            "Clear"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(asset)) => asset_detail(asset),
+                        View::Ready(Some(detail)) => rsx! {
+                            {asset_detail_view(detail)}
+                            AssignCustodyPanel {
+                                key: "assign-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                        },
                         View::Ready(None) => not_found("Asset not found"),
                     }
                 }
@@ -362,10 +908,15 @@ pub fn AssetRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_asset(&want).await }
+        async move { p.get_asset_detail(&want).await }
     });
+    let assign_port = port.clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
@@ -374,10 +925,19 @@ pub fn AssetRecord(
             style { "{CSS}" }
             {head("Asset", &holding_slug)}
             section { class: "ast-card", aria_label: "Asset record",
+                h2 { class: "ast-h2", "Asset {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(asset)) => asset_detail(asset),
+                    View::Ready(Some(detail)) => rsx! {
+                        {asset_detail_view(detail)}
+                        AssignCustodyPanel {
+                            key: "assign-{detail.asset.id}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                    },
                     View::Ready(None) => not_found("Asset not found"),
                 }
             }

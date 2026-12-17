@@ -43,11 +43,91 @@ pub struct ActivityPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opportunity {
+    pub lead_id: String,
+    pub opportunity_id: Option<String>,
+    pub status: String,
+    pub stage: String,
+    pub lead_version: Option<i64>,
+    pub opportunity_version: Option<i64>,
+    pub quote_id: Option<String>,
+    pub quote_version: Option<i64>,
+    pub sales_id: Option<String>,
+    pub sales_version: Option<i64>,
+    pub reservation_id: Option<String>,
+    pub property_id: Option<String>,
+    pub expected_minor: Option<i64>,
+    pub currency: String,
+    pub close_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpportunityChange {
+    pub action: String,
+    pub expected_version: i64,
+    pub lead_version: i64,
+    pub quote_id: Option<String>,
+    pub quote_version: Option<i64>,
+    pub loss_reason: Option<String>,
+    pub sales_id: Option<String>,
+    pub sales_version: Option<i64>,
+    pub reservation_id: Option<String>,
+    pub property_id: Option<String>,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpportunityReceipt {
+    pub id: String,
+    pub version: i64,
+    pub lead_version: i64,
+    pub stage: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityRecipient {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityContext {
+    pub lead_id: String,
+    pub lead_version: Option<i64>,
+    pub status: String,
+    pub stage: String,
+    pub can_create: bool,
+    pub recipients: Vec<ActivityRecipient>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityCreate {
+    pub lead_id: String,
+    pub expected_version: i64,
+    pub activity_type: String,
+    pub subject: String,
+    pub details: String,
+    pub owner_id: String,
+    pub due_date: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrmError {
     Unauthorized,
     NotFound,
     Unavailable(String),
     Invalid(String),
+    Denied(String),
+    Conflict(String),
 }
 
 impl fmt::Display for CrmError {
@@ -57,6 +137,8 @@ impl fmt::Display for CrmError {
             CrmError::NotFound => write!(f, "not found"),
             CrmError::Unavailable(message) => write!(f, "unavailable: {message}"),
             CrmError::Invalid(message) => write!(f, "invalid request: {message}"),
+            CrmError::Denied(message) => write!(f, "denied: {message}"),
+            CrmError::Conflict(message) => write!(f, "conflict: {message}"),
         }
     }
 }
@@ -70,6 +152,41 @@ pub trait CrmPort: Send + Sync {
     fn get_lead<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Lead>>;
     fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage>;
     fn get_activity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Activity>>;
+    fn get_opportunity<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Opportunity>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Opportunity stage is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_opportunity<'a>(
+        &'a self,
+        _lead_id: &'a str,
+        _change: &'a OpportunityChange,
+    ) -> Fut<'a, OpportunityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Opportunity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_activity_context<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, Option<ActivityContext>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity creation is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_activity<'a>(
+        &'a self,
+        _create: &'a ActivityCreate,
+    ) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity creation is unavailable in this port".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -181,6 +298,55 @@ impl<T: Transport> HttpCrmPort<T> {
         self.send(suffix).map_err(FetchError::into_error)
     }
 
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, CrmError> {
+        if self.slug.is_empty() {
+            return Err(CrmError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.extend(extra.iter().cloned());
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(CrmError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let message = error_message(&reply.body)
+            .unwrap_or_else(|| format!("http {}", reply.status));
+        Err(match reply.status {
+            401 => CrmError::Unauthorized,
+            403 => CrmError::Denied(message),
+            404 => CrmError::NotFound,
+            409 => CrmError::Conflict(message),
+            400 | 422 => CrmError::Invalid(message),
+            _ => CrmError::Unavailable(message),
+        })
+    }
+
+    fn workspace_row(&self, id: &str) -> Result<Option<Value>, CrmError> {
+        let suffix = format!("/workspace/{}", escape(id));
+        let Some(reply) =
+            self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND", "CRM_SOURCE_NOT_FOUND"])?
+        else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let row = data
+            .get("row")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| {
+                CrmError::Unavailable("missing lead row in CRM response".into())
+            })?;
+        Ok(Some(row.clone()))
+    }
+
     fn get_opt(
         &self,
         suffix: &str,
@@ -259,6 +425,311 @@ fn text_of(row: &Value, keys: &[&str]) -> String {
         .find_map(|key| row.get(*key).and_then(Value::as_str))
         .map(str::to_owned)
         .unwrap_or_default()
+}
+
+fn opt_text(row: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn int_of(row: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|key| {
+        row.get(*key).and_then(Value::as_i64).or_else(|| {
+            row.get(*key)
+                .and_then(Value::as_str)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+        })
+    })
+}
+
+fn opportunity_of(row: &Value) -> Option<Opportunity> {
+    let lead_id = row.get("id")?.as_str()?.to_owned();
+    Some(Opportunity {
+        lead_id,
+        opportunity_id: opt_text(row, &["opportunity_id", "opportunityId"]),
+        status: text_of(row, &["status", "state"]),
+        stage: text_of(row, &["stage"]),
+        lead_version: int_of(row, &["version", "leadVersion", "lead_version"]),
+        opportunity_version: int_of(
+            row,
+            &["opportunity_version", "opportunityVersion"],
+        ),
+        quote_id: opt_text(row, &["quote_id", "quoteId"]),
+        quote_version: int_of(row, &["quote_version", "quoteVersion"]),
+        sales_id: opt_text(row, &["sales_id", "salesId"]),
+        sales_version: int_of(row, &["sales_version", "salesVersion"]),
+        reservation_id: opt_text(row, &["reservation_id", "reservationId"]),
+        property_id: opt_text(row, &["property_id", "propertyId"]),
+        expected_minor: minor_of(row),
+        currency: text_of(row, &["currency"]),
+        close_date: text_of(row, &["close_date", "closeDate"]),
+    })
+}
+
+pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
+    let raw = format!(
+        "crm-opp-{lead_id}-{}-{}-{}-{}",
+        change.action, change.expected_version, change.lead_version, change.intent
+    );
+    let clean: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if (8..=180).contains(&clean.len()) {
+        return clean;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in clean.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("crm-opp-{hash:016x}")
+}
+
+fn validate_change(change: &OpportunityChange) -> Result<(), CrmError> {
+    if !(8..=64).contains(&change.intent.len())
+        || !change
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid opportunity intent.".into()));
+    }
+    if !matches!(
+        change.action.as_str(),
+        "link-quote" | "negotiate" | "reopen" | "lose" | "win" | "win-pms"
+    ) {
+        return Err(CrmError::Invalid(
+            "Choose a supported opportunity action.".into(),
+        ));
+    }
+    if change.expected_version < 1 || change.lead_version < 1 {
+        return Err(CrmError::Invalid("Use positive expected versions.".into()));
+    }
+    let reason_len = change.reason.trim().encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid("Use a bounded reason.".into()));
+    }
+    let need_id = |value: &Option<String>| {
+        value
+            .as_ref()
+            .map(|text| !text.trim().is_empty() && text.len() <= 200)
+            .unwrap_or(false)
+    };
+    match change.action.as_str() {
+        "link-quote" if !need_id(&change.quote_id) || change.quote_version.unwrap_or(0) < 1 => {
+            return Err(CrmError::Invalid("Use a valid linked quote.".into()));
+        }
+        "win" if !need_id(&change.sales_id) || change.sales_version.unwrap_or(0) < 1 => {
+            return Err(CrmError::Invalid("Use a valid linked sales order.".into()));
+        }
+        "win-pms"
+            if !need_id(&change.reservation_id) || !need_id(&change.property_id) =>
+        {
+            return Err(CrmError::Invalid(
+                "Use a valid linked reservation and property.".into(),
+            ));
+        }
+        "lose" => {
+            let loss = change.loss_reason.as_deref().unwrap_or("other");
+            if !matches!(
+                loss,
+                "price" | "availability" | "competitor" | "timing" | "no_response" | "other"
+            ) {
+                return Err(CrmError::Invalid(
+                    "Choose a supported loss reason.".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn receipt_of(root: &Value) -> Result<OpportunityReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CrmError::Unavailable("missing opportunity id in CRM response".into())
+        })?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing opportunity version in CRM response".into())
+    })?;
+    let lead_version = int_of(row, &["leadVersion", "lead_version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing lead version in CRM response".into())
+    })?;
+    Ok(OpportunityReceipt {
+        id,
+        version,
+        lead_version,
+        stage: text_of(row, &["stage"]),
+    })
+}
+
+pub fn valid_activity_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| index != 4 && index != 7 && !byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = value[0..4].parse::<u32>().unwrap_or(0);
+    let month = value[5..7].parse::<u32>().unwrap_or(0);
+    let day = value[8..10].parse::<u32>().unwrap_or(0);
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+fn validate_activity(create: &ActivityCreate) -> Result<(), CrmError> {
+    if !(8..=64).contains(&create.intent.len())
+        || !create
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid activity intent.".into()));
+    }
+    if !matches!(
+        create.activity_type.as_str(),
+        "call" | "email" | "meeting" | "task"
+    ) {
+        return Err(CrmError::Invalid(
+            "Choose a call, email, meeting or task activity.".into(),
+        ));
+    }
+    if create.expected_version < 1
+        || create.lead_id.trim().is_empty()
+        || create.owner_id.trim().is_empty()
+    {
+        return Err(CrmError::Invalid("Use a valid lead and owner.".into()));
+    }
+    let subject_len = create.subject.trim().chars().count();
+    if !(3..=200).contains(&subject_len) {
+        return Err(CrmError::Invalid("Use a subject of 3 to 200 characters.".into()));
+    }
+    let details_len = create.details.trim().chars().count();
+    if !(3..=2_000).contains(&details_len) {
+        return Err(CrmError::Invalid("Use details of 3 to 2,000 characters.".into()));
+    }
+    if !valid_activity_date(&create.due_date) {
+        return Err(CrmError::Invalid("Use a valid due date.".into()));
+    }
+    Ok(())
+}
+
+pub fn activity_key(create: &ActivityCreate) -> String {
+    let raw = format!(
+        "crm-act-{}-{}-{}-{}-{}-{}-{}-{}",
+        create.lead_id,
+        create.activity_type,
+        create.expected_version,
+        create.owner_id,
+        create.due_date,
+        create.subject,
+        create.details,
+        create.intent
+    );
+    let clean: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if (8..=180).contains(&clean.len()) {
+        return clean;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in clean.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("crm-act-{hash:016x}")
+}
+
+fn activity_context_of(data: &Value) -> Option<ActivityContext> {
+    let lead = data.get("lead").filter(|value| value.is_object())?;
+    let lead_id = lead.get("id")?.as_str()?.to_owned();
+    let recipients = data
+        .get("recipients")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    Some(ActivityRecipient {
+                        id,
+                        name: text_of(row, &["name"]),
+                    })
+                })
+                .collect::<Vec<ActivityRecipient>>()
+        })
+        .unwrap_or_default();
+    Some(ActivityContext {
+        lead_id,
+        lead_version: int_of(lead, &["version"]),
+        status: text_of(lead, &["status"]),
+        stage: text_of(lead, &["stage"]),
+        can_create: data.get("canCreate").and_then(Value::as_bool).unwrap_or(false),
+        recipients,
+    })
+}
+
+fn activity_receipt_of(root: &Value) -> Result<ActivityReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CrmError::Unavailable("missing activity id in CRM response".into())
+        })?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing activity version in CRM response".into())
+    })?;
+    Ok(ActivityReceipt {
+        id,
+        version,
+        status: text_of(row, &["status"]),
+    })
 }
 
 fn minor_of(row: &Value) -> Option<i64> {
@@ -351,26 +822,66 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if id.is_empty() {
                 return Err(CrmError::Invalid("lead id is required".into()));
             }
-            let suffix = format!("/workspace/{}", escape(id));
-            let Some(reply) = self.get_opt(
-                &suffix,
-                &["CRM_LEAD_NOT_FOUND", "CRM_SOURCE_NOT_FOUND"],
-            )? else {
+            let Some(row) = self.workspace_row(id)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
-            let row = data
-                .get("row")
-                .filter(|value| value.is_object())
-                .ok_or_else(|| {
-                    CrmError::Unavailable("missing lead row in CRM response".into())
-                })?;
-            match lead_of(row) {
-                Some(lead) => Ok(Some(lead)),
-                None => Err(CrmError::Unavailable(
+            match lead_of(&row) {
+                Some(lead) if lead.id == id => Ok(Some(lead)),
+                _ => Err(CrmError::Unavailable(
                     "malformed lead row in CRM response".into(),
                 )),
             }
+        })
+    }
+
+    fn get_opportunity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Opportunity>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            let Some(row) = self.workspace_row(id)? else {
+                return Ok(None);
+            };
+            match opportunity_of(&row) {
+                Some(opportunity) if opportunity.lead_id == id => Ok(Some(opportunity)),
+                _ => Err(CrmError::Unavailable(
+                    "malformed lead row in CRM response".into(),
+                )),
+            }
+        })
+    }
+
+    fn change_opportunity<'a>(
+        &'a self,
+        lead_id: &'a str,
+        change: &'a OpportunityChange,
+    ) -> Fut<'a, OpportunityReceipt> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            validate_change(change)?;
+            let body = serde_json::json!({
+                "action": change.action,
+                "expectedVersion": change.expected_version,
+                "leadVersion": change.lead_version,
+                "quoteId": change.quote_id,
+                "quoteVersion": change.quote_version,
+                "lossReason": change.loss_reason,
+                "salesId": change.sales_id,
+                "salesVersion": change.sales_version,
+                "reservationId": change.reservation_id,
+                "propertyId": change.property_id,
+                "reason": change.reason.trim(),
+            })
+            .to_string();
+            let key = command_key(lead_id, change);
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/leads/{}/opportunity/changes", escape(lead_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            receipt_of(&root)
         })
     }
 
@@ -387,6 +898,47 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 .filter_map(activity_of)
                 .collect();
             Ok(ActivityPage { items })
+        })
+    }
+
+    fn get_activity_context<'a>(&'a self, lead_id: &'a str) -> Fut<'a, Option<ActivityContext>> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            let suffix = format!("/activities?leadId={}", escape(lead_id));
+            let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            match activity_context_of(&data) {
+                Some(context) if context.lead_id == lead_id => Ok(Some(context)),
+                _ => Err(CrmError::Unavailable(
+                    "malformed activity workspace in CRM response".into(),
+                )),
+            }
+        })
+    }
+
+    fn create_activity<'a>(&'a self, create: &'a ActivityCreate) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            validate_activity(create)?;
+            let body = serde_json::json!({
+                "leadId": create.lead_id,
+                "expectedVersion": create.expected_version,
+                "activityType": create.activity_type,
+                "subject": create.subject.trim(),
+                "details": create.details.trim(),
+                "ownerId": create.owner_id,
+                "dueDate": create.due_date,
+            })
+            .to_string();
+            let key = activity_key(create);
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post("/activities", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            activity_receipt_of(&root)
         })
     }
 
@@ -418,5 +970,92 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 .and_then(activity_of);
             Ok(found)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ActivityCreate, OpportunityChange, activity_key, command_key, validate_activity,
+        validate_change,
+    };
+
+    fn opp(intent: &str) -> OpportunityChange {
+        OpportunityChange {
+            action: "negotiate".to_owned(),
+            expected_version: 1,
+            lead_version: 2,
+            quote_id: None,
+            quote_version: None,
+            loss_reason: None,
+            sales_id: None,
+            sales_version: None,
+            reservation_id: None,
+            property_id: None,
+            reason: "because".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    fn act(intent: &str) -> ActivityCreate {
+        ActivityCreate {
+            lead_id: "lead-1".to_owned(),
+            expected_version: 1,
+            activity_type: "call".to_owned(),
+            subject: "subject".to_owned(),
+            details: "details".to_owned(),
+            owner_id: "owner-1".to_owned(),
+            due_date: "2026-12-31".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn opp_key_stable_per_intent_and_distinct_for_new_intent() {
+        let first = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let repeat = opp("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(command_key("lead-1", &first), command_key("lead-1", &replay));
+        assert_ne!(
+            command_key("lead-1", &first),
+            command_key("lead-1", &repeat)
+        );
+        let key = command_key("lead-1", &first);
+        assert!((8..=180).contains(&key.len()));
+    }
+
+    #[test]
+    fn opp_key_hashed_branch_distinguishes_intent() {
+        let lead = "l".repeat(200);
+        let first = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let repeat = opp("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_ne!(command_key(&lead, &first), command_key(&lead, &repeat));
+    }
+
+    #[test]
+    fn opp_validate_rejects_bad_intent() {
+        assert!(validate_change(&opp("")).is_err());
+        assert!(validate_change(&opp("abc")).is_err());
+        assert!(validate_change(&opp("bad intent!")).is_err());
+        assert!(validate_change(&opp("0123456789abcdef0123456789abcdef")).is_ok());
+    }
+
+    #[test]
+    fn act_key_stable_per_intent_and_distinct_for_new_intent() {
+        let first = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let repeat = act("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(activity_key(&first), activity_key(&replay));
+        assert_ne!(activity_key(&first), activity_key(&repeat));
+        assert!(validate_activity(&act("")).is_err());
+    }
+
+    #[test]
+    fn act_key_hashed_branch_distinguishes_intent() {
+        let mut first = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        first.subject = "s".repeat(200);
+        let mut repeat = act("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        repeat.subject = "s".repeat(200);
+        assert_ne!(activity_key(&first), activity_key(&repeat));
     }
 }

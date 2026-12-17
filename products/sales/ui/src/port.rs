@@ -21,10 +21,69 @@ pub struct DocPage {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Submit,
+    Approve,
+    Return,
+    Cancel,
+    Convert,
+}
+
+impl Action {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Submit => "submit",
+            Action::Approve => "approve",
+            Action::Return => "return",
+            Action::Cancel => "cancel",
+            Action::Convert => "convert",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub id: String,
+    pub sku: String,
+    pub description: String,
+    pub quantity_milli: i64,
+    pub fulfilled_milli: i64,
+    pub price_minor: i64,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub ordinal: i64,
+    pub item_type: String,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detail {
+    pub doc: Doc,
+    pub party_id: String,
+    pub version: i64,
+    pub order_date: String,
+    pub due_date: String,
+    pub note: String,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub discount_approval_required: bool,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+    pub sales_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -34,6 +93,7 @@ impl fmt::Display for SalesError {
         match self {
             SalesError::Unauthorized => write!(f, "unauthorized"),
             SalesError::NotFound => write!(f, "not found"),
+            SalesError::Conflict(message) => write!(f, "conflict: {message}"),
             SalesError::Unavailable(message) => write!(f, "unavailable: {message}"),
             SalesError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -49,6 +109,34 @@ pub trait SalesPort: Send + Sync {
     fn get_quote<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>>;
     fn list_orders<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage>;
     fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>>;
+    fn get_quote_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Detail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "order detail is not available from this source".into(),
+            ))
+        })
+    }
+    fn get_order_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Detail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "order detail is not available from this source".into(),
+            ))
+        })
+    }
+    fn transition<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: Action,
+        _expected_version: i64,
+        _reason: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "order status workflow is not available from this source".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -171,6 +259,34 @@ impl<T: Transport> HttpSalesPort<T> {
             Err(error) => Err(error.into_error()),
         }
     }
+
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, SalesError> {
+        if self.slug.is_empty() {
+            return Err(SalesError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.extend(extra.iter().cloned());
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
 }
 
 enum FetchError {
@@ -193,6 +309,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => SalesError::Unauthorized,
                 404 => SalesError::NotFound,
+                409 => SalesError::Conflict(message),
                 400 | 422 => SalesError::Invalid(message),
                 _ => SalesError::Unavailable(message),
             },
@@ -257,6 +374,154 @@ fn doc_of(row: &Value, kind: &str) -> Option<Doc> {
         total_minor: total,
         currency: text_req(row, &["currency"])?,
         state: text_req(row, &["state", "status"])?,
+    })
+}
+
+fn opt_text(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => None,
+    }
+}
+
+fn line_of(row: &Value) -> Option<Line> {
+    let quantity = num_req(row, "quantity_milli")?;
+    let fulfilled = num_req(row, "fulfilled_milli")?;
+    let price = num_req(row, "price_minor")?;
+    let subtotal = num_req(row, "subtotal_minor")?;
+    let tax = num_req(row, "tax_minor")?;
+    let ordinal = num_req(row, "ordinal")?;
+    let tax_bps = num_req(row, "tax_bps")?;
+    if quantity <= 0
+        || fulfilled < 0
+        || fulfilled > quantity
+        || price < 0
+        || subtotal < 0
+        || tax < 0
+        || ordinal < 0
+        || !(0..=10_000).contains(&tax_bps)
+    {
+        return None;
+    }
+    let item_type = text_req(row, &["item_type"])?;
+    if item_type != "stock" && item_type != "service" {
+        return None;
+    }
+    text_req(row, &["product_id"])?;
+    Some(Line {
+        id: text_req(row, &["id"])?,
+        sku: row.get("sku").and_then(Value::as_str)?.to_owned(),
+        description: row.get("description").and_then(Value::as_str)?.to_owned(),
+        quantity_milli: quantity,
+        fulfilled_milli: fulfilled,
+        price_minor: price,
+        subtotal_minor: subtotal,
+        tax_minor: tax,
+        ordinal,
+        item_type,
+        unit: row.get("unit").and_then(Value::as_str)?.to_owned(),
+    })
+}
+
+fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales document detail".into());
+    let row = data
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(bad)?;
+    let rows = data
+        .get("lines")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+        .ok_or_else(bad)?;
+    let found = text_req(row, &["kind"]).ok_or_else(bad)?;
+    if found != kind {
+        return Ok(None);
+    }
+    let doc = doc_of(row, kind).ok_or_else(bad)?;
+    if doc.id != id {
+        return Err(SalesError::Unavailable("sales document id mismatch".into()));
+    }
+    let version = num_req(row, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(bad)?;
+    let party_id = text_req(row, &["party_id"]).ok_or_else(bad)?;
+    let mut lines = Vec::with_capacity(rows.len());
+    for item in rows {
+        lines.push(line_of(item).ok_or_else(bad)?);
+    }
+    lines.sort_by_key(|line| line.ordinal);
+    let mut seen: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut subtotal: i64 = 0;
+    let mut tax: i64 = 0;
+    for line in &lines {
+        if seen.contains(&line.id.as_str()) {
+            return Err(bad());
+        }
+        seen.push(&line.id);
+        subtotal = subtotal.checked_add(line.subtotal_minor).ok_or_else(bad)?;
+        tax = tax.checked_add(line.tax_minor).ok_or_else(bad)?;
+    }
+    let order_subtotal = num_req(row, "subtotal_minor").ok_or_else(bad)?;
+    let order_tax = num_req(row, "tax_minor").ok_or_else(bad)?;
+    if subtotal != order_subtotal || tax != order_tax {
+        return Err(bad());
+    }
+    Ok(Some(Detail {
+        doc,
+        party_id,
+        version,
+        order_date: opt_text(row, "order_date").ok_or_else(bad)?,
+        due_date: opt_text(row, "due_date").ok_or_else(bad)?,
+        note: opt_text(row, "note").ok_or_else(bad)?,
+        subtotal_minor: order_subtotal,
+        tax_minor: order_tax,
+        discount_approval_required: row.get("discount_approval_required").and_then(Value::as_i64)
+            == Some(1),
+        lines,
+    }))
+}
+
+fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed transition receipt".into());
+    let row = data.as_object().ok_or_else(bad)?;
+    if row.len() != 4 {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable("transition receipt id mismatch".into()));
+    }
+    let state = text_req(data, &["state"]).ok_or_else(bad)?;
+    if !matches!(
+        state.as_str(),
+        "draft"
+            | "submitted"
+            | "confirmed"
+            | "partially_fulfilled"
+            | "fulfilled"
+            | "converted"
+            | "cancelled"
+    ) {
+        return Err(bad());
+    }
+    let version = num_req(data, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(bad)?;
+    let sales_id = match data.get("salesId") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    if (state == "converted") != sales_id.is_some() {
+        return Err(bad());
+    }
+    Ok(Receipt {
+        id: rid,
+        state,
+        version,
+        sales_id,
     })
 }
 
@@ -335,9 +600,92 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 .await
         })
     }
+
+    fn get_quote_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
+        Box::pin(async move {
+            self.get_detail(id, "quote", "quote id is required")
+                .await
+        })
+    }
+
+    fn get_order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
+        Box::pin(async move {
+            self.get_detail(id, "sales", "sales order id is required")
+                .await
+        })
+    }
+
+    fn transition<'a>(
+        &'a self,
+        id: &'a str,
+        action: Action,
+        expected_version: i64,
+        reason: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, Receipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if key.len() < 8
+                || key.len() > 180
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+            {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let reason = reason.map(str::trim).filter(|value| !value.is_empty());
+            if let Some(value) = reason {
+                if value.chars().count() > 1000 {
+                    return Err(SalesError::Invalid("reason is too long".into()));
+                }
+            }
+            let body = match reason {
+                Some(value) => serde_json::json!({
+                    "action": action.as_str(),
+                    "expectedVersion": expected_version,
+                    "reason": value,
+                }),
+                None => serde_json::json!({
+                    "action": action.as_str(),
+                    "expectedVersion": expected_version,
+                }),
+            };
+            let suffix = format!("/commerce/orders/{}/transition", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            receipt_of(&data_of(&reply.body)?, id)
+        })
+    }
 }
 
 impl<T: Transport> HttpSalesPort<T> {
+    async fn get_detail(
+        &self,
+        id: &str,
+        kind: &str,
+        missing: &str,
+    ) -> Result<Option<Detail>, SalesError> {
+        if id.is_empty() {
+            return Err(SalesError::Invalid(missing.into()));
+        }
+        let suffix = format!("/commerce/orders/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        detail_of(&data_of(&reply.body)?, kind, id)
+    }
+
     async fn get_doc(
         &self,
         id: &str,

@@ -5,10 +5,12 @@ use crate::domain::menu_impact::{
 };
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
-use crate::domain::supplementary_menu::{MenuDefinition, MenuDefinitionState};
+use crate::domain::supplementary_menu::{
+    MenuDefinition, MenuDefinitionState, MenuSubmission, ValidatedMenuSubmission,
+};
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +159,13 @@ pub fn gate_menu_publish(
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuSubmissionRecord {
+    pub submission: ValidatedMenuSubmission,
+    pub actor_id: String,
+    pub idempotency_key: String,
+}
+
 pub trait SupplementaryMenuPorts {
     type Error: From<BusinessError> + Send;
 
@@ -196,6 +205,13 @@ pub trait SupplementaryMenuPorts {
         menu_id: &str,
         company_id: &str,
     ) -> impl Future<Output = Result<Option<MenuDraftRecord>, Self::Error>> + Send;
+
+    fn save_submission(
+        &mut self,
+        _record: &MenuSubmissionRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Err(submission_persistence_unavailable().into()))
+    }
 }
 
 pub const MENU_GENERATION_FEATURE: &str = "menu-generation";
@@ -468,7 +484,7 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
             )
         })?;
     let pending = ports.pending_review(&draft.id, &draft.company_id).await?;
-    let draft = match pending {
+    let (draft, stored_gate) = match pending {
         Some((stored, stored_gate)) => {
             if stored != draft {
                 return Err(BusinessError::new(
@@ -487,19 +503,60 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
                 )
                 .into());
             }
-            stored
+            (stored, Some(stored_gate))
         }
-        None => draft,
+        None => (draft, None),
     };
     let assessment = classify_menu_impact(&published, &draft);
-    let record = assessment.clone().decide(
-        input.decision,
-        input.actor_id.clone(),
-        input.version_in_use,
-    );
+    let record = match &stored_gate {
+        Some(stored_gate) => {
+            let mut stored_assessment = stored_gate.assessment.clone();
+            if stored_assessment.content_hash.is_empty() {
+                stored_assessment.content_hash = draft.content_hash();
+            }
+            if input.decision == MenuHumanDecision::PublishDenied {
+                stored_assessment.decide(
+                    input.decision,
+                    input.actor_id.clone(),
+                    input.version_in_use,
+                )
+            } else if matches!(
+                stored_gate.decision,
+                MenuHumanDecision::PublishApproved | MenuHumanDecision::PublishDenied
+            ) {
+                MenuImpactDecision {
+                    assessment: stored_assessment,
+                    decision: stored_gate.decision,
+                    actor_id: stored_gate.actor_id.clone(),
+                    version_in_use: stored_gate.version_in_use,
+                }
+            } else {
+                stored_assessment.decide(
+                    input.decision,
+                    input.actor_id.clone(),
+                    input.version_in_use,
+                )
+            }
+        }
+        None => assessment.clone().decide(
+            input.decision,
+            input.actor_id.clone(),
+            input.version_in_use,
+        ),
+    };
     let gate = gate_menu_publish(&assessment, &record, input.has_publish_permission);
     match gate.outcome {
-        MenuPublishOutcome::Denied => Ok(gate),
+        MenuPublishOutcome::Denied => {
+            if gate.reason == MenuPublishGateReason::PublishDenied
+                && gate
+                    .actor_id
+                    .as_deref()
+                    .is_some_and(|actor| !actor.trim().is_empty())
+            {
+                ports.save_pending_review(&draft, &gate).await?;
+            }
+            Ok(gate)
+        }
         MenuPublishOutcome::RequiresReview => {
             ports.save_pending_review(&draft, &gate).await?;
             Ok(gate)
@@ -585,6 +642,148 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
     Ok(gate)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuSubmissionInput {
+    pub menu_id: String,
+    pub company_id: String,
+    pub expected_version: i64,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
+    pub submission: Value,
+}
+
+fn submission_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_SUBMISSION_NOT_FOUND",
+        "No published supplementary menu exists for this menu.",
+    )
+}
+
+fn submission_field_not_authorized() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_SUBMISSION_FIELD_NOT_PERMITTED",
+        "The submission includes a field that the actor may not set.",
+    )
+}
+
+fn submission_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("MENU_SUBMISSION_INVALID", message)
+}
+
+fn authorized_field_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    input: &MenuSubmissionInput,
+) -> Result<ValidatedMenuSubmission, P::Error> {
+    let bounded = |value: &str, max: usize| {
+        !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    };
+    if !bounded(&input.menu_id, 180) || !bounded(&input.company_id, 180) {
+        return Err(submission_invalid(
+            "Provide a bounded supplementary menu submission for the selected Company.",
+        )
+        .into());
+    }
+    if input.authorized_fields.len() > 100
+        || input
+            .authorized_fields
+            .iter()
+            .any(|field| !authorized_field_name(field))
+    {
+        return Err(
+            submission_invalid("Provide bounded supplementary menu authorized fields.").into(),
+        );
+    }
+    let definition = ports
+        .published(&input.menu_id, &input.company_id)
+        .await?
+        .ok_or_else(|| submission_not_found().into())?;
+    if definition.id != input.menu_id || definition.company_id != input.company_id {
+        return Err(submission_not_found().into());
+    }
+    let submission = MenuSubmission::parse(&input.submission)?;
+    if submission
+        .values
+        .keys()
+        .any(|name| !input.authorized_fields.contains(name))
+    {
+        return Err(submission_field_not_authorized().into());
+    }
+    let mut validated = definition.validate_submission_for_version(
+        &input.approved_extension_fields,
+        &input.actor_roles,
+        input.expected_version,
+        &submission,
+    )?;
+    let authorized_extensions: BTreeSet<&str> = definition
+        .fields
+        .iter()
+        .filter(|field| input.authorized_fields.contains(&field.name))
+        .map(|field| field.extension_field.as_str())
+        .collect();
+    validated
+        .values
+        .retain(|name, _| input.authorized_fields.contains(name));
+    validated
+        .extension_values
+        .retain(|name, _| authorized_extensions.contains(&name.as_str()));
+    Ok(validated)
+}
+
+fn submission_persistence_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE",
+        "Supplementary menu form submission persistence is unavailable.",
+    )
+}
+
+fn submission_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "MENU_SUBMISSION_UNAUTHENTICATED",
+        "Sign in before submitting a supplementary menu form.",
+    )
+}
+
+pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    input: &MenuSubmissionInput,
+    actor_id: &str,
+    idempotency_key: &str,
+) -> Result<ValidatedMenuSubmission, P::Error> {
+    let actor_id = actor_id.trim();
+    if actor_id.is_empty() {
+        return Err(submission_unauthenticated().into());
+    }
+    if actor_id.len() > 180 || actor_id.chars().any(char::is_control) {
+        return Err(submission_invalid(
+            "Provide a bounded supplementary menu submission actor.",
+        )
+        .into());
+    }
+    let idempotency_key = CommandKey::new(idempotency_key)?;
+    let validated = validate_menu_submission(ports, input).await?;
+    let record = MenuSubmissionRecord {
+        submission: validated.clone(),
+        actor_id: actor_id.to_owned(),
+        idempotency_key: idempotency_key.as_str().to_owned(),
+    };
+    ports.save_submission(&record).await?;
+    Ok(validated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,7 +794,7 @@ mod tests {
     use crate::domain::providers::{AiProtocol, credential_unavailable};
     use crate::domain::quota::{FundingSource, QuotaOutcome};
     use crate::domain::supplementary_menu::{
-        MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
+        MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding, MenuSubmissionValue,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1012,6 +1211,7 @@ mod tests {
         published_gate: Option<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
         draft: Option<MenuDraftRecord>,
+        submissions: Vec<MenuSubmissionRecord>,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -1075,6 +1275,14 @@ mod tests {
                 .clone()
                 .filter(|value| value.definition.id == menu_id && value.definition.company_id == company_id))
         }
+
+        async fn save_submission(
+            &mut self,
+            record: &MenuSubmissionRecord,
+        ) -> Result<(), BusinessError> {
+            self.submissions.push(record.clone());
+            Ok(())
+        }
     }
 
     fn approved_fields() -> BTreeSet<String> {
@@ -1089,6 +1297,7 @@ mod tests {
             published_gate: None,
             pending: None,
             draft: None,
+            submissions: Vec::new(),
         }
     }
 
@@ -1278,7 +1487,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_denied_variants_persist_nothing() {
+    async fn publish_denial_persists_only_explicit_publish_denied() {
         let mut low = definition(MenuDefinitionState::Draft, 2);
         low.title = "Shift notes".to_owned();
         let mut fake = store();
@@ -1297,7 +1506,30 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
         assert_eq!(reread_published(&mut fake).await.version, 1);
-        assert!(reread_pending(&mut fake).await.is_none());
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, low);
+        assert_eq!(record.decision, MenuHumanDecision::PublishDenied);
+        assert_eq!(record.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(record.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(record.version_in_use, 1);
+        assert_eq!(record.assessment.content_hash, low.content_hash());
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &low,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(fake.published_gate.is_none());
         let mut fake = store();
         let gate = publish_menu_definition(
             &mut fake,
@@ -1410,6 +1642,7 @@ mod tests {
             published_gate: None,
             pending: None,
             draft: None,
+            submissions: Vec::new(),
         };
         let draft = definition(MenuDefinitionState::Draft, 1);
         let error = publish_menu_definition(
@@ -1439,6 +1672,7 @@ mod tests {
             published_gate: None,
             pending: None,
             draft: None,
+            submissions: Vec::new(),
         }
     }
 
@@ -1734,11 +1968,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_with_pending_denied_decision_leaves_pending_intact() {
+    async fn publish_with_pending_denied_decision_persists_denied_pending() {
         let mut fake = store();
         let stored = medium_draft();
         land_pending(&mut fake, &stored).await;
-        let pending_before = reread_pending(&mut fake).await.unwrap();
         let gate = publish_menu_definition(
             &mut fake,
             &publish_input(
@@ -1756,7 +1989,29 @@ mod tests {
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.version, 1);
         assert_eq!(saved.title, "Shift record");
-        assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, stored);
+        assert_eq!(record.decision, MenuHumanDecision::PublishDenied);
+        assert_eq!(record.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(record.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(record.version_in_use, 1);
+        assert_eq!(record.assessment.content_hash, stored.content_hash());
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
         assert!(fake.published_gate.is_none());
     }
 
@@ -1862,6 +2117,147 @@ mod tests {
         let record = fake.published_gate.clone().unwrap();
         assert_eq!(record.assessment.content_hash, stored.content_hash());
         assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_published_moved_since_review_fails_closed() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        fake.published = Some(definition(MenuDefinitionState::Published, 2));
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                2,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::IdentityMismatch);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.title, "Shift record");
+        assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_persisted_approval_publishes_exact_draft() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::Pending,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(gate.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(gate.actor_id.as_deref(), Some("reviewer-1"));
+        assert_eq!(gate.version_in_use, 1);
+        assert_eq!(gate.assessment.content_hash, stored.content_hash());
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, stored.version);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.fields, stored.fields);
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(record.actor_id.as_deref(), Some("reviewer-1"));
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_persisted_denial_never_publishes_on_caller_approval() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishDenied;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, pending_before.0);
+        assert_eq!(record.decision, MenuHumanDecision::PublishDenied);
+        assert_eq!(record.actor_id.as_deref(), Some("reviewer-1"));
+        assert_eq!(record.version_in_use, 1);
+        assert_eq!(record.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(record.reason, MenuPublishGateReason::PublishDenied);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_caller_denial_overrides_persisted_approval() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishDenied,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending, pending_before.0);
+        assert_eq!(record.decision, MenuHumanDecision::PublishDenied);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(record.version_in_use, 1);
+        assert_eq!(record.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(record.reason, MenuPublishGateReason::PublishDenied);
+        assert!(fake.published_gate.is_none());
     }
 
     #[derive(Default)]
@@ -2409,4 +2805,288 @@ mod tests {
         assert_eq!(error.code, "MENU_GENERATION_IDENTITY_MISMATCH");
         assert!(store.draft.is_none());
     }
+
+    fn submission_input(
+        expected_version: i64,
+        authorized_fields: &[&str],
+        submission: Value,
+    ) -> MenuSubmissionInput {
+        MenuSubmissionInput {
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            expected_version,
+            approved_extension_fields: approved_fields(),
+            actor_roles: BTreeSet::new(),
+            authorized_fields: authorized_fields
+                .iter()
+                .map(|field| field.to_string())
+                .collect(),
+            submission,
+        }
+    }
+
+    #[tokio::test]
+    async fn submission_validates_against_published_revision_without_persisting() {
+        let mut fake = store();
+        let validated = validate_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "Morning shift"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(validated.menu_id, "menu-shift-record");
+        assert_eq!(validated.company_id, "company");
+        assert_eq!(validated.version, 1);
+        assert_eq!(validated.collection, "ext_shift_records");
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+        );
+        assert_eq!(
+            validated.extension_values.get("shift.note"),
+            Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+        );
+        assert!(fake.pending.is_none());
+        assert!(fake.draft.is_none());
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+    }
+
+    #[tokio::test]
+    async fn submission_rejects_stale_published_revision() {
+        let mut fake = store();
+        for expected in [0, 2] {
+            let err = validate_menu_submission(
+                &mut fake,
+                &submission_input(expected, &["note"], json!({"note": "x"})),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_VERSION_MISMATCH", "{expected}");
+            assert_eq!(err.kind, FailureKind::Conflict);
+        }
+        assert!(fake.pending.is_none());
+        assert!(fake.draft.is_none());
+    }
+
+    #[tokio::test]
+    async fn submission_filters_to_authorized_fields() {
+        let mut fake = store();
+        let err =
+            validate_menu_submission(&mut fake, &submission_input(1, &[], json!({"note": "x"})))
+                .await
+                .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        let err = validate_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note", "bogus"], json!({"note": "x", "bogus": 1})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_UNKNOWN_FIELD");
+    }
+
+    #[tokio::test]
+    async fn submission_drops_unauthorized_defaults_from_validated_output() {
+        let mut fake = store();
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        let mut extra = extra_field();
+        extra.default = Some(json!("fallback"));
+        published.fields.push(extra);
+        fake.published = Some(published);
+        let validated = validate_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "x"})),
+        )
+        .await
+        .unwrap();
+        assert!(validated.values.contains_key("note"));
+        assert!(!validated.values.contains_key("extra"));
+        assert!(!validated.extension_values.contains_key("shift.extra"));
+    }
+
+    #[tokio::test]
+    async fn submission_requires_loaded_published_definition_for_company() {
+        let mut fake = store();
+        let mut input = submission_input(1, &["note"], json!({"note": "x"}));
+        input.company_id = "other-company".to_owned();
+        let err = validate_menu_submission(&mut fake, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        assert_eq!(err.kind, FailureKind::NotFound);
+        let mut empty = empty_store();
+        let err = validate_menu_submission(
+            &mut empty,
+            &submission_input(1, &["note"], json!({"note": "x"})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn submission_rejects_unpublished_stored_definition() {
+        let mut fake = store();
+        fake.published = Some(definition(MenuDefinitionState::Draft, 1));
+        let err = validate_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "x"})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_PUBLISHED");
+        assert_eq!(err.kind, FailureKind::Conflict);
+    }
+
+    struct UnpersistedPorts {
+        published: Option<MenuDefinition>,
+    }
+
+    impl SupplementaryMenuPorts for UnpersistedPorts {
+        type Error = BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            Ok(self
+                .published
+                .clone()
+                .filter(|value| value.id == menu_id && value.company_id == company_id))
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            _definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_draft(
+            &mut self,
+            _draft: &MenuDraftRecord,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn submission_persists_validated_record_with_actor_and_key() {
+        let mut fake = store();
+        let validated = submit_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "Morning shift"})),
+            "editor-1",
+            "submission-key-001",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+        );
+        assert_eq!(fake.submissions.len(), 1);
+        let record = &fake.submissions[0];
+        assert_eq!(record.submission, validated);
+        assert_eq!(record.actor_id, "editor-1");
+        assert_eq!(record.idempotency_key, "submission-key-001");
+        assert_eq!(record.submission.menu_id, "menu-shift-record");
+        assert_eq!(record.submission.company_id, "company");
+        assert_eq!(record.submission.version, 1);
+        assert_eq!(record.submission.collection, "ext_shift_records");
+    }
+
+    #[tokio::test]
+    async fn submission_requires_actor_without_persisting() {
+        let mut fake = store();
+        for actor in ["", "   "] {
+            let err = submit_menu_submission(
+                &mut fake,
+                &submission_input(1, &["note"], json!({"note": "x"})),
+                actor,
+                "submission-key-001",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_UNAUTHENTICATED", "{actor:?}");
+            assert_eq!(err.kind, FailureKind::Unauthenticated);
+        }
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submission_requires_valid_idempotency_key_without_persisting() {
+        let mut fake = store();
+        let err = submit_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "x"})),
+            "editor-1",
+            "short",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "COMMAND_KEY_REQUIRED");
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submission_does_not_persist_when_validation_fails() {
+        let mut fake = store();
+        let err = submit_menu_submission(
+            &mut fake,
+            &submission_input(1, &[], json!({"note": "x"})),
+            "editor-1",
+            "submission-key-001",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submission_default_port_denies_without_persistence() {
+        let mut ports = UnpersistedPorts {
+            published: Some(definition(MenuDefinitionState::Published, 1)),
+        };
+        let err = submit_menu_submission(
+            &mut ports,
+            &submission_input(1, &["note"], json!({"note": "x"})),
+            "editor-1",
+            "submission-key-001",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+
 }

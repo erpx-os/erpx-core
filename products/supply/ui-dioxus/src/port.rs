@@ -36,6 +36,74 @@ pub struct BillPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Availability {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub warehouse_name: String,
+    pub quantity_milli: i64,
+    pub reserved_milli: i64,
+    pub quarantined_milli: i64,
+    pub in_transit_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+    pub available_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailabilityPage {
+    pub items: Vec<Availability>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Movement {
+    pub id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub warehouse_name: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub movement_date: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub order_number: String,
+    pub fulfillment_date: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovementPage {
+    pub items: Vec<Movement>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfqCreateLine {
+    pub product_id: String,
+    pub quantity: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfqCreateInput {
+    pub title: String,
+    pub warehouse_id: String,
+    pub needed_date: String,
+    pub demand_evidence: String,
+    pub lines: Vec<RfqCreateLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfqReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SupplyError {
     Unauthorized,
     NotFound,
@@ -63,6 +131,27 @@ pub trait SupplyPort: Send + Sync {
     fn get_rfq<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Rfq>>;
     fn list_bills<'a>(&'a self) -> Fut<'a, BillPage>;
     fn get_bill<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Bill>>;
+    fn list_availability<'a>(&'a self) -> Fut<'a, AvailabilityPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock availability is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_movements<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, MovementPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock movements are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn create_rfq<'a>(&'a self, _input: &'a RfqCreateInput, _key: &'a str) -> Fut<'a, RfqReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "creating quotation requests is not supported by this port".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -192,6 +281,30 @@ impl<T: Transport> HttpSupplyPort<T> {
         }
         Ok(())
     }
+
+    fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, SupplyError> {
+        if self.slug.is_empty() {
+            return Err(SupplyError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(|message| FetchError::Transport(message).into_error())?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        data_of(&reply.body)?;
+        Ok(reply)
+    }
 }
 
 enum FetchError {
@@ -285,6 +398,189 @@ fn bill_of(row: &Value) -> Option<Bill> {
         currency: req_text(row, "currency")?,
         state: req_text(row, "status")?,
     })
+}
+
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+
+fn bounded_at_least_zero(value: i64) -> bool {
+    (0..=MAX_SAFE).contains(&value)
+}
+
+fn bounded_signed(value: i64) -> bool {
+    (-MAX_SAFE..=MAX_SAFE).contains(&value)
+}
+
+fn avail_of(row: &Value) -> Option<Availability> {
+    let warehouse_id = req_text(row, "warehouseId")?;
+    let product_id = req_text(row, "productId")?;
+    if warehouse_id.is_empty() || product_id.is_empty() {
+        return None;
+    }
+    let item = Availability {
+        warehouse_id,
+        product_id,
+        sku: req_text(row, "sku")?,
+        name: req_text(row, "name")?,
+        unit: req_text(row, "unit")?,
+        tracking_mode: req_text(row, "trackingMode")?,
+        warehouse_name: req_text(row, "warehouseName")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        reserved_milli: req_minor(row, "reservedMilli")?,
+        quarantined_milli: req_minor(row, "quarantinedMilli")?,
+        in_transit_milli: req_minor(row, "inTransitMilli")?,
+        value_minor: req_minor(row, "valueMinor")?,
+        version: req_minor(row, "version")?,
+        available_milli: req_minor(row, "availableMilli")?,
+    };
+    if !bounded_at_least_zero(item.quantity_milli)
+        || !bounded_at_least_zero(item.reserved_milli)
+        || !bounded_at_least_zero(item.quarantined_milli)
+        || !bounded_at_least_zero(item.in_transit_milli)
+        || !bounded_at_least_zero(item.value_minor)
+        || !bounded_at_least_zero(item.available_milli)
+        || !(1..=MAX_SAFE).contains(&item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn movement_of(row: &Value) -> Option<Movement> {
+    let id = req_text(row, "id")?;
+    let warehouse_id = req_text(row, "warehouseId")?;
+    let product_id = req_text(row, "productId")?;
+    let source_type = req_text(row, "sourceType")?;
+    if id.is_empty() || warehouse_id.is_empty() || product_id.is_empty() || source_type.is_empty() {
+        return None;
+    }
+    let item = Movement {
+        id,
+        warehouse_id,
+        product_id,
+        sku: req_text(row, "sku")?,
+        warehouse_name: req_text(row, "warehouseName")?,
+        quantity_milli: req_minor(row, "quantityMilli")?,
+        value_minor: req_minor(row, "valueMinor")?,
+        movement_date: req_text(row, "movementDate")?,
+        source_type,
+        source_id: req_text(row, "sourceId")?,
+        order_number: req_text(row, "orderNumber")?,
+        fulfillment_date: req_text(row, "fulfillmentDate")?,
+        created_at: req_minor(row, "createdAt")?,
+    };
+    if !bounded_signed(item.quantity_milli)
+        || !bounded_signed(item.value_minor)
+        || !bounded_at_least_zero(item.created_at)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn text_ok(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if (3..=2000).contains(&trimmed.len()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = u32::from(bytes[0] - b'0') * 1000
+        + u32::from(bytes[1] - b'0') * 100
+        + u32::from(bytes[2] - b'0') * 10
+        + u32::from(bytes[3] - b'0');
+    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
+    let day = (bytes[8] - b'0') * 10 + (bytes[9] - b'0');
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+fn valid_quantity_shape(value: &str) -> bool {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    !head.is_empty()
+        && head.len() <= 12
+        && head.bytes().all(|byte| byte.is_ascii_digit())
+        && tail.is_none_or(|fraction| {
+            !fraction.is_empty()
+                && fraction.len() <= 3
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn create_body(input: &RfqCreateInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if key.is_empty() || key.len() > 200 {
+        return Err(invalid("Idempotency key is required."));
+    }
+    let title =
+        text_ok(&input.title).ok_or_else(|| invalid("Title needs at least 3 characters."))?;
+    let demand_evidence = text_ok(&input.demand_evidence)
+        .ok_or_else(|| invalid("Demand evidence needs at least 3 characters."))?;
+    if input.warehouse_id.is_empty() || input.warehouse_id.len() > 200 {
+        return Err(invalid("Choose a warehouse."));
+    }
+    if !valid_date(&input.needed_date) {
+        return Err(invalid("Choose a valid needed date."));
+    }
+    if !(1..=20).contains(&input.lines.len()) {
+        return Err(invalid("Add between 1 and 20 product lines."));
+    }
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        if line.product_id.is_empty() || line.product_id.len() > 200 {
+            return Err(invalid("Each line needs a product."));
+        }
+        if !valid_quantity_shape(&line.quantity) {
+            return Err(invalid(
+                "Quantity must be a number with up to 3 decimal places.",
+            ));
+        }
+        lines.push(serde_json::json!({
+            "productId": line.product_id,
+            "quantity": line.quantity,
+        }));
+    }
+    Ok(serde_json::json!({
+        "title": title,
+        "warehouseId": input.warehouse_id,
+        "neededDate": input.needed_date,
+        "demandEvidence": demand_evidence,
+        "lines": lines,
+    })
+    .to_string())
+}
+
+fn receipt_of(data: &Value) -> Result<RfqReceipt, SupplyError> {
+    let id = req_text(data, "id").filter(|value| !value.is_empty() && value.len() <= 200);
+    let version = req_minor(data, "version").filter(|value| (1..=MAX_SAFE).contains(value));
+    match (id, version) {
+        (Some(id), Some(version)) => Ok(RfqReceipt { id, version }),
+        _ => Err(SupplyError::Unavailable(
+            "malformed quotation request receipt".into(),
+        )),
+    }
 }
 
 fn array_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<(), SupplyError> {
@@ -391,6 +687,80 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 return Err(SupplyError::Unavailable("bill id mismatch".into()));
             }
             Ok(Some(bill))
+        })
+    }
+
+    fn list_availability<'a>(&'a self) -> Fut<'a, AvailabilityPage> {
+        Box::pin(async move {
+            let reply = self.get("/inventory/availability")?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SupplyError::Unavailable(error.to_string()))?;
+            let currency = root
+                .get("currency")
+                .and_then(Value::as_str)
+                .ok_or_else(|| SupplyError::Unavailable("missing currency".into()))?
+                .to_owned();
+            let rows = data_of(&reply.body)?.as_array().cloned().ok_or_else(|| {
+                SupplyError::Unavailable("missing availability in Supply response".into())
+            })?;
+            let items = rows
+                .iter()
+                .map(|row| {
+                    avail_of(row).ok_or_else(|| {
+                        SupplyError::Unavailable("malformed availability row".into())
+                    })
+                })
+                .collect::<Result<Vec<Availability>, SupplyError>>()?;
+            Ok(AvailabilityPage { items, currency })
+        })
+    }
+
+    fn list_movements<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, MovementPage> {
+        let cursor = cursor.map(str::to_owned);
+        Box::pin(async move {
+            if let Some(value) = cursor.as_deref() {
+                if value.is_empty() || value.len() > 400 || value.chars().any(char::is_control) {
+                    return Err(SupplyError::Invalid(
+                        "Use the cursor from the current movement page.".to_owned(),
+                    ));
+                }
+            }
+            let suffix = match cursor.as_deref() {
+                Some(value) => format!("/inventory/movements?cursor={}", escape(value)),
+                None => "/inventory/movements".to_owned(),
+            };
+            let reply = self.get(&suffix)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SupplyError::Unavailable(error.to_string()))?;
+            let next_cursor = match root.get("nextCursor") {
+                Some(Value::Null) => None,
+                Some(Value::String(value)) => Some(value.clone()),
+                _ => {
+                    return Err(SupplyError::Unavailable("missing nextCursor".into()));
+                }
+            };
+            let rows = data_of(&reply.body)?.as_array().cloned().ok_or_else(|| {
+                SupplyError::Unavailable("missing movements in Supply response".into())
+            })?;
+            let items = rows
+                .iter()
+                .map(|row| {
+                    movement_of(row)
+                        .ok_or_else(|| SupplyError::Unavailable("malformed movement row".into()))
+                })
+                .collect::<Result<Vec<Movement>, SupplyError>>()?;
+            Ok(MovementPage { items, next_cursor })
+        })
+    }
+
+    fn create_rfq<'a>(&'a self, input: &'a RfqCreateInput, key: &'a str) -> Fut<'a, RfqReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = create_body(&input, &key)?;
+            let reply = self.post("/procurement-rfqs", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            receipt_of(&data)
         })
     }
 }

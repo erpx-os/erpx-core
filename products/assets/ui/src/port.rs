@@ -42,6 +42,38 @@ pub struct WorkPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetDetailView {
+    pub asset: Asset,
+    pub version: i64,
+    pub custodian_id: String,
+    pub can_create: bool,
+    pub can_review: bool,
+    pub people: Vec<PersonOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceRequest {
+    pub expected_version: i64,
+    pub placement: String,
+    pub custodian_id: String,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceOutcome {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
     NotFound,
@@ -69,6 +101,32 @@ pub trait AssetsPort: Send + Sync {
     fn get_asset<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Asset>>;
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage>;
     fn get_work<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Work>>;
+
+    fn get_asset_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
+        let asset = self.get_asset(id);
+        Box::pin(async move {
+            Ok(asset.await?.map(|asset| AssetDetailView {
+                version: 0,
+                custodian_id: String::new(),
+                can_create: false,
+                can_review: false,
+                people: Vec::new(),
+                asset,
+            }))
+        })
+    }
+
+    fn place_asset<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a PlaceRequest,
+    ) -> Fut<'a, PlaceOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Custody assignment is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -180,6 +238,28 @@ impl<T: Transport> HttpAssetsPort<T> {
         self.send(suffix).map_err(FetchError::into_error)
     }
 
+    fn post(
+        &self,
+        suffix: &str,
+        idempotency_key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, AssetsError> {
+        if self.slug.is_empty() {
+            return Err(AssetsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), idempotency_key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(|message| AssetsError::Unavailable(message))?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(command_error(reply.status, &reply.body))
+    }
+
     fn get_opt(
         &self,
         suffix: &str,
@@ -221,6 +301,19 @@ impl FetchError {
                 _ => AssetsError::Unavailable(message),
             },
         }
+    }
+}
+
+fn command_error(status: u16, body: &str) -> AssetsError {
+    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
+    match status {
+        401 | 403 => AssetsError::Unauthorized,
+        404 => AssetsError::NotFound,
+        409 => AssetsError::Invalid(format!(
+            "{message} Refresh to load the current record, then try again."
+        )),
+        400 | 422 => AssetsError::Invalid(message),
+        _ => AssetsError::Unavailable(message),
     }
 }
 
@@ -308,6 +401,17 @@ fn asset_of(row: &Value) -> Result<Asset, AssetsError> {
     })
 }
 
+fn person_of(row: &Value) -> Result<PersonOption, AssetsError> {
+    Ok(PersonOption {
+        id: req_text(row, "id", "person")?,
+        name: req_text(row, "name", "person")?,
+    })
+}
+
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
 fn work_of(row: &Value) -> Result<Work, AssetsError> {
     let id = req_text(row, "id", "work")?;
     if id.is_empty() {
@@ -373,6 +477,113 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Unavailable("asset id mismatch".into()));
             }
             Ok(Some(asset))
+        })
+    }
+
+    fn get_asset_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("asset id is required".into()));
+            }
+            let suffix = format!("/assets?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ASSET_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let asset_row = row_of(&data, "asset", "asset")?;
+            let asset = asset_of(asset_row)?;
+            if asset.id != id {
+                return Err(AssetsError::Unavailable("asset id mismatch".into()));
+            }
+            let version = req_minor(asset_row, "version", "asset")?;
+            if version < 1 {
+                return Err(malformed("asset"));
+            }
+            let can_create = data
+                .get("canCreate")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("asset"))?;
+            let can_review = asset_row
+                .get("can_review")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("asset"))?;
+            let people = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing people list".into()))?
+                .iter()
+                .map(person_of)
+                .collect::<Result<Vec<PersonOption>, AssetsError>>()?;
+            Ok(Some(AssetDetailView {
+                custodian_id: opt_text(asset_row, "custodian_id", "asset")?,
+                people,
+                can_create,
+                can_review,
+                version,
+                asset,
+            }))
+        })
+    }
+
+    fn place_asset<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a PlaceRequest,
+    ) -> Fut<'a, PlaceOutcome> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("asset id is required".into()));
+            }
+            if request.expected_version < 1 {
+                return Err(AssetsError::Invalid(
+                    "Refresh to load the current asset version.".into(),
+                ));
+            }
+            if request.custodian_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose a custodian.".into()));
+            }
+            if request.placement.trim().chars().count() < 2
+                || request.placement.trim().chars().count() > 200
+            {
+                return Err(AssetsError::Invalid(
+                    "Enter a placement between 2 and 200 characters.".into(),
+                ));
+            }
+            if request.reason.trim().chars().count() < 3
+                || request.reason.trim().chars().count() > 2000
+            {
+                return Err(AssetsError::Invalid(
+                    "Enter a reason between 3 and 2000 characters.".into(),
+                ));
+            }
+            if request.idempotency_key.trim().is_empty()
+                || request.idempotency_key.len() > 180
+            {
+                return Err(AssetsError::Invalid(
+                    "Use a valid command key for this action.".into(),
+                ));
+            }
+            let body = format!(
+                "{{\"id\":{},\"action\":\"place\",\"expectedVersion\":{},\"placement\":{},\"custodianId\":{},\"reason\":{}}}",
+                quoted(id),
+                request.expected_version,
+                quoted(request.placement.trim()),
+                quoted(request.custodian_id.trim()),
+                quoted(request.reason.trim()),
+            );
+            let reply = self.post("/assets", &request.idempotency_key, &body)?;
+            let data = data_of(&reply.body)?;
+            let outcome = PlaceOutcome {
+                id: req_text(&data, "id", "asset command")?,
+                version: req_minor(&data, "version", "asset command")?,
+                status: req_text(&data, "status", "asset command")?,
+            };
+            if outcome.id != id
+                || request.expected_version.checked_add(1) != Some(outcome.version)
+            {
+                return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+            }
+            Ok(outcome)
         })
     }
 

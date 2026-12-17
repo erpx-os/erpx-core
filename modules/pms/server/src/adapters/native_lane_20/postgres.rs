@@ -91,7 +91,7 @@ impl PropertyReadinessRead for PgPropertyReadinessRead {
 /// Room-summary projection: the retired TS `roomSummary` statement, with the
 /// Company scope pushed into a `pms_properties` join and each optional filter
 /// bound once instead of twice. The stay-existence witness is unchanged.
-pub const ROOM_SUMMARY_SQL: &str = r#"SELECT count(*)::integer total, count(*) FILTER (WHERE r.data_json::jsonb->>'active'='true')::integer active, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='dirty')::integer dirty, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='clean')::integer clean, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='inspected')::integer inspected, count(*) FILTER (WHERE r.data_json::jsonb->>'dnd'='true')::integer dnd, count(*) FILTER (WHERE EXISTS(SELECT 1 FROM pms_records st WHERE st.property_id=r.property_id AND st.kind='stay' AND st.data_json::jsonb->>'roomId'=r.id AND st.data_json::jsonb->>'state'='in_house'))::integer occupied FROM pms_records r JOIN pms_properties p ON p.id=r.property_id AND p.company_id=$1 WHERE r.property_id=$2 AND r.kind='room' AND ($3='' OR r.data_json::jsonb->>'cleanliness'=$3) AND ($4='' OR position(lower($4) in lower(concat_ws(' ',r.id,r.data_json::jsonb->>'number',r.data_json::jsonb->>'building',r.data_json::jsonb->>'floor')))>0) AND ($5='' OR r.data_json::jsonb->>'building'=$5) AND ($6='' OR r.data_json::jsonb->>'floor'=$6) AND ($7='' OR r.data_json::jsonb->>'typeId'=$7)"#;
+pub const ROOM_SUMMARY_SQL: &str = r#"SELECT count(*)::bigint total, count(*) FILTER (WHERE r.data_json::jsonb->>'active'='true')::bigint active, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='dirty')::bigint dirty, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='clean')::bigint clean, count(*) FILTER (WHERE r.data_json::jsonb->>'cleanliness'='inspected')::bigint inspected, count(*) FILTER (WHERE r.data_json::jsonb->>'dnd'='true')::bigint dnd, count(*) FILTER (WHERE EXISTS(SELECT 1 FROM pms_records st WHERE st.property_id=r.property_id AND st.kind='stay' AND st.data_json::jsonb->>'roomId'=r.id AND st.data_json::jsonb->>'state'='in_house'))::bigint occupied FROM pms_records r JOIN pms_properties p ON p.id=r.property_id AND p.company_id=$1 WHERE r.property_id=$2 AND r.kind='room' AND ($3='' OR r.data_json::jsonb->>'cleanliness'=$3) AND ($4='' OR position(lower($4) in lower(concat_ws(' ',r.id,r.data_json::jsonb->>'number',r.data_json::jsonb->>'building',r.data_json::jsonb->>'floor')))>0) AND ($5='' OR r.data_json::jsonb->>'building'=$5) AND ($6='' OR r.data_json::jsonb->>'floor'=$6) AND ($7='' OR r.data_json::jsonb->>'typeId'=$7)"#;
 
 pub struct PgRoomSummaryRead {
     pool: DatabasePool,
@@ -354,5 +354,19 @@ impl CalendarRead for PgCalendarRead {
                 PgTransactionError::Persistence(_) => super::domain::configuration_unavailable(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ROOM_SUMMARY_SQL;
+
+    #[test]
+    fn room_summary_counts_decode_as_i64() {
+        assert_eq!(ROOM_SUMMARY_SQL.matches("::bigint").count(), 7);
+        assert!(!ROOM_SUMMARY_SQL.contains("::integer"));
+        for alias in ["total", "active", "dirty", "clean", "inspected", "dnd", "occupied"] {
+            assert!(ROOM_SUMMARY_SQL.contains(&format!("::bigint {alias}")), "{alias}");
+        }
     }
 }

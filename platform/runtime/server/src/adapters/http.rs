@@ -1794,20 +1794,55 @@ mod tests {
         }
     }
 
+    fn inventory_count(track: &str) -> usize {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../migrations/postgres")
+            .join(track);
+        let count = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sql"))
+            .count();
+        assert!(count > 0, "empty migration inventory for {track}");
+        count
+    }
+
+    fn inventory_counts() -> (usize, usize, usize, usize, i64) {
+        let control = inventory_count("control");
+        let control_read = inventory_count("control-read");
+        let holding_write = inventory_count("holding-write");
+        let holding_read = inventory_count("holding-read");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../migrations/postgres/holding-write");
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("1114_")),
+            "missing 1114 holding-write migration"
+        );
+        let total = (control + control_read + holding_write + holding_read) as i64;
+        (control, control_read, holding_write, holding_read, total)
+    }
+
     #[test]
     fn schema_aggregation_distinct_fully_applied_is_ready_at_total() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
         let probes = [
-            track_probe(44, Some(44), true, &["control"]),
-            track_probe(2, Some(2), true, &["control_read"]),
-            track_probe(426, Some(426), true, &["holding"]),
-            track_probe(3, Some(3), true, &["holding_read"]),
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(control_read), true, &["control_read"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(holding_read), true, &["holding_read"]),
         ];
         assert_eq!(
             aggregate_schema(&probes),
             ClientSchema {
-                schema_version: 475,
-                schema_min: 475,
-                schema_max: 475,
+                schema_version: total,
+                schema_min: total,
+                schema_max: total,
                 ready: true,
             }
         );
@@ -1815,50 +1850,54 @@ mod tests {
 
     #[test]
     fn schema_aggregation_aliased_databases_are_capped_and_not_ready() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
+        let writes_only = (control + holding_write) as i64;
         let inflated = [
-            track_probe(44, Some(44), true, &["control"]),
-            track_probe(2, Some(44), true, &["control"]),
-            track_probe(426, Some(426), true, &["holding"]),
-            track_probe(3, Some(426), true, &["holding"]),
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(control), true, &["control"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(holding_write), true, &["holding"]),
         ];
         let schema = aggregate_schema(&inflated);
-        assert_eq!(schema.schema_version, 475);
-        assert_eq!((schema.schema_min, schema.schema_max), (475, 475));
+        assert_eq!(schema.schema_version, total);
+        assert_eq!((schema.schema_min, schema.schema_max), (total, total));
         assert!(!schema.ready);
         let unmigrated = [
-            track_probe(44, Some(44), true, &["control"]),
-            track_probe(2, Some(0), false, &["control"]),
-            track_probe(426, Some(426), true, &["holding"]),
-            track_probe(3, Some(0), false, &["holding"]),
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(0), false, &["control"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(0), false, &["holding"]),
         ];
         let schema = aggregate_schema(&unmigrated);
-        assert_eq!(schema.schema_version, 470);
+        assert_eq!(schema.schema_version, writes_only);
         assert!(!schema.ready);
         assert!(schema.schema_version <= schema.schema_max);
     }
 
     #[test]
     fn schema_aggregation_distinct_unmigrated_reads_and_strays() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
+        let writes_only = (control + holding_write) as i64;
         let probes = [
-            track_probe(44, Some(44), true, &["control"]),
-            track_probe(2, Some(0), false, &["control_read"]),
-            track_probe(426, Some(426), true, &["holding"]),
-            track_probe(3, Some(0), false, &["holding_read"]),
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(0), false, &["control_read"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(0), false, &["holding_read"]),
         ];
         let schema = aggregate_schema(&probes);
-        assert_eq!(schema.schema_version, 470);
-        assert_eq!((schema.schema_min, schema.schema_max), (475, 475));
+        assert_eq!(schema.schema_version, writes_only);
+        assert_eq!((schema.schema_min, schema.schema_max), (total, total));
         assert!(!schema.ready);
         let stray = [track_probe(2, Some(999), true, &["only"])];
         assert_eq!(aggregate_schema(&stray).schema_version, 2);
         let missing = [
-            track_probe(44, Some(44), true, &["control"]),
+            track_probe(control, Some(control), true, &["control"]),
             track_probe(0, None, false, &["missing"]),
         ];
         let schema = aggregate_schema(&missing);
         assert_eq!(
             (schema.schema_version, schema.schema_min, schema.schema_max),
-            (44, 44, 44)
+            (control as i64, control as i64, control as i64)
         );
         assert!(!schema.ready);
         assert_eq!(aggregate_schema(&[]), ClientSchema::unready());

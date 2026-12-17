@@ -4,7 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::registry::Registry;
+use crate::registry::{Registry, TrustPort};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write as _;
@@ -66,6 +66,15 @@ impl From<serde_json::Error> for StoreError {
 
 pub trait RegistryStore {
     fn load(&self) -> Result<Option<Registry>, StoreError>;
+    fn load_revalidated(&self, trust: &dyn TrustPort) -> Result<Option<Registry>, StoreError> {
+        let mut registry = self.load()?;
+        if let Some(registry) = registry.as_mut()
+            && !registry.revalidate_all(trust).is_empty()
+        {
+            self.save(registry)?;
+        }
+        Ok(registry)
+    }
     fn save(&self, registry: &Registry) -> Result<(), StoreError>;
 }
 
@@ -110,6 +119,7 @@ impl RegistryStore for FileStore {
     }
 
     fn save(&self, registry: &Registry) -> Result<(), StoreError> {
+        registry.validate()?;
         let snapshot = Snapshot {
             format: FORMAT,
             registry,

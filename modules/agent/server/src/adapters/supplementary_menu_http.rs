@@ -1,9 +1,13 @@
 use crate::application::supplementary_menu::{
-    MenuPublishGate, MenuPublishInput, SupplementaryMenuPorts, parse_menu_definition,
-    publish_initial_menu_definition, publish_menu_definition,
+    MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
+    MenuSubmissionInput, MenuSubmissionRecord, SupplementaryMenuPorts, gate_menu_publish,
+    parse_menu_definition, publish_initial_menu_definition, publish_menu_definition,
+    submit_menu_submission, validate_menu_definition, validate_menu_submission,
 };
-use crate::domain::menu_impact::MenuHumanDecision;
-use crate::domain::supplementary_menu::MenuDefinition;
+use crate::domain::menu_impact::{MenuHumanDecision, classify_menu_impact};
+use crate::domain::supplementary_menu::{
+    MenuDefinition, MenuDefinitionState, ValidatedMenuSubmission,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode,
@@ -39,6 +43,27 @@ pub struct MenuPublishHttpInput {
     pub version_in_use: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuReviewDecisionHttpInput {
+    pub decision: MenuHumanDecision,
+    pub version_in_use: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuSubmissionContext {
+    pub actor_id: Option<String>,
+    pub company_id: String,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuSubmissionHttpInput {
+    pub expected_version: i64,
+    pub values: Value,
+}
+
 pub struct SupplementaryMenuPublishHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -52,6 +77,31 @@ pub struct SupplementaryMenuPendingReviewHttpRequest<'a> {
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
     pub menu_id: &'a str,
+}
+
+pub struct SupplementaryMenuPublishedHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+}
+
+pub struct SupplementaryMenuReviewDecisionHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub key: &'a str,
+    pub input: MenuReviewDecisionHttpInput,
+}
+
+pub struct SupplementaryMenuSubmissionHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub key: &'a str,
+    pub input: MenuSubmissionHttpInput,
 }
 
 pub trait SupplementaryMenuHttpBackend: Send + Sync {
@@ -69,6 +119,30 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuPendingReviewHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, Option<(MenuDefinition, MenuPublishGate)>>;
+
+    fn published<'a>(
+        &'a self,
+        request: SupplementaryMenuPublishedHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Option<MenuDefinition>> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn review_decision<'a>(
+        &'a self,
+        request: SupplementaryMenuReviewDecisionHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, MenuPublishGate> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn submit<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, ValidatedMenuSubmission> {
+        let _ = request;
+        Box::pin(async move { Err(submission_unavailable()) })
+    }
 }
 
 pub struct SupplementaryMenuHttpTarget {
@@ -122,6 +196,54 @@ fn pending_not_found() -> BusinessError {
         FailureKind::NotFound,
         "MENU_PUBLISH_PENDING_NOT_FOUND",
         "No pending supplementary menu review exists for this menu.",
+    )
+}
+
+fn published_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_PUBLISHED_NOT_FOUND",
+        "No published supplementary menu exists for this menu.",
+    )
+}
+
+fn no_published_version() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_PUBLISH_NO_PUBLISHED_VERSION",
+        "Publish a supplementary menu only after a published version exists to classify against.",
+    )
+}
+
+fn stored_assessment_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MENU_PUBLISH_STORED_ASSESSMENT_MISMATCH",
+        "The pending supplementary menu draft no longer matches the review recorded for it; review it again before deciding.",
+    )
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPLEMENTARY_MENU_UNAVAILABLE",
+        "The native supplementary menu service is unavailable.",
+    )
+}
+
+fn submission_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "MENU_SUBMISSION_UNAUTHENTICATED",
+        "Sign in before submitting a supplementary menu form.",
+    )
+}
+
+fn submission_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE",
+        "Supplementary menu form submission persistence is unavailable.",
     )
 }
 
@@ -313,6 +435,205 @@ pub async fn pending_review_http<P: SupplementaryMenuPorts>(
     ports.pending_review(menu_id, &context.company_id).await
 }
 
+fn parse_review_decision_input(body: &Value) -> Result<MenuReviewDecisionHttpInput, BusinessError> {
+    let object = body.as_object().ok_or_else(invalid)?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if !keys.is_subset(&BTreeSet::from(["decision", "versionInUse"])) {
+        return Err(invalid());
+    }
+    let decision_text = object
+        .get("decision")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    let decision: MenuHumanDecision =
+        serde_json::from_value(Value::String(decision_text.to_owned())).map_err(|_| invalid())?;
+    if !matches!(
+        decision,
+        MenuHumanDecision::PublishApproved | MenuHumanDecision::PublishDenied
+    ) {
+        return Err(invalid());
+    }
+    let version_in_use = object
+        .get("versionInUse")
+        .and_then(Value::as_i64)
+        .ok_or_else(invalid)?;
+    if version_in_use < 0 {
+        return Err(invalid());
+    }
+    Ok(MenuReviewDecisionHttpInput {
+        decision,
+        version_in_use,
+    })
+}
+
+pub async fn published_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+) -> Result<Option<MenuDefinition>, P::Error> {
+    require_actor::<P>(context)?;
+    let found = ports.published(menu_id, &context.company_id).await?;
+    if let Some(definition) = &found {
+        if definition.company_id != context.company_id {
+            return Ok(None);
+        }
+        validate_menu_definition(definition, &context.approved_extension_fields)?;
+    }
+    Ok(found)
+}
+
+pub async fn review_decision_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+    input: &MenuReviewDecisionHttpInput,
+) -> Result<MenuPublishGate, P::Error> {
+    require_actor::<P>(context)?;
+    let (stored, stored_gate) = ports
+        .pending_review(menu_id, &context.company_id)
+        .await?
+        .ok_or_else(|| pending_not_found().into())?;
+    if stored.id != menu_id {
+        return Err(pending_not_found().into());
+    }
+    if stored.company_id != context.company_id {
+        return Err(company_mismatch().into());
+    }
+    validate_menu_definition(&stored, &context.approved_extension_fields)?;
+    let published = ports
+        .published(&stored.id, &stored.company_id)
+        .await?
+        .ok_or_else(|| no_published_version().into())?;
+    validate_menu_definition(&published, &context.approved_extension_fields)?;
+    if classify_menu_impact(&published, &stored) != stored_gate.assessment {
+        return Err(stored_assessment_mismatch().into());
+    }
+    let record = if stored_gate.decision == MenuHumanDecision::PublishDenied {
+        stored_gate.assessment.clone().decide(
+            MenuHumanDecision::PublishDenied,
+            stored_gate.actor_id.clone(),
+            stored_gate.version_in_use,
+        )
+    } else {
+        stored_gate.assessment.clone().decide(
+            input.decision,
+            context.actor_id.clone(),
+            input.version_in_use,
+        )
+    };
+    let gate = gate_menu_publish(
+        &stored_gate.assessment,
+        &record,
+        context.has_publish_permission,
+    );
+    match gate.outcome {
+        MenuPublishOutcome::Denied => {
+            if gate.reason == MenuPublishGateReason::PublishDenied
+                && gate
+                    .actor_id
+                    .as_deref()
+                    .is_some_and(|actor| !actor.trim().is_empty())
+            {
+                ports.save_pending_review(&stored, &gate).await?;
+            }
+            Ok(gate)
+        }
+        MenuPublishOutcome::RequiresReview => {
+            ports.save_pending_review(&stored, &gate).await?;
+            Ok(gate)
+        }
+        MenuPublishOutcome::Allowed => {
+            let mut definition = stored;
+            definition.state = MenuDefinitionState::Published;
+            ports.save_published(&definition, &gate).await?;
+            Ok(gate)
+        }
+    }
+}
+
+fn require_submission_actor<P: SupplementaryMenuPorts>(
+    context: &MenuSubmissionContext,
+) -> Result<(), P::Error> {
+    let actor = context
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if actor.is_none() || context.company_id.trim().is_empty() {
+        return Err(submission_unauthenticated().into());
+    }
+    Ok(())
+}
+
+fn submission_input(
+    context: &MenuSubmissionContext,
+    menu_id: &str,
+    input: &MenuSubmissionHttpInput,
+) -> MenuSubmissionInput {
+    MenuSubmissionInput {
+        menu_id: menu_id.to_owned(),
+        company_id: context.company_id.clone(),
+        expected_version: input.expected_version,
+        approved_extension_fields: context.approved_extension_fields.clone(),
+        actor_roles: context.actor_roles.clone(),
+        authorized_fields: context.authorized_fields.clone(),
+        submission: input.values.clone(),
+    }
+}
+
+pub async fn validated_submission_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuSubmissionContext,
+    menu_id: &str,
+    input: &MenuSubmissionHttpInput,
+) -> Result<ValidatedMenuSubmission, P::Error> {
+    require_submission_actor::<P>(context)?;
+    validate_menu_submission(ports, &submission_input(context, menu_id, input)).await
+}
+
+pub async fn submit_menu_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuSubmissionContext,
+    menu_id: &str,
+    input: &MenuSubmissionHttpInput,
+    idempotency_key: &str,
+) -> Result<ValidatedMenuSubmission, P::Error> {
+    require_submission_actor::<P>(context)?;
+    let actor_id = context
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    submit_menu_submission(
+        ports,
+        &submission_input(context, menu_id, input),
+        actor_id,
+        idempotency_key,
+    )
+    .await
+}
+
+fn parse_submission_input(body: &Value) -> Result<MenuSubmissionHttpInput, BusinessError> {
+    let object = body.as_object().ok_or_else(invalid)?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if !keys.is_subset(&BTreeSet::from(["expectedVersion", "values"])) {
+        return Err(invalid());
+    }
+    let expected_version = object
+        .get("expectedVersion")
+        .and_then(Value::as_i64)
+        .ok_or_else(invalid)?;
+    let values = object
+        .get("values")
+        .filter(|value| value.is_object())
+        .ok_or_else(invalid)?
+        .clone();
+    Ok(MenuSubmissionHttpInput {
+        expected_version,
+        values,
+    })
+}
+
 pub fn supplementary_menu_http_router(
     targets: Vec<SupplementaryMenuHttpTarget>,
 ) -> Result<Router, BusinessError> {
@@ -343,6 +664,18 @@ pub fn supplementary_menu_http_router(
         .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/pending-review",
             get(pending_review),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/published",
+            get(published),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/pending-review/decisions",
+            post(review_decision),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/submissions",
+            post(submission),
         )
         .with_state(Arc::new(SupplementaryMenuHttpState {
             targets: configured,
@@ -458,6 +791,157 @@ async fn pending_review(
     }
 }
 
+fn valid_menu_id(menu_id: &str) -> bool {
+    !menu_id.is_empty() && menu_id.len() <= 180 && !menu_id.chars().any(char::is_control)
+}
+
+async fn published(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let found = target
+            .backend
+            .published(SupplementaryMenuPublishedHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+            })
+            .await?
+            .ok_or_else(published_not_found)?;
+        Ok(serde_json::json!({"data": {
+            "definition": serde_json::to_value(found).map_err(|_| invalid())?
+        }}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn decode_review_decision(
+    request: Request,
+) -> Result<MenuReviewDecisionHttpInput, BusinessError> {
+    if request.uri().query().is_some() {
+        return Err(invalid());
+    }
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    parse_review_decision_input(&body)
+}
+
+async fn review_decision(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let key = unique_header(&headers, KEY_HEADER)?
+            .and_then(|value| CommandKey::new(&value).ok())
+            .ok_or_else(invalid)?;
+        let input = decode_review_decision(request).await?;
+        let gate = target
+            .backend
+            .review_decision(SupplementaryMenuReviewDecisionHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                key: key.as_str(),
+                input,
+            })
+            .await?;
+        Ok(serde_json::json!({"data": serde_json::to_value(gate).map_err(|_| invalid())?}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn decode_submission(request: Request) -> Result<MenuSubmissionHttpInput, BusinessError> {
+    if request.uri().query().is_some() {
+        return Err(invalid());
+    }
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    parse_submission_input(&body)
+}
+
+fn validated_submission_json(validated: &ValidatedMenuSubmission) -> Value {
+    let values: BTreeMap<String, Value> = validated
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_json()))
+        .collect();
+    let extension_values: BTreeMap<String, Value> = validated
+        .extension_values
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_json()))
+        .collect();
+    serde_json::json!({
+        "menuId": validated.menu_id,
+        "companyId": validated.company_id,
+        "version": validated.version,
+        "collection": validated.collection,
+        "values": values,
+        "extensionValues": extension_values,
+    })
+}
+
+async fn submission(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let key = unique_header(&headers, KEY_HEADER)?
+            .and_then(|value| CommandKey::new(&value).ok())
+            .ok_or_else(invalid)?;
+        let input = decode_submission(request).await?;
+        let validated = target
+            .backend
+            .submit(SupplementaryMenuSubmissionHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                key: key.as_str(),
+                input,
+            })
+            .await?;
+        Ok(serde_json::json!({"data": validated_submission_json(&validated)}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,11 +950,14 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[derive(Default)]
     struct Fake {
         published: Option<MenuDefinition>,
         published_gate: Option<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
         draft: Option<MenuDraftRecord>,
+        submissions: Vec<MenuSubmissionRecord>,
+        deny_submission: bool,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -514,13 +1001,11 @@ mod tests {
         ) -> Result<(), BusinessError> {
             self.published = Some(value.clone());
             self.published_gate = Some(gate.clone());
+            self.pending = None;
             Ok(())
         }
 
-        async fn save_draft(
-            &mut self,
-            draft: &MenuDraftRecord,
-        ) -> Result<(), BusinessError> {
+        async fn save_draft(&mut self, draft: &MenuDraftRecord) -> Result<(), BusinessError> {
             self.draft = Some(draft.clone());
             Ok(())
         }
@@ -530,12 +1015,20 @@ mod tests {
             menu_id: &str,
             company_id: &str,
         ) -> Result<Option<MenuDraftRecord>, BusinessError> {
-            Ok(self
-                .draft
-                .clone()
-                .filter(|value| {
-                    value.definition.id == menu_id && value.definition.company_id == company_id
-                }))
+            Ok(self.draft.clone().filter(|value| {
+                value.definition.id == menu_id && value.definition.company_id == company_id
+            }))
+        }
+
+        async fn save_submission(
+            &mut self,
+            record: &MenuSubmissionRecord,
+        ) -> Result<(), BusinessError> {
+            if self.deny_submission {
+                return Err(submission_unavailable());
+            }
+            self.submissions.push(record.clone());
+            Ok(())
         }
     }
 
@@ -578,6 +1071,55 @@ mod tests {
                 let context = self.context.lock().await.clone();
                 let mut store = self.store.lock().await;
                 pending_review_http(&mut *store, &context, request.menu_id).await
+            })
+        }
+
+        fn published<'a>(
+            &'a self,
+            request: SupplementaryMenuPublishedHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, Option<MenuDefinition>> {
+            Box::pin(async move {
+                let context = self.context.lock().await.clone();
+                let mut store = self.store.lock().await;
+                published_http(&mut *store, &context, request.menu_id).await
+            })
+        }
+
+        fn review_decision<'a>(
+            &'a self,
+            request: SupplementaryMenuReviewDecisionHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, MenuPublishGate> {
+            Box::pin(async move {
+                self.keys.lock().unwrap().push(request.key.to_owned());
+                let context = self.context.lock().await.clone();
+                let mut store = self.store.lock().await;
+                review_decision_http(&mut *store, &context, request.menu_id, &request.input).await
+            })
+        }
+
+        fn submit<'a>(
+            &'a self,
+            request: SupplementaryMenuSubmissionHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, ValidatedMenuSubmission> {
+            Box::pin(async move {
+                self.keys.lock().unwrap().push(request.key.to_owned());
+                let publish = self.context.lock().await.clone();
+                let context = MenuSubmissionContext {
+                    actor_id: publish.actor_id.clone(),
+                    company_id: publish.company_id.clone(),
+                    approved_extension_fields: publish.approved_extension_fields.clone(),
+                    actor_roles: ["managers".to_owned()].into_iter().collect(),
+                    authorized_fields: ["note".to_owned()].into_iter().collect(),
+                };
+                let mut store = self.store.lock().await;
+                submit_menu_http(
+                    &mut *store,
+                    &context,
+                    request.menu_id,
+                    &request.input,
+                    request.key,
+                )
+                .await
             })
         }
     }
@@ -663,6 +1205,7 @@ mod tests {
                 published_gate: None,
                 pending: None,
                 draft: None,
+                ..Default::default()
             })),
             context: Arc::new(tokio::sync::Mutex::new(context())),
             keys: Arc::new(Mutex::new(Vec::new())),
@@ -718,6 +1261,7 @@ mod tests {
             published_gate: None,
             pending: None,
             draft: None,
+            ..Default::default()
         }));
         let ctx = Arc::new(tokio::sync::Mutex::new(context()));
         let keys = Arc::new(Mutex::new(Vec::new()));
@@ -849,6 +1393,549 @@ mod tests {
         assert_eq!(reread_published(&store).await.unwrap().version, 2);
 
         assert_eq!(keys.lock().unwrap().len(), 8);
+        server.abort();
+    }
+
+    fn get_published(menu_id: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/agent/supplementary-menus/{menu_id}/published HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn review_body(decision: &str, version_in_use: i64) -> String {
+        serde_json::json!({"decision": decision, "versionInUse": version_in_use}).to_string()
+    }
+
+    fn review_path(menu_id: &str) -> String {
+        format!(
+            "/api/v1/holdings/acme/agent/supplementary-menus/{menu_id}/pending-review/decisions"
+        )
+    }
+
+    fn seeded_definition(version: i64, title: &str, published: bool) -> MenuDefinition {
+        let mut definition = parse_menu_definition(
+            &draft(version, title, true, "ext_shift_records"),
+            &context().approved_extension_fields,
+        )
+        .unwrap();
+        if published {
+            definition.state = MenuDefinitionState::Published;
+        }
+        definition
+    }
+
+    async fn seed_low_pending(store: &Arc<tokio::sync::Mutex<Fake>>) {
+        let published = seeded_definition(2, "Shift notes", true);
+        let pending = seeded_definition(3, "Shift notes v3", false);
+        let assessment = classify_menu_impact(&published, &pending);
+        let record =
+            assessment
+                .clone()
+                .decide(MenuHumanDecision::Pending, Some("editor-1".to_owned()), 2);
+        let gate = gate_menu_publish(&assessment, &record, true);
+        let mut store = store.lock().await;
+        store.published = Some(published);
+        store.pending = Some((pending, gate));
+    }
+
+    async fn serve_review_backend(
+        store: Arc<tokio::sync::Mutex<Fake>>,
+        ctx: Arc<tokio::sync::Mutex<MenuPublishContext>>,
+        keys: Arc<Mutex<Vec<String>>>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let backend: Arc<dyn SupplementaryMenuHttpBackend> = Arc::new(Backend {
+            store,
+            context: ctx,
+            keys,
+        });
+        let router = supplementary_menu_http_router(vec![SupplementaryMenuHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        (addr, server)
+    }
+
+    #[test]
+    fn parse_review_rejects_claims_and_nonterminal_decisions() {
+        let base = serde_json::json!({"decision": "publish-approved", "versionInUse": 2});
+        assert!(parse_review_decision_input(&base).is_ok());
+        assert!(
+            parse_review_decision_input(
+                &serde_json::json!({"decision": "publish-denied", "versionInUse": 2})
+            )
+            .is_ok()
+        );
+        for field in ["actorId", "companyId", "hasPublishPermission"] {
+            let mut claimed = base.clone();
+            claimed[field] = serde_json::json!("forged");
+            assert!(parse_review_decision_input(&claimed).is_err(), "{field}");
+        }
+        for decision in ["pending", "sent-for-review", "approve-please"] {
+            let body = serde_json::json!({"decision": decision, "versionInUse": 2});
+            assert!(parse_review_decision_input(&body).is_err(), "{decision}");
+        }
+        assert!(
+            parse_review_decision_input(&serde_json::json!({"decision": "publish-approved"}))
+                .is_err()
+        );
+        assert!(
+            parse_review_decision_input(
+                &serde_json::json!({"decision": "publish-approved", "versionInUse": -1})
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_review_and_published_flow_scoped_and_fail_closed() {
+        let store = Arc::new(tokio::sync::Mutex::new(Fake {
+            published: None,
+            published_gate: None,
+            pending: None,
+            draft: None,
+            ..Default::default()
+        }));
+        seed_low_pending(&store).await;
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store.clone(), ctx.clone(), keys.clone()).await;
+        let path = review_path("menu-shift-record");
+
+        let (status, body) = http(addr, get_published("menu-shift-record")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["definition"]["version"], 2);
+        assert_eq!(body["data"]["definition"]["state"], "published");
+
+        let (status, body) = http(addr, get_published("menu-missing")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISHED_NOT_FOUND");
+
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-1", &review_body("publish-approved", 99)),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["outcome"], "denied");
+        assert_eq!(body["data"]["reason"], "identity-mismatch");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+
+        ctx.lock().await.has_publish_permission = false;
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-2", &review_body("publish-approved", 2)),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["outcome"], "denied");
+        assert_eq!(body["data"]["reason"], "missing-publish-permission");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+        ctx.lock().await.has_publish_permission = true;
+
+        ctx.lock().await.actor_id = None;
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-3", &review_body("publish-approved", 2)),
+        )
+        .await;
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISH_UNAUTHENTICATED");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+        ctx.lock().await.actor_id = Some("editor-1".to_owned());
+
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-4", &review_body("publish-denied", 2)),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["outcome"], "denied");
+        assert_eq!(body["data"]["reason"], "publish-denied");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+        let (status, body) = http(addr, get_pending("menu-shift-record")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["gate"]["outcome"], "denied");
+        assert_eq!(body["data"]["gate"]["reason"], "publish-denied");
+        assert_eq!(body["data"]["gate"]["decision"], "publish-denied");
+        assert_eq!(body["data"]["gate"]["actorId"], "editor-1");
+        assert_eq!(body["data"]["definition"]["version"], 3);
+
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-5", &review_body("publish-approved", 2)),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["outcome"], "denied");
+        assert_eq!(body["data"]["reason"], "publish-denied");
+        assert_eq!(body["data"]["decision"], "publish-denied");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+
+        let (status, body) = http(addr, get_pending("menu-shift-record")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["gate"]["decision"], "publish-denied");
+
+        ctx.lock().await.company_id = "company-two".to_owned();
+        let (status, body) = http(addr, get_published("menu-shift-record")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISHED_NOT_FOUND");
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-6", &review_body("publish-approved", 3)),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISH_PENDING_NOT_FOUND");
+        ctx.lock().await.company_id = "company".to_owned();
+
+        let binding = keys.lock().unwrap();
+        let recorded: Vec<&str> = binding.iter().map(String::as_str).collect();
+        assert_eq!(
+            recorded,
+            [
+                "review-key-1",
+                "review-key-2",
+                "review-key-3",
+                "review-key-4",
+                "review-key-5",
+                "review-key-6"
+            ]
+        );
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_review_fails_closed_on_tampered_or_unapproved_pending() {
+        let store = Arc::new(tokio::sync::Mutex::new(Fake {
+            published: None,
+            published_gate: None,
+            pending: None,
+            draft: None,
+            ..Default::default()
+        }));
+        seed_low_pending(&store).await;
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store.clone(), ctx.clone(), keys.clone()).await;
+        let path = review_path("menu-shift-record");
+
+        {
+            let mut store = store.lock().await;
+            store.pending.as_mut().unwrap().1.assessment.content_hash = "0".repeat(64);
+        }
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-t1", &review_body("publish-approved", 2)),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body["error"]["code"],
+            "MENU_PUBLISH_STORED_ASSESSMENT_MISMATCH"
+        );
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+
+        seed_low_pending(&store).await;
+        {
+            let mut store = store.lock().await;
+            store.pending.as_mut().unwrap().0.fields[0].extension_field = "shift.other".to_owned();
+        }
+        let (status, body) = http(
+            addr,
+            post(&path, "review-key-t2", &review_body("publish-approved", 2)),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(reread_published(&store).await.unwrap().version, 2);
+        server.abort();
+    }
+
+    fn submission_context() -> MenuSubmissionContext {
+        MenuSubmissionContext {
+            actor_id: Some("editor-1".to_owned()),
+            company_id: "company".to_owned(),
+            approved_extension_fields: context().approved_extension_fields,
+            actor_roles: ["managers".to_owned()].into_iter().collect(),
+            authorized_fields: ["note".to_owned()].into_iter().collect(),
+        }
+    }
+
+    fn submission_input(expected_version: i64, values: Value) -> MenuSubmissionHttpInput {
+        MenuSubmissionHttpInput {
+            expected_version,
+            values,
+        }
+    }
+
+    fn submission_body(expected_version: i64, values: Value) -> String {
+        serde_json::json!({"expectedVersion": expected_version, "values": values}).to_string()
+    }
+
+    fn submission_path(menu_id: &str) -> String {
+        format!("/api/v1/holdings/acme/agent/supplementary-menus/{menu_id}/submissions")
+    }
+
+    fn seeded_store() -> Fake {
+        Fake {
+            published: Some(seeded_definition(1, "Shift record", true)),
+            published_gate: None,
+            pending: None,
+            draft: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parse_submission_rejects_client_claims() {
+        let base = serde_json::json!({"expectedVersion": 1, "values": {"note": "x"}});
+        assert!(parse_submission_input(&base).is_ok());
+        for field in [
+            "actorId",
+            "companyId",
+            "actorRoles",
+            "authorizedFields",
+            "approvedExtensionFields",
+            "collection",
+            "extensionValues",
+            "menuId",
+        ] {
+            let mut claimed = base.clone();
+            claimed[field] = serde_json::json!("forged");
+            assert!(parse_submission_input(&claimed).is_err(), "{field}");
+        }
+        assert!(parse_submission_input(&serde_json::json!({"values": {"note": "x"}})).is_err());
+        assert!(parse_submission_input(&serde_json::json!({"expectedVersion": 1})).is_err());
+        assert!(
+            parse_submission_input(
+                &serde_json::json!({"expectedVersion": "1", "values": {"note": "x"}})
+            )
+            .is_err()
+        );
+        assert!(
+            parse_submission_input(&serde_json::json!({"expectedVersion": 1, "values": "note"}))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn validated_submission_http_validates_without_persisting() {
+        let mut fake = seeded_store();
+        let validated = validated_submission_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "Morning shift"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(validated.version, 1);
+        assert_eq!(validated.collection, "ext_shift_records");
+        assert_eq!(
+            validated.extension_values.get("shift.note"),
+            Some(
+                &crate::domain::supplementary_menu::MenuSubmissionValue::Text(
+                    "Morning shift".to_owned()
+                )
+            )
+        );
+        assert!(fake.pending.is_none());
+        assert!(fake.submissions.is_empty());
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+    }
+
+    #[tokio::test]
+    async fn submission_http_persists_validated_submission_once() {
+        let mut fake = seeded_store();
+        let validated = submit_menu_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "Morning shift"})),
+            "submission-key-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(validated.version, 1);
+        assert_eq!(fake.submissions.len(), 1);
+        assert_eq!(fake.submissions[0].actor_id, "editor-1");
+        assert_eq!(fake.submissions[0].idempotency_key, "submission-key-1");
+        assert_eq!(fake.submissions[0].submission, validated);
+
+        let err = submit_menu_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(99, serde_json::json!({"note": "x"})),
+            "submission-key-2",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_VERSION_MISMATCH");
+        assert_eq!(fake.submissions.len(), 1);
+
+        let err = submit_menu_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "x", "extra": "y"})),
+            "submission-key-3",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+        assert_eq!(fake.submissions.len(), 1);
+
+        let err = submit_menu_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "x"})),
+            "x",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "COMMAND_KEY_REQUIRED");
+        assert_eq!(err.kind, FailureKind::InvalidInput);
+        assert_eq!(fake.submissions.len(), 1);
+
+        let mut anonymous = submission_context();
+        anonymous.actor_id = None;
+        let err = submit_menu_http(
+            &mut fake,
+            &anonymous,
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "x"})),
+            "submission-key-4",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_UNAUTHENTICATED");
+        assert_eq!(err.kind, FailureKind::Unauthenticated);
+        assert_eq!(fake.submissions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn submission_http_denied_without_persistence_port() {
+        let mut fake = seeded_store();
+        fake.deny_submission = true;
+        let err = submit_menu_http(
+            &mut fake,
+            &submission_context(),
+            "menu-shift-record",
+            &submission_input(1, serde_json::json!({"note": "Morning shift"})),
+            "submission-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_PERSISTENCE_UNAVAILABLE");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_submission_persists_and_fails_closed_on_errors() {
+        let store = Arc::new(tokio::sync::Mutex::new(seeded_store()));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store.clone(), ctx.clone(), keys.clone()).await;
+        let path = submission_path("menu-shift-record");
+
+        let (status, body) = http(
+            addr,
+            post(
+                &path,
+                "submission-key-1",
+                &submission_body(1, serde_json::json!({"note": "Morning shift"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["menuId"], "menu-shift-record");
+        assert_eq!(body["data"]["companyId"], "company");
+        assert_eq!(body["data"]["version"], 1);
+        assert_eq!(body["data"]["collection"], "ext_shift_records");
+        assert_eq!(body["data"]["values"]["note"], "Morning shift");
+        assert_eq!(
+            body["data"]["extensionValues"]["shift.note"],
+            "Morning shift"
+        );
+        {
+            let stored = store.lock().await;
+            assert_eq!(stored.submissions.len(), 1);
+            assert_eq!(stored.submissions[0].actor_id, "editor-1");
+            assert_eq!(stored.submissions[0].idempotency_key, "submission-key-1");
+            assert_eq!(stored.submissions[0].submission.version, 1);
+        }
+
+        let (status, body) = http(
+            addr,
+            post(
+                &path,
+                "submission-key-2",
+                &submission_body(99, serde_json::json!({"note": "x"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "MENU_SUBMISSION_VERSION_MISMATCH");
+
+        let (status, body) = http(
+            addr,
+            post(
+                &path,
+                "submission-key-3",
+                &submission_body(1, serde_json::json!({"note": "x", "extra": "y"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+
+        ctx.lock().await.actor_id = None;
+        let (status, body) = http(
+            addr,
+            post(
+                &path,
+                "submission-key-4",
+                &submission_body(1, serde_json::json!({"note": "x"})),
+            ),
+        )
+        .await;
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["code"], "MENU_SUBMISSION_UNAUTHENTICATED");
+        ctx.lock().await.actor_id = Some("editor-1".to_owned());
+
+        let mut claimed =
+            serde_json::from_str::<Value>(&submission_body(1, serde_json::json!({"note": "x"})))
+                .unwrap();
+        claimed["actorRoles"] = serde_json::json!(["managers"]);
+        let (status, body) =
+            http(addr, post(&path, "submission-key-5", &claimed.to_string())).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
+        assert_eq!(store.lock().await.submissions.len(), 1);
+
+        let recorded = keys.lock().unwrap();
+        let recorded: Vec<&str> = recorded.iter().map(String::as_str).collect();
+        assert_eq!(
+            recorded,
+            [
+                "submission-key-1",
+                "submission-key-2",
+                "submission-key-3",
+                "submission-key-4"
+            ]
+        );
         server.abort();
     }
 }
