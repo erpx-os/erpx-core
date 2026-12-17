@@ -45,7 +45,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= 200 && !value.contains('\0')
 }
 
 /// Normalize a search string exactly as the retired callers did: an empty
@@ -84,7 +84,7 @@ impl ExecutiveWindow {
 /// series, every other breakdown reads the action series, and the pending
 /// duplicate metric ignores the breakdown.
 pub fn metric_kind(metric: &str, breakdown: &str) -> Result<&'static str, BusinessError> {
-    if breakdown.len() > 32 || breakdown.contains('\0') {
+    if breakdown.chars().count() > 32 || breakdown.contains('\0') {
         return Err(invalid());
     }
     match metric {
@@ -426,5 +426,13 @@ mod tests {
             vec![json!("company-1"), json!(10), json!(20 + DAY_MS)]
         );
         assert!(pending.validate().is_ok());
+    }
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(bounded(&"😀".repeat(200)));
+        assert!(!bounded(&"ก".repeat(201)));
+        assert!(metric_kind(METRIC_DUPLICATE_REVIEWS_PENDING, &"ก".repeat(32)).is_ok());
+        assert!(metric_kind(METRIC_DUPLICATE_REVIEWS_PENDING, &"ก".repeat(33)).is_err());
     }
 }

@@ -95,7 +95,7 @@ fn validate_events(rows: Vec<AccessEventRow>) -> Result<Vec<Value>, BusinessErro
         if row.version <= previous
             || row.version > 1_000_000
             || row.action.trim().is_empty()
-            || row.action.len() > 200
+            || row.action.chars().count() > 200
             || row.actor_id.is_empty()
             || row.reason.trim().is_empty()
             || row.created_at < 0
@@ -132,7 +132,7 @@ fn validate_reads(rows: Vec<AccessReadRow>) -> Result<Vec<Value>, BusinessError>
                 || row.user_id.is_empty()
                 || row.read_at < 0
                 || row.projection_version.is_empty()
-                || row.projection_version.len() > 200
+                || row.projection_version.chars().count() > 200
             {
                 return Err(BusinessError::new(
                     erpx_platform_shared_server::public::FailureKind::Unavailable,
@@ -162,11 +162,11 @@ fn validate_sources(rows: Vec<AccessSourceRow>) -> Result<Vec<Value>, BusinessEr
     rows.into_iter()
         .map(|row| {
             if row.id.is_empty()
-                || row.id.len() > 200
+                || row.id.chars().count() > 200
                 || row.number.is_empty()
-                || row.number.len() > 200
+                || row.number.chars().count() > 200
                 || row.name.is_empty()
-                || row.name.len() > 300
+                || row.name.chars().count() > 300
                 || row.version < 1
                 || !seen.insert(row.id.clone())
             {

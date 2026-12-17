@@ -153,7 +153,7 @@ pub async fn portal_binding_version_current<S: PortalBindingSource>(
     version: i64,
 ) -> Result<bool, BusinessError> {
     validate_company(company_id)?;
-    if binding_id.is_empty() || binding_id.len() > 200 || version < 0 {
+    if binding_id.is_empty() || binding_id.chars().count() > 200 || version < 0 {
         return Err(invalid());
     }
     source
@@ -170,7 +170,7 @@ pub async fn portal_attachment_withdraw_proof<S: PortalBindingSource>(
     link_id: &str,
 ) -> Result<PortalAttachmentWithdrawProof, BusinessError> {
     actor.validate()?;
-    if link_id.is_empty() || link_id.len() > 200 {
+    if link_id.is_empty() || link_id.chars().count() > 200 {
         return Err(invalid());
     }
     let row = source

@@ -213,7 +213,7 @@ fn normalize_email(value: Option<String>) -> Result<Option<String>, BusinessErro
         && domain.contains('.')
         && !domain.starts_with('.')
         && !domain.ends_with('.')
-        && value.len() <= MAX_EMAIL
+        && value.chars().count() <= MAX_EMAIL
         && !value.chars().any(char::is_whitespace)
         && !value.chars().any(char::is_control);
     if !valid {

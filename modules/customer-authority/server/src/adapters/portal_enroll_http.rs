@@ -108,7 +108,7 @@ fn valid_portal_origin(origin: &str) -> bool {
         return false;
     };
     !rest.is_empty()
-        && rest.len() <= 253
+        && rest.chars().count() <= 253
         && !rest.contains('/')
         && !rest.contains('@')
         && !rest
@@ -165,7 +165,7 @@ pub fn portal_enroll_router(
     enrollment_backend: Arc<dyn PortalEnrollmentHttpBackend>,
     portal_origin: Option<String>,
 ) -> Result<Router, BusinessError> {
-    if host.is_empty() || host.len() > 253 {
+    if host.is_empty() || host.chars().count() > 253 {
         return Err(configuration_invalid());
     }
     if portal_origin

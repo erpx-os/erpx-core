@@ -85,7 +85,7 @@ fn validate_events(rows: Vec<DuplicateReviewEventRow>) -> Result<Vec<Value>, Bus
             || row.version <= previous
             || row.version > 1_000_000
             || row.action.trim().is_empty()
-            || row.action.len() > 200
+            || row.action.chars().count() > 200
             || row.actor_id.is_empty()
             || row.reason.trim().is_empty()
             || row.created_at < 0

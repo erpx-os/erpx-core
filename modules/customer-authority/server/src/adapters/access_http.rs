@@ -87,6 +87,14 @@ pub trait CustomerAccessHttpBackend: Send + Sync {
         &'a self,
         request: CustomerAccessHttpRequest<'a>,
     ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse>;
+
+    fn execute_read<'a>(
+        &'a self,
+        _kind: &'a str,
+        _values: &'a [Value],
+    ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct CustomerAccessHttpTarget {
@@ -157,7 +165,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -328,6 +336,129 @@ mod read_plan_tests {
         }
         assert!(resolve_read_plan("bogus.read").is_none());
     }
+
+    struct ExecutingBackend;
+
+    impl CustomerAccessHttpBackend for ExecutingBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerAccessHttpRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn execute_read<'a>(
+            &'a self,
+            kind: &'a str,
+            values: &'a [Value],
+        ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+            Box::pin(async move { Ok(Some(serde_json::json!([{"kind": kind, "values": values}]))) })
+        }
+    }
+
+    struct PlanningBackend;
+
+    impl CustomerAccessHttpBackend for PlanningBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerAccessHttpRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn plan_router(backend: Arc<dyn CustomerAccessHttpBackend>) -> Router {
+        customer_access_http_router(vec![CustomerAccessHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap()
+    }
+
+    async fn post_plan(router: Router, host: &str, body: &str) -> (u16, String) {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST /api/v1/holdings/acme/customer-access/command-plan HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await.unwrap();
+        server.abort();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        (status, text)
+    }
+
+    #[tokio::test]
+    async fn command_plan_executes_full_rows_when_backend_executes() {
+        let router = plan_router(Arc::new(ExecutingBackend));
+        let (status, text) = post_plan(
+            router,
+            "acme.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            value["data"]["rows"],
+            serde_json::json!([{"kind":"customer_authority_rd_access_events","values":["binding-1"]}])
+        );
+    }
+
+    #[tokio::test]
+    async fn command_plan_keeps_plan_reply_and_not_found_semantics() {
+        let router = plan_router(Arc::new(PlanningBackend));
+        let (status, text) = post_plan(
+            router.clone(),
+            "acme.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert!(
+            value["data"]["statements"][0]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT version,action"))
+        );
+        let (status, _) = post_plan(
+            router.clone(),
+            "unknown.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = post_plan(
+            router,
+            "acme.example.test",
+            "{\"kind\":\"bogus.read\",\"values\":[]}",
+        )
+        .await;
+        assert_eq!(status, 422);
+    }
 }
 
 async fn plan_read(
@@ -337,7 +468,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -349,6 +480,13 @@ async fn plan_read(
         let (sql, bind_count) = resolve_read_plan(&body.kind).ok_or_else(malformed)?;
         if body.values.len() != bind_count {
             return Err(malformed());
+        }
+        if let Some(rows) = target
+            .backend
+            .execute_read(&body.kind, &body.values)
+            .await?
+        {
+            return Ok(serde_json::json!({"rows": rows}));
         }
         // The owner registry stores fixed `$n` statements. The caller dialect
         // is `?`, so convert here without accepting any caller-supplied SQL.

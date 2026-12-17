@@ -64,7 +64,7 @@ impl EnrollmentReservation {
     pub fn validate(&self) -> Result<(), BusinessError> {
         let identifier = |value: &str| {
             !value.is_empty()
-                && value.len() <= 200
+                && value.chars().count() <= 200
                 && !value
                     .bytes()
                     .any(|byte| byte < 0x20 || byte == 0x7f || byte == b'/' || byte == b'\\')
@@ -99,11 +99,11 @@ pub struct AcceptedInvitation {
 /// Claims must be live and self-consistent before any SQL.
 pub fn require_live_claims(claims: &InvitationClaims, now: i64) -> Result<(), BusinessError> {
     let shaped = !claims.invitation_id.is_empty()
-        && claims.invitation_id.len() <= 200
+        && claims.invitation_id.chars().count() <= 200
         && !claims.binding_id.is_empty()
-        && claims.binding_id.len() <= 200
+        && claims.binding_id.chars().count() <= 200
         && !claims.holding_slug.is_empty()
-        && claims.holding_slug.len() <= 100
+        && claims.holding_slug.chars().count() <= 100
         && claims.generation >= 1
         && claims.expires_at >= 1
         && claims.key_version == 1;

@@ -304,7 +304,7 @@ pub struct ResendPortalInvitationEmail {
 
 impl ResendPortalInvitationEmail {
     pub fn new(from: String, key: String) -> Result<Self, BusinessError> {
-        if from.trim().is_empty() || from.len() > 998 || from.chars().any(char::is_control) {
+        if from.trim().is_empty() || from.chars().count() > 998 || from.chars().any(char::is_control) {
             return Err(not_configured());
         }
         if key.len() < 16

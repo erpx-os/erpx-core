@@ -52,11 +52,11 @@ pub fn changed() -> BusinessError {
 }
 
 fn bounded(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= max && !value.contains('\0')
 }
 
 fn bounded_email(value: &str) -> bool {
-    value.len() <= 254 && !value.contains('\0')
+    value.chars().count() <= 254 && !value.contains('\0')
 }
 
 fn normalized_email(value: &str) -> String {
@@ -451,5 +451,14 @@ mod tests {
             PortalPurchasePurpose::NewWork.kind(),
             "customer_authority_rd_portal_purchase_new_work"
         );
+    }
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(bounded(&"ก".repeat(200), 200));
+        assert!(bounded(&"😀".repeat(200), 200));
+        assert!(!bounded(&"ก".repeat(201), 200));
+        assert!(bounded_email(&"ก".repeat(254)));
+        assert!(!bounded_email(&"ก".repeat(255)));
     }
 }

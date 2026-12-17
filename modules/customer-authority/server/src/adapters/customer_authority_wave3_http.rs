@@ -94,7 +94,7 @@ fn unique_header(
 }
 fn valid_origin(value: &str) -> bool {
     value.starts_with("https://")
-        && value.len() <= 512
+        && value.chars().count() <= 512
         && !value
             .bytes()
             .any(|byte| matches!(byte, b' ' | b'<' | b'>' | b'\r' | b'\n'))
@@ -174,7 +174,7 @@ async fn browser_write(
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
@@ -214,7 +214,7 @@ async fn company_write(
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)

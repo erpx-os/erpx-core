@@ -80,7 +80,7 @@ fn validate_events(rows: Vec<IdentityEventRow>) -> Result<Vec<Value>, BusinessEr
             || row.version <= previous
             || row.version > 1_000_000
             || row.action.trim().is_empty()
-            || row.action.len() > 40
+            || row.action.chars().count() > 40
             || row.actor_id.is_empty()
             || row.reason.trim().is_empty()
             || row.customer_version < 1

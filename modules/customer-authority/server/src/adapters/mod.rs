@@ -20,6 +20,7 @@ pub mod portal_invitation_email;
 pub mod portal_invitation_token;
 pub mod portal_invitations;
 pub mod portal_read;
+pub mod read_execute;
 pub mod portal_session;
 pub mod portal_signup;
 pub mod portal_signup_http;
