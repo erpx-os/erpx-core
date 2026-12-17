@@ -944,6 +944,7 @@ impl DetachApproval {
             || !hex64(&self.grant_revision)
             || !valid_text(&self.manifest_ref)
             || !valid_text(&self.rollback_plan_ref)
+            || self.manifest_ref == self.rollback_plan_ref
             || !self.replacement_sign_in_approved
         {
             return Err(detach_approval_invalid());
@@ -1003,6 +1004,15 @@ pub fn require_detach_ready(
             return Err(detach_work_invalid());
         }
         seen.push(item.item_id.as_str());
+        if item.disposition == DetachWorkDisposition::CarriedOver
+            && (item.closure_at.is_none_or(|closure| closure <= now)
+                || item.branch_approver_person_id.as_deref()
+                    != Some(approval.branch_approver_person_id.as_str())
+                || item.centre_approver_person_id.as_deref()
+                    != Some(approval.centre_approver_person_id.as_str()))
+        {
+            return Err(detach_work_invalid());
+        }
         match item.kind {
             DetachWorkKind::UnreconciledInventory => {
                 if item.disposition != DetachWorkDisposition::Reconciled {
@@ -4819,6 +4829,33 @@ mod tests {
             code(&require_detach_ready(&pair, &items, &approval, 500).unwrap_err()),
             "DETACH_WORK_INVALID"
         );
+        let mut other_branch = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        other_branch.branch_approver_person_id = Some("person-other".to_owned());
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[other_branch], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut other_centre = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        other_centre.centre_approver_person_id = Some("person-other".to_owned());
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[other_centre], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut due_now = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        due_now.closure_at = Some(500);
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[due_now], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut overdue = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        overdue.closure_at = Some(499);
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[overdue], &approval, 500).unwrap_err()),
+            "DETACH_WORK_INVALID"
+        );
+        let mut due_soon = carried_item("work-1", DetachWorkKind::UnpaidInvoice);
+        due_soon.closure_at = Some(501);
+        require_detach_ready(&pair, &[due_soon], &approval, 500).unwrap();
     }
 
     #[test]
@@ -4858,6 +4895,12 @@ mod tests {
         no_manifest.manifest_ref = String::new();
         assert_eq!(
             code(&require_detach_ready(&pair, &[], &no_manifest, 500).unwrap_err()),
+            "DETACH_APPROVAL_INVALID"
+        );
+        let mut same_ref = detach_approval();
+        same_ref.rollback_plan_ref = same_ref.manifest_ref.clone();
+        assert_eq!(
+            code(&require_detach_ready(&pair, &[], &same_ref, 500).unwrap_err()),
             "DETACH_APPROVAL_INVALID"
         );
         let mut stale = detach_approval();

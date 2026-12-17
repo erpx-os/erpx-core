@@ -9,7 +9,8 @@ use crate::domain::field_sharing::{
     PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
     PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
-    detach_work_unresolved, field_policy_invalid, pair_revision_stale, transport_invalid,
+    detach_revision_stale, detach_work_unresolved, field_policy_invalid, pair_revision_stale,
+    transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
@@ -17,6 +18,8 @@ use erpx_platform_shared_server::public::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, Row};
+
+pub(crate) mod approval;
 
 pub type FieldSharingError = PgTransactionError<BusinessError>;
 
@@ -45,6 +48,29 @@ fn detach_successor_proof_unsupported() -> FieldSharingError {
         "This repository cannot load the successor permission proof for detachment.",
     )
     .into()
+}
+
+fn detach_successor_proof_invalid() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "DETACH_SUCCESSOR_PROOF_INVALID",
+        "The successor permission proof does not match this detachment approval.",
+    )
+    .into()
+}
+
+fn successor_proof_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn successor_proof_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn command_conflict() -> FieldSharingError {
@@ -221,6 +247,77 @@ fn map_receipt(row: &sqlx::postgres::PgRow) -> Result<CommandReceipt, FieldShari
     };
     receipt.validate().map_err(|_| stored_invalid())?;
     Ok(receipt)
+}
+
+fn map_successor_proof(
+    row: &sqlx::postgres::PgRow,
+    pair: &InstallationPair,
+) -> Result<DetachSuccessorProof, FieldSharingError> {
+    let pair_version: i64 = row.try_get("pair_version")?;
+    if pair_version != pair.version {
+        return Err(pair_revision_stale().into());
+    }
+    let grant_revision: String = row.try_get("grant_revision")?;
+    if grant_revision != pair.grant_revision {
+        return Err(detach_revision_stale().into());
+    }
+    let agreement_ref: String = row.try_get("agreement_ref")?;
+    let branch_person: String = row.try_get("branch_approver_person_id")?;
+    let centre_person: String = row.try_get("centre_approver_person_id")?;
+    let manifest_ref: String = row.try_get("manifest_ref")?;
+    let rollback_plan_ref: String = row.try_get("rollback_plan_ref")?;
+    let branch_user = UserId::new(row.try_get::<String, _>("branch_approver_user_id")?)
+        .map_err(|_| detach_successor_proof_invalid())?;
+    let centre_user = UserId::new(row.try_get::<String, _>("centre_approver_user_id")?)
+        .map_err(|_| detach_successor_proof_invalid())?;
+    let replacement_sign_in_approved: bool = row.try_get("replacement_sign_in_approved")?;
+    let verified_at: i64 = row.try_get("verified_at")?;
+    if !successor_proof_hex64(&grant_revision)
+        || agreement_ref != pair.agreement_ref
+        || !successor_proof_text(&agreement_ref)
+        || !successor_proof_text(&branch_person)
+        || !successor_proof_text(&centre_person)
+        || !successor_proof_text(&manifest_ref)
+        || !successor_proof_text(&rollback_plan_ref)
+        || manifest_ref == rollback_plan_ref
+        || branch_person == centre_person
+        || branch_user == centre_user
+        || branch_person == pair.initiator_person_id
+        || centre_person == pair.initiator_person_id
+        || branch_user == pair.initiator_user_id
+        || centre_user == pair.initiator_user_id
+        || !replacement_sign_in_approved
+        || verified_at <= 0
+        || verified_at < pair.proposed_at
+    {
+        return Err(detach_successor_proof_invalid());
+    }
+    Ok(DetachSuccessorProof {
+        pair_id: pair.id.clone(),
+        pair_version,
+        agreement_ref,
+        grant_revision,
+        branch_approver_person_id: branch_person,
+        branch_approver_user_id: branch_user,
+        centre_approver_person_id: centre_person,
+        centre_approver_user_id: centre_user,
+        manifest_ref,
+        rollback_plan_ref,
+        replacement_sign_in_approved: true,
+        verified_at,
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) struct DetachSuccessorProofWrite {
+    pub branch_approver_person_id: String,
+    pub branch_approver_user_id: UserId,
+    pub centre_approver_person_id: String,
+    pub centre_approver_user_id: UserId,
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
+    pub replacement_sign_in_approved: bool,
+    pub verified_at: i64,
 }
 
 pub struct PgFieldSharing<'c> {
@@ -419,6 +516,212 @@ impl<'c> PgFieldSharing<'c> {
         .await?;
         rows.iter().map(map_access).collect()
     }
+
+    #[allow(dead_code)]
+    pub(crate) async fn record_detach_successor_proof(
+        &mut self,
+        pair_id: &str,
+        expected_version: i64,
+        expected_grant_revision: &str,
+        now: i64,
+        write: &DetachSuccessorProofWrite,
+    ) -> Result<DetachSuccessorProof, FieldSharingError> {
+        self.ready().await?;
+        let Some(pair) = Self::fetch_pair(&mut *self.connection, pair_id, true).await? else {
+            return Err(detach_pair_not_found());
+        };
+        if expected_version != pair.version {
+            return Err(pair_revision_stale().into());
+        }
+        if expected_grant_revision != pair.grant_revision
+            || !successor_proof_hex64(expected_grant_revision)
+        {
+            return Err(detach_revision_stale().into());
+        }
+        if !matches!(pair.state, PairState::Active | PairState::Suspended)
+            || pair.initiator_company_id != pair.company_id
+            || pair.peer_company_id != pair.company_id
+            || !successor_proof_text(&pair.agreement_ref)
+            || !successor_proof_text(&write.branch_approver_person_id)
+            || !successor_proof_text(&write.centre_approver_person_id)
+            || !successor_proof_text(&write.manifest_ref)
+            || !successor_proof_text(&write.rollback_plan_ref)
+            || write.manifest_ref == write.rollback_plan_ref
+            || write.branch_approver_person_id == write.centre_approver_person_id
+            || write.branch_approver_user_id == write.centre_approver_user_id
+            || write.branch_approver_person_id == pair.initiator_person_id
+            || write.centre_approver_person_id == pair.initiator_person_id
+            || write.branch_approver_user_id == pair.initiator_user_id
+            || write.centre_approver_user_id == pair.initiator_user_id
+            || !write.replacement_sign_in_approved
+            || write.verified_at <= 0
+            || write.verified_at < pair.proposed_at
+            || write.verified_at > now
+            || now.saturating_sub(write.verified_at) > 86_400_000
+            || pair.peer_approver_person_id.as_deref()
+                != Some(write.centre_approver_person_id.as_str())
+            || pair.peer_approver_user_id.as_ref() != Some(&write.centre_approver_user_id)
+            || pair.decided_at.is_none()
+        {
+            return Err(detach_successor_proof_invalid());
+        }
+        let branch_anchor: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM installation_pair_field_sharing WHERE pair_id=$1 \
+             AND approver_person_id=$2 AND grant_revision=$3)",
+        )
+        .bind(pair_id)
+        .bind(&write.branch_approver_person_id)
+        .bind(&pair.grant_revision)
+        .fetch_one(&mut *self.connection)
+        .await?;
+        if !branch_anchor {
+            return Err(detach_successor_proof_invalid());
+        }
+        let approvers = [
+            (
+                &write.branch_approver_person_id,
+                &write.branch_approver_user_id,
+                &pair.initiator_user_id,
+            ),
+            (
+                &write.centre_approver_person_id,
+                &write.centre_approver_user_id,
+                &pair.initiator_user_id,
+            ),
+            (
+                &write.centre_approver_person_id,
+                &write.centre_approver_user_id,
+                &write.branch_approver_user_id,
+            ),
+        ];
+        for (person, user, other) in approvers {
+            let authoritative: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM iam_members m WHERE m.company_id=$1 AND m.user_id=$2 \
+                 AND m.person_id=$3 AND m.status='active') AND iam_principal_active($2,$1,$4) \
+                 AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=$2 AND a.company_id=$1 \
+                 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,$4)) \
+                 AND NOT iam_same_person($2,$5,$1)",
+            )
+            .bind(pair.company_id.as_str())
+            .bind(user.as_str())
+            .bind(person.as_str())
+            .bind(write.verified_at)
+            .bind(other.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if !authoritative {
+                return Err(detach_successor_proof_invalid());
+            }
+        }
+        let existing = sqlx::query_scalar::<_, i64>(
+            "SELECT version FROM installation_pair_detach_successor_proofs WHERE pair_id=$1",
+        )
+        .bind(pair_id)
+        .fetch_optional(&mut *self.connection)
+        .await;
+        let existing = match existing {
+            Ok(value) => value,
+            Err(error)
+                if matches!(
+                    error.as_database_error().and_then(|e| e.code()).as_deref(),
+                    Some("42P01" | "42703")
+                ) =>
+            {
+                return Err(detach_successor_proof_unsupported());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let Some(version) = existing.unwrap_or(0).checked_add(1) else {
+            return Err(pair_revision_stale().into());
+        };
+        let written = sqlx::query(
+            "INSERT INTO installation_pair_detach_successor_proofs(pair_id,pair_version,\
+             agreement_ref,grant_revision,branch_approver_person_id,branch_approver_user_id,\
+             centre_approver_person_id,centre_approver_user_id,replacement_sign_in_approved,\
+             verified_at,manifest_ref,rollback_plan_ref,version,created_at,updated_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,\
+             floor(extract(epoch from clock_timestamp())*1000)::bigint,\
+             floor(extract(epoch from clock_timestamp())*1000)::bigint) \
+             ON CONFLICT(pair_id) DO UPDATE SET pair_version=EXCLUDED.pair_version,\
+             agreement_ref=EXCLUDED.agreement_ref,grant_revision=EXCLUDED.grant_revision,\
+             branch_approver_person_id=EXCLUDED.branch_approver_person_id,\
+             branch_approver_user_id=EXCLUDED.branch_approver_user_id,\
+             centre_approver_person_id=EXCLUDED.centre_approver_person_id,\
+             centre_approver_user_id=EXCLUDED.centre_approver_user_id,\
+             replacement_sign_in_approved=EXCLUDED.replacement_sign_in_approved,\
+             verified_at=EXCLUDED.verified_at,manifest_ref=EXCLUDED.manifest_ref,\
+             rollback_plan_ref=EXCLUDED.rollback_plan_ref,version=EXCLUDED.version,\
+             updated_at=EXCLUDED.updated_at \
+             WHERE installation_pair_detach_successor_proofs.version = EXCLUDED.version - 1",
+        )
+        .bind(pair_id)
+        .bind(pair.version)
+        .bind(&pair.agreement_ref)
+        .bind(&pair.grant_revision)
+        .bind(&write.branch_approver_person_id)
+        .bind(write.branch_approver_user_id.as_str())
+        .bind(&write.centre_approver_person_id)
+        .bind(write.centre_approver_user_id.as_str())
+        .bind(write.replacement_sign_in_approved)
+        .bind(write.verified_at)
+        .bind(&write.manifest_ref)
+        .bind(&write.rollback_plan_ref)
+        .bind(version)
+        .execute(&mut *self.connection)
+        .await;
+        let written = match written {
+            Ok(result) => result,
+            Err(error)
+                if matches!(
+                    error.as_database_error().and_then(|e| e.code()).as_deref(),
+                    Some("42P01" | "42703")
+                ) =>
+            {
+                return Err(detach_successor_proof_unsupported());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if written.rows_affected() == 0 {
+            let row = sqlx::query(
+                "SELECT pair_version,agreement_ref,grant_revision,branch_approver_person_id,\
+                 branch_approver_user_id,centre_approver_person_id,centre_approver_user_id,\
+                 replacement_sign_in_approved,verified_at,manifest_ref,rollback_plan_ref \
+                 FROM installation_pair_detach_successor_proofs WHERE pair_id=$1",
+            )
+            .bind(pair_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(pair_revision_stale().into());
+            };
+            let stored = map_successor_proof(&row, &pair)?;
+            if stored.branch_approver_person_id != write.branch_approver_person_id
+                || stored.branch_approver_user_id != write.branch_approver_user_id
+                || stored.centre_approver_person_id != write.centre_approver_person_id
+                || stored.centre_approver_user_id != write.centre_approver_user_id
+                || stored.verified_at != write.verified_at
+                || stored.manifest_ref != write.manifest_ref
+                || stored.rollback_plan_ref != write.rollback_plan_ref
+            {
+                return Err(pair_revision_stale().into());
+            }
+            return Ok(stored);
+        }
+        Ok(DetachSuccessorProof {
+            pair_id: pair.id.clone(),
+            pair_version: pair.version,
+            agreement_ref: pair.agreement_ref.clone(),
+            grant_revision: pair.grant_revision.clone(),
+            branch_approver_person_id: write.branch_approver_person_id.clone(),
+            branch_approver_user_id: write.branch_approver_user_id.clone(),
+            centre_approver_person_id: write.centre_approver_person_id.clone(),
+            centre_approver_user_id: write.centre_approver_user_id.clone(),
+            manifest_ref: write.manifest_ref.clone(),
+            rollback_plan_ref: write.rollback_plan_ref.clone(),
+            replacement_sign_in_approved: true,
+            verified_at: write.verified_at,
+        })
+    }
 }
 
 impl InstallationPairRepository for PgFieldSharing<'_> {
@@ -549,7 +852,7 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             let mut open_work = false;
             let purchase_orders = sqlx::query(
                 "SELECT id FROM commerce_orders WHERE company_id=$1 AND kind='purchase' \
-                 AND state IN ('confirmed','partially_fulfilled') LIMIT 501",
+                 AND state IN ('submitted','confirmed','partially_fulfilled') LIMIT 501",
             )
             .bind(company_id)
             .fetch_all(&mut *self.connection)
@@ -557,7 +860,7 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             open_work |= !purchase_orders.is_empty();
             let sales_orders = sqlx::query(
                 "SELECT id FROM commerce_orders WHERE company_id=$1 AND kind='sales' \
-                 AND state IN ('confirmed','partially_fulfilled') LIMIT 501",
+                 AND state IN ('submitted','confirmed','partially_fulfilled') LIMIT 501",
             )
             .bind(company_id)
             .fetch_all(&mut *self.connection)
@@ -604,6 +907,15 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             .fetch_all(&mut *self.connection)
             .await?;
             open_work |= !bank_transactions.is_empty();
+            let pair_commands = sqlx::query(
+                "SELECT c.command_id FROM installation_pair_commands c WHERE c.pair_id=$1 \
+                 AND NOT EXISTS (SELECT 1 FROM installation_pair_command_receipts r \
+                 WHERE r.command_id=c.command_id) LIMIT 501",
+            )
+            .bind(pair_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            open_work |= !pair_commands.is_empty();
             if open_work {
                 return Err(detach_work_unresolved().into());
             }
@@ -621,18 +933,29 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             else {
                 return Err(detach_pair_not_found());
             };
-            match (
-                pair.peer_approver_person_id.as_deref(),
-                pair.peer_approver_user_id.as_ref(),
-                pair.decided_at,
-            ) {
-                (Some(person), Some(user), Some(_))
-                    if !person.is_empty()
-                        && person != pair.initiator_person_id.as_str()
-                        && user != &pair.initiator_user_id => {}
-                _ => {}
-            }
-            Err(detach_successor_proof_unsupported())
+            let fetched = sqlx::query(
+                "SELECT pair_version,agreement_ref,grant_revision,branch_approver_person_id,\
+                 branch_approver_user_id,centre_approver_person_id,centre_approver_user_id,\
+                 replacement_sign_in_approved,verified_at,manifest_ref,rollback_plan_ref \
+                 FROM installation_pair_detach_successor_proofs WHERE pair_id=$1",
+            )
+            .bind(pair_id)
+            .fetch_optional(&mut *self.connection)
+            .await;
+            let row = match fetched {
+                Ok(Some(row)) => row,
+                Ok(None) => return Err(detach_successor_proof_unsupported()),
+                Err(error)
+                    if matches!(
+                        error.as_database_error().and_then(|e| e.code()).as_deref(),
+                        Some("42P01" | "42703")
+                    ) =>
+                {
+                    return Err(detach_successor_proof_unsupported());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            map_successor_proof(&row, &pair)
         })
     }
 }

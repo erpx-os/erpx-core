@@ -1,4 +1,7 @@
 pub use crate::adapters::field_sharing_postgres::{FieldSharingError, PgFieldSharing};
+pub use crate::adapters::field_sharing_postgres::approval::{
+    ApproverAttestation, ApproverPin, ApproverPins, ApproverRole,
+};
 pub use crate::application::field_sharing::{
     AppGrantBatchReceipt, CommandTransportOutcome, DetachSuccessorProof,
     DetachWithClearanceOutcome, InstallationPairRepository, PairAppGrantRepository,

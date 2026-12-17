@@ -8,7 +8,8 @@ use crate::domain::field_sharing::{
     app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
     command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
     field_not_registered,
-    field_policy_stale, field_write_denied, project_publication, propose_pair,
+    field_policy_stale, field_write_denied, pair_revision_stale, project_publication,
+    propose_pair,
     require_field_not_revoked,
     transport_command_not_found, transport_invalid,
 };
@@ -188,11 +189,15 @@ pub async fn revoke_installation_pair<R: InstallationPairRepository>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetachSuccessorProof {
     pub pair_id: RecordId,
+    pub pair_version: i64,
+    pub agreement_ref: String,
     pub grant_revision: String,
     pub branch_approver_person_id: String,
     pub branch_approver_user_id: UserId,
     pub centre_approver_person_id: String,
     pub centre_approver_user_id: UserId,
+    pub manifest_ref: String,
+    pub rollback_plan_ref: String,
     pub replacement_sign_in_approved: bool,
     pub verified_at: i64,
 }
@@ -203,25 +208,67 @@ pub struct DetachWithClearanceOutcome {
     pub clearance: DetachClearance,
 }
 
+const DETACH_SUCCESSOR_PROOF_MAX_AGE_MS: i64 = 86_400_000;
+
+fn successor_proof_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
 fn require_detach_successor_proof(
     pair: &InstallationPair,
     approval: &DetachApproval,
     proof: &DetachSuccessorProof,
+    expected_version: i64,
     now: i64,
 ) -> Result<(), BusinessError> {
     if proof.pair_id != pair.id {
         return Err(detach_successor_proof_invalid());
     }
-    if proof.grant_revision != pair.grant_revision {
+    if proof.pair_version != pair.version {
+        return Err(pair_revision_stale());
+    }
+    if expected_version != pair.version {
+        return Err(pair_revision_stale());
+    }
+    if proof.grant_revision != pair.grant_revision
+        || proof.grant_revision != approval.grant_revision
+    {
         return Err(detach_revision_stale());
+    }
+    if proof.agreement_ref != pair.agreement_ref
+        || !successor_proof_text(&proof.agreement_ref)
+        || !successor_proof_text(&pair.agreement_ref)
+    {
+        return Err(detach_successor_proof_invalid());
+    }
+    if proof.manifest_ref != approval.manifest_ref
+        || proof.rollback_plan_ref != approval.rollback_plan_ref
+        || !successor_proof_text(&proof.manifest_ref)
+        || !successor_proof_text(&proof.rollback_plan_ref)
+        || proof.manifest_ref == proof.rollback_plan_ref
+    {
+        return Err(detach_successor_proof_invalid());
     }
     if !proof.replacement_sign_in_approved
         || proof.branch_approver_person_id != approval.branch_approver_person_id
         || proof.branch_approver_user_id != approval.branch_approver_user_id
         || proof.centre_approver_person_id != approval.centre_approver_person_id
         || proof.centre_approver_user_id != approval.centre_approver_user_id
+        || !successor_proof_text(&proof.branch_approver_person_id)
+        || !successor_proof_text(&proof.centre_approver_person_id)
+        || proof.branch_approver_person_id == proof.centre_approver_person_id
+        || proof.branch_approver_user_id == proof.centre_approver_user_id
+        || proof.branch_approver_person_id == pair.initiator_person_id
+        || proof.centre_approver_person_id == pair.initiator_person_id
+        || proof.branch_approver_user_id == pair.initiator_user_id
+        || proof.centre_approver_user_id == pair.initiator_user_id
         || proof.verified_at <= 0
+        || proof.verified_at < pair.proposed_at
         || proof.verified_at > now
+        || now.saturating_sub(proof.verified_at) > DETACH_SUCCESSOR_PROOF_MAX_AGE_MS
     {
         return Err(detach_successor_proof_invalid());
     }
@@ -244,7 +291,7 @@ pub async fn detach_installation_pair_with_clearance<R: InstallationPairReposito
     let proof = repository
         .load_detach_successor_proof(pair.id.as_str())
         .await?;
-    require_detach_successor_proof(&pair, approval, &proof, now)?;
+    require_detach_successor_proof(&pair, approval, &proof, expected_version, now)?;
     let clearance = pair.detach_with_clearance(expected_version, &work_items, approval, now)?;
     let saved = repository.save_pair(&pair).await?;
     Ok(DetachWithClearanceOutcome {
@@ -1263,11 +1310,15 @@ mod tests {
     fn detach_proof() -> DetachSuccessorProof {
         DetachSuccessorProof {
             pair_id: RecordId::new("pair-1").unwrap(),
+            pair_version: 2,
+            agreement_ref: "agreement-1".to_owned(),
             grant_revision: revision(),
             branch_approver_person_id: "person-branch".to_owned(),
             branch_approver_user_id: UserId::new("user-branch").unwrap(),
             centre_approver_person_id: "person-centre".to_owned(),
             centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
             replacement_sign_in_approved: true,
             verified_at: 400,
         }
@@ -1418,6 +1469,110 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "DETACH_APPROVAL_STALE");
         assert_eq!(repo.saves, 0);
+
+        let mut wrong_pair_proof = detach_proof();
+        wrong_pair_proof.pair_id = RecordId::new("pair-2").unwrap();
+        let mut mismatched_approval = detach_approval();
+        mismatched_approval.grant_revision = "d".repeat(64);
+        let mut self_proof = detach_proof();
+        self_proof.branch_approver_person_id = "person-initiator".to_owned();
+        let mut self_approval = detach_approval();
+        self_approval.branch_approver_person_id = "person-initiator".to_owned();
+        let mut early_proof = detach_proof();
+        early_proof.verified_at = 50;
+        let mut manifest_proof = detach_proof();
+        manifest_proof.manifest_ref = "manifest-2".to_owned();
+        let mut rollback_proof = detach_proof();
+        rollback_proof.rollback_plan_ref = "rollback-2".to_owned();
+        let mut agreement_proof = detach_proof();
+        agreement_proof.agreement_ref = "agreement-2".to_owned();
+        let mut version_proof = detach_proof();
+        version_proof.pair_version = 1;
+        let invalid_cases: Vec<(DetachSuccessorProof, DetachApproval, i64, &str)> = vec![
+            (wrong_pair_proof, detach_approval(), 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (detach_proof(), mismatched_approval, 500, "DETACH_APPROVAL_STALE"),
+            (self_proof, self_approval, 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (early_proof, detach_approval(), 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (manifest_proof, detach_approval(), 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (rollback_proof, detach_approval(), 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (agreement_proof, detach_approval(), 500, "DETACH_SUCCESSOR_PROOF_INVALID"),
+            (version_proof, detach_approval(), 500, "INSTALLATION_PAIR_REVISION_STALE"),
+            (
+                detach_proof(),
+                detach_approval(),
+                400 + DETACH_SUCCESSOR_PROOF_MAX_AGE_MS + 1,
+                "DETACH_SUCCESSOR_PROOF_INVALID",
+            ),
+        ];
+        for (proof, approval, now, code) in invalid_cases {
+            let mut repo = detach_repo();
+            repo.detach_proof = Some(proof);
+            let error = detach_installation_pair_with_clearance(
+                &mut repo,
+                "pair-1",
+                2,
+                &approval,
+                now,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(repo.saves, 0);
+            assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+        }
+
+        let mut repo = detach_repo();
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            99,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_REVISION_STALE");
+        assert_eq!(repo.saves, 0);
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+
+        let mut repo = detach_repo();
+        repo.pair.as_mut().unwrap().agreement_ref = String::new();
+        let error = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "DETACH_SUCCESSOR_PROOF_INVALID");
+        assert_eq!(repo.saves, 0);
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+    }
+
+    #[tokio::test]
+    async fn detach_proof_at_max_age_boundary_still_detaches() {
+        let now = 400 + DETACH_SUCCESSOR_PROOF_MAX_AGE_MS;
+        let mut repo = detach_repo();
+        let mut work = detach_work();
+        for item in work.iter_mut() {
+            if item.disposition == DetachWorkDisposition::CarriedOver {
+                item.closure_at = Some(now + 1);
+            }
+        }
+        repo.detach_work = Some(work);
+        let outcome = detach_installation_pair_with_clearance(
+            &mut repo,
+            "pair-1",
+            2,
+            &detach_approval(),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.pair.state, PairState::Detached);
+        assert_eq!(repo.saves, 1);
     }
 
     #[tokio::test]
