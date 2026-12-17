@@ -3,13 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
-    AccountError, AccountPort, Assignment, Decision, HttpAccountPort, Invitation, Profile,
-    RevokeInput, RevokeScope, Revoked,
+    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, FirstAdminInput,
+    HttpAccountPort, Invitation, Profile, ProviderContext, RevokeInput, RevokeScope, Revoked,
+    RoleSelected, RoleSelection, RoleVersion, SwitcherContext, SwitcherRole, SwitcherUser,
+    SwitcherWorkspace,
 };
 use erpx_account_product_ui::screens::{
-    assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row, mint_key,
-    password_issue, reason_issue, retryable, revoked_line, security_rows, view,
-    visible_decisions,
+    assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row,
+    first_admin_created_line, first_admin_issue, mint_key, password_issue, reason_issue,
+    retryable, revoked_line, role_row, role_selected_line, security_rows, view,
+    visible_decisions, workspace_row,
 };
 use erpx_client::{Transport, TransportResponse};
 

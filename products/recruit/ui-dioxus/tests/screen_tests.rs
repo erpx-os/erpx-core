@@ -903,3 +903,195 @@ fn http_get_application_detail_malformed_payloads_are_unavailable() {
     let err = run(port.get_application_detail("app1")).expect_err("malformed offer must fail");
     assert_eq!(err, RecruitError::Unavailable("malformed offer".to_owned()));
 }
+
+#[test]
+fn mock_requisition_change_returns_bound_receipt() {
+    let mock = Mock::sample();
+    let receipt = run(mock.change_requisition(
+        "req2",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect("change receipt");
+    assert_eq!(receipt.id, "req2");
+    assert_eq!(receipt.status, "approved");
+    assert_eq!(receipt.version, 2);
+    let mut failing = Mock::sample();
+    failing.fail = Some(RecruitError::Conflict("Independent review is required.".to_owned()));
+    let err = run(failing.change_requisition(
+        "req2",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("change must fail");
+    assert_eq!(
+        err,
+        RecruitError::Conflict("Independent review is required.".to_owned())
+    );
+}
+
+#[test]
+fn http_list_and_get_requisition_parse_gate_facts() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"draft","version":1,"created_by":"user-1","canApprove":true,"canReject":true,"canOpen":false,"canClose":false,"canCancel":true}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_requisitions()).expect("page");
+    let req = &page.items[0];
+    assert_eq!(req.created_by.as_deref(), Some("user-1"));
+    assert_eq!(req.can_approve, Some(true));
+    assert_eq!(req.can_reject, Some(true));
+    assert_eq!(req.can_open, Some(false));
+    assert_eq!(req.can_close, Some(false));
+    assert_eq!(req.can_cancel, Some(true));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"approved","version":2,"created_by":"user-1","canApprove":false,"canReject":false,"canOpen":true,"canClose":false,"canCancel":false},"events":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_requisition("req1")).expect("requisition");
+    let req = got.expect("some requisition");
+    assert_eq!(req.can_open, Some(true));
+    assert_eq!(req.can_approve, Some(false));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"draft","version":1,"canApprove":"yes"}]},"context":{}}"#,
+    ));
+    let err = run(port.list_requisitions()).expect_err("malformed flag must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition row".to_owned())
+    );
+}
+
+#[test]
+fn http_change_requisition_request_shape_and_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"req1","status":"approved","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "  Independent review complete  ",
+        "rec-requisition-change-test1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "req1");
+    assert_eq!(receipt.status, "approved");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].0.starts_with("POST "),
+        "method: {}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions/req1"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("rec-requisition-change-test1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+            .expect("body json");
+    assert_eq!(body["action"], "approve");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["reason"], "Independent review complete");
+}
+
+#[test]
+fn http_change_requisition_errors_and_local_validation() {
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"Independent review is required."}}"#,
+    ));
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        RecruitError::Conflict("Independent review is required.".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"TALENT_PERMISSION_REQUIRED","message":"No write authority"}}"#,
+    ));
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("denied change must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"req1","status":"open","version":3},"context":{}}"#,
+    ));
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        2,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("wrong status receipt must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition receipt".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "short",
+    ))
+    .expect_err("short key must fail locally");
+    assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    let err = run(port.change_requisition(
+        "req1",
+        RequisitionAction::Approve,
+        1,
+        "no",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("short reason must fail locally");
+    assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
+    let err = run(port.change_requisition(
+        "",
+        RequisitionAction::Approve,
+        1,
+        "Independent review complete",
+        "rec-requisition-change-test1",
+    ))
+    .expect_err("empty id must fail locally");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("requisition id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}

@@ -621,3 +621,206 @@ fn text_bounds_count_unicode_scalars_not_bytes() {
         AdminError::Unavailable("malformed session row".into())
     );
 }
+
+fn ws_invocation(id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","session_id":"s-1","turn_id":"t-1","company_id":"co1","user_id":"u1","agent_version_id":"v1","question_digest":"{DIGEST}","sources_digest":"{DIGEST}","outcome":"succeeded","input_tokens":120,"output_tokens":45,"error":null,"created_at":1730000000000}}"#
+    )
+}
+
+fn ws_session(id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","company_id":"co1","user_id":"u1","assignment_id":"asg1","conversation_key":"conv-1","generation":2,"created_at":1730000000000,"status":"active","expires_at":1730003600000,"legal_hold":false,"hold_reason":null,"version":3,"last_used_at":1730001000000,"updated_at":1730001000000,"effective_status":"active"}}"#
+    )
+}
+
+fn ws_body(now: i64, invocations: &[String], sessions: &[String]) -> String {
+    format!(
+        r#"{{"data":{{"now":{now},"invocations":[{}],"sessions":[{}]}},"context":{{}}}}"#,
+        invocations.join(","),
+        sessions.join(",")
+    )
+}
+
+fn sample_workspace() -> EvidenceWorkspace {
+    EvidenceWorkspace {
+        now: 1730002000000,
+        invocations: vec![sample_invocation()],
+        sessions: vec![sample_session()],
+    }
+}
+
+#[test]
+fn http_get_evidence_workspace_reads_both_lists() {
+    let body = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let got = run(port.get_evidence_workspace()).expect("workspace read");
+    assert_eq!(got, sample_workspace());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+}
+
+#[test]
+fn http_evidence_workspace_empty_lists_are_ready() {
+    let body = ws_body(1730002000000, &[], &[]);
+    let port = http(Rec::new(200, &body));
+    let got = run(port.get_evidence_workspace()).expect("workspace read");
+    assert_eq!(
+        got,
+        EvidenceWorkspace {
+            now: 1730002000000,
+            invocations: Vec::new(),
+            sessions: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn http_evidence_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let malformed =
+        AdminError::Unavailable("malformed agent evidence workspace".into());
+    let zero_now = ws_body(0, &[ws_invocation("ai-1")], &[ws_session("s-1")]);
+    let port = http(Rec::new(200, &zero_now));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("now zero must fail"),
+        malformed
+    );
+    let missing_sessions = r#"{"data":{"now":1730002000000,"invocations":[]},"context":{}}"#;
+    let port = http(Rec::new(200, missing_sessions));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("missing sessions must fail"),
+        malformed
+    );
+    let not_arrays = r#"{"data":{"now":1730002000000,"invocations":{},"sessions":[]},"context":{}}"#;
+    let port = http(Rec::new(200, not_arrays));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("non-array invocations must fail"),
+        malformed
+    );
+    let port = http(Rec::new(200, INVOCATION_BODY));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("record shape must fail"),
+        malformed
+    );
+    let duplicates = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1"), ws_invocation("ai-1")],
+        &[],
+    );
+    let port = http(Rec::new(200, &duplicates));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("duplicate ids must fail"),
+        malformed
+    );
+    let many: Vec<String> = (0..51)
+        .map(|index| ws_invocation(&format!("ai-{index}")))
+        .collect();
+    let over_limit = ws_body(1730002000000, &many, &[]);
+    let port = http(Rec::new(200, &over_limit));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("invocation limit must fail"),
+        malformed
+    );
+    let bad_invocation = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1").replace(DIGEST, "not-a-digest")],
+        &[],
+    );
+    let port = http(Rec::new(200, &bad_invocation));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("bad invocation row must fail"),
+        AdminError::Unavailable("malformed invocation row".into())
+    );
+    let bad_session = ws_body(
+        1730002000000,
+        &[],
+        &[ws_session("s-1").replace(r#""legal_hold":false"#, r#""legal_hold":true"#)],
+    );
+    let port = http(Rec::new(200, &bad_session));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("bad session row must fail"),
+        AdminError::Unavailable("malformed session row".into())
+    );
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.get_evidence_workspace()).expect_err("malformed json must fail"),
+        AdminError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_evidence_workspace_errors_are_not_an_empty_workspace() {
+    let body = ws_body(1730002000000, &[], &[]);
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("unauthenticated must fail"),
+        AdminError::Unauthorized
+    );
+    let port = http(Rec::new(404, GENERIC_404_BODY));
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("generic 404 must fail"),
+        AdminError::NotFound
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_evidence_workspace())
+            .expect_err("transport must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, &body);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_evidence_workspace_fails_closed_not_fabricated() {
+    let err = run(Mock.get_evidence_workspace()).expect_err("mock workspace must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable(
+            "agent evidence workspace read is not available in this workspace.".into()
+        )
+    );
+}
+
+#[test]
+fn workspace_rows_map_both_lists_and_empty_workspace() {
+    let workspace = sample_workspace();
+    let (invocations, sessions) = workspace_rows(&workspace);
+    assert_eq!(invocations, vec![invocation_row(&workspace.invocations[0])]);
+    assert_eq!(sessions, vec![session_row(&workspace.sessions[0])]);
+    assert_eq!(invocations[0].sub, "succeeded · v1");
+    assert_eq!(sessions[0].sub, "active · u1");
+    let empty = EvidenceWorkspace {
+        now: 1730002000000,
+        invocations: Vec::new(),
+        sessions: Vec::new(),
+    };
+    let (invocations, sessions) = workspace_rows(&empty);
+    assert!(invocations.is_empty());
+    assert!(sessions.is_empty());
+}

@@ -2795,11 +2795,16 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     o_s_key.set(String::new());
                                     o_s_reason.set(String::new());
                                     o_s_problem.set(None);
+                                    x_intent.set(None);
+                                    x_key.set(String::new());
+                                    x_problem.set(None);
                                     o_order.set(Some(id));
                                     let mut r = o_cancel_done;
                                     r.restart();
                                     let mut s = o_scrap_done;
                                     s.restart();
+                                    let mut x = x_done;
+                                    x.restart();
                                     let mut e = o_events;
                                     e.restart();
                                 }

@@ -1272,3 +1272,272 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(css.contains(":focus-visible"));
 }
+
+fn completions_query() -> ExecutiveMetricQuery {
+    ExecutiveMetricQuery {
+        kind: ExecutiveMetricKind::Completions,
+        breakdown: MetricBreakdown::Month,
+        from_ms: Some(1_767_225_600_000),
+        to_ms: Some(1_775_001_600_000),
+    }
+}
+
+#[test]
+fn http_executive_metric_completions_request_and_parse() {
+    let body = r#"{"data":[{"label":"2026-01","value":"2"},{"label":"2026-02","value":"5"}],"context":{}}"#;
+    let rec = Rec::posting(200, body);
+    let port = http(rec.clone());
+    let page = run(port.get_executive_metric(&completions_query())).expect("metric page");
+    assert_eq!(
+        page.rows,
+        vec![
+            MetricRow {
+                label: "2026-01".to_owned(),
+                value: "2".to_owned(),
+            },
+            MetricRow {
+                label: "2026-02".to_owned(),
+                value: "5".to_owned(),
+            },
+        ]
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/executive-metric"
+    );
+    assert!(calls[0].0.contains(r#""metric":"learning-completions""#));
+    assert!(calls[0].0.contains(r#""breakdown":"month""#));
+    assert!(calls[0].0.contains(r#""from":1767225600000"#));
+    assert!(calls[0].0.contains(r#""toExclusive":1775001600000"#));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_executive_metric_overdue_parse_and_empty() {
+    let query = ExecutiveMetricQuery {
+        kind: ExecutiveMetricKind::OverdueRequired,
+        breakdown: MetricBreakdown::Course,
+        from_ms: None,
+        to_ms: None,
+    };
+    let body = r#"{"data":[{"label":"Safety basics","value":"3"}],"context":{}}"#;
+    let rec = Rec::posting(200, body);
+    let port = http(rec.clone());
+    let page = run(port.get_executive_metric(&query)).expect("metric page");
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].label, "Safety basics");
+    assert_eq!(page.rows[0].value, "3");
+    let calls = rec.calls();
+    assert!(calls[0].0.contains(r#""metric":"overdue-required-learning""#));
+    assert!(calls[0].0.contains(r#""breakdown":"course""#));
+    assert!(!calls[0].0.contains("from"));
+    let port = http(Rec::posting(200, r#"{"data":[],"context":{}}"#));
+    let page = run(port.get_executive_metric(&query)).expect("empty metric page");
+    assert!(page.rows.is_empty());
+}
+
+#[test]
+fn http_executive_metric_validation_stays_local() {
+    let cases: Vec<(ExecutiveMetricQuery, LearnError)> = vec![
+        (
+            ExecutiveMetricQuery {
+                kind: ExecutiveMetricKind::Completions,
+                breakdown: MetricBreakdown::Month,
+                from_ms: None,
+                to_ms: None,
+            },
+            LearnError::Invalid("Enter From and To dates for completions.".to_owned()),
+        ),
+        (
+            ExecutiveMetricQuery {
+                kind: ExecutiveMetricKind::Completions,
+                breakdown: MetricBreakdown::Month,
+                from_ms: Some(2_000),
+                to_ms: Some(1_000),
+            },
+            LearnError::Invalid("Enter From before To for completions.".to_owned()),
+        ),
+        (
+            ExecutiveMetricQuery {
+                kind: ExecutiveMetricKind::Completions,
+                breakdown: MetricBreakdown::Status,
+                from_ms: Some(1_000),
+                to_ms: Some(2_000),
+            },
+            LearnError::Invalid(
+                "Status breakdown is not available for completions.".to_owned(),
+            ),
+        ),
+        (
+            ExecutiveMetricQuery {
+                kind: ExecutiveMetricKind::OverdueRequired,
+                breakdown: MetricBreakdown::Month,
+                from_ms: None,
+                to_ms: None,
+            },
+            LearnError::Invalid(
+                "Month breakdown is not available for overdue learning.".to_owned(),
+            ),
+        ),
+        (
+            ExecutiveMetricQuery {
+                kind: ExecutiveMetricKind::OverdueRequired,
+                breakdown: MetricBreakdown::Course,
+                from_ms: Some(1_000),
+                to_ms: None,
+            },
+            LearnError::Invalid("Overdue learning does not take a date range.".to_owned()),
+        ),
+    ];
+    for (query, want) in cases {
+        let rec = Rec::posting(200, r#"{"data":[],"context":{}}"#);
+        let port = http(rec.clone());
+        let err = run(port.get_executive_metric(&query)).expect_err("invalid metric must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+}
+
+#[test]
+fn http_executive_metric_denied_transport_and_malformed() {
+    let port = http(Rec::posting(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_executive_metric(&completions_query())).expect_err("denied must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err =
+        run(port.get_executive_metric(&completions_query())).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":[{"label":"2026-01"}],"context":{}}"#,
+    ));
+    let err = run(port.get_executive_metric(&completions_query())).expect_err("malformed must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed learning metric response".to_owned())
+    );
+    let port = http(Rec::posting(200, r#"{"data":{},"context":{}}"#));
+    let err =
+        run(port.get_executive_metric(&completions_query())).expect_err("non-array must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed learning metric response".to_owned())
+    );
+}
+
+#[test]
+fn day_ms_knows_epoch_and_leap_days() {
+    assert_eq!(day_ms("1970-01-01"), Some(0));
+    assert_eq!(day_ms("2026-01-01"), Some(1_767_225_600_000));
+    assert_eq!(day_ms("2026-04-01"), Some(1_775_001_600_000));
+    assert_eq!(day_ms("2024-02-29"), Some(1_709_164_800_000));
+    assert_eq!(day_ms("2026-02-29"), None);
+    assert_eq!(day_ms("2026-13-01"), None);
+    assert_eq!(day_ms(""), None);
+    assert_eq!(day_ms("01/01/2026"), None);
+}
+
+#[test]
+fn plan_metric_gates_ranges_and_breakdowns() {
+    let planned = plan_metric(
+        &None,
+        ExecutiveMetricKind::Completions,
+        MetricBreakdown::Month,
+        "2026-01-01",
+        "2026-04-01",
+    )
+    .expect("completions plan");
+    assert_eq!(planned.from_ms, Some(1_767_225_600_000));
+    assert_eq!(planned.to_ms, Some(1_775_001_600_000));
+    let held = Some(planned.clone());
+    let again = plan_metric(
+        &held,
+        ExecutiveMetricKind::Completions,
+        MetricBreakdown::Month,
+        "2026-01-01",
+        "2026-04-01",
+    )
+    .expect("held plan");
+    assert_eq!(again, planned);
+    assert!(plan_metric(
+        &None,
+        ExecutiveMetricKind::Completions,
+        MetricBreakdown::Month,
+        "2026-04-01",
+        "2026-01-01",
+    )
+    .is_none());
+    assert!(plan_metric(
+        &None,
+        ExecutiveMetricKind::Completions,
+        MetricBreakdown::Status,
+        "2026-01-01",
+        "2026-04-01",
+    )
+    .is_none());
+    assert!(plan_metric(
+        &None,
+        ExecutiveMetricKind::Completions,
+        MetricBreakdown::Month,
+        "",
+        "",
+    )
+    .is_none());
+    let overdue = plan_metric(
+        &None,
+        ExecutiveMetricKind::OverdueRequired,
+        MetricBreakdown::Course,
+        "",
+        "",
+    )
+    .expect("overdue plan");
+    assert_eq!(overdue.from_ms, None);
+    assert_eq!(overdue.to_ms, None);
+    assert!(plan_metric(
+        &None,
+        ExecutiveMetricKind::OverdueRequired,
+        MetricBreakdown::Month,
+        "",
+        "",
+    )
+    .is_none());
+}
+
+#[test]
+fn metric_lines_and_mock_default_fail_closed() {
+    let page = MetricPage {
+        rows: vec![
+            MetricRow {
+                label: "2026-01".to_owned(),
+                value: "2".to_owned(),
+            },
+            MetricRow {
+                label: "Safety basics".to_owned(),
+                value: "3".to_owned(),
+            },
+        ],
+    };
+    assert_eq!(
+        metric_lines(&page),
+        vec![
+            "2026-01: 2".to_owned(),
+            "Safety basics: 3".to_owned(),
+        ]
+    );
+    let mock = Mock::sample();
+    let err = run(mock.get_executive_metric(&completions_query()))
+        .expect_err("metric default must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("This workspace cannot read learning metrics.".to_owned())
+    );
+}
