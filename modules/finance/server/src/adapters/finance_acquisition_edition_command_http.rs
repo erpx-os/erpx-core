@@ -460,6 +460,7 @@ pub fn finance_acquisition_edition_command_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::finance_acquisition_edition_command::AcquisitionCalculationResult;
     use std::sync::Mutex;
 
     const HOST: &str = "acme.example.com";

@@ -601,6 +601,7 @@ pub fn finance_company_workspace_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,

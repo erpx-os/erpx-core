@@ -582,7 +582,8 @@ mod tests {
     use super::*;
     use crate::adapters::attachment_purchase_scopes::FinanceAttachmentDocumentScope;
     use crate::adapters::document_history::{
-        FinanceDocumentHistoryPorts, FinanceEnforcementMode as Mode, FinancePurchasedAccess,
+        FinanceCapabilityPurpose, FinanceDocumentHistoryPorts, FinanceEnforcementMode as Mode,
+        FinancePurchasedAccess,
     };
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, load_migrations, migrate_database,

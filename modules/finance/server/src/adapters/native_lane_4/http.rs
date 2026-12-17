@@ -277,6 +277,7 @@ async fn posting_guard(
 mod tests {
     use super::*;
     use crate::adapters::native_lane_4::domain::{GuardRow, ReferenceRow};
+    use erpx_platform_runtime_server::public::http_support::HeaderMap;
     use std::future::Future;
     use std::pin::Pin;
 

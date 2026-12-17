@@ -61,6 +61,7 @@ impl InvoiceListRead for PgInvoiceListRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_7::domain::TS_INVOICE_LIST_SQL;
 
     #[test]
     fn native_lane_7_owner_statement_keeps_the_retired_head() {

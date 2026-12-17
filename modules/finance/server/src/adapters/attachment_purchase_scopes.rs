@@ -648,7 +648,7 @@ mod tests {
     use super::*;
     use crate::adapters::document_history::{FinancePurchaseCodes, FinancePurchasedAccess};
     use erpx_platform_runtime_server::public::postgres::{
-        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+        DatabasePool, MigrationTrack, PgWorkFuture, load_migrations, migrate_database,
     };
     use sqlx::Connection;
     use std::collections::BTreeMap;

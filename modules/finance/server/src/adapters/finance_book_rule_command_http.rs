@@ -428,6 +428,7 @@ pub fn finance_book_rule_command_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::finance_book_rule_command::BookOpeningRow;
     use std::sync::Mutex;
 
     const HOST: &str = "acme.example.com";

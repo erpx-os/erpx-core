@@ -419,6 +419,7 @@ pub fn hospitality_tax_documents_router_with_origin_policy(
 mod tests {
     use super::*;
     use crate::domain::hospitality_tax_documents::{Document, InvoiceSummary};
+    use erpx_platform_runtime_server::public::http_support::HeaderName;
 
     struct Backend;
 

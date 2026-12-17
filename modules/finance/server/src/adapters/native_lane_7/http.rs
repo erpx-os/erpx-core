@@ -191,6 +191,7 @@ async fn read(
 mod tests {
     use super::*;
     use crate::adapters::native_lane_7::{application::InvoiceListFuture, domain::unavailable};
+    use erpx_platform_runtime_server::public::http_support::body::Body;
 
     struct FakeReader;
 

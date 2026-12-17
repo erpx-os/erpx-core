@@ -60,6 +60,7 @@ impl ChartListRead for PgChartListRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_6::domain::TS_CHART_LIST_SQL;
 
     #[test]
     fn native_lane_6_owner_statement_keeps_the_retired_head() {

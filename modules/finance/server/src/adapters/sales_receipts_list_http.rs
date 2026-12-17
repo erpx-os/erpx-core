@@ -335,6 +335,8 @@ pub fn finance_sales_receipts_list_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::sales_receipts_list::SalesReceiptsListPage;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_defaults_to_receipts_tab() {
