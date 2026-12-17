@@ -252,7 +252,8 @@ async fn plan_read(
                         })
                         .await?;
                     let satisfied = rows
-                        .first()
+                        .as_array()
+                        .and_then(|rows| rows.first())
                         .and_then(Value::as_object)
                         .and_then(|object| object.values().next())
                         .and_then(Value::as_bool)

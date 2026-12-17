@@ -278,10 +278,10 @@ fn is_lock_sql(sql: &str) -> bool {
     let head = sql.trim_start();
     is_lock_statement(head)
         || head
-            .get(..26)
+            .get(..28)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select pg_advisory_xact_lock"))
         || head
-            .get(..25)
+            .get(..24)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select pg_advisory_lock("))
         || head.trim_end().to_ascii_lowercase().ends_with("for share")
 }
@@ -485,7 +485,7 @@ mod tests {
                 .execute(&mut admin)
                 .await
                 .expect("scratch database creation failed");
-            admin_options.set_database(&name);
+            admin_options = admin_options.database(&name);
             let mut connection = PgConnection::connect_with(&admin_options)
                 .await
                 .expect("scratch database unavailable");
@@ -508,7 +508,7 @@ mod tests {
                 "CREATE TABLE support_sla_alerts(id text PRIMARY KEY)",
                 "INSERT INTO support_incidents VALUES('incident-1','company-1',3)",
                 "INSERT INTO support_tickets VALUES('ticket-1','company-1')",
-                "CREATE FUNCTION erpx_json_array_append(jsonb,jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$ SELECT $1 || jsonb_build_array($2) $$",
+                "CREATE FUNCTION erpx_json_array_append(state jsonb, element anyelement) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$ SELECT state || jsonb_build_array(element) $$",
                 "CREATE AGGREGATE erpx_json_array_agg(anyelement) (SFUNC=erpx_json_array_append,STYPE=jsonb,INITCOND='[]')",
                 "CREATE TABLE service_teams(id text PRIMARY KEY,company_id text NOT NULL,version bigint NOT NULL,active bigint NOT NULL)",
                 "CREATE TABLE service_team_members(team_id text NOT NULL,company_id text NOT NULL,user_id text NOT NULL,responsibility text NOT NULL)",
