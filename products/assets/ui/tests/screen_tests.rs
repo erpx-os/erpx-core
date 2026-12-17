@@ -3,9 +3,18 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
-    Asset, AssetPage, AssetsError, AssetsPort, Fut, HttpAssetsPort, Work, WorkPage,
+    Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
+    ConditionRequest, CreateRequest, FinanceOption, Fut, HttpAssetsPort, LinkFinanceRequest,
+    NodeOption, PersonOption, PlaceRequest, RetireRequest, Work, WorkPage,
 };
-use erpx_assets_product_ui::screens::{asset_rows, error_line, money, retryable, work_rows};
+use erpx_assets_product_ui::screens::{
+    approve_blocker, asset_rows, condition_blocker, condition_input_error, condition_key,
+    create_blocker, create_branches, create_departments, create_finance_options,
+    create_input_error, create_key, custody_assets, custody_counts, custody_label, error_line,
+    finance_candidate, link_blocker, link_input_error, link_key, money, named_detail, place_blocker,
+    place_input_error, place_key, retire_blocker, retire_input_error, retire_key, retire_renewable,
+    retryable, work_rows, Custody,
+};
 use erpx_client::{Context, Transport, TransportResponse};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -837,4 +846,641 @@ fn http_workspace_denied_and_down_are_errors_not_empty_views() {
         run(port.get_workspace()).expect_err("down workspace must fail"),
         AssetsError::Unavailable("connection refused".to_owned())
     );
+}
+
+#[derive(Clone)]
+struct CmdRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl CmdRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for CmdRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log
+            .lock()
+            .expect("log lock")
+            .push(("GET".to_owned(), url.to_owned(), headers.to_vec(), String::new()));
+        Err("reads are not used by command tests".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
+fn cmd_http(transport: CmdRec) -> HttpAssetsPort<CmdRec> {
+    HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn ok_key() -> String {
+    "assets-test-key-0001".to_owned()
+}
+
+#[test]
+fn http_place_asset_posts_real_command_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"in_service"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = PlaceRequest {
+        expected_version: 3,
+        placement: "Bangkok bay 1".to_owned(),
+        custodian_id: "u1".to_owned(),
+        reason: "Line needs the pump".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.place_asset("ast1", &request)).expect("place outcome");
+    assert_eq!(outcome.id, "ast1");
+    assert_eq!(outcome.version, 4);
+    assert_eq!(outcome.status, "in_service");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("assets-test-key-0001")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["id"], "ast1");
+    assert_eq!(body["action"], "place");
+    assert_eq!(body["expectedVersion"], 3);
+    assert_eq!(body["placement"], "Bangkok bay 1");
+    assert_eq!(body["custodianId"], "u1");
+    assert_eq!(body["reason"], "Line needs the pump");
+}
+
+#[test]
+fn http_place_asset_validation_stays_local() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let base = PlaceRequest {
+        expected_version: 3,
+        placement: "Bangkok bay 1".to_owned(),
+        custodian_id: "u1".to_owned(),
+        reason: "Line needs the pump".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let mut bad = base.clone();
+    bad.custodian_id = String::new();
+    assert_eq!(
+        run(port.place_asset("ast1", &bad)).expect_err("custodian required"),
+        AssetsError::Invalid("Choose a custodian.".to_owned())
+    );
+    let mut bad = base.clone();
+    bad.placement = "x".to_owned();
+    assert!(matches!(
+        run(port.place_asset("ast1", &bad)).expect_err("placement length"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad = base.clone();
+    bad.expected_version = 0;
+    assert!(matches!(
+        run(port.place_asset("ast1", &bad)).expect_err("version required"),
+        AssetsError::Invalid(_)
+    ));
+    let mut bad = base;
+    bad.idempotency_key = "x".to_owned();
+    assert!(matches!(
+        run(port.place_asset("ast1", &bad)).expect_err("key required"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_retire_request_and_approve_post_distinct_actions() {
+    let request = RetireRequest {
+        expected_version: 3,
+        reason: "End of service life".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"retirement_pending"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.request_retirement("ast1", &request)).expect("retire request");
+    assert_eq!(outcome.status, "retirement_pending");
+    let calls = rec.calls();
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("retire body");
+    assert_eq!(body["action"], "retire-request");
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"retired"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.approve_retirement("ast1", &request)).expect("retire approve");
+    assert_eq!(outcome.status, "retired");
+    let calls = rec.calls();
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("approve body");
+    assert_eq!(body["action"], "retire-approve");
+    assert_eq!(body["expectedVersion"], 3);
+}
+
+#[test]
+fn http_retire_receipt_mismatch_and_short_reason_fail() {
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"retired"},"context":{}}"#,
+    ));
+    let request = RetireRequest {
+        expected_version: 3,
+        reason: "End of service life".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.request_retirement("ast1", &request)).expect_err("status mismatch"),
+        AssetsError::Unavailable("asset command receipt mismatch".to_owned())
+    );
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let bad = RetireRequest {
+        reason: "no".to_owned(),
+        ..request
+    };
+    assert_eq!(
+        run(port.request_retirement("ast1", &bad)).expect_err("short reason"),
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_condition_and_link_finance_post_real_commands() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"in_service"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = ConditionRequest {
+        expected_version: 3,
+        condition: "degraded".to_owned(),
+        reason: "Bearing noise noted".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.record_condition("ast1", &request)).expect("condition");
+    assert_eq!(outcome.version, 4);
+    let calls = rec.calls();
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("condition body");
+    assert_eq!(body["action"], "condition");
+    assert_eq!(body["condition"], "degraded");
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let bad = ConditionRequest {
+        condition: "shiny".to_owned(),
+        ..request
+    };
+    assert!(matches!(
+        run(port.record_condition("ast1", &bad)).expect_err("condition enum"),
+        AssetsError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":4,"status":"in_service"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let link = LinkFinanceRequest {
+        expected_version: 3,
+        finance_asset_id: "fin1".to_owned(),
+        finance_asset_version: 2,
+        reason: "Recognized in Finance".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.link_finance("ast1", &link)).expect("link finance");
+    assert_eq!(outcome.status, "in_service");
+    let calls = rec.calls();
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("link body");
+    assert_eq!(body["action"], "link-finance");
+    assert_eq!(body["financeAssetId"], "fin1");
+    assert_eq!(body["financeAssetVersion"], 2);
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let bad = LinkFinanceRequest {
+        finance_asset_version: 0,
+        ..link
+    };
+    assert_eq!(
+        run(port.link_finance("ast1", &bad)).expect_err("finance version"),
+        AssetsError::Invalid("Choose a Finance asset.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_create_asset_posts_real_registration() {
+    let key = "assets-create-testkey1";
+    let body = format!(
+        r#"{{"data":{{"id":"asset-{key}","version":1,"status":"registered"}},"context":{{}}}}"#
+    );
+    let rec = CmdRec::new(200, &body);
+    let port = cmd_http(rec.clone());
+    let request = CreateRequest {
+        branch_id: "b1".to_owned(),
+        department_id: None,
+        code: "AST-9".to_owned(),
+        name: "Compressor".to_owned(),
+        category: "machinery".to_owned(),
+        currency: "THB".to_owned(),
+        cost: "1250.50".to_owned(),
+        acquired_date: "2026-01-15".to_owned(),
+        warranty_end: None,
+        finance_asset_id: Some("fin1".to_owned()),
+        finance_asset_version: Some(2),
+        idempotency_key: key.to_owned(),
+    };
+    let outcome = run(port.create_asset(&request)).expect("create outcome");
+    assert_eq!(outcome.id, format!("asset-{key}"));
+    assert_eq!(outcome.version, 1);
+    assert_eq!(outcome.status, "registered");
+    let calls = rec.calls();
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("create body");
+    assert_eq!(sent["branchId"], "b1");
+    assert_eq!(sent["departmentId"], serde_json::Value::Null);
+    assert_eq!(sent["code"], "AST-9");
+    assert_eq!(sent["currency"], "THB");
+    assert_eq!(sent["cost"], "1250.50");
+    assert_eq!(sent["acquiredDate"], "2026-01-15");
+    assert_eq!(sent["financeAssetId"], "fin1");
+    assert_eq!(sent["financeAssetVersion"], 2);
+}
+
+#[test]
+fn http_create_asset_validation_and_receipt_mismatch_fail_locally() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let base = CreateRequest {
+        branch_id: "b1".to_owned(),
+        department_id: None,
+        code: "AST-9".to_owned(),
+        name: "Compressor".to_owned(),
+        category: "machinery".to_owned(),
+        currency: "THB".to_owned(),
+        cost: "12.3456789012345".to_owned(),
+        acquired_date: "2026-02-30".to_owned(),
+        warranty_end: None,
+        finance_asset_id: None,
+        finance_asset_version: None,
+        idempotency_key: "assets-create-testkey1".to_owned(),
+    };
+    assert_eq!(
+        run(port.create_asset(&base)).expect_err("cost scale"),
+        AssetsError::Invalid("Enter a valid acquisition cost.".to_owned())
+    );
+    let bad_date = CreateRequest {
+        cost: "10.00".to_owned(),
+        ..base.clone()
+    };
+    assert_eq!(
+        run(port.create_asset(&bad_date)).expect_err("real date"),
+        AssetsError::Invalid("Enter a real date in YYYY-MM-DD form.".to_owned())
+    );
+    let orphan_finance = CreateRequest {
+        cost: "10.00".to_owned(),
+        acquired_date: "2026-01-15".to_owned(),
+        finance_asset_version: Some(2),
+        ..base.clone()
+    };
+    assert_eq!(
+        run(port.create_asset(&orphan_finance)).expect_err("finance pairing"),
+        AssetsError::Invalid("Choose a Finance asset.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"asset-other","version":1,"status":"registered"},"context":{}}"#,
+    ));
+    let good = CreateRequest {
+        cost: "10.00".to_owned(),
+        acquired_date: "2026-01-15".to_owned(),
+        ..base
+    };
+    assert_eq!(
+        run(port.create_asset(&good)).expect_err("receipt mismatch"),
+        AssetsError::Unavailable("asset command receipt mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_command_errors_map_by_status() {
+    let request = RetireRequest {
+        expected_version: 3,
+        reason: "End of service life".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let port = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.request_retirement("ast1", &request)).expect_err("denied command"),
+        AssetsError::Unauthorized
+    );
+    let port = cmd_http(CmdRec::new(
+        409,
+        r#"{"error":{"code":"VERSION_CONFLICT","message":"Stale version."}}"#,
+    ));
+    let err = run(port.request_retirement("ast1", &request)).expect_err("conflict command");
+    assert!(matches!(err, AssetsError::Invalid(ref message) if message.contains("Refresh to load the current record")));
+    let port = cmd_http(CmdRec::new(
+        503,
+        r#"{"error":{"code":"NATIVE_ASSETS_UNAVAILABLE","message":"The asset register is unavailable."}}"#,
+    ));
+    assert_eq!(
+        run(port.request_retirement("ast1", &request)).expect_err("down command"),
+        AssetsError::Unavailable("The asset register is unavailable.".to_owned())
+    );
+}
+
+fn sample_detail() -> AssetDetailView {
+    AssetDetailView {
+        asset: Asset {
+            id: "ast1".to_owned(),
+            code: "AST-1".to_owned(),
+            name: "Pump".to_owned(),
+            category: "machinery".to_owned(),
+            cost_minor: 186_400,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: "in_service".to_owned(),
+            placement: "Bangkok bay 1".to_owned(),
+            custodian: "Nok".to_owned(),
+        },
+        version: 3,
+        custodian_id: "u1".to_owned(),
+        can_create: true,
+        can_review: true,
+        can_link_finance: true,
+        finance_asset_id: String::new(),
+        finance_asset_version: None,
+        finance_options: vec![FinanceOption {
+            id: "fin1".to_owned(),
+            asset_number: "FA-1".to_owned(),
+            name: "Pump FA".to_owned(),
+            currency: "THB".to_owned(),
+            cost_minor: 186_400,
+            version: 2,
+            status: "in_service".to_owned(),
+        }],
+        people: vec![PersonOption {
+            id: "u1".to_owned(),
+            name: "Nok".to_owned(),
+        }],
+        actor_id: "u9".to_owned(),
+        retire_requester: String::new(),
+    }
+}
+
+#[test]
+fn role_blockers_match_server_permissions() {
+    let mut view = sample_detail();
+    assert_eq!(place_blocker(&view), None);
+    view.can_create = false;
+    assert!(place_blocker(&view).expect("blocker").contains("permission"));
+    assert!(condition_blocker(&view).expect("blocker").contains("permission"));
+    assert!(retire_blocker(&view).expect("blocker").contains("permission"));
+    assert!(approve_blocker(&view).expect("blocker").contains("permission"));
+    let mut view = sample_detail();
+    view.can_link_finance = false;
+    assert!(link_blocker(&view).expect("blocker").contains("permission"));
+    let mut view = sample_detail();
+    view.asset.condition = "unsafe".to_owned();
+    assert!(place_blocker(&view).expect("blocker").contains("unsafe"));
+    let mut view = sample_detail();
+    view.asset.state = "retired".to_owned();
+    assert!(place_blocker(&view).expect("blocker").contains("Only available"));
+    assert!(condition_blocker(&view).expect("blocker").contains("retired"));
+    assert!(retire_blocker(&view).expect("blocker").contains("cannot be requested"));
+    let mut view = sample_detail();
+    view.people.clear();
+    assert!(place_blocker(&view).expect("blocker").contains("No active people"));
+    let mut view = sample_detail();
+    view.finance_asset_id = "fin1".to_owned();
+    assert!(link_blocker(&view).expect("blocker").contains("cannot be replaced"));
+    let mut view = sample_detail();
+    view.finance_options.clear();
+    assert!(link_blocker(&view).expect("blocker").contains("No recognized Finance asset"));
+}
+
+#[test]
+fn retirement_review_blockers_enforce_independent_reviewer() {
+    let mut view = sample_detail();
+    assert!(approve_blocker(&view).expect("not pending").contains("not awaiting review"));
+    view.asset.state = "retirement_pending".to_owned();
+    view.retire_requester = "u2".to_owned();
+    assert_eq!(approve_blocker(&view), None);
+    assert!(retire_blocker(&view).expect("requester only").contains("original retirement requester"));
+    view.retire_requester = "u9".to_owned();
+    assert!(retire_renewable(&view));
+    assert_eq!(retire_blocker(&view), None);
+    assert!(approve_blocker(&view).expect("self approval").contains("different reviewer"));
+    view.can_review = false;
+    assert!(approve_blocker(&view).expect("review permission").contains("review retirements"));
+}
+
+#[test]
+fn input_errors_and_command_keys_hold_boundaries() {
+    assert_eq!(place_input_error("Bay 1", "u1", "Reason ok"), None);
+    assert_eq!(
+        place_input_error("Bay 1", "", "Reason ok"),
+        Some("Choose a custodian.")
+    );
+    assert!(place_input_error("x", "u1", "Reason ok").is_some());
+    assert!(place_input_error("Bay 1", "u1", "no").is_some());
+    assert_eq!(retire_input_error("Reason ok"), None);
+    assert!(retire_input_error("  no  ").is_some());
+    assert_eq!(condition_input_error("good", "Reason ok"), None);
+    assert_eq!(
+        condition_input_error("shiny", "Reason ok"),
+        Some("Choose a condition.")
+    );
+    assert_eq!(link_input_error("fin1", 2, "Reason ok"), None);
+    assert_eq!(
+        link_input_error("fin1", 0, "Reason ok"),
+        Some("Choose a Finance asset.")
+    );
+    assert_eq!(
+        create_input_error(
+            "b1", "AST-9", "Compressor", "machinery", "THB", "10.00", "2026-01-15", "", "", 0
+        ),
+        None
+    );
+    assert!(create_input_error(
+        "", "AST-9", "Compressor", "machinery", "THB", "10.00", "2026-01-15", "", "", 0
+    )
+    .is_some());
+    assert_eq!(
+        place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
+        place_key("ast1", 3, "Bay 1", "u1", "Reason ok")
+    );
+    assert_ne!(
+        place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
+        place_key("ast1", 3, "Bay 2", "u1", "Reason ok")
+    );
+    for (key, prefix) in [
+        (retire_key().expect("retire key"), "assets-retire-"),
+        (condition_key().expect("condition key"), "assets-condition-"),
+        (link_key().expect("link key"), "assets-link-finance-"),
+        (create_key().expect("create key"), "assets-create-"),
+    ] {
+        assert!(key.starts_with(prefix));
+        let suffix = &key[prefix.len()..];
+        assert_eq!(suffix.len(), 32);
+        assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+}
+
+#[test]
+fn workspace_filters_and_custody_counts_use_real_rows() {
+    let mut view = sample_detail();
+    view.asset.state = "registered".to_owned();
+    let workspace = AssetWorkspaceView {
+        items: vec![view.asset.clone()],
+        can_create: true,
+        can_link_finance: true,
+        nodes: vec![
+            NodeOption {
+                id: "b1".to_owned(),
+                kind: "branch".to_owned(),
+                display_name: "Bangkok".to_owned(),
+                branch_id: None,
+            },
+            NodeOption {
+                id: "b2".to_owned(),
+                kind: "headquarters".to_owned(),
+                display_name: "Headquarters".to_owned(),
+                branch_id: None,
+            },
+            NodeOption {
+                id: "d1".to_owned(),
+                kind: "department".to_owned(),
+                display_name: "Ops".to_owned(),
+                branch_id: Some("b1".to_owned()),
+            },
+            NodeOption {
+                id: "d2".to_owned(),
+                kind: "department".to_owned(),
+                display_name: "Sales".to_owned(),
+                branch_id: Some("b2".to_owned()),
+            },
+        ],
+        finance_options: vec![
+            FinanceOption {
+                id: "fin1".to_owned(),
+                asset_number: "FA-1".to_owned(),
+                name: "Pump FA".to_owned(),
+                currency: "THB".to_owned(),
+                cost_minor: 1,
+                version: 2,
+                status: "in_service".to_owned(),
+            },
+            FinanceOption {
+                id: "fin2".to_owned(),
+                asset_number: "FA-2".to_owned(),
+                name: "Old FA".to_owned(),
+                currency: "THB".to_owned(),
+                cost_minor: 1,
+                version: 1,
+                status: "retired".to_owned(),
+            },
+        ],
+    };
+    assert_eq!(create_branches(&workspace).len(), 2);
+    assert_eq!(create_departments(&workspace, "b1").len(), 1);
+    assert!(create_departments(&workspace, "").is_empty());
+    assert_eq!(create_finance_options(&workspace).len(), 1);
+    assert_eq!(create_blocker(&workspace), None);
+    let mut denied = AssetWorkspaceView {
+        can_create: false,
+        ..workspace.clone()
+    };
+    assert!(create_blocker(&denied).expect("blocker").contains("permission"));
+    denied.can_create = true;
+    denied.nodes.clear();
+    assert!(create_blocker(&denied).expect("blocker").contains("No branch"));
+    let page = AssetPage {
+        items: workspace.items.clone(),
+    };
+    assert_eq!(custody_counts(&page), (1, 0));
+    assert_eq!(custody_label(&page.items[0]), "Custodian named · Nok");
+    assert_eq!(custody_assets(&page, Custody::Named).len(), 1);
+    assert!(custody_assets(&page, Custody::Unnamed).is_empty());
+    assert!(named_detail(&view));
+    assert_eq!(
+        finance_candidate(&view, "fin1").map(|option| option.id.as_str()),
+        Some("fin1")
+    );
+    assert_eq!(finance_candidate(&view, "gone"), None);
+}
+
+#[test]
+fn css_consumes_tokens_and_reduced_motion() {
+    let css = include_str!("../src/assets.css");
+    for token in [
+        "var(--ui-font-sans",
+        "var(--ui-ink-strong",
+        "var(--ui-muted",
+        "var(--ui-card",
+        "var(--ui-line",
+        "var(--ui-brand",
+        "var(--ui-brand-soft",
+        "var(--ui-red",
+        "var(--ui-green",
+        "var(--ui-control-height",
+        "var(--ui-radius-lg",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+    assert!(css.contains(".ast-root *{transition:none!important;animation:none!important}"));
+    assert!(css.contains(":focus-visible"));
+    assert!(!css.contains("background:#1d5fb8"));
+    assert!(!css.contains("solid #b3261e"));
+    assert!(!css.contains("cursor:pointer}\n.ast-tile-label"));
 }
