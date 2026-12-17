@@ -5533,6 +5533,7 @@ impl erpx_identity_access_server::public::effective_authority::HoldingWorkSource
 }
 
 #[cfg(feature = "existing-business")]
+#[derive(PartialEq, Eq)]
 struct PeopleAccessVerified {
     company: String,
     user: String,
@@ -5623,13 +5624,8 @@ impl PeopleAccessGate {
             return Err(people_access_not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        let workspace = HoldingWorkspaceRequest {
-            company_id: self.company.clone(),
-            branch_slug: branch,
-            department_slug: department,
-            expected: None,
-            mutation: false,
-        };
+        let workspace = CapturedHoldingMutation::capture(headers, branch, department)
+            .resolve_read(self.company.clone())?;
         let holding = self.holding.clone();
         let company = self.company.clone();
         self.authorizer
@@ -5778,23 +5774,40 @@ async fn people_access_gate(
     let Some(slug) = people_access_slug(request.uri().path()) else {
         return next.run(request).await;
     };
-    let Some(host) = fa_header_str(request.headers(), "host")
-        .filter(|value| !value.is_empty() && value.len() <= 253)
-        .map(str::to_owned)
-    else {
-        return people_access_error(people_access_not_found());
+    let method = request.method();
+    if *method != axum::http::Method::GET && *method != axum::http::Method::HEAD {
+        return next.run(request).await;
+    }
+    let host = match unique_request_header(request.headers(), "host") {
+        Ok(Some(value)) if !value.is_empty() && value.len() <= 253 => value.to_owned(),
+        _ => return people_access_error(people_access_not_found()),
     };
     let Some(gate) = gates.get(&(host.clone(), slug)).cloned() else {
         return people_access_error(people_access_not_found());
     };
-    let verified = match gate.mint(&host, request.headers()).await {
+    let saved_headers = request.headers().clone();
+    let verified = match gate.mint(&host, &saved_headers).await {
         Ok(verified) => verified,
         Err(error) => return people_access_error(error),
     };
     if let Err(error) = people_access_stamp(request.headers_mut(), &verified) {
         return people_access_error(error);
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return people_access_error(people_access_unavailable()),
+    };
+    match gate.mint(&host, &saved_headers).await {
+        Ok(current) if current == verified => {
+            axum::response::Response::from_parts(parts, axum::body::Body::from(bytes))
+        }
+        _ => people_access_error(people_access_scope()),
+    }
 }
 
 #[cfg(feature = "existing-business")]
@@ -6026,6 +6039,131 @@ impl PairTransportConfiguration {
     }
 }
 
+const PAIR_DETACH_PIN_CONFIGURATION_INVALID: &str =
+    "PRIVATE_API_PAIR_DETACH_PIN_CONFIGURATION_INVALID";
+const PAIR_DETACH_PIN_CONFIG_ENV: &str = "ERPX_PAIR_DETACH_PIN_CONFIG";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairDetachPinDocument {
+    local_installation_id: String,
+    peer_installation_id: String,
+    pair_id: String,
+    direction: String,
+    public_key_hex: String,
+}
+
+fn pair_detach_pins_from_json(
+    raw: &str,
+) -> Result<crate::pair_command_transport::detach_auth::DetachPins, &'static str> {
+    const INVALID: &str = PAIR_DETACH_PIN_CONFIGURATION_INVALID;
+    if raw.trim().is_empty() {
+        return Err(INVALID);
+    }
+    let documents: Vec<PairDetachPinDocument> = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if documents.is_empty()
+        || documents.len() > crate::pair_command_transport::REPLAY_POLL_MAX_PAIRS
+    {
+        return Err(INVALID);
+    }
+    let mut seen: BTreeSet<(String, String, String, &'static str, [u8; 32])> = BTreeSet::new();
+    let mut key_scopes: BTreeMap<[u8; 32], (String, String, String, &'static str)> =
+        BTreeMap::new();
+    let mut pins = Vec::new();
+    for document in documents {
+        let direction = match document.direction.as_str() {
+            "initiator-to-peer" => {
+                crate::pair_command_transport::detach_auth::DetachDirection::InitiatorToPeer
+            }
+            "peer-to-initiator" => {
+                crate::pair_command_transport::detach_auth::DetachDirection::PeerToInitiator
+            }
+            _ => return Err(INVALID),
+        };
+        let public_key_hex = document.public_key_hex.as_str();
+        if public_key_hex.len() != 64
+            || !public_key_hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(INVALID);
+        }
+        for installation_id in [&document.local_installation_id, &document.peer_installation_id] {
+            if installation_id.is_empty()
+                || installation_id.len() > 200
+                || installation_id
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                return Err(INVALID);
+            }
+        }
+        if document.pair_id.is_empty()
+            || document
+                .pair_id
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(INVALID);
+        }
+        if document.local_installation_id == document.peer_installation_id {
+            return Err(INVALID);
+        }
+        let pin = crate::pair_command_transport::detach_auth::DetachPin::new(
+            document.local_installation_id.clone(),
+            document.peer_installation_id.clone(),
+            document.pair_id.clone(),
+            direction,
+            public_key_hex,
+        )
+        .map_err(|_| INVALID)?;
+        let scope = (
+            pin.local_installation_id.clone(),
+            pin.peer_installation_id.clone(),
+            pin.pair_id.clone(),
+            direction.as_str(),
+        );
+        if !seen.insert((
+            scope.0.clone(),
+            scope.1.clone(),
+            scope.2.clone(),
+            scope.3,
+            pin.public_key,
+        )) {
+            return Err(INVALID);
+        }
+        match key_scopes.entry(pin.public_key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(scope);
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                if entry.get() != &scope {
+                    return Err(INVALID);
+                }
+            }
+        }
+        pins.push(pin);
+    }
+    crate::pair_command_transport::detach_auth::DetachPins::new(pins).map_err(|_| INVALID)
+}
+
+fn pair_detach_pins_from_env(
+) -> Result<crate::pair_command_transport::detach_auth::DetachPins, &'static str> {
+    pair_detach_pins_from_var(std::env::var(PAIR_DETACH_PIN_CONFIG_ENV))
+}
+
+fn pair_detach_pins_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<crate::pair_command_transport::detach_auth::DetachPins, &'static str> {
+    match value {
+        Ok(raw) => pair_detach_pins_from_json(&raw),
+        Err(std::env::VarError::NotPresent) => {
+            Ok(crate::pair_command_transport::detach_auth::DetachPins::empty())
+        }
+        Err(_) => Err(PAIR_DETACH_PIN_CONFIGURATION_INVALID),
+    }
+}
+
 type PairReplayPollFuture = std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -6036,6 +6174,29 @@ type PairReplayPollFuture = std::pin::Pin<
             > + Send,
     >,
 >;
+
+const PAIR_WORKER_MAX_RETRY_DELAY: Duration = Duration::from_secs(3_600);
+const PAIR_WORKER_BUSY_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+fn pair_worker_error_delay(interval: Duration, consecutive_errors: u32) -> Duration {
+    let ceiling = interval.max(PAIR_WORKER_MAX_RETRY_DELAY);
+    let shift = consecutive_errors.saturating_sub(1).min(16);
+    match interval.checked_mul(1u32 << shift) {
+        Some(delay) => delay.min(ceiling).max(interval),
+        None => ceiling,
+    }
+}
+
+fn pair_worker_success_delay(
+    interval: Duration,
+    report: &crate::pair_command_transport::PairReplayPollAllReport,
+) -> Duration {
+    if report.budget_exhausted {
+        interval.min(PAIR_WORKER_BUSY_RETRY_DELAY)
+    } else {
+        interval
+    }
+}
 
 pub struct PairReplayWorkerHandle {
     stop: Option<tokio::sync::watch::Sender<bool>>,
@@ -6055,18 +6216,31 @@ impl PairReplayWorkerHandle {
             .validate()
             .map_err(|_| PAIR_PEER_WORKER_CONFIGURATION_INVALID)?;
         let poll_config = configuration.poll;
-        let poll_fn: Box<dyn FnMut() -> PairReplayPollFuture + Send + 'static> =
-            Box::new(move || -> PairReplayPollFuture {
+        let poll_fn: Box<dyn FnMut() -> PairReplayPollFuture + Send + 'static> = Box::new(
+            move || -> PairReplayPollFuture {
                 let backend = backend.clone();
                 Box::pin(async move {
-                    backend
-                        .poll_configured_pair_queues_on_recovery(
-                            &poll_config,
-                            SystemAccountClock.now().get(),
-                        )
-                        .await
+                    let now = SystemAccountClock.now().get();
+                    let (report, errors) = backend
+                        .poll_configured_pair_queues_on_recovery_isolated(&poll_config, now)
+                        .await?;
+                    let mut first_error: Option<BusinessError> = None;
+                    for (pair_id, error) in errors {
+                        eprintln!(
+                            "pair replay worker poll failed for pair {pair_id}: {}",
+                            error.code
+                        );
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                    match first_error {
+                        Some(error) => Err(error),
+                        None => Ok(report),
+                    }
                 })
-            });
+            },
+        );
         Ok(Some(Self::start_with(poll_config.interval, poll_fn)))
     }
 
@@ -6076,21 +6250,28 @@ impl PairReplayWorkerHandle {
     ) -> Self {
         let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(async move {
+            let mut consecutive_errors: u32 = 0;
             loop {
                 if *stop_rx.borrow() {
                     break;
                 }
-                tokio::select! {
+                let delay = tokio::select! {
                     _ = stop_rx.changed() => break,
-                    outcome = poll() => {
-                        if let Err(error) = outcome {
+                    outcome = poll() => match outcome {
+                        Ok(report) => {
+                            consecutive_errors = 0;
+                            pair_worker_success_delay(interval, &report)
+                        }
+                        Err(error) => {
+                            consecutive_errors = consecutive_errors.saturating_add(1);
                             eprintln!("pair replay worker poll failed: {}; retrying", error.code);
+                            pair_worker_error_delay(interval, consecutive_errors)
                         }
                     }
-                }
+                };
                 tokio::select! {
                     _ = stop_rx.changed() => break,
-                    _ = tokio::time::sleep(interval) => {}
+                    _ = tokio::time::sleep(delay) => {}
                 }
             }
         });
@@ -7401,6 +7582,8 @@ async fn assemble_checked(
             .map_err(|_| "PRIVATE_API_PASSWORD_WORKER_UNAVAILABLE")?,
     );
     let pair_transport = PairTransportConfiguration::from_env()?;
+    let pair_detach_pins = pair_detach_pins_from_env()?;
+    let detach_proof_pins = detach_proof::approver_pins_from_env()?;
     let mut pair_worker: Option<PairReplayWorkerHandle> = None;
     let writers = config
         .holdings
@@ -18265,7 +18448,8 @@ if !finance_payment_export_stub_targets.is_empty() {
                         .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
                     pair_transport.peers().clone(),
                 )
-                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?
+                .with_detach_pins(pair_detach_pins),
             );
             pair_worker = PairReplayWorkerHandle::start(pair_backend.clone(), &pair_transport)?;
             router = router.merge(crate::pair_command_transport::pair_command_router(
@@ -18274,6 +18458,16 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(crate::pair_command_transport::pair_detach_router(
                 pair_backend,
             ));
+            router = router.merge(detach_proof::detach_proof_router(Arc::new(
+                detach_proof::DetachProofBackend::new(
+                    agent_pools.clone(),
+                    detach_proof_pins.clone(),
+                    config
+                        .installation
+                        .as_ref()
+                        .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
+                ),
+            )));
             let generation_backend = Arc::new(
                 crate::agent_menu_generation::MenuGenerationHttpBackendImpl::new(
                     agent_pools.clone(),
@@ -29358,6 +29552,8 @@ fn group_finance_withdrawal_bindings(
     grouped
 }
 
+mod detach_proof;
+
 #[cfg(feature = "files-scan-worker")]
 mod field_files;
 
@@ -31656,5 +31852,290 @@ mod pair_transport_configuration_tests {
         assert!(!handle.is_running());
         handle.stop().await;
         assert!(!handle.is_running());
+    }
+
+    #[test]
+    fn pair_worker_error_delay_backs_off_and_caps() {
+        let interval = Duration::from_secs(30);
+        assert_eq!(
+            pair_worker_error_delay(interval, 1),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            pair_worker_error_delay(interval, 2),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            pair_worker_error_delay(interval, 3),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            pair_worker_error_delay(interval, 64),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            pair_worker_error_delay(Duration::from_millis(1), 1),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            pair_worker_error_delay(Duration::from_millis(1), 64),
+            Duration::from_secs(3_600)
+        );
+    }
+
+    #[test]
+    fn pair_worker_success_delay_continues_busy_work_sooner() {
+        let exhausted = PairReplayPollAllReport {
+            trigger: QueuedReplayTrigger::NetworkRecovered,
+            reports: BTreeMap::new(),
+            remaining_queued: 9,
+            budget_exhausted: true,
+        };
+        assert_eq!(
+            pair_worker_success_delay(Duration::from_secs(30), &exhausted),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            pair_worker_success_delay(Duration::from_millis(1), &exhausted),
+            Duration::from_millis(1)
+        );
+        let held = PairReplayPollAllReport {
+            trigger: QueuedReplayTrigger::NetworkRecovered,
+            reports: BTreeMap::new(),
+            remaining_queued: 9,
+            budget_exhausted: false,
+        };
+        assert_eq!(
+            pair_worker_success_delay(Duration::from_secs(30), &held),
+            Duration::from_secs(30)
+        );
+        let drained = PairReplayPollAllReport {
+            trigger: QueuedReplayTrigger::NetworkRecovered,
+            reports: BTreeMap::new(),
+            remaining_queued: 0,
+            budget_exhausted: false,
+        };
+        assert_eq!(
+            pair_worker_success_delay(Duration::from_secs(30), &drained),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_repolls_busy_budget_without_waiting_full_interval() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let mut handle = PairReplayWorkerHandle::start_with(
+            Duration::from_secs(3_600),
+            Box::new(move || -> PairReplayPollFuture {
+                let counter = counter.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(PairReplayPollAllReport {
+                        trigger: QueuedReplayTrigger::NetworkRecovered,
+                        reports: BTreeMap::new(),
+                        remaining_queued: 9,
+                        budget_exhausted: true,
+                    })
+                })
+            }),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+        handle.stop().await;
+        assert!(!handle.is_running());
+    }
+
+    fn detach_pin_document(
+        local: &str,
+        peer: &str,
+        pair_id: &str,
+        direction: &str,
+        public_key_hex: &str,
+    ) -> String {
+        format!(
+            r#"{{"local_installation_id":"{local}","peer_installation_id":"{peer}","pair_id":"{pair_id}","direction":"{direction}","public_key_hex":"{public_key_hex}"}}"#
+        )
+    }
+
+    #[test]
+    fn detach_pins_absent_env_defaults_closed() {
+        let pins = pair_detach_pins_from_var(Err(std::env::VarError::NotPresent)).unwrap();
+        assert!(pins.is_empty());
+        assert_eq!(
+            pair_detach_pins_from_var(Ok("not-json".to_owned())).err(),
+            Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
+        );
+        assert_eq!(
+            pair_detach_pins_from_var(Err(std::env::VarError::NotUnicode(
+                std::ffi::OsString::from("not-json")
+            )))
+            .err(),
+            Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
+        );
+        let key = "ab".repeat(32);
+        let document = format!(
+            "[{}]",
+            detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &key)
+        );
+        assert!(!pair_detach_pins_from_var(Ok(document)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn valid_detach_pins_and_rotation_keys_load() {
+        let key = "ab".repeat(32);
+        let document = format!(
+            "[{}]",
+            detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &key)
+        );
+        let pins = pair_detach_pins_from_json(&document).unwrap();
+        assert!(!pins.is_empty());
+        let rotated = format!(
+            "[{},{}]",
+            detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &key),
+            detach_pin_document(
+                "install-b",
+                "install-a",
+                "pair-1",
+                "initiator-to-peer",
+                &"cd".repeat(32)
+            )
+        );
+        assert!(!pair_detach_pins_from_json(&rotated).unwrap().is_empty());
+        let peer_direction = format!(
+            "[{}]",
+            detach_pin_document(
+                "install-a",
+                "install-b",
+                "pair-1",
+                "peer-to-initiator",
+                &key
+            )
+        );
+        assert!(!pair_detach_pins_from_json(&peer_direction).unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_duplicate_and_ambiguous_detach_pins_are_rejected() {
+        let key = "ab".repeat(32);
+        let entry = detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &key);
+        let documents = [
+            " ".to_owned(),
+            "not-json".to_owned(),
+            "{}".to_owned(),
+            "[]".to_owned(),
+            format!("[{entry},{entry}]"),
+            format!(
+                "[{},{}]",
+                entry,
+                detach_pin_document("install-b", "install-a", "pair-1", "peer-to-initiator", &key)
+            ),
+            format!(
+                "[{},{}]",
+                entry,
+                detach_pin_document("install-b", "install-a", "pair-2", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "InitiatorToPeer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "initiator_to_peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &"AB".repeat(32))
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &"ab".repeat(31))
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &"zz".repeat(32))
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair-1", "initiator-to-peer", &"0".repeat(64))
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-a", "install-a", "pair-1", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document(" install-b", "install-a", "pair-1", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install b", "install-a", "pair-1", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document(
+                    &"i".repeat(201),
+                    "install-a",
+                    "pair-1",
+                    "initiator-to-peer",
+                    &key
+                )
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", " pair-1", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "pair 1", "initiator-to-peer", &key)
+            ),
+            format!(
+                r#"[{{"local_installation_id":"install-b","peer_installation_id":"install-a","pair_id":"pair-1","pair_id":"pair-2","direction":"initiator-to-peer","public_key_hex":"{key}"}}]"#
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("", "install-a", "pair-1", "initiator-to-peer", &key)
+            ),
+            format!(
+                "[{}]",
+                detach_pin_document("install-b", "install-a", "", "initiator-to-peer", &key)
+            ),
+            format!(
+                r#"[{{"local_installation_id":"install-b","peer_installation_id":"install-a","pair_id":"pair-1","direction":"initiator-to-peer","public_key_hex":"{key}","unknown":true}}]"#
+            ),
+            format!(
+                r#"[{{"local_installation_id":"install-b","peer_installation_id":"install-a","pair_id":"pair-1","direction":"initiator-to-peer"}}]"#
+            ),
+        ];
+        for document in &documents {
+            assert_eq!(
+                pair_detach_pins_from_json(document).err(),
+                Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID),
+                "{document}"
+            );
+        }
+        let over_bound: Vec<String> = (0..65)
+            .map(|index| {
+                detach_pin_document(
+                    "install-b",
+                    "install-a",
+                    &format!("pair-{index}"),
+                    "initiator-to-peer",
+                    &format!("{:064x}", index + 1),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pair_detach_pins_from_json(&format!("[{}]", over_bound.join(","))).err(),
+            Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
+        );
     }
 }

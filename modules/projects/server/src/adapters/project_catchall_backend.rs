@@ -162,7 +162,7 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                     value(&rows)
                 }
                 ProjectsCatchallReadKind::Detail(id) => {
-                    // TS order, awaited in turn: project, members, tasks.
+                    // TS order, awaited in turn: project, members, tasks, then a trusted recheck of the project leg.
                     let project = self.read.read_project(read_request(Some(id))).await?;
                     let scope =
                         ProjectMemberScope::new(&company, id).map_err(|_| request_invalid())?;
@@ -182,6 +182,13 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                         .tasks
                         .list_tasks(request.host, request.holding_slug, request.headers, id)
                         .await?;
+                    let confirmed = self.read.read_project(read_request(Some(id))).await?;
+                    if confirmed.id != project.id
+                        || confirmed.company_id != project.company_id
+                        || confirmed.version != project.version
+                    {
+                        return Err(unavailable());
+                    }
                     Ok(json!({
                         "project": value(&project)?,
                         "members": value(&members)?,
@@ -320,6 +327,7 @@ mod tests {
     use crate::domain::project_read::ProjectRow;
     use crate::domain::project_wbs::MilestoneRow;
     use erpx_platform_runtime_server::public::http_support::HeaderValue;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     type Log = Arc<Mutex<Vec<String>>>;
@@ -368,6 +376,9 @@ mod tests {
     struct FakeRead {
         log: Log,
         fail_project: bool,
+        fail_second_project: bool,
+        second_version: Option<i64>,
+        project_calls: AtomicUsize,
     }
 
     impl ProjectReadHttpBackend for FakeRead {
@@ -387,7 +398,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("read_project:{}", request.user));
-            let fail = self.fail_project;
+            let call = self.project_calls.fetch_add(1, Ordering::SeqCst);
+            let fail = self.fail_project || (call > 0 && self.fail_second_project);
+            let second_version = self.second_version;
             Box::pin(async move {
                 if fail {
                     return Err(BusinessError::new(
@@ -396,7 +409,13 @@ mod tests {
                         "Project not found.",
                     ));
                 }
-                Ok(project_row())
+                let mut row = project_row();
+                if call > 0 {
+                    if let Some(version) = second_version {
+                        row.version = version;
+                    }
+                }
+                Ok(row)
             })
         }
 
@@ -614,10 +633,22 @@ mod tests {
     }
 
     fn backend(log: &Log, fail_project: bool) -> DelegatingProjectsCatchallBackend {
+        backend_with(log, fail_project, false, None)
+    }
+
+    fn backend_with(
+        log: &Log,
+        fail_project: bool,
+        fail_second_project: bool,
+        second_version: Option<i64>,
+    ) -> DelegatingProjectsCatchallBackend {
         DelegatingProjectsCatchallBackend {
             read: Arc::new(FakeRead {
                 log: log.clone(),
                 fail_project,
+                fail_second_project,
+                second_version,
+                project_calls: AtomicUsize::new(0),
             }),
             members: Arc::new(FakeMembers { log: log.clone() }),
             save: Arc::new(FakeSave { log: log.clone() }),
@@ -686,7 +717,7 @@ mod tests {
         assert_eq!(value["tasks"][0]["id"], "task-1");
         assert_eq!(
             log.lock().unwrap().as_slice(),
-            ["read_project:", "members:", "tasks"]
+            ["read_project:", "members:", "tasks", "read_project:"]
         );
     }
 
@@ -709,7 +740,7 @@ mod tests {
         assert_eq!(value["project"]["id"], "project-1");
         assert_eq!(
             log.lock().unwrap().as_slice(),
-            ["read_project:", "members:", "tasks"]
+            ["read_project:", "members:", "tasks", "read_project:"]
         );
     }
 
@@ -727,6 +758,44 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "PROJECT_NOT_FOUND");
         assert_eq!(log.lock().unwrap().as_slice(), ["read_project:"]);
+    }
+
+    #[tokio::test]
+    async fn detail_revoked_before_assembly_returns_no_data() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend_with(&log, false, true, None);
+        let headers = headers();
+        let error = backend
+            .read(read_request(
+                &headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROJECT_NOT_FOUND");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks", "read_project:"]
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_changed_during_assembly_returns_no_data() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend_with(&log, false, false, Some(3));
+        let headers = headers();
+        let error = backend
+            .read(read_request(
+                &headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROJECTS_CATCHALL_UNAVAILABLE");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks", "read_project:"]
+        );
     }
 
     #[tokio::test]

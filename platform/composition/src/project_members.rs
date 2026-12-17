@@ -10,7 +10,7 @@ use erpx_identity_access_server::public::{
     AccountPolicy, SystemAccountClock, effective_authority::HoldingWorkAuthorizer,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, HoldingId};
 use erpx_projects_server::public::project_members::{
     PgProjectMembers, ProjectMemberRow, ProjectMemberScope, read_project_members,
 };
@@ -69,6 +69,50 @@ impl ProjectMemberBackend {
         self.clock = clock;
         self
     }
+
+    async fn require_purchase(&self, company: &str) -> Result<(), BusinessError> {
+        let Some(purchase_mode) = self.purchase_mode else {
+            return Err(package_required());
+        };
+        if purchase_mode == PackageEnforcementMode::Disabled {
+            return Ok(());
+        }
+        let Some(catalogue) = &self.catalogue else {
+            return Err(package_required());
+        };
+        require_projects_wbs_history(
+            &self.pool,
+            &self.holding_id,
+            company,
+            catalogue.clone(),
+            purchase_mode,
+            self.clock.now(),
+        )
+        .await
+    }
+
+    async fn recheck(
+        &self,
+        request: &ProjectMemberHttpRequest<'_>,
+        company: &CompanyId,
+        user: &str,
+    ) -> Result<(), BusinessError> {
+        self.require_purchase(company.as_str()).await?;
+        let (current_company, current_user) = verified_project_actor(
+            &self.policy,
+            &*self.scopes,
+            &self.authorizer,
+            &self.holding_id,
+            company,
+            request.host,
+            request.headers,
+        )
+        .await?;
+        if current_company != company.as_str() || current_user != user {
+            return Err(scope_required());
+        }
+        Ok(())
+    }
 }
 
 impl ProjectMemberHttpBackend for ProjectMemberBackend {
@@ -81,7 +125,7 @@ impl ProjectMemberHttpBackend for ProjectMemberBackend {
             if !self.companies.contains(&company) {
                 return Err(scope_required());
             }
-            let (company, user) = verified_project_actor(
+            let (derived_company, user) = verified_project_actor(
                 &self.policy,
                 &*self.scopes,
                 &self.authorizer,
@@ -91,31 +135,20 @@ impl ProjectMemberHttpBackend for ProjectMemberBackend {
                 request.headers,
             )
             .await?;
-            let Some(purchase_mode) = self.purchase_mode else {
-                return Err(package_required());
-            };
-            if purchase_mode != PackageEnforcementMode::Disabled {
-                let Some(catalogue) = &self.catalogue else {
-                    return Err(package_required());
-                };
-                require_projects_wbs_history(
-                    &self.pool,
-                    &self.holding_id,
-                    &company,
-                    catalogue.clone(),
-                    purchase_mode,
-                    self.clock.now(),
-                )
-                .await?;
-            }
-            let visible = ProjectReadScope::new(&company, &user, request.project_id)?;
+            self.require_purchase(&derived_company).await?;
+            let visible = ProjectReadScope::new(&derived_company, &user, request.project_id)?;
             let repository = PgProjectRead::new(self.pool.clone());
             if read_visible_project(&visible, &repository).await?.is_none() {
                 return Err(not_found());
             }
-            let scope = ProjectMemberScope::new(&company, request.project_id)?;
+            let scope = ProjectMemberScope::new(&derived_company, request.project_id)?;
             let members = PgProjectMembers::new(self.pool.clone());
-            read_project_members(&scope, &members).await
+            let roster = read_project_members(&scope, &members).await?;
+            self.recheck(&request, &company, &user).await?;
+            if read_visible_project(&visible, &repository).await?.is_none() {
+                return Err(not_found());
+            }
+            Ok(roster)
         })
     }
 }

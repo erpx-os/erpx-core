@@ -264,6 +264,20 @@ impl ProjectReadBackend {
         )
         .await
     }
+
+    async fn recheck(
+        &self,
+        request: &ProjectReadHttpRequest<'_>,
+        company: &str,
+        user: &str,
+    ) -> Result<(), BusinessError> {
+        self.require_wbs_history(company).await?;
+        let (current_company, current_user) = self.verified_actor(request).await?;
+        if current_company != company || current_user != user {
+            return Err(scope_required());
+        }
+        Ok(())
+    }
 }
 
 impl ProjectReadHttpBackend for ProjectReadBackend {
@@ -275,7 +289,10 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             let (company, user) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
             let repository = PgProjectRead::new(self.pool.clone());
-            read_visible_projects(&company, &user, &repository).await
+            let _first = read_visible_projects(&company, &user, &repository).await?;
+            self.recheck(&request, &company, &user).await?;
+            let rows = read_visible_projects(&company, &user, &repository).await?;
+            Ok(rows)
         })
     }
 
@@ -288,9 +305,14 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             self.require_wbs_history(&company).await?;
             let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
             let repository = PgProjectRead::new(self.pool.clone());
-            read_visible_project(&scope, &repository)
+            let row = read_visible_project(&scope, &repository)
                 .await?
-                .ok_or_else(not_found)
+                .ok_or_else(not_found)?;
+            self.recheck(&request, &company, &user).await?;
+            if read_visible_project(&scope, &repository).await?.is_none() {
+                return Err(not_found());
+            }
+            Ok(row)
         })
     }
 
@@ -303,7 +325,12 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             self.require_wbs_history(&company).await?;
             let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
             let repository = PgProjectRead::new(self.pool.clone());
-            read_project_milestones(&scope, &repository, self.clock.now()).await
+            let rows = read_project_milestones(&scope, &repository, self.clock.now()).await?;
+            self.recheck(&request, &company, &user).await?;
+            if read_visible_project(&scope, &repository).await?.is_none() {
+                return Err(not_found());
+            }
+            Ok(rows)
         })
     }
 }

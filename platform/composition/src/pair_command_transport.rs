@@ -7,8 +7,8 @@ use axum::{
 };
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, DetachApproval,
-    DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
-    DetachWorkKind, FieldSharingError, FieldSharingKey, InstallationPairRepository,
+    DetachSuccessorProof, DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
+    DetachWorkKind, FieldSharingError, FieldSharingKey, InstallationPair, InstallationPairRepository,
     PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
     PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
     command_payload_hash, cross_company_forbidden, decide_field_sharing,
@@ -30,8 +30,10 @@ use std::{
     future::Future,
     pin::Pin,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+pub mod detach_auth;
 
 pub const INSTALLATION_ID_HEADER: &str = "x-erpx-installation-id";
 pub const INSTALLATION_FINGERPRINT_HEADER: &str = "x-erpx-installation-fingerprint";
@@ -39,11 +41,22 @@ pub const INSTALLATION_PUBLIC_KEY_HEADER: &str = "x-erpx-installation-public-key
 const BODY_LIMIT: usize = 128_000;
 pub const DETACH_PROOF_MAX_AGE_MS: i64 = 86_400_000;
 
+fn proof_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn poll_command_now(seeded_now: i64, started: Instant) -> i64 {
+    seeded_now.saturating_add(started.elapsed().as_millis() as i64)
 }
 
 fn unavailable() -> BusinessError {
@@ -78,7 +91,7 @@ fn pair_not_found() -> BusinessError {
     )
 }
 
-fn sender_unauthenticated() -> BusinessError {
+pub(crate) fn sender_unauthenticated() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
         "PAIR_SENDER_UNAUTHENTICATED",
@@ -102,14 +115,14 @@ fn peer_config_invalid() -> BusinessError {
     )
 }
 
-fn hex64(value: &str) -> bool {
+pub(crate) fn hex64(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn unhex(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(value: &str) -> Option<Vec<u8>> {
     if !hex64(value) {
         return None;
     }
@@ -125,7 +138,7 @@ fn unhex(value: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
         .iter()
@@ -323,7 +336,7 @@ pub struct PairSenderIdentity {
     pub public_key: Option<String>,
 }
 
-fn single_header(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn single_header(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -815,8 +828,87 @@ fn push_reason(reasons: &mut Vec<String>, code: &str) {
     }
 }
 
-fn require_cryptographic_detach_sender() -> Result<(), BusinessError> {
-    Err(sender_unauthenticated())
+fn push_stored_proof_reasons(
+    reasons: &mut Vec<String>,
+    pair: &InstallationPair,
+    proof: &DetachSuccessorProof,
+    now: i64,
+) {
+    if proof.pair_id != pair.id
+        || proof.branch_approver_person_id == proof.centre_approver_person_id
+        || proof.branch_approver_user_id == proof.centre_approver_user_id
+        || !proof.replacement_sign_in_approved
+        || proof.verified_at <= 0
+        || proof.verified_at > now
+        || now.saturating_sub(proof.verified_at) > DETACH_PROOF_MAX_AGE_MS
+    {
+        push_reason(reasons, "DETACH_SUCCESSOR_PROOF_INVALID");
+    }
+    if proof.grant_revision != pair.grant_revision {
+        push_reason(reasons, "DETACH_APPROVAL_STALE");
+    }
+    if proof.pair_version != pair.version {
+        push_reason(reasons, "INSTALLATION_PAIR_REVISION_STALE");
+    }
+    if proof.agreement_ref != pair.agreement_ref
+        || !proof_text(&proof.agreement_ref)
+        || !proof_text(&pair.agreement_ref)
+        || !proof_text(&proof.manifest_ref)
+        || !proof_text(&proof.rollback_plan_ref)
+        || proof.manifest_ref == proof.rollback_plan_ref
+    {
+        push_reason(reasons, "DETACH_SUCCESSOR_PROOF_INVALID");
+    }
+    if proof.branch_approver_person_id == pair.initiator_person_id
+        || proof.centre_approver_person_id == pair.initiator_person_id
+        || proof.branch_approver_user_id == pair.initiator_user_id
+        || proof.centre_approver_user_id == pair.initiator_user_id
+    {
+        push_reason(reasons, "DETACH_SELF_APPROVAL_FORBIDDEN");
+    }
+}
+
+fn verify_detach_crypto(
+    pins: &detach_auth::DetachPins,
+    pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
+    local: Option<&PairInstallationIdentity>,
+    sender: &PairSenderIdentity,
+    proof: Option<&detach_auth::DetachProof>,
+    now: i64,
+    approval: Option<&DetachApproval>,
+    expected_version: i64,
+) -> bool {
+    let (Some(local), Some(proof)) = (local, proof) else {
+        return false;
+    };
+    let Ok(direction) =
+        detach_auth::direction_for(pair, &local.installation_id, &sender.installation_id)
+    else {
+        return false;
+    };
+    let result = match approval {
+        Some(approval) => detach_auth::verify_detach_write(
+            pins,
+            pair,
+            &local.installation_id,
+            &sender.installation_id,
+            direction,
+            approval,
+            expected_version,
+            proof,
+            now,
+        ),
+        None => detach_auth::verify_detach_preflight(
+            pins,
+            pair,
+            &local.installation_id,
+            &sender.installation_id,
+            direction,
+            proof,
+            now,
+        ),
+    };
+    result.is_ok()
 }
 
 fn detach_work_blocker(item: &DetachWorkItem, now: i64) -> Option<&'static str> {
@@ -860,13 +952,52 @@ pub async fn detach_pair_preflight_destination<R>(
 where
     R: InstallationPairRepository<Error = FieldSharingError>,
 {
+    detach_pair_preflight_pinned_destination(
+        repo,
+        sender,
+        local,
+        pair_id,
+        &detach_auth::DetachPins::empty(),
+        None,
+        now,
+    )
+    .await
+}
+
+pub async fn detach_pair_preflight_pinned_destination<R>(
+    repo: &mut R,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    pins: &detach_auth::DetachPins,
+    proof: Option<&detach_auth::DetachProof>,
+    now: i64,
+) -> Result<PairDetachPreflight, FieldSharingError>
+where
+    R: InstallationPairRepository<Error = FieldSharingError>,
+{
     let pair = repo
         .load_pair(pair_id)
         .await?
         .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
     authenticate_sender(&pair, sender, local)?;
+    if !verify_detach_crypto(pins, &pair, local, sender, proof, now, None, 0) {
+        let mut reasons = vec![sender_unauthenticated().code.to_owned()];
+        if let Ok(stored) = repo.load_detach_successor_proof(pair.id.as_str()).await {
+            push_stored_proof_reasons(&mut reasons, &pair, &stored, now);
+        }
+        return Ok(PairDetachPreflight {
+            pair_id: pair.id.as_str().to_owned(),
+            state: pair.state.as_str().to_owned(),
+            version: pair.version,
+            grant_revision: pair.grant_revision.clone(),
+            eligible: false,
+            reasons,
+            open_work: None,
+            successor_proof: None,
+        });
+    }
     let mut reasons: Vec<String> = Vec::new();
-    push_reason(&mut reasons, sender_unauthenticated().code);
     if pair.state.is_terminal() {
         push_reason(&mut reasons, "PAIR_TERMINAL");
     } else if !matches!(pair.state, PairState::Active | PairState::Suspended) {
@@ -910,26 +1041,7 @@ where
     };
     let proof_present = match repo.load_detach_successor_proof(pair.id.as_str()).await {
         Ok(proof) => {
-            if proof.pair_id != pair.id
-                || proof.branch_approver_person_id == proof.centre_approver_person_id
-                || proof.branch_approver_user_id == proof.centre_approver_user_id
-                || !proof.replacement_sign_in_approved
-                || proof.verified_at <= 0
-                || proof.verified_at > now
-                || now.saturating_sub(proof.verified_at) > DETACH_PROOF_MAX_AGE_MS
-            {
-                push_reason(&mut reasons, "DETACH_SUCCESSOR_PROOF_INVALID");
-            }
-            if proof.grant_revision != pair.grant_revision {
-                push_reason(&mut reasons, "DETACH_APPROVAL_STALE");
-            }
-            if proof.branch_approver_person_id == pair.initiator_person_id
-                || proof.centre_approver_person_id == pair.initiator_person_id
-                || proof.branch_approver_user_id == pair.initiator_user_id
-                || proof.centre_approver_user_id == pair.initiator_user_id
-            {
-                push_reason(&mut reasons, "DETACH_SELF_APPROVAL_FORBIDDEN");
-            }
+            push_stored_proof_reasons(&mut reasons, &pair, &proof, now);
             true
         }
         Err(error) => {
@@ -962,13 +1074,52 @@ pub async fn detach_pair_with_clearance_destination<R>(
 where
     R: InstallationPairRepository<Error = FieldSharingError>,
 {
+    detach_pair_with_clearance_pinned_destination(
+        repo,
+        sender,
+        local,
+        pair_id,
+        approval,
+        expected_version,
+        &detach_auth::DetachPins::empty(),
+        None,
+        now,
+    )
+    .await
+}
+
+pub async fn detach_pair_with_clearance_pinned_destination<R>(
+    repo: &mut R,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    approval: &DetachApproval,
+    expected_version: i64,
+    pins: &detach_auth::DetachPins,
+    proof: Option<&detach_auth::DetachProof>,
+    now: i64,
+) -> Result<DetachWithClearanceOutcome, FieldSharingError>
+where
+    R: InstallationPairRepository<Error = FieldSharingError>,
+{
     approval.validate()?;
     let pair = repo
         .load_pair(pair_id)
         .await?
         .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
     authenticate_sender(&pair, sender, local)?;
-    require_cryptographic_detach_sender()?;
+    if !verify_detach_crypto(
+        pins,
+        &pair,
+        local,
+        sender,
+        proof,
+        now,
+        Some(approval),
+        expected_version,
+    ) {
+        return Err(sender_unauthenticated().into());
+    }
     if approval.branch_approver_person_id == pair.initiator_person_id
         || approval.centre_approver_person_id == pair.initiator_person_id
         || approval.branch_approver_user_id == pair.initiator_user_id
@@ -1184,6 +1335,26 @@ where
     R: PairCommandRepository<Error = FieldSharingError>,
     T: PairCommandTransport<Error = FieldSharingError>,
 {
+    let (report, errors) =
+        poll_pair_queues_on_recovery_isolated(repository, transport, pair_ids, config, now)
+            .await?;
+    match errors.into_values().next() {
+        Some(error) => Err(error),
+        None => Ok(report),
+    }
+}
+
+pub async fn poll_pair_queues_on_recovery_isolated<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_ids: &[String],
+    config: &PairReplayPollConfig,
+    now: i64,
+) -> Result<(PairReplayPollAllReport, BTreeMap<String, FieldSharingError>), FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+    T: PairCommandTransport<Error = FieldSharingError>,
+{
     config.validate().map_err(FieldSharingError::from)?;
     if pair_ids.len() > REPLAY_POLL_MAX_PAIRS {
         return Err(poll_config_invalid().into());
@@ -1195,19 +1366,32 @@ where
             return Err(poll_config_invalid().into());
         }
     }
+    let started = Instant::now();
     let mut all = PairReplayPollAllReport {
         trigger: QueuedReplayTrigger::NetworkRecovered,
         reports: BTreeMap::new(),
         remaining_queued: 0,
         budget_exhausted: false,
     };
+    let mut errors = BTreeMap::new();
     for pair_id in configured {
-        let report =
-            poll_pair_command_queue_on_recovery(repository, transport, &pair_id, config, now)
-                .await?;
-        all.absorb(pair_id, report);
+        let pair_now = poll_command_now(now, started);
+        match poll_pair_command_queue_on_recovery(
+            repository,
+            transport,
+            &pair_id,
+            config,
+            pair_now,
+        )
+        .await
+        {
+            Ok(report) => all.absorb(pair_id, report),
+            Err(error) => {
+                errors.insert(pair_id, error);
+            }
+        }
     }
-    Ok(all)
+    Ok((all, errors))
 }
 
 fn poll_made_progress(outcomes: &[QueuedReplayOutcome]) -> bool {
@@ -1230,6 +1414,7 @@ where
     T: PairCommandTransport<Error = FieldSharingError>,
 {
     config.validate().map_err(FieldSharingError::from)?;
+    let started = Instant::now();
     let trigger = QueuedReplayTrigger::NetworkRecovered;
     let mut outcomes = Vec::new();
     let mut polls = 0usize;
@@ -1255,6 +1440,7 @@ where
             .collect();
         let mut poll_outcomes = Vec::with_capacity(batch.len());
         for intent in &batch {
+            let command_now = poll_command_now(now, started);
             let command_ids = [intent.command_id.clone()];
             match reconcile_queued_pair_commands(
                 repository,
@@ -1262,15 +1448,31 @@ where
                 pair_id,
                 &command_ids,
                 trigger,
-                now,
+                command_now,
             )
             .await
             {
                 Ok(mut report) => {
+                    let mut failed: Option<String> = None;
                     for outcome in &mut report.outcomes {
-                        persist_durable_replay_receipt(repository, intent, outcome, now).await?;
+                        if let Err(error) = persist_durable_replay_receipt(
+                            repository,
+                            intent,
+                            outcome,
+                            command_now,
+                        )
+                        .await
+                        {
+                            failed = Some(replay_error_code(&error));
+                            break;
+                        }
                     }
-                    poll_outcomes.extend(report.outcomes);
+                    match failed {
+                        Some(code) => {
+                            poll_outcomes.push(replay_held_outcome(intent, &code));
+                        }
+                        None => poll_outcomes.extend(report.outcomes),
+                    }
                 }
                 Err(error) => {
                     poll_outcomes.push(replay_held_outcome(intent, &replay_error_code(&error)));
@@ -1330,6 +1532,7 @@ pub struct PairCommandBackend {
     owner: Arc<dyn PairCommandOwner>,
     local: Option<PairInstallationIdentity>,
     peers: BTreeMap<String, PairPeerDestination>,
+    detach_pins: detach_auth::DetachPins,
 }
 
 impl PairCommandBackend {
@@ -1344,7 +1547,17 @@ impl PairCommandBackend {
             owner,
             local,
             peers,
+            detach_pins: detach_auth::DetachPins::empty(),
         }
+    }
+
+    pub fn with_detach_pins(mut self, pins: detach_auth::DetachPins) -> Self {
+        self.detach_pins = pins;
+        self
+    }
+
+    pub fn detach_pins(&self) -> &detach_auth::DetachPins {
+        &self.detach_pins
     }
 
     pub fn try_new(
@@ -1429,6 +1642,88 @@ impl PairCommandBackend {
             .map_err(business)
     }
 
+    pub async fn detach_preflight_pinned(
+        &self,
+        pair_id: &str,
+        sender: &PairSenderIdentity,
+        proof: &detach_auth::DetachProof,
+        now: i64,
+    ) -> Result<PairDetachPreflight, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let local = self.local.clone();
+        let sender = sender.clone();
+        let pins = self.detach_pins.clone();
+        let proof = proof.clone();
+        let pair_id = pair_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let local = local.clone();
+                let sender = sender.clone();
+                let pins = pins.clone();
+                let proof = proof.clone();
+                let pair_id = pair_id.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    detach_pair_preflight_pinned_destination(
+                        &mut repo,
+                        &sender,
+                        local.as_ref(),
+                        &pair_id,
+                        &pins,
+                        Some(&proof),
+                        now,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
+    pub async fn detach_pair_with_clearance_pinned(
+        &self,
+        pair_id: &str,
+        sender: &PairSenderIdentity,
+        approval: &DetachApproval,
+        expected_version: i64,
+        proof: &detach_auth::DetachProof,
+        now: i64,
+    ) -> Result<DetachWithClearanceOutcome, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let local = self.local.clone();
+        let sender = sender.clone();
+        let approval = approval.clone();
+        let pins = self.detach_pins.clone();
+        let proof = proof.clone();
+        let pair_id = pair_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let local = local.clone();
+                let sender = sender.clone();
+                let approval = approval.clone();
+                let pins = pins.clone();
+                let proof = proof.clone();
+                let pair_id = pair_id.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    detach_pair_with_clearance_pinned_destination(
+                        &mut repo,
+                        &sender,
+                        local.as_ref(),
+                        &pair_id,
+                        &approval,
+                        expected_version,
+                        &pins,
+                        Some(&proof),
+                        now,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
     pub async fn replay_pair_commands(
         &self,
         pair_id: &str,
@@ -1476,6 +1771,7 @@ impl PairCommandBackend {
             .map_err(business)?;
         let total = queued.len();
         queued.truncate(max_commands);
+        let started = Instant::now();
         let mut outcomes = Vec::with_capacity(queued.len());
         for intent in &queued {
             let mut transport =
@@ -1486,6 +1782,7 @@ impl PairCommandBackend {
                         continue;
                     }
                 };
+            let intent_now = poll_command_now(now, started);
             let pair_owned = pair_id.to_owned();
             let intent_owned = intent.clone();
             transport.known.insert(
@@ -1496,6 +1793,7 @@ impl PairCommandBackend {
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let pair_owned = pair_owned.clone();
                     let intent_owned = intent_owned.clone();
+                    let intent_now = intent_now;
                     Box::pin(async move {
                         let mut repo = PgFieldSharing::new(&mut *connection);
                         let mut transport = transport;
@@ -1506,12 +1804,17 @@ impl PairCommandBackend {
                             &pair_owned,
                             &command_ids,
                             trigger,
-                            now,
+                            intent_now,
                         )
                         .await?;
                         for outcome in &mut report.outcomes {
-                            persist_durable_replay_receipt(&mut repo, &intent_owned, outcome, now)
-                                .await?;
+                            persist_durable_replay_receipt(
+                                &mut repo,
+                                &intent_owned,
+                                outcome,
+                                intent_now,
+                            )
+                            .await?;
                         }
                         Ok(report)
                     })
@@ -1543,17 +1846,19 @@ impl PairCommandBackend {
         let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
         destination.validate()?;
         config.validate()?;
+        let started = Instant::now();
         let trigger = QueuedReplayTrigger::NetworkRecovered;
         let mut outcomes = Vec::new();
         let mut polls = 0usize;
         let mut budget_exhausted = false;
         let mut unresolved: BTreeSet<String> = BTreeSet::new();
         for _ in 0..config.max_polls {
+            let poll_now = poll_command_now(now, started);
             let (report, total) = self
                 .replay_batch(
                     pair_id,
                     trigger,
-                    now,
+                    poll_now,
                     config.max_commands_per_poll,
                     &unresolved,
                 )
@@ -1592,25 +1897,47 @@ impl PairCommandBackend {
         config: &PairReplayPollConfig,
         now: i64,
     ) -> Result<PairReplayPollAllReport, BusinessError> {
+        let (report, errors) =
+            self.poll_configured_pair_queues_on_recovery_isolated(config, now)
+                .await?;
+        match errors.into_values().next() {
+            Some(error) => Err(error),
+            None => Ok(report),
+        }
+    }
+
+    pub async fn poll_configured_pair_queues_on_recovery_isolated(
+        &self,
+        config: &PairReplayPollConfig,
+        now: i64,
+    ) -> Result<(PairReplayPollAllReport, BTreeMap<String, BusinessError>), BusinessError> {
         validate_peer_map(&self.peers)?;
         if self.peers.len() > REPLAY_POLL_MAX_PAIRS {
             return Err(poll_config_invalid());
         }
         config.validate()?;
+        let started = Instant::now();
         let mut all = PairReplayPollAllReport {
             trigger: QueuedReplayTrigger::NetworkRecovered,
             reports: BTreeMap::new(),
             remaining_queued: 0,
             budget_exhausted: false,
         };
+        let mut errors = BTreeMap::new();
         let pair_ids: Vec<String> = self.peers.keys().cloned().collect();
         for pair_id in pair_ids {
-            let report = self
-                .poll_pair_commands_on_recovery(&pair_id, config, now)
-                .await?;
-            all.absorb(pair_id, report);
+            let pair_now = poll_command_now(now, started);
+            match self
+                .poll_pair_commands_on_recovery(&pair_id, config, pair_now)
+                .await
+            {
+                Ok(report) => all.absorb(pair_id, report),
+                Err(error) => {
+                    errors.insert(pair_id, error);
+                }
+            }
         }
-        Ok(all)
+        Ok((all, errors))
     }
 
     async fn remaining_queued(&self, pair_id: &str) -> Result<usize, BusinessError> {
@@ -2182,7 +2509,14 @@ async fn detach_pair_preflight_handler(
         Ok(sender) => sender,
         Err(error) => return error_response(error),
     };
-    match backend.detach_preflight(&pair_id, &sender, now_millis()).await {
+    let proof = match detach_auth::DetachProof::from_headers(&headers) {
+        Ok(proof) => proof,
+        Err(error) => return error_response(error),
+    };
+    match backend
+        .detach_preflight_pinned(&pair_id, &sender, &proof, now_millis())
+        .await
+    {
         Ok(preflight) => Json(preflight).into_response(),
         Err(error) => error_response(error),
     }
@@ -2202,8 +2536,19 @@ async fn detach_pair_with_clearance_handler(
         Ok(approval) => approval,
         Err(error) => return error_response(error),
     };
+    let proof = match detach_auth::DetachProof::from_headers(&headers) {
+        Ok(proof) => proof,
+        Err(error) => return error_response(error),
+    };
     match backend
-        .detach_pair_with_clearance(&pair_id, &sender, &approval, body.expected_version, now_millis())
+        .detach_pair_with_clearance_pinned(
+            &pair_id,
+            &sender,
+            &approval,
+            body.expected_version,
+            &proof,
+            now_millis(),
+        )
         .await
     {
         Ok(outcome) => Json(PairDetachOutcomeWire {
@@ -2427,6 +2772,8 @@ mod tests {
         receipts: Vec<CommandReceipt>,
         tombstones: Vec<FieldRevocationTombstone>,
         fail_next_tombstone_load: bool,
+        fail_queued_pairs: BTreeSet<String>,
+        queued_load_pairs: Vec<String>,
         detach_work: Option<Vec<DetachWorkItem>>,
         detach_proof: Option<erpx_identity_access_server::public::field_sharing::DetachSuccessorProof>,
         pair_saves: usize,
@@ -2509,6 +2856,15 @@ mod tests {
             pair_id: &'a str,
         ) -> PairFuture<'a, Vec<CommandIntent>, Self::Error> {
             Box::pin(async move {
+                self.queued_load_pairs.push(pair_id.to_owned());
+                if self.fail_queued_pairs.contains(pair_id) {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "TEST_PAIR_LOAD_FAILED",
+                        "Test pair load failure.",
+                    )
+                    .into());
+                }
                 let receipt_ids: Vec<String> = self
                     .receipts
                     .iter()
@@ -2675,18 +3031,22 @@ mod tests {
     fn detach_proof() -> erpx_identity_access_server::public::field_sharing::DetachSuccessorProof {
         erpx_identity_access_server::public::field_sharing::DetachSuccessorProof {
             pair_id: RecordId::new("pair-1").unwrap(),
+            pair_version: 2,
+            agreement_ref: "agreement-1".to_owned(),
             grant_revision: revision(),
             branch_approver_person_id: "person-branch".to_owned(),
             branch_approver_user_id: UserId::new("user-branch").unwrap(),
             centre_approver_person_id: "person-centre".to_owned(),
             centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
             replacement_sign_in_approved: true,
             verified_at: 250,
         }
     }
 
     #[tokio::test]
-    async fn detach_preflight_reports_proof_unavailable_without_saving() {
+    async fn detach_preflight_legacy_stays_closed_and_redacted() {
         let mut fake = repo();
         fake.detach_work = Some(Vec::new());
         let preflight = detach_pair_preflight_destination(
@@ -2701,11 +3061,9 @@ mod tests {
         assert!(!preflight.eligible);
         assert!(preflight
             .reasons
-            .contains(&"DETACH_SUCCESSOR_PROOF_UNSUPPORTED".to_owned()));
-        assert!(preflight
-            .reasons
             .contains(&"PAIR_SENDER_UNAUTHENTICATED".to_owned()));
         assert!(preflight.successor_proof.is_none());
+        assert!(preflight.open_work.is_none());
         assert_eq!(fake.pair_saves, 0);
     }
 
@@ -2767,6 +3125,232 @@ mod tests {
         assert_eq!(fake.pair_saves, 0);
     }
 
+    #[cfg(feature = "existing-business")]
+    fn detach_seed() -> [u8; 32] {
+        [21u8; 32]
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn detach_signer() -> detach_auth::DetachSigner {
+        detach_auth::DetachSigner::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            detach_auth::DetachDirection::InitiatorToPeer,
+            &hex::encode(detach_seed()),
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn detach_pins() -> detach_auth::DetachPins {
+        let pin = detach_auth::DetachPin::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            detach_auth::DetachDirection::InitiatorToPeer,
+            &hex::encode(detach_signer().public_key().unwrap()),
+        )
+        .unwrap();
+        detach_auth::DetachPins::new(vec![pin]).unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn detach_write_proof(
+        approval: &DetachApproval,
+        expected_version: i64,
+        signed_at: i64,
+    ) -> detach_auth::DetachProof {
+        detach_signer()
+            .write_proof(approval, expected_version, signed_at)
+            .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn detach_preflight_proof(signed_at: i64) -> detach_auth::DetachProof {
+        detach_signer().preflight_proof(signed_at).unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn detach_with_clearance_pinned_succeeds_once_and_replay_fails() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let approval = detach_approval();
+        let proof = detach_write_proof(&approval, 2, 300);
+        let outcome = detach_pair_with_clearance_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &approval,
+            2,
+            &detach_pins(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.pair.state, PairState::Detached);
+        assert_eq!(fake.pair_saves, 1);
+        let replay = detach_pair_with_clearance_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &approval,
+            2,
+            &detach_pins(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(fake.pair_saves, 1);
+        assert_ne!(error_code(&replay), "PAIR_SENDER_UNAUTHENTICATED");
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn detach_with_clearance_pinned_rejects_tamper_and_missing_pins() {
+        let proof = detach_write_proof(&detach_approval(), 2, 300);
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let mut tampered = detach_approval();
+        tampered.rollback_plan_ref = "rollback-2".to_owned();
+        let error = detach_pair_with_clearance_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &tampered,
+            2,
+            &detach_pins(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(fake.pair_saves, 0);
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let error = detach_pair_with_clearance_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_approval(),
+            2,
+            &detach_auth::DetachPins::empty(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn detach_with_clearance_pinned_self_approval_forbidden_after_crypto() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let mut self_approval = detach_approval();
+        self_approval.branch_approver_person_id = "person-initiator".to_owned();
+        self_approval.branch_approver_user_id = UserId::new("user-initiator").unwrap();
+        let proof = detach_write_proof(&self_approval, 2, 300);
+        let error = detach_pair_with_clearance_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &self_approval,
+            2,
+            &detach_pins(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "DETACH_SELF_APPROVAL_FORBIDDEN");
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn detach_preflight_pinned_valid_eligible_bad_proof_redacted() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let proof = detach_preflight_proof(300);
+        let preflight = detach_pair_preflight_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_pins(),
+            Some(&proof),
+            300,
+        )
+        .await
+        .unwrap();
+        assert!(preflight.eligible);
+        assert!(preflight.reasons.is_empty());
+        assert!(preflight.successor_proof.is_none());
+        assert_eq!(preflight.open_work.as_ref().map(Vec::len), Some(0));
+        let wrong_domain = detach_write_proof(&detach_approval(), 2, 300);
+        let redacted = detach_pair_preflight_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_pins(),
+            Some(&wrong_domain),
+            300,
+        )
+        .await
+        .unwrap();
+        assert!(!redacted.eligible);
+        assert!(redacted.open_work.is_none());
+        assert_eq!(
+            redacted.reasons,
+            vec!["PAIR_SENDER_UNAUTHENTICATED".to_owned()]
+        );
+        assert_eq!(fake.pair_saves, 0);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn detach_preflight_pinned_stale_successor_proof_rejected() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        fake.detach_proof = Some(detach_proof());
+        let now = 250 + DETACH_PROOF_MAX_AGE_MS + 1;
+        let proof = detach_preflight_proof(now);
+        let preflight = detach_pair_preflight_pinned_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &detach_pins(),
+            Some(&proof),
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(preflight.successor_proof.is_none());
+        assert!(preflight
+            .reasons
+            .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned()));
+        assert!(!preflight.eligible);
+    }
+
     #[tokio::test]
     async fn detach_preflight_redacts_proof_and_rejects_stale_proof() {
         let mut fake = repo();
@@ -2777,6 +3361,7 @@ mod tests {
                 .await
                 .unwrap();
         assert!(fresh.successor_proof.is_none());
+        assert!(fresh.open_work.is_none());
         assert!(
             !fresh
                 .reasons
@@ -2795,10 +3380,54 @@ mod tests {
         .await
         .unwrap();
         assert!(stale.successor_proof.is_none());
+        assert!(stale.open_work.is_none());
         assert!(stale
             .reasons
-            .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned()));
+            .contains(&"PAIR_SENDER_UNAUTHENTICATED".to_owned()));
         assert!(!stale.eligible);
+    }
+
+    #[tokio::test]
+    async fn detach_preflight_rejects_bound_proof_mismatches() {
+        let mut fake = repo();
+        fake.detach_work = Some(Vec::new());
+        let mut version_proof = detach_proof();
+        version_proof.pair_version = 1;
+        fake.detach_proof = Some(version_proof);
+        let stale_version =
+            detach_pair_preflight_destination(&mut fake, &sender(), Some(&local()), "pair-1", 300)
+                .await
+                .unwrap();
+        assert!(!stale_version.eligible);
+        assert!(stale_version
+            .reasons
+            .contains(&"INSTALLATION_PAIR_REVISION_STALE".to_owned()));
+        assert!(stale_version.successor_proof.is_none());
+        let mut agreement_proof = detach_proof();
+        agreement_proof.agreement_ref = "agreement-2".to_owned();
+        fake.detach_proof = Some(agreement_proof);
+        let stale_agreement =
+            detach_pair_preflight_destination(&mut fake, &sender(), Some(&local()), "pair-1", 300)
+                .await
+                .unwrap();
+        assert!(!stale_agreement.eligible);
+        assert!(stale_agreement
+            .reasons
+            .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned()));
+        assert!(stale_agreement.successor_proof.is_none());
+        let mut manifest_proof = detach_proof();
+        manifest_proof.rollback_plan_ref = "manifest-1".to_owned();
+        fake.detach_proof = Some(manifest_proof);
+        let stale_manifest =
+            detach_pair_preflight_destination(&mut fake, &sender(), Some(&local()), "pair-1", 300)
+                .await
+                .unwrap();
+        assert!(!stale_manifest.eligible);
+        assert!(stale_manifest
+            .reasons
+            .contains(&"DETACH_SUCCESSOR_PROOF_INVALID".to_owned()));
+        assert!(stale_manifest.successor_proof.is_none());
+        assert_eq!(fake.pair_saves, 0);
     }
 
     struct CountingOwner {
@@ -4254,6 +4883,62 @@ mod tests {
         assert_eq!(transport.sent, 0);
         assert!(fake.receipts.is_empty());
         assert_eq!(fake.intents[0].sent_at, None);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_all_isolates_pair_load_failure() {
+        let mut fake = repo();
+        let mut second = queued_intent("cmd-0002", 200);
+        second.pair_id = RecordId::new("pair-2").unwrap();
+        fake.intents = vec![queued_intent("cmd-0001", 200), second];
+        fake.fail_queued_pairs.insert("pair-1".to_owned());
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let (report, errors) = poll_pair_queues_on_recovery_isolated(
+            &mut fake,
+            &mut transport,
+            &["pair-1".to_owned(), "pair-2".to_owned()],
+            &config,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(error_code(&errors["pair-1"]), "TEST_PAIR_LOAD_FAILED");
+        assert!(!report.reports.contains_key("pair-1"));
+        assert!(report.reports.contains_key("pair-2"));
+        assert!(fake.queued_load_pairs.iter().any(|pair| pair == "pair-1"));
+        assert!(fake.queued_load_pairs.iter().any(|pair| pair == "pair-2"));
+        assert!(fake.receipts.iter().all(|row| row.command_id != "cmd-0001"));
+        let mut fake = repo();
+        let mut second = queued_intent("cmd-0002", 200);
+        second.pair_id = RecordId::new("pair-2").unwrap();
+        fake.intents = vec![queued_intent("cmd-0001", 200), second];
+        fake.fail_queued_pairs.insert("pair-1".to_owned());
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let error = poll_pair_queues_on_recovery(
+            &mut fake,
+            &mut transport,
+            &["pair-1".to_owned(), "pair-2".to_owned()],
+            &config,
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "TEST_PAIR_LOAD_FAILED");
+        assert!(fake.queued_load_pairs.iter().any(|pair| pair == "pair-2"));
     }
 
     struct CountingTransport {
