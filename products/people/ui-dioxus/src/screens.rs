@@ -145,34 +145,6 @@ pub fn run_rows(page: &RunPage) -> Vec<Row> {
     page.items.iter().map(run_row).collect()
 }
 
-pub fn find_person<'a>(page: &'a PersonPage, id: &str) -> Option<&'a Person> {
-    page.items.iter().find(|person| person.id == id)
-}
-
-pub fn find_run<'a>(page: &'a RunPage, id: &str) -> Option<&'a Run> {
-    page.items.iter().find(|run| run.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_person(page: &PersonPage, id: &str) -> Pick {
-    match find_person(page, id) {
-        Some(person) => Pick::Show(person.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_run(page: &RunPage, id: &str) -> Pick {
-    match find_run(page, id) {
-        Some(run) => Pick::Show(run.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 pub fn is_restricted(person: &Person) -> bool {
     person.name.trim().is_empty()
         && person.email.trim().is_empty()
@@ -443,38 +415,6 @@ fn profile_block(
     }
 }
 
-fn directory_detail(person: &Person, note: &str, retry: Callback<()>, show_retry: bool) -> Element {
-    rsx! {
-        div {
-            p { class: "ppl-notice-text", role: "note", "{note}" }
-            if show_retry {
-                button {
-                    class: "ppl-btn ppl-btn-ghost",
-                    onclick: move |_| retry.call(()),
-                    "Try full record again"
-                }
-            }
-            {person_detail(person)}
-        }
-    }
-}
-
-fn run_directory_detail(run: &Run, note: &str, retry: Callback<()>, show_retry: bool) -> Element {
-    rsx! {
-        div {
-            p { class: "ppl-notice-text", role: "note", "{note}" }
-            if show_retry {
-                button {
-                    class: "ppl-btn ppl-btn-ghost",
-                    onclick: move |_| retry.call(()),
-                    "Try full record again"
-                }
-            }
-            {run_detail(run)}
-        }
-    }
-}
-
 fn pager(total: usize, page: usize, prev: Callback<()>, next: Callback<()>) -> Element {
     let count = page_count(total);
     let page = clamp_page(total, page);
@@ -617,10 +557,6 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
-    let listed = match (&want, view((*got).as_ref())) {
-        (Some(id), View::Ready(page)) => find_person(page, id).cloned(),
-        _ => None,
-    };
     let got_record = record.read();
     let clear_filters = Callback::new(move |_: ()| {
         query.set(String::new());
@@ -644,15 +580,11 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
-    let list_denied = matches!(list_error, Some(PeopleError::Unauthorized));
     let asked = profile_for.read().clone();
     let got_profile = profile.read();
     let profile_paired = (*got_profile).clone().flatten();
     let profile_ready = match (&want, view((*got_record).as_ref())) {
-        (Some(pid), View::Ready(Some(person))) => {
-            !list_denied && selected_person(person, pid)
-        }
-        (Some(_), _) => !list_denied && listed.is_some(),
+        (Some(pid), View::Ready(Some(person))) => selected_person(person, pid),
         _ => false,
     };
     let view_profile = {
@@ -794,33 +726,11 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                     match view((*got_record).as_ref()) {
-                        View::Wait if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        },
-                        View::Wait => match &listed {
-                            Some(person) => directory_detail(person, "Loading full record…", retry_record, false),
-                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        },
-                        View::Fail(error) if list_denied => match &list_error {
-                            Some(denied) => fail_block(denied, retry_list),
-                            None => fail_block(error, retry_record),
-                        },
-                        View::Fail(error) => match (&listed, error) {
-                            (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
-                            (Some(person), _) => directory_detail(person, "Full record unavailable. Showing directory details.", retry_record, true),
-                            (None, _) => fail_block(error, retry_record),
-                        },
-                        View::Ready(Some(person)) if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => person_detail(person),
-                        },
+                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(person)) => {
                             if !selected_person(person, id) {
-                                match &listed {
-                                    Some(listed_person) => directory_detail(listed_person, "Loading full record…", retry_record, false),
-                                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                                }
+                                rsx! { p { class: "ppl-muted", "Loading…" } }
                             } else if is_restricted(person) {
                                 rsx! {
                                     {restricted_notice()}
@@ -832,14 +742,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                 person_detail(person)
                             }
                         }
-                        View::Ready(None) if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => not_found("Person not found"),
-                        },
-                        View::Ready(None) => match &listed {
-                            Some(person) => directory_detail(person, "Full record not found. Showing directory details.", retry_record, true),
-                            None => not_found("Person not found"),
-                        },
+                        View::Ready(None) => not_found("Person not found"),
                     }
                     {profile_block(id, &asked, &profile_paired, profile_ready, view_profile, retry_profile)}
                 }
@@ -855,13 +758,7 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_person(&want).await
-            }
-        }
+        async move { p.get_person(&want).await }
     });
     let mut profile_for = use_signal(|| None::<String>);
     let second = port.clone();
@@ -984,10 +881,6 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
-    let listed = match (&want, view((*got).as_ref())) {
-        (Some(id), View::Ready(page)) => find_run(page, id).cloned(),
-        _ => None,
-    };
     let got_record = record.read();
     let clear_filters = Callback::new(move |_: ()| {
         query.set(String::new());
@@ -1010,7 +903,6 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
-    let list_denied = matches!(list_error, Some(PeopleError::Unauthorized));
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -1120,45 +1012,16 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                     match view((*got_record).as_ref()) {
-                        View::Wait if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        },
-                        View::Wait => match &listed {
-                            Some(run) => run_directory_detail(run, "Loading full record…", retry_record, false),
-                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                        },
-                        View::Fail(error) if list_denied => match &list_error {
-                            Some(denied) => fail_block(denied, retry_list),
-                            None => fail_block(error, retry_record),
-                        },
-                        View::Fail(error) => match (&listed, error) {
-                            (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
-                            (Some(run), _) => run_directory_detail(run, "Full record unavailable. Showing directory details.", retry_record, true),
-                            (None, _) => fail_block(error, retry_record),
-                        },
-                        View::Ready(Some(run)) if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => run_detail(run),
-                        },
+                        View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(run)) => {
                             if !selected_run(run, id) {
-                                match &listed {
-                                    Some(listed_run) => run_directory_detail(listed_run, "Loading full record…", retry_record, false),
-                                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
-                                }
+                                rsx! { p { class: "ppl-muted", "Loading…" } }
                             } else {
                                 run_detail(run)
                             }
                         }
-                        View::Ready(None) if list_denied => match &list_error {
-                            Some(error) => fail_block(error, retry_list),
-                            None => not_found("Payroll run not found"),
-                        },
-                        View::Ready(None) => match &listed {
-                            Some(run) => run_directory_detail(run, "Full record not found. Showing directory details.", retry_record, true),
-                            None => not_found("Payroll run not found"),
-                        },
+                        View::Ready(None) => not_found("Payroll run not found"),
                     }
                 }
             }
@@ -1173,13 +1036,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_run(&want).await
-            }
-        }
+        async move { p.get_run(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {

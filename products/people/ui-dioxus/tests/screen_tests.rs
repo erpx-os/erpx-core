@@ -9,8 +9,7 @@ use erpx_people_product_ui::port::{
     Person, PersonPage, Run, RunPage,
 };
 use erpx_people_product_ui::screens::{
-    Pick, error_line, find_person, find_run, money, net_text, person_rows, pick_person, pick_run,
-    retryable, run_range, run_rows, run_title,
+    error_line, money, net_text, person_rows, retryable, run_range, run_rows, run_title,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -187,11 +186,6 @@ fn mock_people_list_then_record_selection() {
     assert_eq!(rows[0].title, "Ada Lovelace");
     assert_eq!(rows[0].sub, "Engineer · Bangkok · active");
     assert_eq!(rows[0].amount, "ada@example.test");
-    assert_eq!(
-        pick_person(&page, "person-2"),
-        Pick::Show("person-2".to_owned())
-    );
-    assert_eq!(pick_person(&page, "gone"), Pick::Missing("gone".to_owned()));
     let found = run(mock.get_person("person-2")).expect("person read");
     assert_eq!(
         found.map(|person| person.name),
@@ -199,7 +193,6 @@ fn mock_people_list_then_record_selection() {
     );
     let absent = run(mock.get_person("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_person(&page, "person-1").is_some());
 }
 
 #[test]
@@ -211,11 +204,10 @@ fn mock_run_list_then_record_selection() {
     assert_eq!(rows[0].title, "2026-02-10");
     assert_eq!(rows[0].sub, "posted · 2026-01-01 – 2026-01-31");
     assert_eq!(rows[0].amount, "4,280,500.00 THB");
-    assert_eq!(pick_run(&page, "run-1"), Pick::Show("run-1".to_owned()));
-    assert_eq!(pick_run(&page, "nope"), Pick::Missing("nope".to_owned()));
-    assert!(find_run(&page, "run-1").is_some());
     let found = run(mock.get_run("run-1")).expect("run read");
     assert_eq!(found.map(|run| run.state), Some("posted".to_owned()));
+    let absent = run(mock.get_run("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -235,8 +227,6 @@ fn empty_pages_have_no_rows() {
     let runs = RunPage { items: Vec::new() };
     assert!(person_rows(&people).is_empty());
     assert!(run_rows(&runs).is_empty());
-    assert_eq!(pick_person(&people, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(pick_run(&runs, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -1270,5 +1260,108 @@ fn http_cancel_leave_errors() {
     assert_eq!(
         run(port.cancel_leave(&req, "cmd-key-9")).expect_err("missing leave"),
         PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_record_reads_are_by_id_only() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","job_title":"Engineer","branch_id":"branch-1","status":"active"},"leave":[],"time":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_person("person-1")).expect("person");
+    assert_eq!(got.expect("some person").name, "Ada Lovelace");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/person-1"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"run":{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","revision":1,"version":3,"totals_json":"{\"net\":5000}"},"items":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_run("run-1")).expect("run");
+    assert_eq!(got.expect("some run").net_minor, Some(5_000));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/runs/run-1"
+    );
+    let body = format!(r#"{{"data":{LEAVE_DETAIL},"context":{{}}}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let detail = run(port.get_leave("leave-1")).expect("leave");
+    assert_eq!(detail.id, "leave-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/leave-1"
+    );
+}
+
+#[test]
+fn http_record_reads_preserve_error_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PERSON_NOT_FOUND","message":"Person not found in this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_person("person-9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PAYROLL_RUN_NOT_FOUND","message":"Payroll run not found."}}"#,
+    ));
+    assert_eq!(run(port.get_run("run-9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_leave("leave-9")).expect_err("missing leave"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERSON_DETAILS_FORBIDDEN","message":"Open the Holding directory."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_person("person-1")).expect_err("denied person"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_run("run-1")).expect_err("denied run"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_leave("leave-1")).expect_err("denied leave"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_person("person-1")).expect_err("transport person"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_run("run-1")).expect_err("transport run"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_leave("leave-1")).expect_err("transport leave"),
+        PeopleError::Unavailable("connection refused".to_owned())
     );
 }
