@@ -1162,7 +1162,7 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-exit-next.md",
       "resources": [
-        "tests/integration/inventory",
+        "tests/integration/support",
         "tests/catalogue",
         "docs/status/foundation/delivery/p05-exit-next.md"
       ]
