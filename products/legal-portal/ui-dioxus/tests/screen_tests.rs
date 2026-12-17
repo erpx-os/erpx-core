@@ -5,11 +5,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_portal_product_ui::port::{
-    BillingRow, CommentRow, DocSummary, EnvelopeRow, Fut, HttpLegalPortalPort, LegalPortalError,
-    LegalPortalPort, PortalPreference, Share, ShareDetail, Snapshot,
+    BillingInput, BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnvelopeRow,
+    Fut, HttpLegalPortalPort, LegalPortalError, LegalPortalPort, PendingAction, PendingKind,
+    PortalCommandInput, PortalPreference, PortalPurchase, Share, ShareDetail, Snapshot,
+    UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint, valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    detail_matches, error_line, quick_items, retryable, share_rows,
+    can_recover, can_submit, detail_matches, error_line, expiry_text, pinned_first, quick_items,
+    retryable, share_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -166,6 +169,48 @@ impl LegalPortalPort for Mock {
             }
         })
     }
+
+    fn pending(&self, _scope: &str) -> Option<PendingAction> {
+        None
+    }
+
+    fn command<'a>(
+        &'a self,
+        _source: &'a CommandSource,
+        _scope: &'a str,
+        _input: &'a PortalCommandInput,
+    ) -> Fut<'a, CommandAck> {
+        Box::pin(async {
+            Err(LegalPortalError::Invalid(
+                "Use the original shared-document action.".into(),
+            ))
+        })
+    }
+
+    fn upload<'a>(
+        &'a self,
+        _source: &'a CommandSource,
+        _scope: &'a str,
+        _file: &'a UploadFile,
+    ) -> Fut<'a, CommandAck> {
+        Box::pin(async {
+            Err(LegalPortalError::Invalid(
+                "Select a PDF or DOCX between 1 byte and 10 MB.".into(),
+            ))
+        })
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _scope: &'a str,
+        _file: Option<&'a UploadFile>,
+    ) -> Fut<'a, Option<CommandAck>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn download_url(&self, share_id: &str) -> Result<String, LegalPortalError> {
+        Ok(format!("/legal-portal/acme/{share_id}/download"))
+    }
 }
 
 #[test]
@@ -247,33 +292,96 @@ fn mock_errors_keep_distinct_screen_lines() {
     );
 }
 
+#[test]
+fn expiry_text_formats_utc_dates() {
+    assert_eq!(expiry_text(0), "1970-01-01");
+    assert_eq!(expiry_text(1_700_000_000_000), "2023-11-14");
+    assert_eq!(expiry_text(1_800_000_000_000), "2027-01-15");
+    assert_eq!(expiry_text(951_782_400_000), "2000-02-29");
+    assert_eq!(expiry_text(-1), "unknown");
+}
+
+#[test]
+fn pinned_first_orders_rail_and_keeps_the_rest() {
+    let shares = vec![sample_share("s1"), sample_share("s2"), sample_share("s3")];
+    let none = PortalPreference {
+        pinned_ids: None,
+        version: 1,
+    };
+    let plain: Vec<String> = pinned_first(&shares, &none)
+        .iter()
+        .map(|share| share.id.clone())
+        .collect();
+    assert_eq!(plain, vec!["s1", "s2", "s3"]);
+    let pinned = PortalPreference {
+        pinned_ids: Some(vec![
+            "share:s3".to_owned(),
+            "share:gone".to_owned(),
+            "share:s1".to_owned(),
+        ]),
+        version: 2,
+    };
+    let ordered: Vec<String> = pinned_first(&shares, &pinned)
+        .iter()
+        .map(|share| share.id.clone())
+        .collect();
+    assert_eq!(ordered, vec!["s3", "s1", "s2"]);
+    let items = quick_items("acme", &pinned_first(&shares, &pinned));
+    assert_eq!(items[0].id, "share:s3");
+    assert_eq!(items[0].href, "/legal-portal/acme?share=s3");
+}
+
 #[derive(Clone)]
 struct Map {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     by: Arc<HashMap<String, (u16, String)>>,
     down: Arc<Option<String>>,
+    posts: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+    post_by: Arc<HashMap<String, (u16, String)>>,
+    fail_first_post: Arc<Mutex<bool>>,
+    upload_mode: Arc<Mutex<u8>>,
 }
 
 impl Map {
-    fn new(pairs: &[(&str, u16, &str)]) -> Self {
-        Self {
-            log: Arc::new(Mutex::new(Vec::new())),
-            by: Arc::new(
-                pairs
-                    .iter()
-                    .map(|(url, status, body)| ((*url).to_owned(), (*status, (*body).to_owned())))
-                    .collect(),
-            ),
-            down: Arc::new(None),
-        }
-    }
-
-    fn failing(message: &str) -> Self {
+    fn blank() -> Self {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             by: Arc::new(HashMap::new()),
-            down: Arc::new(Some(message.to_owned())),
+            down: Arc::new(None),
+            posts: Arc::new(Mutex::new(Vec::new())),
+            post_by: Arc::new(HashMap::new()),
+            fail_first_post: Arc::new(Mutex::new(false)),
+            upload_mode: Arc::new(Mutex::new(0)),
         }
+    }
+
+    fn new(pairs: &[(&str, u16, &str)]) -> Self {
+        let mut map = Self::blank();
+        map.by = Arc::new(
+            pairs
+                .iter()
+                .map(|(url, status, body)| ((*url).to_owned(), (*status, (*body).to_owned())))
+                .collect(),
+        );
+        map
+    }
+
+    fn posting(pairs: &[(&str, u16, &str)], fail_first: bool) -> Self {
+        let mut map = Self::blank();
+        map.post_by = Arc::new(
+            pairs
+                .iter()
+                .map(|(url, status, body)| ((*url).to_owned(), (*status, (*body).to_owned())))
+                .collect(),
+        );
+        *map.fail_first_post.lock().expect("post flag lock") = fail_first;
+        map
+    }
+
+    fn failing(message: &str) -> Self {
+        let mut map = Self::blank();
+        map.down = Arc::new(Some(message.to_owned()));
+        map
     }
 
     fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
@@ -282,6 +390,81 @@ impl Map {
 
     fn urls(&self) -> Vec<String> {
         self.calls().into_iter().map(|(_, url, _)| url).collect()
+    }
+
+    fn post_calls(&self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+        self.posts.lock().expect("posts lock").clone()
+    }
+
+    fn reply_for_post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        self.posts
+            .lock()
+            .expect("posts lock")
+            .push((url.to_owned(), headers.to_vec(), body.to_vec()));
+        if let Some(message) = self.down.as_ref() {
+            return Err(message.clone());
+        }
+        {
+            let mut flag = self.fail_first_post.lock().expect("post flag lock");
+            if *flag {
+                *flag = false;
+                return Err("connection refused".to_owned());
+            }
+        }
+        if let Some((status, reply_body)) = self.post_by.get(url) {
+            return Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            });
+        }
+        if url.ends_with("/upload") {
+            let header = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default()
+            };
+            let key = header("idempotency-key");
+            let mode = *self.upload_mode.lock().expect("upload mode lock");
+            let reply_body = match mode {
+                1 | 2 => {
+                    let share = url
+                        .rsplit('/')
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let fingerprint = if mode == 1 {
+                        upload_request_fingerprint(
+                            &share,
+                            &header("x-file-name"),
+                            &header("content-type"),
+                            body.len(),
+                            &sha256_hex(body),
+                        )
+                    } else {
+                        "0".repeat(64)
+                    };
+                    format!(
+                        r#"{{"data":{{"uploadOutcome":{{"id":"{key}","outcome":"not-applied","requestFingerprint":"{fingerprint}"}}}}}}"#
+                    )
+                }
+                _ => format!(r#"{{"data":{{"id":"{key}"}}}}"#),
+            };
+            return Ok(TransportResponse {
+                status: 200,
+                body: reply_body,
+            });
+        }
+        Ok(TransportResponse {
+            status: 404,
+            body: r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_owned(),
+        })
     }
 }
 
@@ -313,12 +496,27 @@ impl Transport for Map {
         headers: &[(String, String)],
         body: &str,
     ) -> Result<TransportResponse, String> {
-        self.log.lock().expect("log lock").push((
-            format!("POST {body}"),
-            url.to_owned(),
-            headers.to_vec(),
-        ));
-        Err("post is not used by reads".to_owned())
+        self.reply_for_post(url, headers, body.as_bytes())
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.reply_for_post(url, headers, body.as_bytes())
+    }
+}
+
+impl UploadTransport for Map {
+    fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        self.reply_for_post(url, headers, body)
     }
 }
 
@@ -765,6 +963,20 @@ fn http_continue_target_reads_server_recheck() {
         run(http_map(evil).continue_target("s1")),
         Err(LegalPortalError::Unavailable(_))
     ));
+    for target in [
+        "/legal-portal/other?share=s1",
+        "/legal-portal/acme/../other?share=s1",
+        "/legal-portal/acme?share=../s1",
+        "/legal-portal/acme//x?share=s1",
+    ] {
+        let body = format!(r#"{{"data":{{"target":"{target}"}}}}"#);
+        let map = Map::new(&[(&url, 200, &body)]);
+        assert!(matches!(
+            run(http_map(map).continue_target("s1")),
+            Err(LegalPortalError::Unavailable(_)),
+            "{target}"
+        ));
+    }
     let empty_map = Map::new(&[]);
     let port = http_map(empty_map.clone());
     assert_eq!(
@@ -804,4 +1016,421 @@ fn http_detail_accepts_valid_purchase_and_rejects_extra_keys() {
         run(http_map(map).get_share("s1")),
         Err(LegalPortalError::Unavailable(_))
     ));
+}
+
+fn cmd_source() -> CommandSource {
+    CommandSource {
+        share_id: "s1".to_owned(),
+        version: 2,
+        checksum: "sum1".to_owned(),
+    }
+}
+
+fn cmd_scope() -> String {
+    "a".repeat(64)
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn pdf_file(name: &str, marker: &str) -> UploadFile {
+    UploadFile {
+        name: name.to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: Arc::new(format!("%PDF-1.7 {marker}").into_bytes()),
+    }
+}
+
+#[test]
+fn http_accept_posts_exact_body_uuid_key_and_clears() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
+    let port = http_map(map.clone());
+    let ack = run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept()))
+        .expect("accept command");
+    assert_eq!(ack.id, "s1");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, BASE);
+    assert_eq!(
+        String::from_utf8_lossy(&posts[0].2),
+        r#"{"action":"accept","shareId":"s1"}"#
+    );
+    let key = header_value(&posts[0].1, "idempotency-key").expect("key header");
+    assert!(valid_uuid(key), "{key}");
+    assert_eq!(
+        header_value(&posts[0].1, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn http_comment_sign_and_view_validation_never_reach_transport() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::comment("  ".to_owned())
+            )
+        ),
+        Err(LegalPortalError::Invalid("Enter a comment.".into()))
+    );
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::comment("x".repeat(20_001))
+            )
+        ),
+        Err(LegalPortalError::Invalid("Invalid portal command.".into()))
+    );
+    let sign = PortalCommandInput {
+        action: "sign".to_owned(),
+        envelope_id: Some("e1".to_owned()),
+        body: None,
+        billing: None,
+    };
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &sign)),
+        Err(LegalPortalError::Invalid(
+            "Use the original shared-document action.".into()
+        ))
+    );
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::view(String::new())
+            )
+        ),
+        Err(LegalPortalError::Invalid("Invalid portal command.".into()))
+    );
+    assert!(map.post_calls().is_empty());
+}
+
+fn billing_input(
+    entry_type: &str,
+    description: &str,
+    minutes: &str,
+    amount: &str,
+    evidence: &str,
+) -> PortalCommandInput {
+    PortalCommandInput::billing(BillingInput {
+        entry_type: entry_type.to_owned(),
+        description: description.to_owned(),
+        minutes: minutes.to_owned(),
+        amount: amount.to_owned(),
+        evidence: evidence.to_owned(),
+    })
+}
+
+#[test]
+fn http_billing_validation_mirrors_server_bounds() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
+    let port = http_map(map.clone());
+    let invalid = LegalPortalError::Invalid("Invalid billing submission.".into());
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &billing_input("time", "Court filing", "30", "5", "docket-9")
+            )
+        ),
+        Err(LegalPortalError::Invalid(
+            "Submit charges separately as a fee or invoice.".into()
+        ))
+    );
+    for input in [
+        billing_input("fee", "Court filing", "100001", "500", "docket-9"),
+        billing_input("fee", "ab", "30", "500", "docket-9"),
+        billing_input("bogus", "Court filing", "30", "500", "docket-9"),
+        billing_input("fee", "Court filing", "30", "-1", "docket-9"),
+    ] {
+        assert_eq!(
+            run(port.command(&cmd_source(), &cmd_scope(), &input)),
+            Err(invalid.clone()),
+            "{input:?}"
+        );
+    }
+    assert!(map.post_calls().is_empty());
+    let ack = run(
+        port.command(
+            &cmd_source(),
+            &cmd_scope(),
+            &billing_input("fee", "Court filing", "30", "500", "docket-9"),
+        ),
+    )
+    .expect("valid billing");
+    assert_eq!(ack.id, "s1");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    let body = String::from_utf8_lossy(&posts[0].2);
+    assert!(body.contains(r#""action":"billing.submit""#), "{body}");
+    assert!(body.contains(r#""minutes":"30""#), "{body}");
+}
+
+#[test]
+fn http_uncertain_command_retains_key_blocks_change_and_recovers() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], true);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::comment("hello".to_owned())
+            )
+        ),
+        Err(LegalPortalError::Unavailable(
+            "connection refused".to_owned()
+        ))
+    );
+    assert_eq!(
+        port.pending(&cmd_scope()),
+        Some(PendingAction {
+            kind: PendingKind::Command,
+            share_id: "s1".to_owned(),
+            needs_file: false,
+            name: None,
+        })
+    );
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::comment("changed".to_owned())
+            )
+        ),
+        Err(LegalPortalError::Invalid(
+            "A previous action has an uncertain result. Check its original details before sending a different action."
+                .into()
+        ))
+    );
+    assert_eq!(map.post_calls().len(), 1);
+    let ack = run(port.recover(&cmd_scope(), None))
+        .expect("recover read")
+        .expect("recover ack");
+    assert_eq!(ack.id, "s1");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        header_value(&posts[0].1, "idempotency-key"),
+        header_value(&posts[1].1, "idempotency-key")
+    );
+    assert_eq!(posts[0].2, posts[1].2);
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn http_uncertain_source_change_blocks_same_body() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], true);
+    let port = http_map(map.clone());
+    assert!(run(
+        port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())
+    )
+    .is_err());
+    let moved = CommandSource {
+        version: 3,
+        ..cmd_source()
+    };
+    assert_eq!(
+        run(
+            port.command(&moved, &cmd_scope(), &PortalCommandInput::accept())
+        ),
+        Err(LegalPortalError::Invalid(
+            "A previous action has an uncertain result. Check its original details before sending a different action."
+                .into()
+        ))
+    );
+    assert_eq!(map.post_calls().len(), 1);
+}
+
+#[test]
+fn http_definitive_rejection_clears_and_ack_mismatch_keeps() {
+    let denied = Map::posting(
+        &[(
+            BASE,
+            400,
+            r#"{"error":{"code":"LEGAL_INVALID","message":"Invalid portal command."}}"#,
+        )],
+        false,
+    );
+    let port = http_map(denied);
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())),
+        Err(LegalPortalError::Invalid(
+            "Invalid portal command.".into()
+        ))
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+    let mismatched = Map::posting(&[(BASE, 200, r#"{"data":{"id":"other"}}"#)], false);
+    let port = http_map(mismatched);
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())),
+        Err(LegalPortalError::Invalid(
+            "The response did not acknowledge this exact shared-document action. Check the previous result."
+                .into()
+        ))
+    );
+    assert!(port.pending(&cmd_scope()).is_some());
+}
+
+#[test]
+fn http_upload_posts_bytes_with_recovery_headers() {
+    let map = Map::posting(&[], false);
+    let port = http_map(map.clone());
+    let file = pdf_file("a.pdf", "one");
+    let ack = run(port.upload(&cmd_source(), &cmd_scope(), &file)).expect("upload");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, format!("{BASE}/s1/upload"));
+    assert_eq!(&posts[0].2, file.bytes.as_slice());
+    assert_eq!(
+        header_value(&posts[0].1, "content-type"),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "x-legal-upload-recovery"),
+        Some("status-v1")
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "x-file-name"),
+        Some("a.pdf")
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "idempotency-key"),
+        Some(ack.id.as_str())
+    );
+    assert!(valid_uuid(&ack.id));
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn http_upload_not_applied_outcome_verified_and_tamper_keeps() {
+    let map = Map::posting(&[], false);
+    *map.upload_mode.lock().expect("upload mode lock") = 1;
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(
+            port.upload(&cmd_source(), &cmd_scope(), &pdf_file("a.pdf", "one"))
+        ),
+        Err(LegalPortalError::Invalid(
+            "The previous upload was not applied because its source changed. Your selected file was retained. Review it and submit again with a new key."
+                .into()
+        ))
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+    let tampered = Map::posting(&[], false);
+    *tampered.upload_mode.lock().expect("upload mode lock") = 2;
+    let port = http_map(tampered);
+    assert_eq!(
+        run(
+            port.upload(&cmd_source(), &cmd_scope(), &pdf_file("a.pdf", "one"))
+        ),
+        Err(LegalPortalError::Invalid(
+            "The previous upload outcome could not be confirmed. Check its original request."
+                .into()
+        ))
+    );
+    assert_eq!(
+        port.pending(&cmd_scope()),
+        Some(PendingAction {
+            kind: PendingKind::Upload,
+            share_id: "s1".to_owned(),
+            needs_file: false,
+            name: Some("a.pdf".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn http_upload_validation_and_recover_file_matching() {
+    let map = Map::posting(&[], true);
+    let port = http_map(map.clone());
+    let wrong_magic = UploadFile {
+        name: "a.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        bytes: Arc::new(b"PK\x03\x04rest".to_vec()),
+    };
+    assert_eq!(
+        run(port.upload(&cmd_source(), &cmd_scope(), &wrong_magic)),
+        Err(LegalPortalError::Invalid(
+            "Select a PDF or DOCX between 1 byte and 10 MB.".into()
+        ))
+    );
+    assert!(map.post_calls().is_empty());
+    let file = pdf_file("a.pdf", "one");
+    assert_eq!(
+        run(port.upload(&cmd_source(), &cmd_scope(), &file)),
+        Err(LegalPortalError::Unavailable(
+            "connection refused".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(
+            port.recover(
+                &cmd_scope(),
+                Some(&pdf_file("a.pdf", "different"))
+            )
+        ),
+        Err(LegalPortalError::Invalid(
+            "A previous action has an uncertain result. Check its original details before sending a different file or action."
+                .into()
+        ))
+    );
+    assert_eq!(map.post_calls().len(), 1);
+    let ack = run(port.recover(&cmd_scope(), Some(&file)))
+        .expect("recover read")
+        .expect("recover ack");
+    assert!(valid_uuid(&ack.id));
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        header_value(&posts[0].1, "idempotency-key"),
+        header_value(&posts[1].1, "idempotency-key")
+    );
+    assert_eq!(port.pending(&cmd_scope()), None);
+}
+
+#[test]
+fn http_download_url_and_purchase_gates() {
+    let port = http_map(Map::new(&[]));
+    assert_eq!(
+        port.download_url("s1"),
+        Ok(format!("{BASE}/s1/download"))
+    );
+    assert_eq!(
+        port.download_url("continue"),
+        Err(LegalPortalError::Invalid(
+            "choose a current Legal portal share".into()
+        ))
+    );
+    assert!(port.download_url("a/b").is_err());
+    assert!(can_submit(&None));
+    assert!(can_recover(&None));
+    let frozen = PortalPurchase {
+        settle_existing: false,
+        history: false,
+        revision: "rev-1".to_owned(),
+    };
+    assert!(!can_submit(&Some(frozen.clone())));
+    assert!(!can_recover(&Some(frozen)));
+    let open = PortalPurchase {
+        settle_existing: true,
+        history: true,
+        revision: "rev-1".to_owned(),
+    };
+    assert!(can_submit(&Some(open.clone())));
+    assert!(can_recover(&Some(open)));
 }

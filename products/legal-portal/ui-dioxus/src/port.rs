@@ -2,10 +2,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use erpx_client::wire::{error_code, error_message, escape};
 use erpx_client::{Context, Transport, TransportResponse};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Share {
@@ -76,6 +78,104 @@ pub struct ShareDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandSource {
+    pub share_id: String,
+    pub version: i64,
+    pub checksum: String,
+}
+
+impl CommandSource {
+    pub fn of(detail: &ShareDetail) -> Self {
+        Self {
+            share_id: detail.share_id.clone(),
+            version: detail.doc.version,
+            checksum: detail.doc.checksum.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingInput {
+    pub entry_type: String,
+    pub description: String,
+    pub minutes: String,
+    pub amount: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalCommandInput {
+    pub action: String,
+    pub envelope_id: Option<String>,
+    pub body: Option<String>,
+    pub billing: Option<BillingInput>,
+}
+
+impl PortalCommandInput {
+    pub fn accept() -> Self {
+        Self {
+            action: "accept".to_owned(),
+            envelope_id: None,
+            body: None,
+            billing: None,
+        }
+    }
+
+    pub fn comment(body: String) -> Self {
+        Self {
+            action: "comment".to_owned(),
+            envelope_id: None,
+            body: Some(body),
+            billing: None,
+        }
+    }
+
+    pub fn view(envelope_id: String) -> Self {
+        Self {
+            action: "view".to_owned(),
+            envelope_id: Some(envelope_id),
+            body: None,
+            billing: None,
+        }
+    }
+
+    pub fn billing(input: BillingInput) -> Self {
+        Self {
+            action: "billing.submit".to_owned(),
+            envelope_id: None,
+            body: None,
+            billing: Some(input),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind {
+    Command,
+    Upload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAction {
+    pub kind: PendingKind,
+    pub share_id: String,
+    pub needs_file: bool,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandAck {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub shares: Vec<Share>,
     pub detail: Option<ShareDetail>,
@@ -120,6 +220,39 @@ pub trait LegalPortalPort: Send + Sync {
     fn preferences<'a>(&'a self) -> Fut<'a, PortalPreference>;
 
     fn continue_target<'a>(&'a self, share_id: &'a str) -> Fut<'a, String>;
+
+    fn pending(&self, scope: &str) -> Option<PendingAction>;
+
+    fn command<'a>(
+        &'a self,
+        source: &'a CommandSource,
+        scope: &'a str,
+        input: &'a PortalCommandInput,
+    ) -> Fut<'a, CommandAck>;
+
+    fn upload<'a>(
+        &'a self,
+        source: &'a CommandSource,
+        scope: &'a str,
+        file: &'a UploadFile,
+    ) -> Fut<'a, CommandAck>;
+
+    fn recover<'a>(
+        &'a self,
+        scope: &'a str,
+        file: Option<&'a UploadFile>,
+    ) -> Fut<'a, Option<CommandAck>>;
+
+    fn download_url(&self, share_id: &str) -> Result<String, LegalPortalError>;
+}
+
+pub trait UploadTransport {
+    fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -131,6 +264,15 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+const COMMAND_ACTIONS: [&str; 4] = ["accept", "comment", "view", "billing.submit"];
+const MAX_COMMAND_BODY_UNITS: usize = 20_000;
+const MAX_BILLING_TEXT_UNITS: usize = 12_000;
+const MAX_BILLING_MINUTES: i64 = 100_000;
+const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+const MAX_UPLOAD_NAME_UNITS: usize = 200;
+const UPLOAD_PDF_MEDIA: &str = "application/pdf";
+const UPLOAD_DOCX_MEDIA: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MAX_SHARES: usize = 100;
 const MAX_COMMENTS: usize = 100;
 const MAX_BILLING: usize = 100;
@@ -145,6 +287,9 @@ pub struct HttpLegalPortalPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    held: Mutex<Option<HeldAttempt>>,
+    in_flight: Mutex<bool>,
+    file_cache: Mutex<Option<Arc<UploadFile>>>,
 }
 
 impl<T: Transport> HttpLegalPortalPort<T> {
@@ -160,6 +305,9 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             headers,
             context: None,
             transport,
+            held: Mutex::new(None),
+            in_flight: Mutex::new(false),
+            file_cache: Mutex::new(None),
         }
     }
 
@@ -297,15 +445,454 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         let target = data
             .get("target")
             .and_then(Value::as_str)
-            .filter(|value| valid_target(value))
+            .filter(|value| valid_target(value, &self.slug))
             .ok_or_else(|| {
                 LegalPortalError::Unavailable("malformed target in Legal portal response".into())
             })?;
         Ok(target.to_owned())
     }
+
+    fn begin(&self) -> Result<(), LegalPortalError> {
+        let mut flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if *flight {
+            return Err(LegalPortalError::Invalid(
+                "Wait for the current shared-document action to finish.".into(),
+            ));
+        }
+        *flight = true;
+        Ok(())
+    }
+
+    fn end(&self) {
+        let mut flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *flight = false;
+    }
+
+    fn held_for(&self, scope: &str) -> Option<HeldAttempt> {
+        {
+            let mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(held) = mem.as_ref()
+                && held.scope == scope
+            {
+                return Some(held.clone());
+            }
+        }
+        let raw = storage_get(&storage_key(scope))?;
+        let (attempt, uncertain) = attempt_from_saved(&raw, &self.url(""))?;
+        let held = HeldAttempt {
+            scope: scope.to_owned(),
+            attempt,
+            uncertain,
+        };
+        let mut mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        *mem = Some(held.clone());
+        Some(held)
+    }
+
+    fn persist(&self, held: &HeldAttempt) {
+        {
+            let mut mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            *mem = Some(held.clone());
+        }
+        storage_set(
+            &storage_key(&held.scope),
+            &serialize_held(held, &self.url("")),
+        );
+    }
+
+    fn clear_held(&self, scope: &str) {
+        {
+            let mut mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            if mem.as_ref().is_some_and(|held| held.scope == scope) {
+                *mem = None;
+            }
+        }
+        storage_remove(&storage_key(scope));
+    }
+
+    fn mark_uncertain(&self, held: &HeldAttempt) {
+        let current = {
+            let mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            mem.clone()
+        };
+        if let Some(current) = current
+            && current.scope == held.scope
+            && current.attempt.key() == held.attempt.key()
+        {
+            self.persist(&HeldAttempt {
+                uncertain: true,
+                ..held.clone()
+            });
+        }
+    }
+
+    fn write_headers(
+        &self,
+        key: &str,
+        content_type: &str,
+        upload: Option<(&str, &str)>,
+    ) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                ![
+                    "content-type",
+                    "idempotency-key",
+                    "x-file-name",
+                    "x-legal-upload-recovery",
+                ]
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        out.push(("content-type".to_owned(), content_type.to_owned()));
+        out.push(("idempotency-key".to_owned(), key.to_owned()));
+        if let Some((name, _)) = upload {
+            out.push(("x-file-name".to_owned(), escape(name)));
+            out.push((
+                "x-legal-upload-recovery".to_owned(),
+                "status-v1".to_owned(),
+            ));
+        }
+        out
+    }
+
+    fn pending_action(&self, scope: &str) -> Option<PendingAction> {
+        if !valid_scope(scope) {
+            return None;
+        }
+        let held = self.held_for(scope)?;
+        Some(match &held.attempt {
+            Attempt::Command { source, .. } => PendingAction {
+                kind: PendingKind::Command,
+                share_id: source.share_id.clone(),
+                needs_file: false,
+                name: None,
+            },
+            Attempt::Upload { source, name, .. } => PendingAction {
+                kind: PendingKind::Upload,
+                share_id: source.share_id.clone(),
+                needs_file: self
+                    .file_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_none(),
+                name: Some(name.clone()),
+            },
+        })
+    }
 }
 
-impl<T: Transport + Send + Sync> LegalPortalPort for HttpLegalPortalPort<T> {
+impl<T: Transport + UploadTransport> HttpLegalPortalPort<T> {
+    fn transmit<F: FnOnce() -> Result<TransportResponse, String>>(
+        &self,
+        held: &HeldAttempt,
+        fingerprint: Option<String>,
+        send: F,
+    ) -> Result<CommandAck, LegalPortalError> {
+        let reply = match send() {
+            Ok(reply) => reply,
+            Err(message) => {
+                self.mark_uncertain(held);
+                return Err(LegalPortalError::Unavailable(message));
+            }
+        };
+        let status = reply.status;
+        let definitive =
+            (400..500).contains(&status) && !matches!(status, 408 | 429);
+        let keep_unknown =
+            held.uncertain && matches!(status, 401 | 403 | 404 | 409);
+        let cleared = definitive && !keep_unknown;
+        if cleared {
+            self.clear_held(&held.scope);
+        }
+        let fail = |message: String, was_cleared: bool| {
+            if !was_cleared {
+                self.mark_uncertain(held);
+            }
+            LegalPortalError::Invalid(message)
+        };
+        let payload: Value = match serde_json::from_str(&reply.body) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(fail(
+                    if cleared {
+                        "The request was rejected. Review the retained draft."
+                    } else {
+                        "The result could not be read. Check the previous result before sending another action."
+                    }
+                    .to_owned(),
+                    cleared,
+                ));
+            }
+        };
+        if !(200..300).contains(&status) {
+            let message = error_message(&reply.body).unwrap_or_else(|| {
+                "The request was not acknowledged. Check the previous result.".to_owned()
+            });
+            return Err(fail(message, cleared));
+        }
+        let data = payload.get("data");
+        if let Some(outcome) = data.and_then(|value| value.get("uploadOutcome")) {
+            let valid = fingerprint.is_some()
+                && status == 200
+                && exact_keys(outcome, &["id", "outcome", "requestFingerprint"])
+                && outcome.get("id").and_then(Value::as_str)
+                    == Some(held.attempt.key())
+                && outcome.get("outcome").and_then(Value::as_str) == Some("not-applied")
+                && outcome
+                    .get("requestFingerprint")
+                    .and_then(Value::as_str)
+                    == fingerprint.as_deref();
+            if !valid {
+                return Err(fail(
+                    "The previous upload outcome could not be confirmed. Check its original request."
+                        .to_owned(),
+                    false,
+                ));
+            }
+            self.clear_held(&held.scope);
+            return Err(LegalPortalError::Invalid(
+                "The previous upload was not applied because its source changed. Your selected file was retained. Review it and submit again with a new key."
+                    .to_owned(),
+            ));
+        }
+        let expected = match &held.attempt {
+            Attempt::Command { source, .. } => source.share_id.clone(),
+            Attempt::Upload { key, .. } => key.clone(),
+        };
+        if data.and_then(|value| value.get("id")).and_then(Value::as_str)
+            != Some(expected.as_str())
+        {
+            return Err(fail(
+                "The response did not acknowledge this exact shared-document action. Check the previous result."
+                    .to_owned(),
+                false,
+            ));
+        }
+        self.clear_held(&held.scope);
+        Ok(CommandAck { id: expected })
+    }
+
+    fn do_command(
+        &self,
+        source: &CommandSource,
+        scope: &str,
+        input: &PortalCommandInput,
+    ) -> Result<CommandAck, LegalPortalError> {
+        valid_slug(&self.slug).map_err(FetchError::into_error)?;
+        if !valid_scope(scope) {
+            return Err(LegalPortalError::Invalid(
+                "Invalid portal command.".into(),
+            ));
+        }
+        validate_source(source)?;
+        validate_input(input)?;
+        let body = command_body(source, input);
+        let held = match self.held_for(scope) {
+            Some(held) => {
+                let reuse = matches!(
+                    &held.attempt,
+                    Attempt::Command { source: prior, body: prior_body, .. }
+                        if same_source(prior, source) && *prior_body == body
+                );
+                if !reuse {
+                    return Err(LegalPortalError::Invalid(
+                        "A previous action has an uncertain result. Check its original details before sending a different action."
+                            .into(),
+                    ));
+                }
+                held
+            }
+            None => HeldAttempt {
+                scope: scope.to_owned(),
+                attempt: Attempt::Command {
+                    key: mint_uuid().ok_or_else(|| {
+                        LegalPortalError::Invalid(
+                            "Secure request key is unavailable. Reload the page, then try again."
+                                .into(),
+                        )
+                    })?,
+                    source: source.clone(),
+                    body: body.clone(),
+                },
+                uncertain: false,
+            },
+        };
+        self.persist(&held);
+        let headers = self.write_headers(held.attempt.key(), "application/json", None);
+        let url = self.url("");
+        self.transmit(&held, None, || {
+            self.transport.post(&url, &headers, &body)
+        })
+    }
+
+    fn do_upload(
+        &self,
+        source: &CommandSource,
+        scope: &str,
+        file: &UploadFile,
+    ) -> Result<CommandAck, LegalPortalError> {
+        valid_slug(&self.slug).map_err(FetchError::into_error)?;
+        if !valid_scope(scope) {
+            return Err(LegalPortalError::Invalid(
+                "Invalid portal command.".into(),
+            ));
+        }
+        validate_source(source)?;
+        let checksum = validate_upload_file(file)?;
+        let size = file.bytes.len() as i64;
+        let held = match self.held_for(scope) {
+            Some(held) => {
+                let reuse = matches!(
+                    &held.attempt,
+                    Attempt::Upload { source: prior, name, media_type, size: prior_size, checksum: prior_checksum, .. }
+                        if same_source(prior, source)
+                            && *name == file.name
+                            && *media_type == file.media_type
+                            && *prior_size == size
+                            && *prior_checksum == checksum
+                );
+                if !reuse {
+                    return Err(LegalPortalError::Invalid(
+                        "A previous action has an uncertain result. Check its original details before sending a different file or action."
+                            .into(),
+                    ));
+                }
+                held
+            }
+            None => HeldAttempt {
+                scope: scope.to_owned(),
+                attempt: Attempt::Upload {
+                    key: mint_uuid().ok_or_else(|| {
+                        LegalPortalError::Invalid(
+                            "Secure request key is unavailable. Reload the page, then try again."
+                                .into(),
+                        )
+                    })?,
+                    source: source.clone(),
+                    name: file.name.clone(),
+                    media_type: file.media_type.clone(),
+                    size,
+                    checksum: checksum.clone(),
+                },
+                uncertain: false,
+            },
+        };
+        self.persist(&held);
+        {
+            let mut cache = self
+                .file_cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *cache = Some(Arc::new(file.clone()));
+        }
+        let fingerprint = Some(upload_request_fingerprint(
+            &source.share_id,
+            &file.name,
+            &file.media_type,
+            file.bytes.len(),
+            &checksum,
+        ));
+        let headers = self.write_headers(
+            held.attempt.key(),
+            &file.media_type,
+            Some((&file.name, &file.media_type)),
+        );
+        let url = self.url(&format!("/{}/upload", escape(&source.share_id)));
+        let result = self.transmit(&held, fingerprint, || {
+            self.transport.post_bytes(&url, &headers, &file.bytes)
+        });
+        if result.is_ok() {
+            let mut cache = self
+                .file_cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *cache = None;
+        }
+        result
+    }
+
+    fn do_recover(
+        &self,
+        scope: &str,
+        file: Option<&UploadFile>,
+    ) -> Result<Option<CommandAck>, LegalPortalError> {
+        valid_slug(&self.slug).map_err(FetchError::into_error)?;
+        if !valid_scope(scope) {
+            return Err(LegalPortalError::Invalid(
+                "Invalid portal command.".into(),
+            ));
+        }
+        let Some(held) = self.held_for(scope) else {
+            return Ok(None);
+        };
+        match &held.attempt {
+            Attempt::Command { .. } => {
+                let attempt = held.attempt.clone();
+                let body = match &attempt {
+                    Attempt::Command { body, .. } => body.clone(),
+                    Attempt::Upload { .. } => String::new(),
+                };
+                self.persist(&held);
+                let headers =
+                    self.write_headers(held.attempt.key(), "application/json", None);
+                let url = self.url("");
+                self.transmit(&held, None, || {
+                    self.transport.post(&url, &headers, &body)
+                })
+                .map(Some)
+            }
+            Attempt::Upload { source, .. } => {
+                let source = source.clone();
+                let cached = {
+                    let cache = self
+                        .file_cache
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    cache.clone()
+                };
+                let chosen = match file {
+                    Some(file) => file,
+                    None => match cached {
+                        Some(cache) => {
+                            return self.do_upload(&source, scope, &cache).map(Some);
+                        }
+                        None => {
+                            return Err(LegalPortalError::Invalid(
+                                "Reselect the same original file to check the previous upload."
+                                    .into(),
+                            ));
+                        }
+                    },
+                };
+                self.do_upload(&source, scope, chosen).map(Some)
+            }
+        }
+    }
+
+    fn download_url_inner(&self, share_id: &str) -> Result<String, LegalPortalError> {
+        valid_slug(&self.slug).map_err(FetchError::into_error)?;
+        detail_id(share_id)?;
+        if RESERVED.contains(&share_id) {
+            return Err(LegalPortalError::Invalid(
+                "choose a current Legal portal share".into(),
+            ));
+        }
+        Ok(self.url(&format!("/{}/download", escape(share_id))))
+    }
+}
+
+impl<T: Transport + UploadTransport + Send + Sync> LegalPortalPort
+    for HttpLegalPortalPort<T>
+{
     fn list_shares<'a>(&'a self) -> Fut<'a, Vec<Share>> {
         Box::pin(async move { self.fetch_list() })
     }
@@ -324,6 +911,55 @@ impl<T: Transport + Send + Sync> LegalPortalPort for HttpLegalPortalPort<T> {
 
     fn continue_target<'a>(&'a self, share_id: &'a str) -> Fut<'a, String> {
         Box::pin(async move { self.fetch_continue(share_id) })
+    }
+
+    fn pending(&self, scope: &str) -> Option<PendingAction> {
+        self.pending_action(scope)
+    }
+
+    fn command<'a>(
+        &'a self,
+        source: &'a CommandSource,
+        scope: &'a str,
+        input: &'a PortalCommandInput,
+    ) -> Fut<'a, CommandAck> {
+        Box::pin(async move {
+            self.begin()?;
+            let result = self.do_command(source, scope, input);
+            self.end();
+            result
+        })
+    }
+
+    fn upload<'a>(
+        &'a self,
+        source: &'a CommandSource,
+        scope: &'a str,
+        file: &'a UploadFile,
+    ) -> Fut<'a, CommandAck> {
+        Box::pin(async move {
+            self.begin()?;
+            let result = self.do_upload(source, scope, file);
+            self.end();
+            result
+        })
+    }
+
+    fn recover<'a>(
+        &'a self,
+        scope: &'a str,
+        file: Option<&'a UploadFile>,
+    ) -> Fut<'a, Option<CommandAck>> {
+        Box::pin(async move {
+            self.begin()?;
+            let result = self.do_recover(scope, file);
+            self.end();
+            result
+        })
+    }
+
+    fn download_url(&self, share_id: &str) -> Result<String, LegalPortalError> {
+        self.download_url_inner(share_id)
     }
 }
 
@@ -386,11 +1022,12 @@ fn detail_id(id: &str) -> Result<(), LegalPortalError> {
     Ok(())
 }
 
-fn valid_target(value: &str) -> bool {
+fn valid_target(value: &str, slug: &str) -> bool {
     !value.is_empty()
         && value.len() <= 2048
-        && value.starts_with("/legal-portal/")
-        && value.contains("?share=")
+        && value.starts_with(&format!("/legal-portal/{slug}?share="))
+        && !value.contains("..")
+        && !value.contains("//")
         && !value.contains('\\')
         && !value.chars().any(char::is_control)
 }
@@ -739,4 +1376,452 @@ fn snapshot_of(data: &Value, selected: Option<&str>) -> Result<Snapshot, LegalPo
         preferences,
         command_scope: scope,
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Attempt {
+    Command {
+        key: String,
+        source: CommandSource,
+        body: String,
+    },
+    Upload {
+        key: String,
+        source: CommandSource,
+        name: String,
+        media_type: String,
+        size: i64,
+        checksum: String,
+    },
+}
+
+impl Attempt {
+    fn key(&self) -> &str {
+        match self {
+            Attempt::Command { key, .. } => key,
+            Attempt::Upload { key, .. } => key,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct HeldAttempt {
+    scope: String,
+    attempt: Attempt,
+    uncertain: bool,
+}
+
+fn units(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+fn valid_scope(scope: &str) -> bool {
+    scope.len() == 64
+        && scope
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub fn valid_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn mint_uuid() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &nonce[0..8],
+        &nonce[8..12],
+        &nonce[12..16],
+        &nonce[16..20],
+        &nonce[20..32]
+    ))
+}
+
+fn same_source(a: &CommandSource, b: &CommandSource) -> bool {
+    a.share_id == b.share_id && a.version == b.version && a.checksum == b.checksum
+}
+
+fn validate_source(source: &CommandSource) -> Result<(), LegalPortalError> {
+    detail_id(&source.share_id)?;
+    if source.version < 0
+        || source.version > SAFE_INT
+        || source.checksum.is_empty()
+        || source.checksum.len() > MAX_TEXT_BYTES
+    {
+        return Err(LegalPortalError::Invalid(
+            "Use the original shared-document action.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn invalid_billing() -> LegalPortalError {
+    LegalPortalError::Invalid("Invalid billing submission.".into())
+}
+
+fn validate_input(input: &PortalCommandInput) -> Result<(), LegalPortalError> {
+    if !COMMAND_ACTIONS.contains(&input.action.as_str()) {
+        return Err(LegalPortalError::Invalid(
+            "Use the original shared-document action.".into(),
+        ));
+    }
+    match input.action.as_str() {
+        "comment" => {
+            let body = input
+                .body
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| LegalPortalError::Invalid("Enter a comment.".into()))?;
+            if units(body) > MAX_COMMAND_BODY_UNITS {
+                return Err(LegalPortalError::Invalid(
+                    "Invalid portal command.".into(),
+                ));
+            }
+        }
+        "view" => {
+            let envelope = input.envelope_id.as_deref().unwrap_or("");
+            detail_id(envelope)
+                .map_err(|_| LegalPortalError::Invalid("Invalid portal command.".into()))?;
+        }
+        "billing.submit" => {
+            let billing = input.billing.as_ref().ok_or_else(invalid_billing)?;
+            validate_billing(billing)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_billing(billing: &BillingInput) -> Result<(), LegalPortalError> {
+    if !matches!(billing.entry_type.as_str(), "time" | "fee" | "invoice") {
+        return Err(invalid_billing());
+    }
+    for text in [&billing.description, &billing.evidence] {
+        let trimmed = text.trim();
+        if units(trimmed) < 3 || units(trimmed) > MAX_BILLING_TEXT_UNITS {
+            return Err(invalid_billing());
+        }
+    }
+    let minutes: i64 = billing
+        .minutes
+        .trim()
+        .parse()
+        .map_err(|_| invalid_billing())?;
+    if !(0..=MAX_BILLING_MINUTES).contains(&minutes) {
+        return Err(invalid_billing());
+    }
+    let amount: i64 = billing
+        .amount
+        .trim()
+        .parse()
+        .map_err(|_| invalid_billing())?;
+    if amount < 0 {
+        return Err(invalid_billing());
+    }
+    if billing.entry_type == "time" && amount != 0 {
+        return Err(LegalPortalError::Invalid(
+            "Submit charges separately as a fee or invoice.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn command_body(source: &CommandSource, input: &PortalCommandInput) -> String {
+    let mut object = Map::new();
+    object.insert("action".to_owned(), Value::String(input.action.clone()));
+    object.insert(
+        "shareId".to_owned(),
+        Value::String(source.share_id.clone()),
+    );
+    if let Some(envelope_id) = &input.envelope_id {
+        object.insert("envelopeId".to_owned(), Value::String(envelope_id.clone()));
+    }
+    if let Some(body) = &input.body {
+        object.insert("body".to_owned(), Value::String(body.clone()));
+    }
+    if let Some(billing) = &input.billing {
+        object.insert(
+            "entryType".to_owned(),
+            Value::String(billing.entry_type.clone()),
+        );
+        object.insert(
+            "description".to_owned(),
+            Value::String(billing.description.clone()),
+        );
+        object.insert("minutes".to_owned(), Value::String(billing.minutes.clone()));
+        object.insert("amount".to_owned(), Value::String(billing.amount.clone()));
+        object.insert(
+            "evidence".to_owned(),
+            Value::String(billing.evidence.clone()),
+        );
+    }
+    Value::Object(object).to_string()
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn upload_fingerprint_input(
+    share_id: &str,
+    name: &str,
+    media_type: &str,
+    byte_len: usize,
+    checksum: &str,
+) -> String {
+    serde_json::json!([share_id, name, media_type, byte_len, checksum]).to_string()
+}
+
+pub fn upload_request_fingerprint(
+    share_id: &str,
+    name: &str,
+    media_type: &str,
+    byte_len: usize,
+    checksum: &str,
+) -> String {
+    sha256_hex(upload_fingerprint_input(share_id, name, media_type, byte_len, checksum).as_bytes())
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if lowered == UPLOAD_PDF_MEDIA || lowered == UPLOAD_DOCX_MEDIA {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    if lowered.ends_with(".pdf") {
+        Some(UPLOAD_PDF_MEDIA.to_owned())
+    } else if lowered.ends_with(".docx") {
+        Some(UPLOAD_DOCX_MEDIA.to_owned())
+    } else {
+        None
+    }
+}
+
+fn validate_upload_file(file: &UploadFile) -> Result<String, LegalPortalError> {
+    if file.name.is_empty()
+        || units(&file.name) > MAX_UPLOAD_NAME_UNITS
+        || file.name.chars().any(char::is_control)
+    {
+        return Err(LegalPortalError::Invalid(
+            "Invalid portal upload.".into(),
+        ));
+    }
+    let select = || {
+        LegalPortalError::Invalid(
+            "Select a PDF or DOCX between 1 byte and 10 MB.".into(),
+        )
+    };
+    if file.bytes.is_empty() || file.bytes.len() > MAX_UPLOAD_BYTES {
+        return Err(select());
+    }
+    let magic = (file.media_type == UPLOAD_PDF_MEDIA && file.bytes.starts_with(b"%PDF-"))
+        || (file.media_type == UPLOAD_DOCX_MEDIA && file.bytes.starts_with(b"PK\x03\x04"));
+    if !magic {
+        return Err(select());
+    }
+    Ok(sha256_hex(&file.bytes))
+}
+
+fn storage_key(scope: &str) -> String {
+    format!("erpx:legal-portal:{scope}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_get(key: &str) -> Option<String> {
+    web_sys::window()?
+        .session_storage()
+        .ok()
+        .flatten()?
+        .get_item(key)
+        .ok()
+        .flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn storage_get(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_set(key: &str, value: &str) {
+    if let Some(storage) = web_sys::window()
+        .and_then(|window| window.session_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn storage_set(_key: &str, _value: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_remove(key: &str) {
+    if let Some(storage) = web_sys::window()
+        .and_then(|window| window.session_storage().ok().flatten())
+    {
+        let _ = storage.remove_item(key);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn storage_remove(_key: &str) {}
+
+fn serialize_held(held: &HeldAttempt, base_url: &str) -> String {
+    let mut object = Map::new();
+    match &held.attempt {
+        Attempt::Command { key, source, body } => {
+            object.insert("kind".to_owned(), Value::String("command".to_owned()));
+            object.insert("path".to_owned(), Value::String(base_url.to_owned()));
+            object.insert("key".to_owned(), Value::String(key.clone()));
+            object.insert("source".to_owned(), source_json(source));
+            object.insert("body".to_owned(), Value::String(body.clone()));
+        }
+        Attempt::Upload {
+            key,
+            source,
+            name,
+            media_type,
+            size,
+            checksum,
+        } => {
+            object.insert("kind".to_owned(), Value::String("upload".to_owned()));
+            object.insert(
+                "path".to_owned(),
+                Value::String(format!("{}/{}/upload", base_url, escape(&source.share_id))),
+            );
+            object.insert("key".to_owned(), Value::String(key.clone()));
+            object.insert("source".to_owned(), source_json(source));
+            object.insert("name".to_owned(), Value::String(name.clone()));
+            object.insert(
+                "mediaType".to_owned(),
+                Value::String(media_type.clone()),
+            );
+            object.insert("size".to_owned(), serde_json::json!(*size));
+            object.insert("checksum".to_owned(), Value::String(checksum.clone()));
+        }
+    }
+    object.insert("uncertain".to_owned(), Value::Bool(held.uncertain));
+    Value::Object(object).to_string()
+}
+
+fn source_json(source: &CommandSource) -> Value {
+    let mut object = Map::new();
+    object.insert(
+        "shareId".to_owned(),
+        Value::String(source.share_id.clone()),
+    );
+    object.insert("version".to_owned(), serde_json::json!(source.version));
+    object.insert(
+        "checksum".to_owned(),
+        Value::String(source.checksum.clone()),
+    );
+    Value::Object(object)
+}
+
+fn saved_int(value: &Value) -> Option<i64> {
+    value.as_i64().filter(|number| number.abs() <= SAFE_INT)
+}
+
+fn saved_source(value: &Value) -> Option<CommandSource> {
+    Some(CommandSource {
+        share_id: value.get("shareId")?.as_str()?.to_owned(),
+        version: saved_int(value.get("version")?)?,
+        checksum: value.get("checksum")?.as_str()?.to_owned(),
+    })
+}
+
+fn attempt_from_saved(raw: &str, base_url: &str) -> Option<(Attempt, bool)> {
+    let saved: Value = serde_json::from_str(raw).ok()?;
+    let source = saved_source(saved.get("source")?)?;
+    let key = saved.get("key")?.as_str()?.to_owned();
+    let uncertain = saved.get("uncertain")?.as_bool()?;
+    let path = saved.get("path")?.as_str()?;
+    let attempt = match saved.get("kind")?.as_str()? {
+        "command" => {
+            if path != base_url {
+                return None;
+            }
+            let body = saved.get("body")?.as_str()?.to_owned();
+            let parsed: Value = serde_json::from_str(&body).ok()?;
+            if parsed.get("shareId").and_then(Value::as_str) != Some(source.share_id.as_str())
+                || !COMMAND_ACTIONS.contains(
+                    &parsed
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                )
+            {
+                return None;
+            }
+            Attempt::Command { key, source, body }
+        }
+        "upload" => {
+            let want_path =
+                format!("{}/{}/upload", base_url, escape(&source.share_id));
+            if path != want_path {
+                return None;
+            }
+            Attempt::Upload {
+                key,
+                source,
+                name: saved.get("name")?.as_str()?.to_owned(),
+                media_type: saved.get("mediaType")?.as_str()?.to_owned(),
+                size: saved_int(saved.get("size")?)?,
+                checksum: saved.get("checksum")?.as_str()?.to_owned(),
+            }
+        }
+        _ => return None,
+    };
+    Some((attempt, uncertain))
+}
+
+#[cfg(target_arch = "wasm32")]
+impl UploadTransport for erpx_client::Browser {
+    fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        let xhr = web_sys::XmlHttpRequest::new().map_err(xhr_text)?;
+        xhr.open_with_async("POST", url, false).map_err(xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(xhr_text)?;
+            }
+        }
+        let array = js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_array_buffer(Some(&array.buffer()))
+            .map_err(xhr_text)?;
+        Ok(TransportResponse {
+            status: xhr.status().map_err(xhr_text)?,
+            body: xhr.response_text().map_err(xhr_text)?.unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| format!("browser request failed: {error:?}"))
 }

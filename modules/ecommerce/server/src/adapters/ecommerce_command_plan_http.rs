@@ -606,17 +606,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guards_step_and_token_kinds_stay_planned_without_execution() {
-        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
-        let state = state_with(probe);
+    async fn token_kinds_stay_planned_without_execution() {
         for body in [
-            r#"{"kind":"ecommerce_guard_listing_version","values":["listing-1","company-1",7]}"#,
-            r#"{"kind":"ecommerce_attachment_version_step","values":[7,"listing-1",3]}"#,
             r#"{"kind":"ecommerce_rd_file_allowed","values":["a","c","c"]}"#,
-            r#"{"kind":"ecommerce_guard_file_authority","values":["a","u","r","c","b","d"]}"#,
+            r#"{"kind":"ecommerce_rd_purchase_release","values":["company-1"]}"#,
+            r#"{"kind":"ecommerce_guard_file_module","values":["a","c","c"]}"#,
             r#"{"kind":"ecommerce_rd_package_obligations","values":["company-1"]}"#,
         ] {
-            let (status, payload) = planned_with(state.clone(), "acme", good(body)).await;
+            let (status, payload) = planned("acme", good(body)).await;
             assert_eq!(status, 200, "{body}");
             assert!(
                 payload["data"]["statements"][0]["sql"].is_string(),
@@ -624,7 +621,87 @@ mod tests {
             );
             assert!(payload["data"].get("rows").is_none(), "{body}");
         }
-        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn assignment_kinds_execute_with_full_payload() {
+        let rows = serde_json::json!([{ "allowed": true }]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
+        let state = state_with(probe);
+        for body in [
+            r#"{"kind":"ecommerce_rd_file_reviewer","values":["a","u","r","a","u","r","c","b","d"]}"#,
+            r#"{"kind":"ecommerce_guard_file_authority","values":["a","u","r","c","b","d"]}"#,
+            r#"{"kind":"ecommerce_guard_file_review","values":["a","u","r","a","u","r","c","b","d"]}"#,
+            r#"{"kind":"ecommerce_rd_file_allowed","values":["a","c","c"]}"#,
+        ] {
+            let (status, payload) = planned_with(state.clone(), "acme", good(body)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(payload["data"]["rows"], rows, "{body}");
+            assert!(
+                payload["data"]["statements"][0]["sql"].is_string(),
+                "{body}"
+            );
+        }
+        assert_eq!(seen.lock().unwrap().len(), 4);
+        let (probe, denied_seen) = make_probe(Some(rows), false);
+        let (status, _) = planned_with(
+            state_with(probe),
+            "acme",
+            post(
+                "acme.example.test",
+                Some("https://evil.test"),
+                r#"{"kind":"ecommerce_rd_file_reviewer","values":["a","u","r","a","u","r","c","b","d"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert!(denied_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn guard_and_step_execute_with_full_payload() {
+        let rows = serde_json::json!([{ "allowed": true }]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
+        let state = state_with(probe);
+        let body =
+            r#"{"kind":"ecommerce_guard_listing_version","values":["listing-1","company-1",3]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", good(body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], rows);
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            ecommerce_read_tail_r16::LISTING_VERSION_GUARD
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["listing-1", "company-1", 3])
+        );
+        let affected = serde_json::json!([{ "affected": 1 }]);
+        let (probe, seen_step) = make_probe(Some(affected.clone()), false);
+        let body = r#"{"kind":"ecommerce_attachment_version_step","values":[200,"listing-1",3]}"#;
+        let (status, payload) =
+            planned_with(state_with(probe), "acme", good(body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], affected);
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            ecommerce_read_tail_r32::LISTING_VERSION_STEP
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!([200, "listing-1", 3])
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen_step.lock().unwrap().len(), 1);
+        let (probe, denied_seen) = make_probe(Some(affected), false);
+        let (status, _) = planned_with(
+            state_with(probe),
+            "acme",
+            post("acme.example.test", Some("https://evil.test"), body),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert!(denied_seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

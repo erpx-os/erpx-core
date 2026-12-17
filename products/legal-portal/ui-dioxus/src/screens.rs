@@ -3,7 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_client::wire::escape;
 
-use crate::port::{LegalPortalError, LegalPortalPort, Share, ShareDetail, Snapshot};
+use crate::port::{
+    BillingInput, CommandSource, EnvelopeRow, LegalPortalError, LegalPortalPort,
+    PortalCommandInput, PortalPreference, PortalPurchase, Share, ShareDetail, Snapshot,
+    UploadFile, upload_media_type,
+};
 
 const CSS: &str = include_str!("legal-portal.css");
 const SIGN_IN_TEXT: &str =
@@ -86,8 +90,71 @@ pub fn quick_items(slug: &str, shares: &[Share]) -> Vec<QuickItem> {
         .collect()
 }
 
+pub fn expiry_text(millis: i64) -> String {
+    if millis < 0 {
+        return "unknown".to_owned();
+    }
+    let days = millis.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub fn pinned_first(shares: &[Share], preference: &PortalPreference) -> Vec<Share> {
+    let Some(pins) = &preference.pinned_ids else {
+        return shares.to_vec();
+    };
+    let mut out: Vec<Share> = Vec::with_capacity(shares.len());
+    for pin in pins {
+        let Some(id) = pin.strip_prefix("share:") else {
+            continue;
+        };
+        if let Some(share) = shares.iter().find(|share| share.id == id) {
+            out.push(share.clone());
+        }
+    }
+    let mut rest: Vec<Share> = shares
+        .iter()
+        .filter(|share| !out.iter().any(|seen| seen.id == share.id))
+        .cloned()
+        .collect();
+    out.append(&mut rest);
+    out
+}
+
 pub fn detail_matches(detail: &ShareDetail, id: &str) -> bool {
     detail.share_id == id
+}
+
+pub fn can_submit(purchase: &Option<PortalPurchase>) -> bool {
+    purchase.as_ref().map(|buy| buy.settle_existing) != Some(false)
+}
+
+pub fn can_recover(purchase: &Option<PortalPurchase>) -> bool {
+    purchase.as_ref().map(|buy| buy.history) != Some(false)
+}
+
+#[derive(Clone, PartialEq)]
+enum Intent {
+    Command {
+        source: CommandSource,
+        input: PortalCommandInput,
+    },
+    Upload {
+        source: CommandSource,
+        file: UploadFile,
+    },
+    Recover {
+        file: Option<UploadFile>,
+    },
 }
 
 fn picked_is(want: &Option<String>, id: &str) -> bool {
@@ -132,29 +199,500 @@ fn fail_block(error: &LegalPortalError, retry: Callback<()>) -> Element {
     }
 }
 
-fn detail_block(detail: &ShareDetail) -> Element {
+fn detail_block(
+    port: Arc<dyn LegalPortalPort>,
+    detail: &ShareDetail,
+    scope: &str,
+    refresh: Callback<()>,
+) -> Element {
     rsx! {
         div { class: "lp-card",
             h2 { "{detail.doc.name} · v{detail.doc.version}" }
             p { class: "lp-meta", "SHA-256: {detail.doc.checksum}" }
             p { class: "lp-meta", "Kind: {detail.kind}" }
             pre { class: "lp-pre", "{detail.doc.body}" }
-            if !detail.comments.is_empty() {
-                h3 { "Shared discussion" }
-                for comment in &detail.comments {
-                    p { class: "lp-pre", "{comment.body}" }
+            { DetailActions(port, detail.clone(), scope.to_owned(), refresh) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn envelope_block(
+    envelope: EnvelopeRow,
+    source: CommandSource,
+    submit: Callback<Intent>,
+    saving: bool,
+    busy: bool,
+    submit_ok: bool,
+) -> Element {
+    if envelope.state == "sent" && envelope.signer_state == "pending" {
+        rsx! {
+            div { class: "lp-card",
+                h3 { "Signature · {envelope.state}" }
+                p { class: "lp-pre", "{envelope.consent}" }
+                div { class: "lp-actions",
+                    button {
+                        class: "lp-btn lp-btn-ghost",
+                        disabled: saving || busy || !submit_ok,
+                        onclick: move |_| {
+                            submit.call(Intent::Command {
+                                source: source.clone(),
+                                input: PortalCommandInput::view(envelope.id.clone()),
+                            });
+                        },
+                        "I reviewed this document"
+                    }
                 }
             }
-            if detail.kind == "counsel" && !detail.billing.is_empty() {
-                h3 { "Submitted time or fees" }
-                for row in &detail.billing {
-                    p { "{row.title} · {row.state} · {row.minutes} minutes · {row.amount} minor units" }
+        }
+    } else {
+        rsx! {
+            div { class: "lp-card",
+                h3 { "Signature · {envelope.state}" }
+                p { class: "lp-pre", "{envelope.consent}" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn DetailActions(
+    port: Arc<dyn LegalPortalPort>,
+    detail: ShareDetail,
+    scope: String,
+    refresh: Callback<()>,
+) -> Element {
+    let source = CommandSource::of(&detail);
+    let accept_source = source.clone();
+    let upload_source = source.clone();
+    let comment_source = source.clone();
+    let billing_source = source.clone();
+    let view_source = source.clone();
+    let mut comment = use_signal(String::new);
+    let mut billing_open = use_signal(|| false);
+    let mut entry_type = use_signal(|| "time".to_owned());
+    let mut description = use_signal(String::new);
+    let mut minutes = use_signal(|| "0".to_owned());
+    let mut amount = use_signal(|| "0".to_owned());
+    let mut evidence = use_signal(String::new);
+    let mut file = use_signal(|| None::<UploadFile>);
+    let mut picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut intent = use_signal(|| None::<Intent>);
+    let mut notice = use_signal(String::new);
+    let mut error = use_signal(String::new);
+    let mut pending = use_signal(|| port.pending(&scope));
+    let picked_read = use_resource(move || {
+        let picked = picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match upload_media_type(&name, data.content_type().as_deref()) {
+                        Some(media_type) if (1..=10 * 1024 * 1024).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => Ok(Some(UploadFile {
+                                    name,
+                                    media_type,
+                                    bytes: Arc::new(bytes.to_vec()),
+                                })),
+                                Err(_) => {
+                                    Err("The selected file could not be read.".to_owned())
+                                }
+                            }
+                        }
+                        _ => Err(
+                            "Select a PDF or DOCX between 1 byte and 10 MB.".to_owned()
+                        ),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        match &*picked_read.read() {
+            Some(Ok(Some(picked_file))) => {
+                if file.read().as_ref() != Some(picked_file) {
+                    file.set(Some(picked_file.clone()));
+                    error.set(String::new());
                 }
             }
-            for envelope in &detail.envelopes {
-                div { class: "lp-card",
-                    h3 { "Signature · {envelope.state}" }
-                    p { class: "lp-pre", "{envelope.consent}" }
+            Some(Err(message)) => {
+                if error.read().as_str() != message.as_str() {
+                    error.set(message.clone());
+                }
+            }
+            _ => {}
+        }
+    });
+    let second = port.clone();
+    let scope_for_resource = scope.clone();
+    let result = use_resource(move || {
+        let p = second.clone();
+        let scope = scope_for_resource.clone();
+        async move {
+            match intent.read().clone() {
+                Some(Intent::Command { source, input }) => {
+                    p.command(&source, &scope, &input).await.map(Some)
+                }
+                Some(Intent::Upload { source, file }) => {
+                    p.upload(&source, &scope, &file).await.map(Some)
+                }
+                Some(Intent::Recover { file }) => {
+                    p.recover(&scope, file.as_ref()).await
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut cur_id = use_signal(|| detail.share_id.clone());
+    let mut seen_id = use_signal(|| detail.share_id.clone());
+    if cur_id.read().as_str() != detail.share_id {
+        cur_id.set(detail.share_id.clone());
+    }
+    use_effect(move || {
+        if seen_id.read().as_str() == cur_id.read().as_str() {
+            return;
+        }
+        seen_id.set(cur_id.read().clone());
+        comment.set(String::new());
+        billing_open.set(false);
+        entry_type.set("time".to_owned());
+        description.set(String::new());
+        minutes.set("0".to_owned());
+        amount.set("0".to_owned());
+        evidence.set(String::new());
+        file.set(None);
+        picked.set(None);
+        notice.set(String::new());
+        error.set(String::new());
+        let mut r = picked_read;
+        r.restart();
+    });
+    let port_for_effect = port.clone();
+    let scope_for_effect = scope.clone();
+    use_effect(move || {
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match &*result.read() {
+            Some(Ok(Some(_ack))) => {
+                match &want {
+                    Intent::Command { input, .. } => {
+                        if input.action == "comment"
+                            && comment.read().as_str()
+                                == input.body.as_deref().unwrap_or("")
+                        {
+                            comment.set(String::new());
+                        }
+                        if input.action == "billing.submit"
+                            && let Some(sent) = &input.billing
+                            && entry_type.read().as_str() == sent.entry_type
+                            && description.read().as_str() == sent.description
+                            && minutes.read().as_str() == sent.minutes
+                            && amount.read().as_str() == sent.amount
+                            && evidence.read().as_str() == sent.evidence
+                        {
+                            entry_type.set("time".to_owned());
+                            description.set(String::new());
+                            minutes.set("0".to_owned());
+                            amount.set("0".to_owned());
+                            evidence.set(String::new());
+                            billing_open.set(false);
+                        }
+                    }
+                    Intent::Upload { file: sent, .. } => {
+                        if file.read().as_ref() == Some(sent) {
+                            file.set(None);
+                        }
+                    }
+                    Intent::Recover { file: sent } => {
+                        if let Some(sent) = sent
+                            && file.read().as_ref() == Some(sent)
+                        {
+                            file.set(None);
+                        }
+                    }
+                }
+                notice.set("The exact shared-document action was saved.".to_owned());
+                pending.set(port_for_effect.pending(&scope_for_effect));
+                intent.set(None);
+                refresh.call(());
+            }
+            Some(Ok(None)) => {
+                pending.set(port_for_effect.pending(&scope_for_effect));
+                intent.set(None);
+            }
+            Some(Err(problem)) => {
+                error.set(error_line(problem));
+                pending.set(port_for_effect.pending(&scope_for_effect));
+                intent.set(None);
+            }
+            None => {}
+        }
+    });
+    let submit = Callback::new(move |next: Intent| {
+        if intent.read().is_some() {
+            return;
+        }
+        error.set(String::new());
+        notice.set(String::new());
+        intent.set(Some(next));
+        let mut r = result;
+        r.restart();
+    });
+    let got_result = result.read();
+    let saving = intent.read().is_some() && (*got_result).is_none();
+    drop(got_result);
+    let pending_now = pending.read().clone();
+    let error_now = error.read().clone();
+    let notice_now = notice.read().clone();
+    let comment_now = comment.read().clone();
+    let file_now = file.read().clone();
+    let submit_ok = can_submit(&detail.purchase);
+    let recover_ok = can_recover(&detail.purchase);
+    let billing_dirty = entry_type.read().as_str() != "time"
+        || !description.read().is_empty()
+        || minutes.read().as_str() != "0"
+        || amount.read().as_str() != "0"
+        || !evidence.read().is_empty();
+    let billing_open_now = billing_open.read().clone();
+    let busy_note = pending_now.is_some();
+    let entry_now = entry_type.read().clone();
+    let description_now = description.read().clone();
+    let minutes_now = minutes.read().clone();
+    let amount_now = amount.read().clone();
+    let evidence_now = evidence.read().clone();
+    let download_href = port.download_url(&detail.share_id).ok();
+    let pending_kind_word = if pending_now
+        .as_ref()
+        .is_some_and(|action| action.kind == crate::port::PendingKind::Upload)
+    {
+        "upload"
+    } else {
+        "action"
+    };
+    let pending_name = pending_now
+        .as_ref()
+        .and_then(|action| action.name.clone())
+        .unwrap_or_default();
+    rsx! {
+        div { class: "lp-actions-col",
+            if !error_now.is_empty() {
+                p { class: "lp-error", role: "alert", "{error_now}" }
+            }
+            if !notice_now.is_empty() {
+                div { class: "lp-notice", role: "status",
+                    p { "{notice_now}" }
+                }
+            }
+            if let Some(pending_action) = &pending_now {
+                div { class: "lp-notice", role: "status",
+                    p {
+                        "The previous {pending_kind_word} has no confirmed result. Check its original request before submitting different work."
+                        if pending_action.needs_file {
+                            " Reselect the same file: {pending_name}."
+                        }
+                    }
+                    button {
+                        class: "lp-btn lp-btn-ghost",
+                        disabled: saving || !recover_ok || (pending_action.needs_file && file_now.is_none()),
+                        onclick: move |_| {
+                            submit.call(Intent::Recover { file: file.read().clone() });
+                        },
+                        "Check previous result"
+                    }
+                }
+            }
+            if let Some(href) = &download_href {
+                a { href: "{href}", download: "", "Download original" }
+            }
+            div { class: "lp-actions",
+                button {
+                    class: "lp-btn lp-btn-ghost",
+                    disabled: saving || busy_note || !submit_ok,
+                    onclick: move |_| {
+                        submit.call(Intent::Command {
+                            source: accept_source.clone(),
+                            input: PortalCommandInput::accept(),
+                        });
+                    },
+                    "Accept invitation"
+                }
+            }
+            div { class: "lp-field",
+                label { r#for: "lp-upload", "Submit a revised PDF or DOCX (up to 10 MB)" }
+                input {
+                    id: "lp-upload",
+                    class: "lp-input",
+                    r#type: "file",
+                    accept: ".pdf,.docx",
+                    disabled: !submit_ok && !pending_now.as_ref().is_some_and(|p| p.needs_file),
+                    onchange: move |evt| {
+                        if let Some(data) = evt.files().into_iter().next() {
+                            picked.set(Some(data));
+                            let mut r = picked_read;
+                            r.restart();
+                        }
+                    },
+                }
+                if let Some(picked_file) = &file_now {
+                    p { class: "lp-meta", "Selected: {picked_file.name}" }
+                }
+            }
+            div { class: "lp-actions",
+                button {
+                    class: "lp-btn lp-btn-ghost",
+                    disabled: saving || file_now.is_none() || busy_note || !submit_ok,
+                    onclick: move |_| {
+                        if let Some(picked_file) = file.read().clone() {
+                            submit.call(Intent::Upload {
+                                source: upload_source.clone(),
+                                file: picked_file,
+                            });
+                        }
+                    },
+                    "Submit revised document"
+                }
+            }
+            h3 { "Shared discussion" }
+            for comment_row in &detail.comments {
+                p { class: "lp-pre", "{comment_row.body}" }
+            }
+            div { class: "lp-field",
+                label { r#for: "lp-comment", "Comment" }
+                textarea {
+                    id: "lp-comment",
+                    class: "lp-input",
+                    rows: "3",
+                    value: "{comment_now}",
+                    oninput: move |evt| comment.set(evt.value()),
+                }
+            }
+            div { class: "lp-actions",
+                button {
+                    class: "lp-btn lp-btn-ghost",
+                    disabled: saving || comment_now.trim().is_empty() || busy_note || !submit_ok,
+                    onclick: move |_| {
+                        submit.call(Intent::Command {
+                            source: comment_source.clone(),
+                            input: PortalCommandInput::comment(comment.read().clone()),
+                        });
+                    },
+                    "Send comment"
+                }
+            }
+            if detail.kind == "counsel" {
+                if !detail.billing.is_empty() {
+                    h3 { "Submitted time or fees" }
+                    for row in &detail.billing {
+                        p { "{row.title} · {row.state} · {row.minutes} minutes · {row.amount} minor units" }
+                    }
+                }
+                div { class: "lp-actions",
+                    button {
+                        class: "lp-btn lp-btn-ghost",
+                        disabled: busy_note || (!submit_ok && !billing_dirty),
+                        onclick: move |_| billing_open.set(true),
+                        "Submit time or fees for review"
+                    }
+                }
+                if billing_open_now {
+                    div { class: "lp-card",
+                        h3 { "Submit time or fees for review" }
+                        div { class: "lp-field",
+                            label { r#for: "lp-billing-type", "Type" }
+                            select {
+                                id: "lp-billing-type",
+                                class: "lp-input",
+                                value: "{entry_now}",
+                                onchange: move |evt| entry_type.set(evt.value()),
+                                option { value: "time", "Time" }
+                                option { value: "fee", "Fee" }
+                                option { value: "invoice", "Invoice" }
+                            }
+                        }
+                        div { class: "lp-field",
+                            label { r#for: "lp-billing-description", "Work description" }
+                            textarea {
+                                id: "lp-billing-description",
+                                class: "lp-input",
+                                rows: "3",
+                                value: "{description_now}",
+                                oninput: move |evt| description.set(evt.value()),
+                            }
+                        }
+                        div { class: "lp-field",
+                            label { r#for: "lp-billing-minutes", "Minutes" }
+                            input {
+                                id: "lp-billing-minutes",
+                                class: "lp-input",
+                                r#type: "number",
+                                min: "0",
+                                value: "{minutes_now}",
+                                oninput: move |evt| minutes.set(evt.value()),
+                            }
+                        }
+                        div { class: "lp-field",
+                            label { r#for: "lp-billing-amount", "Amount in engagement currency minor units" }
+                            input {
+                                id: "lp-billing-amount",
+                                class: "lp-input",
+                                r#type: "number",
+                                min: "0",
+                                value: "{amount_now}",
+                                oninput: move |evt| amount.set(evt.value()),
+                            }
+                        }
+                        div { class: "lp-field",
+                            label { r#for: "lp-billing-evidence", "Timesheet / invoice evidence" }
+                            textarea {
+                                id: "lp-billing-evidence",
+                                class: "lp-input",
+                                rows: "3",
+                                value: "{evidence_now}",
+                                oninput: move |evt| evidence.set(evt.value()),
+                            }
+                        }
+                        div { class: "lp-actions",
+                            button {
+                                class: "lp-btn lp-btn-ghost",
+                                disabled: saving || busy_note || !submit_ok,
+                                onclick: move |_| {
+                                    submit.call(Intent::Command {
+                                        source: billing_source.clone(),
+                                        input: PortalCommandInput::billing(BillingInput {
+                                            entry_type: entry_type.read().clone(),
+                                            description: description.read().clone(),
+                                            minutes: minutes.read().clone(),
+                                            amount: amount.read().clone(),
+                                            evidence: evidence.read().clone(),
+                                        }),
+                                    });
+                                },
+                                "Submit for internal review"
+                            }
+                            button {
+                                class: "lp-btn lp-btn-ghost",
+                                disabled: saving || busy_note,
+                                onclick: move |_| billing_open.set(false),
+                                "Close"
+                            }
+                        }
+                    }
+                }
+            }
+            for envelope in detail.envelopes.clone() {
+                {
+                    envelope_block(
+                        envelope,
+                        view_source.clone(),
+                        submit,
+                        saving,
+                        busy_note,
+                        submit_ok,
+                    )
                 }
             }
         }
@@ -171,7 +709,12 @@ fn not_found() -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn ShareRecord(port: Arc<dyn LegalPortalPort>, holding_slug: String, id: String) -> Element {
+pub fn ShareRecord(
+    port: Arc<dyn LegalPortalPort>,
+    holding_slug: String,
+    id: String,
+    command_scope: String,
+) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -191,7 +734,9 @@ pub fn ShareRecord(port: Arc<dyn LegalPortalPort>, holding_slug: String, id: Str
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
-                View::Ready(Some(detail)) if detail_matches(detail, &id) => detail_block(detail),
+                View::Ready(Some(detail)) if detail_matches(detail, &id) => {
+                    detail_block(port.clone(), detail, &command_scope, retry)
+                }
                 View::Ready(Some(_)) => rsx! {
                     p { class: "lp-error", role: "alert", "The shared-document source changed." }
                 },
@@ -203,12 +748,29 @@ pub fn ShareRecord(port: Arc<dyn LegalPortalPort>, holding_slug: String, id: Str
 
 #[allow(non_snake_case)]
 pub fn PortalHome(port: Arc<dyn LegalPortalPort>, holding_slug: String) -> Element {
+    portal_home(port, holding_slug, None)
+}
+
+#[allow(non_snake_case)]
+pub fn PortalHomePreselected(
+    port: Arc<dyn LegalPortalPort>,
+    holding_slug: String,
+    share: Option<String>,
+) -> Element {
+    portal_home(port, holding_slug, share)
+}
+
+fn portal_home(
+    port: Arc<dyn LegalPortalPort>,
+    holding_slug: String,
+    share: Option<String>,
+) -> Element {
     let first = port.clone();
     let home = use_resource(move || {
         let p = first.clone();
         async move { p.snapshot(None).await }
     });
-    let picked = use_signal(|| None::<String>);
+    let picked = use_signal(move || share.clone());
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -230,6 +792,12 @@ pub fn PortalHome(port: Arc<dyn LegalPortalPort>, holding_slug: String) -> Eleme
         let mut r = record;
         r.restart();
     });
+    let retry_both = Callback::new(move |_: ()| {
+        let mut h = home;
+        h.restart();
+        let mut r = record;
+        r.restart();
+    });
     let slug_now = holding_slug.clone();
     rsx! {
         div { class: "lp-root",
@@ -245,7 +813,7 @@ pub fn PortalHome(port: Arc<dyn LegalPortalPort>, holding_slug: String) -> Eleme
                         (Some(id), Some(Ok(Some(detail))))
                             if picked_is(&want, id) && detail_matches(detail, id) =>
                         {
-                            detail_block(detail)
+                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both)
                         }
                         (Some(_), Some(Ok(Some(_)))) => rsx! {
                             p { class: "lp-error", role: "alert", "The shared-document source changed." }
@@ -268,7 +836,8 @@ fn home_block(
     mut picked: Signal<Option<String>>,
 ) -> Element {
     let rows = share_rows(&snapshot.shares);
-    let items = quick_items(slug, &snapshot.shares);
+    let rail = pinned_first(&snapshot.shares, &snapshot.preferences);
+    let items = quick_items(slug, &rail);
     rsx! {
         section { class: "lp-card", aria_label: "Shared documents",
             if rows.is_empty() {
@@ -283,7 +852,7 @@ fn home_block(
                             picked.set(Some(id));
                         },
                         span { "{row.title} · {row.sub}" }
-                        span { class: "lp-meta", "Access expires {row.expires_at}" }
+                        span { class: "lp-meta", "Access expires {expiry_text(row.expires_at)}" }
                     }
                 }
             }
