@@ -241,7 +241,8 @@ async fn run(pool: &DatabasePool, _name: &str) {
 
     let mut order_seed = pool.raw().begin().await.unwrap();
     sqlx::raw_sql(
-        "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,created_by,created_at,updated_at)VALUES('order-1','company-1','branch-1','sales','ORD-1','party-1','warehouse-1','THB','2026-01-10','2026-01-12',2500,0,'maker',1700000000000,1700000000000);\
+        "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at)VALUES('party-1','company-1','customer','CUS-1','Fixture customer','THB',1700000000000,1700000000000);\
+         INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,created_by,created_at,updated_at)VALUES('order-1','company-1','branch-1','sales','ORD-1','party-1','warehouse-1','THB','2026-01-10','2026-01-12',2500,0,'maker',1700000000000,1700000000000);\
          INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal)VALUES('line-1','order-1','product-1','Fixture line',1000,2500,0,2500,0,1);",
     )
     .execute(&mut *order_seed)
