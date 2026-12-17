@@ -3,12 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, Assignment, Decision, Family, Invitation, Profile, Security,
+    AccountError, AccountPort, Assignment, Decision, Family, Invitation, Profile, RevokeInput,
+    RevokeScope, Revoked, Security, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const SECURE_KEY_TEXT: &str = "Secure request key is unavailable. Reload the page, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -36,6 +38,13 @@ pub fn error_line(error: &AccountError) -> String {
     match error {
         AccountError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         AccountError::NotFound => "That record was not found.".to_owned(),
+        AccountError::Conflict(message) => {
+            if message.trim().is_empty() {
+                "This record changed. Refresh and review again.".to_owned()
+            } else {
+                message.clone()
+            }
+        }
         AccountError::Unavailable(message) => message.clone(),
         AccountError::Invalid(message) => message.clone(),
     }
@@ -44,8 +53,55 @@ pub fn error_line(error: &AccountError) -> String {
 pub fn retryable(error: &AccountError) -> bool {
     matches!(
         error,
-        AccountError::Unauthorized | AccountError::Unavailable(_)
+        AccountError::Unauthorized | AccountError::Conflict(_) | AccountError::Unavailable(_)
     )
+}
+
+pub fn password_issue(existing_account: bool, password: &str, confirm: &str) -> Option<String> {
+    if !existing_account && password != confirm {
+        return Some("Passwords must match.".to_owned());
+    }
+    let len = password.chars().count();
+    let min = if existing_account { 1 } else { 12 };
+    if len < min || len > 128 {
+        return Some(format!("Use a password of {min} to 128 characters."));
+    }
+    None
+}
+
+pub fn reason_issue(reason: &str) -> Option<String> {
+    if (3..=1000).contains(&reason_chars(reason)) {
+        None
+    } else {
+        Some("Give a security review reason of at least 3 characters.".to_owned())
+    }
+}
+
+pub fn can_revoke(security: &Security) -> bool {
+    security.mfa_enabled
+}
+
+pub fn revoked_line(revoked: &Revoked) -> String {
+    let mut line = format!(
+        "{} session{} signed out.",
+        revoked.count,
+        if revoked.count == 1 { "" } else { "s" }
+    );
+    if revoked.reauthenticate {
+        line.push_str(" Sign in again to continue.");
+    }
+    line
+}
+
+pub fn mint_key(namespace: &str, parts: &[&str]) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut parts: Vec<&str> = parts.to_vec();
+    parts.push(&nonce);
+    let key = erpx_client::wire::command_key(namespace, &parts);
+    erpx_client::wire::valid_command_key(&key).then_some(key)
 }
 
 fn join_bits(parts: &[&str]) -> String {
@@ -208,6 +264,67 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RevokeAttempt {
+    input: RevokeInput,
+}
+
+fn revoke_cb(
+    attempt: Signal<Option<RevokeAttempt>>,
+    failed: Signal<Option<AccountError>>,
+    notice: Signal<Option<String>>,
+    reason: Signal<String>,
+    security: &Security,
+    family: Option<String>,
+) -> Callback<()> {
+    let account_key = security.account_key.clone();
+    let revision = security.revision.clone();
+    Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let text = reason.read().clone();
+        if let Some(message) = reason_issue(&text) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let scope = if family.is_some() {
+            RevokeScope::Family
+        } else {
+            RevokeScope::All
+        };
+        let Some(key) = mint_key(
+            "account-security-revoke",
+            &[
+                &account_key,
+                &revision,
+                scope.wire(),
+                family.as_deref().unwrap_or(""),
+            ],
+        ) else {
+            let mut f = failed;
+            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+            return;
+        };
+        let mut a = attempt;
+        a.set(Some(RevokeAttempt {
+            input: RevokeInput {
+                account_key: account_key.clone(),
+                expected_revision: revision.clone(),
+                scope,
+                family: family.clone(),
+                reason: text,
+                key,
+            },
+        }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    })
+}
+
 #[allow(non_snake_case)]
 pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
     let first = port.clone();
@@ -215,11 +332,80 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
         let p = first.clone();
         async move { p.get_security().await }
     });
+    let attempt = use_signal(|| None::<RevokeAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let reason = use_signal(String::new);
+    let write_port = port.clone();
+    let revoke_write = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.input.key.clone(),
+                    p.revoke_security(&current.input).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*revoke_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.input.key {
+            return;
+        }
+        match result {
+            Ok(revoked) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(revoked_line(&revoked)));
+                let mut r = reason;
+                r.set(String::new());
+                let mut f = failed;
+                f.set(None);
+                let mut s = security;
+                s.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = security.read();
+    let ready = match view((*got).as_ref()) {
+        View::Ready(data) => Some(data.clone()),
+        View::Wait | View::Fail(_) => None,
+    };
+    let can = ready.as_ref().is_some_and(can_revoke);
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some()
+        && failed_now.as_ref().is_some_and(retryable);
+    let reason_now = reason.read().clone();
+    let reason_ok = reason_issue(&reason_now).is_none();
+    let notice_now = notice.read().clone();
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = revoke_write;
+        w.restart();
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = security;
         r.restart();
     });
+    let locked = !can || busy || held || !reason_ok;
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
@@ -231,20 +417,94 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                     View::Ready(security) => {
                         let mfa = if security.mfa_enabled { "Enabled" } else { "Disabled" };
                         let legacy = security.legacy_sessions.to_string();
-                        let rows = security_rows(security);
+                        let actions: Vec<(Row, Callback<()>)> = security
+                            .families
+                            .iter()
+                            .zip(security_rows(security))
+                            .map(|(family, row)| {
+                                (
+                                    row,
+                                    revoke_cb(
+                                        attempt,
+                                        failed,
+                                        notice,
+                                        reason,
+                                        security,
+                                        Some(family.handle.clone()),
+                                    ),
+                                )
+                            })
+                            .collect();
+                        let revoke_all =
+                            revoke_cb(attempt, failed, notice, reason, security, None);
                         rsx! {
                             dl { class: "acc-fields",
                                 {field("Authenticator", mfa)}
                                 {field("Legacy sessions", &legacy)}
                             }
+                            if !can {
+                                p { class: "acc-muted", "Verify an authenticator code before revoking sessions." }
+                            }
                             div { class: "acc-rows",
-                                for row in &rows {
+                                for (row, on_sign_out) in actions {
                                     div { class: "acc-row", key: "{row.id}",
                                         span { class: "acc-row-title", "{row.title}" }
                                         span { class: "acc-row-sub", "{row.sub}" }
                                         span { class: "acc-row-amount", "{row.amount}" }
+                                        div { class: "acc-tools",
+                                            button {
+                                                class: "acc-btn acc-btn-ghost",
+                                                disabled: locked,
+                                                aria_label: "Sign out this sign-in",
+                                                onclick: move |_| on_sign_out.call(()),
+                                                "Sign out this sign-in"
+                                            }
+                                        }
                                     }
                                 }
+                            }
+                            label { class: "acc-label", r#for: "acc-revoke-reason", "Security review reason" }
+                            textarea {
+                                id: "acc-revoke-reason",
+                                class: "acc-input",
+                                value: "{reason_now}",
+                                rows: "2",
+                                minlength: "3",
+                                maxlength: "1000",
+                                required: true,
+                                aria_label: "Security review reason",
+                                oninput: move |e| {
+                                    let mut r = reason;
+                                    r.set(e.value());
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut n = notice;
+                                    n.set(None);
+                                },
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn acc-btn-danger",
+                                    disabled: locked,
+                                    onclick: move |_| revoke_all.call(()),
+                                    "Sign out all devices"
+                                }
+                                if held {
+                                    button {
+                                        class: "acc-btn",
+                                        onclick: move |_| retry_write.call(()),
+                                        "Retry original security request"
+                                    }
+                                }
+                            }
+                            if busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if let Some(error) = &failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
                             }
                         }
                     }
@@ -310,6 +570,12 @@ pub fn MyAccess(port: Arc<dyn AccountPort>) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActivateAttempt {
+    password: String,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
     let first = port.clone();
@@ -319,7 +585,106 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
         let want = want.clone();
         async move { p.inspect_invitation(&want).await }
     });
+    let attempt = use_signal(|| None::<ActivateAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let done = use_signal(|| false);
+    let password = use_signal(String::new);
+    let confirm = use_signal(String::new);
+    let write_port = port.clone();
+    let accept_token = token.clone();
+    let accept_write = use_resource(move || {
+        let p = write_port.clone();
+        let token = accept_token.clone();
+        async move {
+            let current = attempt.read().clone();
+            match current {
+                Some(current) => Some((
+                    current.key.clone(),
+                    p.accept_invitation(&token, &current.password).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*accept_write.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut d = done;
+                d.set(true);
+                let mut f = failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = invitation.read();
+    let existing_now = match view((*got).as_ref()) {
+        View::Ready(data) => Some(data.existing_account),
+        View::Wait | View::Fail(_) => None,
+    };
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let done_now = done.read().clone();
+    let password_now = password.read().clone();
+    let confirm_now = confirm.read().clone();
+    let submit = {
+        let token = token.clone();
+        Callback::new(move |_: ()| {
+            if done.read().clone() || attempt.read().is_some() {
+                return;
+            }
+            let Some(existing) = existing_now else {
+                return;
+            };
+            let current_password = password.read().clone();
+            let current_confirm = confirm.read().clone();
+            if let Some(message) =
+                password_issue(existing, &current_password, &current_confirm)
+            {
+                let mut f = failed;
+                f.set(Some(AccountError::Invalid(message)));
+                return;
+            }
+            let Some(key) = mint_key("account-invitation-accept", &[&token]) else {
+                let mut f = failed;
+                f.set(Some(AccountError::Unavailable(
+                    SECURE_KEY_TEXT.to_owned(),
+                )));
+                return;
+            };
+            let mut a = attempt;
+            a.set(Some(ActivateAttempt {
+                password: current_password,
+                key,
+            }));
+            let mut f = failed;
+            f.set(None);
+        })
+    };
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = accept_write;
+        w.restart();
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = invitation;
         r.restart();
@@ -332,7 +697,98 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(invitation) => invitation_block(invitation),
+                    View::Ready(invitation) => {
+                        let existing = invitation.existing_account;
+                        let password_label = if existing {
+                            "Existing account password"
+                        } else {
+                            "Password"
+                        };
+                        let password_min = if existing { "1" } else { "12" };
+                        let password_auto = if existing {
+                            "current-password"
+                        } else {
+                            "new-password"
+                        };
+                        rsx! {
+                            {invitation_block(invitation)}
+                            if done_now {
+                                p { class: "acc-muted", role: "status", "Account activated. Sign in to continue." }
+                            } else {
+                                label { class: "acc-label", r#for: "acc-password", "{password_label}" }
+                                input {
+                                    id: "acc-password",
+                                    class: "acc-input",
+                                    r#type: "password",
+                                    autocomplete: "{password_auto}",
+                                    minlength: "{password_min}",
+                                    maxlength: "128",
+                                    required: true,
+                                    value: "{password_now}",
+                                    aria_label: "{password_label}",
+                                    oninput: move |e| {
+                                        let mut p = password;
+                                        p.set(e.value());
+                                        let mut f = failed;
+                                        f.set(None);
+                                    },
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Named(NamedKey::Enter) {
+                                            e.prevent_default();
+                                            submit.call(());
+                                        }
+                                    },
+                                }
+                                if !existing {
+                                    label { class: "acc-label", r#for: "acc-confirm", "Confirm password" }
+                                    input {
+                                        id: "acc-confirm",
+                                        class: "acc-input",
+                                        r#type: "password",
+                                        autocomplete: "new-password",
+                                        minlength: "12",
+                                        maxlength: "128",
+                                        required: true,
+                                        value: "{confirm_now}",
+                                        aria_label: "Confirm password",
+                                        oninput: move |e| {
+                                            let mut c = confirm;
+                                            c.set(e.value());
+                                            let mut f = failed;
+                                            f.set(None);
+                                        },
+                                        onkeydown: move |e| {
+                                            if e.key() == Key::Named(NamedKey::Enter) {
+                                                e.prevent_default();
+                                                submit.call(());
+                                            }
+                                        },
+                                    }
+                                }
+                                div { class: "acc-tools",
+                                    button {
+                                        class: "acc-btn",
+                                        disabled: busy || held,
+                                        onclick: move |_| submit.call(()),
+                                        "Activate account"
+                                    }
+                                    if held {
+                                        button {
+                                            class: "acc-btn acc-btn-ghost",
+                                            onclick: move |_| retry_write.call(()),
+                                            "Retry activation"
+                                        }
+                                    }
+                                }
+                                if busy {
+                                    p { class: "acc-muted", role: "status", "Working…" }
+                                }
+                                if let Some(error) = &failed_now {
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

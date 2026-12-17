@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     Folio, GuestOption, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
     StayAction, StayFilter, StayIntent, StayPage, can_assign_room, can_cancel, can_check_in,
-    can_change_guest, can_checkout, can_move_room, can_no_show,
+    can_change_guest, can_checkout, can_frontdesk, can_move_room, can_no_show,
     nights_between, page_no, parse_minor, prev_cursor,
 };
 
@@ -585,7 +585,8 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             }
         }
     });
-    let room_gate = can_assign_room(&stay.state) || can_move_room(&stay.state);
+    let frontdesk_ok = can_frontdesk(&stay.permissions);
+    let room_gate = frontdesk_ok && (can_assign_room(&stay.state) || can_move_room(&stay.state));
     let third = port.clone();
     let rooms = use_resource(move || {
         let p = third.clone();
@@ -611,7 +612,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         let mut r = rooms;
         r.restart();
     });
-    let guest_gate = can_change_guest(&stay.state);
+    let guest_gate = frontdesk_ok && can_change_guest(&stay.state);
     let fourth = port.clone();
     let guest_stay_id = stay.id.clone();
     let guests = use_resource(move || {
@@ -656,13 +657,20 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     } else {
         None
     };
-    let checkin_ok = can_check_in(&stay.state);
-    let cancel_ok = can_cancel(&stay.state);
-    let noshow_ok = can_no_show(&stay.state);
-    let checkout_ok = can_checkout(&stay.state);
-    let assign_ok = can_assign_room(&stay.state);
-    let move_ok = can_move_room(&stay.state);
-    let guest_ok = can_change_guest(&stay.state);
+    let state_ok = can_check_in(&stay.state)
+        || can_cancel(&stay.state)
+        || can_no_show(&stay.state)
+        || can_checkout(&stay.state)
+        || can_assign_room(&stay.state)
+        || can_move_room(&stay.state)
+        || can_change_guest(&stay.state);
+    let checkin_ok = frontdesk_ok && can_check_in(&stay.state);
+    let cancel_ok = frontdesk_ok && can_cancel(&stay.state);
+    let noshow_ok = frontdesk_ok && can_no_show(&stay.state);
+    let checkout_ok = frontdesk_ok && can_checkout(&stay.state);
+    let assign_ok = frontdesk_ok && can_assign_room(&stay.state);
+    let move_ok = frontdesk_ok && can_move_room(&stay.state);
+    let guest_ok = frontdesk_ok && can_change_guest(&stay.state);
     let got_rooms = rooms.read();
     let (room_opts, rooms_error, rooms_waiting): (Vec<Room>, Option<PmsError>, bool) =
         match view((*got_rooms).as_ref()) {
@@ -1003,7 +1011,10 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                 }
             }
-            if !checkin_ok && !cancel_ok && !noshow_ok && !checkout_ok && !assign_ok && !move_ok && !guest_ok {
+            if state_ok && !frontdesk_ok {
+                p { class: "pms-muted", "Front-desk actions need the front desk permission in this workspace." }
+            }
+            if !state_ok {
                 p { class: "pms-muted", "No front-desk actions are available while this stay is {stay.state}." }
             }
             if let Some(message) = &validation_now {

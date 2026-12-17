@@ -987,3 +987,63 @@ fn http_list_order_recipients_parse_and_request() {
         SupportError::Unavailable("connection refused".to_owned())
     );
 }
+
+#[test]
+fn css_uses_horizon_pulse_tokens() {
+    let css = include_str!("../src/support.css");
+    for token in [
+        "--ui-font-sans",
+        "--ui-ink-strong",
+        "--ui-muted",
+        "--ui-card",
+        "--ui-line",
+        "--ui-line-strong",
+        "--ui-brand",
+        "--ui-brand-strong",
+        "--ui-brand-soft",
+        "--ui-on-brand",
+        "--ui-red",
+        "--ui-radius-lg",
+        "--ui-radius-md",
+        "--ui-control-height",
+        "--ui-motion-fast",
+        "--ui-ease-standard",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    for hex in [
+        "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#1d5fb8", "#b3261e",
+        "#eef4fc",
+    ] {
+        assert!(
+            css.contains("var(--ui-"),
+            "hex {hex} has no token fallback context"
+        );
+        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
+        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+    }
+}
+
+#[test]
+fn css_keyboard_focus_and_reduced_motion_hold() {
+    let css = include_str!("../src/support.css");
+    assert!(css.contains(":focus-visible"));
+    assert!(css.contains(".sup-input:focus-visible"));
+    assert!(css.contains(".sup-row:focus-visible"));
+    assert!(css.contains(".sup-btn:focus-visible"));
+    assert!(css.contains(".sup-action:focus-visible"));
+    assert!(css.contains(".sup-check:focus-visible"));
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains("transition:none"));
+    assert!(css.contains("animation:none"));
+}
+
+#[test]
+fn screens_source_has_no_mock_rows() {
+    let src = include_str!("../src/screens.rs");
+    let port = include_str!("../src/port.rs");
+    for banned in ["Mock::", "sample()", "Cannot print", "Branch outage"] {
+        assert!(!src.contains(banned), "screens.rs contains {banned}");
+        assert!(!port.contains(banned), "port.rs contains {banned}");
+    }
+}

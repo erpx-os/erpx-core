@@ -5,7 +5,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
     Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomPage, Stay, StayAction, StayIntent,
-    StayPage,
+    StayPage, can_frontdesk,
 };
 use erpx_pms_product_ui::screens::{
     Pick, error_line, find_room, find_stay, money, pick_room, pick_stay, retryable, room_rows,
@@ -120,6 +120,7 @@ impl Mock {
                 adults: 2,
                 total_minor: 397_800,
                 currency: "THB".to_owned(),
+                permissions: vec!["pms.frontdesk".to_owned()],
             }],
             fail: None,
         }
@@ -1101,4 +1102,135 @@ fn http_stay_action_uses_detail_facts() {
         PmsError::NotFound
     );
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn can_frontdesk_matches_server_stay_permission() {
+    assert!(!can_frontdesk(&[]));
+    assert!(!can_frontdesk(&[
+        "pms.reservations".to_owned(),
+        "pms.cashier".to_owned()
+    ]));
+    assert!(can_frontdesk(&[
+        "pms.read".to_owned(),
+        "pms.frontdesk".to_owned()
+    ]));
+    assert!(!can_frontdesk(&["PMS.FRONTDESK".to_owned()]));
+}
+
+#[test]
+fn http_get_stay_carries_permissions() {
+    let body = detail_body(
+        &format!("[{}]", stay_row("s1", stay_data())),
+        r#"["pms.read","pms.frontdesk"]"#,
+    );
+    let port = http(Rec::new(200, &body));
+    let stay = run(port.get_stay("s1")).expect("stay").expect("some stay");
+    assert_eq!(
+        stay.permissions,
+        vec!["pms.read".to_owned(), "pms.frontdesk".to_owned()]
+    );
+    assert!(can_frontdesk(&stay.permissions));
+    let port = http(Rec::new(
+        200,
+        &detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]"),
+    ));
+    let stay = run(port.get_stay("s1")).expect("stay").expect("some stay");
+    assert!(stay.permissions.is_empty());
+    assert!(!can_frontdesk(&stay.permissions));
+    let port = http(Rec::new(
+        200,
+        &detail_body(&format!("[{}]", stay_row("s1", stay_data())), "{}"),
+    ));
+    assert!(matches!(
+        run(port.get_stay("s1")),
+        Err(PmsError::Unavailable(_))
+    ));
+    let port = http(Rec::new(
+        200,
+        &detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[1]"),
+    ));
+    assert!(matches!(
+        run(port.get_stay("s1")),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_list_stays_carries_permissions() {
+    let body = r##"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"s1","kind":"stay","version":2,"updatedAt":200,"data":{"reservationId":"res1","guestId":"g1","typeId":"deluxe","rateId":"rate1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"in_house","guestAccountId":"ga1","prices":[{"date":"2026-01-01","net":170000,"service":17000,"tax":11900,"total":198900}]}}],"listMeta":{"section":"front-desk","kind":"stay","ids":["s1"],"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":false}},"permissions":["pms.frontdesk"],"defaultDate":"2026-01-01"},"context":{}}"##;
+    let port = http(Rec::new(200, body));
+    let page = run(port.list_stays(None)).expect("page");
+    assert_eq!(page.items[0].permissions, vec!["pms.frontdesk".to_owned()]);
+    let port = http(Rec::new(
+        200,
+        &board(
+            &format!("[{}]", stay_row("s1", stay_data())),
+            &meta(r#"["s1"]"#, false),
+        ),
+    ));
+    let page = run(port.list_stays(None)).expect("page");
+    assert!(page.items[0].permissions.is_empty());
+}
+
+#[test]
+fn css_uses_horizon_pulse_tokens() {
+    let css = include_str!("../src/pms.css");
+    for token in [
+        "--ui-font-sans",
+        "--ui-ink-strong",
+        "--ui-muted",
+        "--ui-card",
+        "--ui-line",
+        "--ui-line-strong",
+        "--ui-brand",
+        "--ui-brand-strong",
+        "--ui-brand-soft",
+        "--ui-on-brand",
+        "--ui-red",
+        "--ui-green",
+        "--ui-radius-lg",
+        "--ui-radius-md",
+        "--ui-control-height",
+        "--ui-motion-fast",
+        "--ui-ease-standard",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    for hex in [
+        "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#1d5fb8", "#b3261e",
+        "#137333", "#eef4fc",
+    ] {
+        assert!(css.contains("var(--ui-"), "hex {hex} has no token context");
+        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
+        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+    }
+    assert!(!css.contains("cursor:pointer}\n.pms-tile"), "tile must not look clickable");
+    assert!(!css.contains(".pms-tile{cursor"), "tile must not look clickable");
+    assert!(
+        css.contains(".pms-tile{text-align:left;background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-lg,12px);padding:16px}"),
+        "tile rule shape changed"
+    );
+}
+
+#[test]
+fn css_keyboard_focus_and_reduced_motion_hold() {
+    let css = include_str!("../src/pms.css");
+    assert!(css.contains(":focus-visible"));
+    assert!(css.contains(".pms-input:focus-visible"));
+    assert!(css.contains(".pms-row:focus-visible"));
+    assert!(css.contains(".pms-btn:focus-visible"));
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+    assert!(css.contains("transition:none"));
+    assert!(css.contains("animation:none"));
+}
+
+#[test]
+fn screens_source_has_no_mock_rows() {
+    let src = include_str!("../src/screens.rs");
+    let port = include_str!("../src/port.rs");
+    for banned in ["Mock::", "sample()", "TODO", "FIXME"] {
+        assert!(!src.contains(banned), "screens.rs contains {banned}");
+        assert!(!port.contains(banned), "port.rs contains {banned}");
+    }
 }

@@ -50,6 +50,38 @@ pub struct Decision {
     pub conditions: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevokeScope {
+    Family,
+    All,
+}
+
+impl RevokeScope {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Family => "family",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevokeInput {
+    pub account_key: String,
+    pub expected_revision: String,
+    pub scope: RevokeScope,
+    pub family: Option<String>,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revoked {
+    pub revoked: bool,
+    pub count: i64,
+    pub reauthenticate: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assignment {
     pub id: String,
@@ -66,6 +98,7 @@ pub struct Assignment {
 pub enum AccountError {
     Unauthorized,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -75,6 +108,7 @@ impl fmt::Display for AccountError {
         match self {
             AccountError::Unauthorized => write!(f, "unauthorized"),
             AccountError::NotFound => write!(f, "not found"),
+            AccountError::Conflict(message) => write!(f, "conflict: {message}"),
             AccountError::Unavailable(message) => write!(f, "unavailable: {message}"),
             AccountError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -91,6 +125,22 @@ pub trait AccountPort: Send + Sync {
     fn get_security<'a>(&'a self) -> Fut<'a, Security>;
 
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation>;
+
+    fn accept_invitation<'a>(&'a self, _token: &'a str, _password: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account invitation activation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn revoke_security<'a>(&'a self, _input: &'a RevokeInput) -> Fut<'a, Revoked> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account security revoke is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
 
     fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
         let _ = self;
@@ -178,6 +228,31 @@ impl<T: Transport> HttpAccountPort<T> {
         self.send(suffix).map_err(FetchError::into_error)
     }
 
+    fn post(
+        &self,
+        suffix: &str,
+        extra: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, AccountError> {
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.extend(extra.iter().cloned());
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
     fn fetch_profile(&self) -> Result<Profile, AccountError> {
         let reply = self.get("/api/v1/account/profile")?;
         let data = data_of(&reply.body)?;
@@ -191,6 +266,43 @@ impl<T: Transport> HttpAccountPort<T> {
         let data = data_of(&reply.body)?;
         security_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed security in Account response".into())
+        })
+    }
+
+    fn fetch_accept(&self, token: &str, password: &str) -> Result<(), AccountError> {
+        checked_token(token)?;
+        if password.is_empty() || password.chars().count() > 128 {
+            return Err(AccountError::Invalid(
+                "Use a password of 1 to 128 characters.".into(),
+            ));
+        }
+        let body = serde_json::json!({ "token": token, "password": password }).to_string();
+        let reply = self.post("/api/v1/account-invitations", &[], &body)?;
+        let data = data_of(&reply.body)?;
+        if data.get("activated") != Some(&Value::Bool(true)) {
+            return Err(AccountError::Unavailable(
+                "malformed activation in Account response".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fetch_revoke(&self, input: &RevokeInput) -> Result<Revoked, AccountError> {
+        let reason = checked_revoke(input)?;
+        let mut body = serde_json::json!({
+            "accountKey": input.account_key,
+            "expectedRevision": input.expected_revision,
+            "scope": input.scope.wire(),
+            "reason": reason,
+        });
+        if let Some(family) = &input.family {
+            body["family"] = Value::String(family.clone());
+        }
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post("/api/v1/account/security", &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        revoked_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed revoke in Account response".into())
         })
     }
 
@@ -217,6 +329,7 @@ impl FetchError {
             FetchError::Http { status, message } => match status {
                 401 | 403 => AccountError::Unauthorized,
                 404 => AccountError::NotFound,
+                409 => AccountError::Conflict(message),
                 400 | 422 => AccountError::Invalid(message),
                 _ => AccountError::Unavailable(message),
             },
@@ -234,6 +347,58 @@ fn checked_token(token: &str) -> Result<(), AccountError> {
         ));
     }
     Ok(())
+}
+
+fn opaque_handle(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn trim_reason(reason: &str) -> &str {
+    reason.trim_matches(|c: char| {
+        matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    })
+}
+
+pub fn reason_chars(reason: &str) -> usize {
+    trim_reason(reason).encode_utf16().count()
+}
+
+fn checked_revoke(input: &RevokeInput) -> Result<String, AccountError> {
+    let invalid = || AccountError::Invalid("Review your captured security request.".into());
+    let key_ok = (8..=128).contains(&input.key.len())
+        && input
+            .key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'));
+    let reason = trim_reason(&input.reason);
+    let scope_ok = match input.scope {
+        RevokeScope::Family => input.family.as_deref().is_some_and(opaque_handle),
+        RevokeScope::All => input.family.is_none(),
+    };
+    if !key_ok
+        || !opaque_handle(&input.account_key)
+        || !opaque_handle(&input.expected_revision)
+        || !(3..=1000).contains(&reason.encode_utf16().count())
+        || !scope_ok
+    {
+        return Err(invalid());
+    }
+    Ok(reason.to_owned())
+}
+
+fn revoked_of(data: &Value) -> Option<Revoked> {
+    let revoked = data.get("revoked")?.as_bool()?;
+    if !revoked {
+        return None;
+    }
+    Some(Revoked {
+        revoked,
+        count: count_of(data, "count")?,
+        reauthenticate: data.get("reauthenticate")?.as_bool()?,
+    })
 }
 
 fn text_of(row: &Value, key: &str) -> Option<String> {
@@ -344,5 +509,13 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation> {
         Box::pin(async move { self.fetch_invitation(token) })
+    }
+
+    fn accept_invitation<'a>(&'a self, token: &'a str, password: &'a str) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_accept(token, password) })
+    }
+
+    fn revoke_security<'a>(&'a self, input: &'a RevokeInput) -> Fut<'a, Revoked> {
+        Box::pin(async move { self.fetch_revoke(input) })
     }
 }

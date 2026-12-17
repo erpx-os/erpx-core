@@ -28,6 +28,7 @@ pub struct Stay {
     pub adults: i64,
     pub total_minor: i64,
     pub currency: String,
+    pub permissions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +322,10 @@ pub fn can_move_room(state: &str) -> bool {
 
 pub fn can_change_guest(state: &str) -> bool {
     state == "reserved" || state == "in_house"
+}
+
+pub fn can_frontdesk(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| permission == "pms.frontdesk")
 }
 
 pub fn parse_minor(value: &str) -> Option<i64> {
@@ -994,7 +999,26 @@ fn stay_total(data: &Value) -> Result<i64, PmsError> {
     Ok(total)
 }
 
-fn stay_of(row: &Value, currency: &str) -> Result<Stay, PmsError> {
+fn permissions_of(data: &Value) -> Result<Vec<String>, PmsError> {
+    match data.get("permissions") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for permission in list {
+                out.push(
+                    permission
+                        .as_str()
+                        .ok_or_else(|| bad("malformed permissions in PMS response"))?
+                        .to_owned(),
+                );
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed permissions in PMS response")),
+    }
+}
+
+fn stay_of(row: &Value, currency: &str, permissions: &[String]) -> Result<Stay, PmsError> {
     let id = req_id(row)?;
     let data = req_data(row)?;
     let adults = data
@@ -1011,6 +1035,7 @@ fn stay_of(row: &Value, currency: &str) -> Result<Stay, PmsError> {
         adults,
         total_minor: stay_total(data)?,
         currency: currency.to_owned(),
+        permissions: permissions.to_vec(),
     })
 }
 
@@ -1024,13 +1049,13 @@ fn currency_of(snapshot: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn stays_of(snapshot: &Value) -> Result<Vec<Stay>, PmsError> {
+fn stays_of(snapshot: &Value, permissions: &[String]) -> Result<Vec<Stay>, PmsError> {
     let mut stays = Vec::new();
     for row in records_of(snapshot)? {
         if row_kind(row)? == "stay" {
             let currency =
                 currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
-            stays.push(stay_of(row, &currency)?);
+            stays.push(stay_of(row, &currency, permissions)?);
         }
     }
     Ok(stays)
@@ -1074,13 +1099,10 @@ fn folio_of(snapshot: &Value, data: &Value, stay_id: &str) -> Result<Option<Foli
     };
     let row_data = req_data(row)?;
     let state = req_text(row_data, &["state"], true, "folio state")?.to_owned();
-    let financial = match data.get("permissions") {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(list)) => list
-            .iter()
-            .any(|perm| matches!(perm.as_str(), Some("pms.cashier" | "pms.reports"))),
-        Some(_) => return Err(bad("malformed permissions in PMS response")),
-    };
+    let permissions = permissions_of(data)?;
+    let financial = permissions
+        .iter()
+        .any(|perm| matches!(perm.as_str(), "pms.cashier" | "pms.reports"));
     let (due_minor, advance_minor, deposit_minor) = if financial {
         (
             Some(folio_amount(row_data, "due")?),
@@ -1248,7 +1270,8 @@ fn stays_page_of(body: &str) -> Result<StayPage, PmsError> {
         });
     };
     let meta = meta_of(snapshot)?;
-    let items = page_of(stays_of(snapshot)?, &meta, |stay| stay.id.as_str())?;
+    let permissions = permissions_of(&data)?;
+    let items = page_of(stays_of(snapshot, &permissions)?, &meta, |stay| stay.id.as_str())?;
     Ok(StayPage {
         items,
         next_cursor: next_cursor_of(&meta)?,
@@ -1336,7 +1359,8 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             }
             let currency =
                 currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
-            Ok(Some(stay_of(row, &currency)?))
+            let permissions = permissions_of(&data)?;
+            Ok(Some(stay_of(row, &currency, &permissions)?))
         })
     }
 

@@ -4,10 +4,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, Decision, HttpAccountPort, Invitation, Profile,
+    RevokeInput, RevokeScope, Revoked,
 };
 use erpx_account_product_ui::screens::{
-    assignment_row, assignment_rows, decision_line, error_line, family_row, retryable,
-    security_rows, view, visible_decisions,
+    assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row, mint_key,
+    password_issue, reason_issue, retryable, revoked_line, security_rows, view,
+    visible_decisions,
 };
 use erpx_client::{Transport, TransportResponse};
 
@@ -76,7 +78,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -434,4 +442,303 @@ fn screen_helpers_map_security_families_and_errors() {
         view(Some(&failed)),
         erpx_account_product_ui::screens::View::Fail(&AccountError::NotFound)
     ));
+}
+
+#[test]
+fn accept_posts_exact_route_body_and_headers() {
+    let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
+    let got = run(port(rec.clone()).accept_invitation("tok&en", "correct horse battery"));
+    assert_eq!(got, Ok(()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account-invitations"
+    );
+    assert!(
+        calls[0].0
+            .starts_with("POST {\"password\":\"correct horse battery\",\"token\":\"tok&en\"}"),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn accept_preserves_denied_conflict_and_malformed() {
+    let denied = Rec::new(
+        403,
+        r#"{"error":{"code":"INVITATION_REQUIRED","message":"Use a current approved invitation."}}"#,
+    );
+    assert_eq!(
+        run(port(denied).accept_invitation("tok", "password123456")),
+        Err(AccountError::Unauthorized)
+    );
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"INVITATION_USED","message":"This invitation was already used."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).accept_invitation("tok", "password123456")),
+        Err(AccountError::Conflict(
+            "This invitation was already used.".to_owned()
+        ))
+    );
+    for body in [
+        r#"{"data":{"activated":false}}"#,
+        r#"{"data":{}}"#,
+        "not json",
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(matches!(
+            run(port(rec).accept_invitation("tok", "password123456")),
+            Err(AccountError::Unavailable(_))
+        ));
+    }
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).accept_invitation("tok", "password123456")),
+        Err(AccountError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn accept_rejects_unusable_passwords_without_a_transport_call() {
+    let long = "p".repeat(129);
+    for password in ["", long.as_str()] {
+        let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
+        let got = run(port(rec.clone()).accept_invitation("tok", password));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{password:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{password:?}");
+    }
+    let rec = Rec::new(200, r#"{"data":{"activated":true}}"#);
+    assert!(matches!(
+        run(port(rec.clone()).accept_invitation("", "password123456")),
+        Err(AccountError::Invalid(_))
+    ));
+    assert_eq!(rec.calls().len(), 0);
+}
+
+fn revoke_input() -> RevokeInput {
+    RevokeInput {
+        account_key: "a".repeat(64),
+        expected_revision: "b".repeat(64),
+        scope: RevokeScope::Family,
+        family: Some("c".repeat(64)),
+        reason: "  Lost device  ".to_owned(),
+        key: "revoke-test-key-1".to_owned(),
+    }
+}
+
+#[test]
+fn revoke_posts_family_scope_with_key_and_trimmed_reason() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"revoked":true,"count":1,"reauthenticate":false}}"#,
+    );
+    let input = revoke_input();
+    let got = run(port(rec.clone()).revoke_security(&input));
+    assert_eq!(
+        got,
+        Ok(Revoked {
+            revoked: true,
+            count: 1,
+            reauthenticate: false,
+        })
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/security"
+    );
+    assert!(calls[0].0.contains("\"scope\":\"family\""), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(&format!("\"family\":\"{}\"", "c".repeat(64))),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains("\"reason\":\"Lost device\""),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0]
+            .0
+            .contains(&format!("\"accountKey\":\"{}\"", "a".repeat(64))),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0]
+            .0
+            .contains(&format!("\"expectedRevision\":\"{}\"", "b".repeat(64))),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("revoke-test-key-1")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+}
+
+#[test]
+fn revoke_posts_all_scope_without_family() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"revoked":true,"count":3,"reauthenticate":true}}"#,
+    );
+    let mut input = revoke_input();
+    input.scope = RevokeScope::All;
+    input.family = None;
+    let got = run(port(rec.clone()).revoke_security(&input)).expect("revoke all");
+    assert_eq!(got.count, 3);
+    assert!(got.reauthenticate);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("\"scope\":\"all\""), "{}", calls[0].0);
+    assert!(!calls[0].0.contains("\"family\""), "{}", calls[0].0);
+}
+
+#[test]
+fn revoke_preserves_conflict_denied_and_malformed() {
+    let conflict = Rec::new(
+        409,
+        r#"{"error":{"code":"ACCOUNT_SECURITY_CHANGED","message":"Your sign-ins changed."}}"#,
+    );
+    assert_eq!(
+        run(port(conflict).revoke_security(&revoke_input())),
+        Err(AccountError::Conflict("Your sign-ins changed.".to_owned()))
+    );
+    let denied = Rec::new(
+        401,
+        r#"{"error":{"code":"SIGN_IN_REQUIRED","message":"Sign in required."}}"#,
+    );
+    assert_eq!(
+        run(port(denied).revoke_security(&revoke_input())),
+        Err(AccountError::Unauthorized)
+    );
+    for body in [
+        r#"{"data":{"revoked":false,"count":0,"reauthenticate":false}}"#,
+        r#"{"data":{"revoked":true,"count":-1,"reauthenticate":false}}"#,
+        r#"{"data":{"revoked":true,"count":1}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert!(matches!(
+            run(port(rec).revoke_security(&revoke_input())),
+            Err(AccountError::Unavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn revoke_rejects_invalid_inputs_without_a_transport_call() {
+    let mut cases = Vec::new();
+    let mut short_reason = revoke_input();
+    short_reason.reason = "ab".to_owned();
+    cases.push(short_reason);
+    let mut upper_key = revoke_input();
+    upper_key.account_key = "A".repeat(64);
+    cases.push(upper_key);
+    let mut short_revision = revoke_input();
+    short_revision.expected_revision = "b".repeat(63);
+    cases.push(short_revision);
+    let mut no_family = revoke_input();
+    no_family.family = None;
+    cases.push(no_family);
+    let mut bad_family = revoke_input();
+    bad_family.family = Some("c".repeat(63));
+    cases.push(bad_family);
+    let mut family_all = revoke_input();
+    family_all.scope = RevokeScope::All;
+    cases.push(family_all);
+    let mut dotted_key = revoke_input();
+    dotted_key.key = "bad.key-123456".to_owned();
+    cases.push(dotted_key);
+    let mut short_idem = revoke_input();
+    short_idem.key = "short".to_owned();
+    cases.push(short_idem);
+    for input in cases {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"revoked":true,"count":1,"reauthenticate":false}}"#,
+        );
+        let got = run(port(rec.clone()).revoke_security(&input));
+        assert!(
+            matches!(got, Err(AccountError::Invalid(_))),
+            "{input:?}: {got:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{input:?}");
+    }
+}
+
+#[test]
+fn screen_validation_mirrors_activation_and_revoke_rules() {
+    assert_eq!(
+        password_issue(false, "password1234", "password1235"),
+        Some("Passwords must match.".to_owned())
+    );
+    assert_eq!(
+        password_issue(false, "short", "short"),
+        Some("Use a password of 12 to 128 characters.".to_owned())
+    );
+    assert_eq!(password_issue(false, "password1234", "password1234"), None);
+    assert_eq!(password_issue(true, "x", "ignored"), None);
+    assert_eq!(
+        password_issue(true, "", ""),
+        Some("Use a password of 1 to 128 characters.".to_owned())
+    );
+    let long = "p".repeat(129);
+    assert!(password_issue(false, &long, &long).is_some());
+    assert!(reason_issue("ab").is_some());
+    assert_eq!(reason_issue("abc"), None);
+    assert_eq!(reason_issue("  abc  "), None);
+    assert_eq!(reason_issue("\u{feff}abc"), None);
+    assert_eq!(reason_issue("😀x"), None);
+    assert!(reason_issue(&"x".repeat(1001)).is_some());
+    assert_eq!(
+        error_line(&AccountError::Conflict("changed".to_owned())),
+        "changed"
+    );
+    assert_eq!(
+        error_line(&AccountError::Conflict(String::new())),
+        "This record changed. Refresh and review again."
+    );
+    assert!(retryable(&AccountError::Conflict("changed".to_owned())));
+}
+
+#[test]
+fn revoke_visibility_and_notice_follow_server_seed() {
+    let rec = Rec::new(200, &security_body());
+    let mut security = run(port(rec).get_security()).expect("security");
+    assert!(can_revoke(&security));
+    security.mfa_enabled = false;
+    assert!(!can_revoke(&security));
+    assert_eq!(
+        revoked_line(&Revoked {
+            revoked: true,
+            count: 1,
+            reauthenticate: false,
+        }),
+        "1 session signed out."
+    );
+    assert_eq!(
+        revoked_line(&Revoked {
+            revoked: true,
+            count: 2,
+            reauthenticate: true,
+        }),
+        "2 sessions signed out. Sign in again to continue."
+    );
+    let key = mint_key("account-security-revoke", &["a", "b"]).expect("key");
+    assert_eq!(key.len(), 72);
+    assert!(key.starts_with("erpx-v1-"));
 }
