@@ -3438,6 +3438,8 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/handbook/[id]/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/ezze-demo.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/ezze-report.tsx";
+@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/inbox-entry-model.ts";
+@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/inbox-entry.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/oasis-feed.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/knowledge/screen.tsx";

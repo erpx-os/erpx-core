@@ -21,6 +21,8 @@ mod support;
 
 use dioxus::prelude::*;
 
+const CSS: &str = include_str!("../../../platform/ui/src/foundation.css");
+
 static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static RECOVERY: std::sync::OnceLock<select::RecoveryPage> = std::sync::OnceLock::new();
 static PRODUCT_APP: std::sync::OnceLock<fn() -> dioxus::prelude::Element> =
@@ -149,12 +151,12 @@ fn CatalogDenied() -> Element {
         }
     };
     rsx! {
-        div {
-            section { role: "alert", aria_label: "Launch denied",
+        div { class: "fx-root",
+            section { class: "fx-card", role: "alert", aria_label: "Launch denied",
                 h1 { "Product launch denied" }
                 p { "{current}" }
                 p { "Choose your authorized company context in ERPX below, then retry verification. The product opens only after the server verifies the catalog bundle for that context." }
-                button { onclick: retry, "Retry verification" }
+                button { class: "fx-btn fx-btn-primary", onclick: retry, "Retry verification" }
             }
             { erpx_ui::FoundationScreen() }
         }
@@ -167,7 +169,7 @@ fn RecoveryRoot() -> Element {
     let port = page
         .and_then(|page| page.origin.as_deref())
         .and_then(|origin| erpx_ui::live_recovery(origin));
-    match (page, port) {
+    let body = match (page, port) {
         (Some(page), Some(port)) => match page.route {
             select::RecoveryRoute::Forgot => rsx! {
                 erpx_ui::ForgotPasswordForm { port: port, redirect_to: None, sign_in_href: None }
@@ -187,6 +189,12 @@ fn RecoveryRoot() -> Element {
                 p { class: "fx-error", "{erpx_ui::error_copy(erpx_ui::RecoveryError::WrongHost)}" }
             }
         },
+    };
+    rsx! {
+        div { class: "fx-root",
+            style { "{CSS}" }
+            { body }
+        }
     }
 }
 
@@ -327,5 +335,44 @@ fn main() {
         Some(app) => dioxus::launch(app),
         None if DENIED.get().is_some() => dioxus::launch(DeniedRoot),
         None => dioxus::launch(ShellRoot),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn part(source: &str, start: &str, end: &str) -> &str {
+        let from = source.find(start).expect(start);
+        let to = source[from..].find(end).expect(end) + from;
+        &source[from..to]
+    }
+
+    #[test]
+    fn denied_section_sits_inside_foundation_root_with_classes() {
+        let source = include_str!("main.rs");
+        let denied = part(source, "fn CatalogDenied", "fn RecoveryRoot");
+        let root = denied.find("class: \"fx-root\"").expect("fx-root");
+        let section = denied
+            .find("section { class: \"fx-card\"")
+            .expect("fx-card section");
+        let retry = denied
+            .find("button { class: \"fx-btn fx-btn-primary\"")
+            .expect("retry button");
+        assert!(root < section && section < retry);
+        assert!(!denied.contains("button { onclick:"));
+    }
+
+    #[test]
+    fn recovery_root_renders_foundation_stylesheet_inside_root() {
+        let source = include_str!("main.rs");
+        assert!(
+            source.contains("include_str!(\"../../../platform/ui/src/foundation.css\")")
+        );
+        let recovery = part(source, "fn RecoveryRoot", "fn ProductRoot");
+        assert!(recovery.contains("div { class: \"fx-root\""));
+        let style = recovery.find("style { \"{CSS}\" }").expect("foundation stylesheet");
+        let body = recovery.find("{ body }").expect("wrapped body");
+        assert!(style < body);
+        assert!(recovery.contains("section { class: \"fx-card\""));
+        assert!(recovery.contains("class: \"fx-error\""));
     }
 }

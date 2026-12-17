@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_service_product_ui::{HttpServicePort, ServiceHome, ServicePort};
+use erpx_service_product_ui::{ExceptionList, HttpServicePort, JobList, ServiceHome, ServicePort};
 
 #[component]
 pub fn ServiceStandalone() -> Element {
@@ -17,6 +17,8 @@ pub fn ServiceStandalone() -> Element {
     }
     let port: Arc<dyn ServicePort> = Arc::new(http);
     rsx! {
-        { ServiceHome(port, stand.slug) }
+        { ServiceHome(port.clone(), stand.slug.clone()) }
+        { JobList(port.clone(), stand.slug.clone()) }
+        { ExceptionList(port, stand.slug) }
     }
 }
