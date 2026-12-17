@@ -120,7 +120,7 @@ fn key_required() -> BusinessError {
 
 fn valid_chart_id(chart_id: &str) -> bool {
     !chart_id.is_empty()
-        && chart_id.encode_utf16().count() <= 200
+        && chart_id.chars().count() <= 200
         && !chart_id.chars().any(char::is_control)
 }
 
@@ -1064,5 +1064,11 @@ mod tests {
                 "FINANCE_CHART_ACCOUNTS_HTTP_CONFIGURATION_INVALID"
             ),
         }
+    }
+
+    #[test]
+    fn chart_id_bound_counts_unicode_scalars() {
+        assert!(valid_chart_id(&"\u{1F600}".repeat(200)));
+        assert!(!valid_chart_id(&"\u{1F600}".repeat(201)));
     }
 }

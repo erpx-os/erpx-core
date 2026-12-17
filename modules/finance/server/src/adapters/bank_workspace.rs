@@ -157,9 +157,9 @@ fn parse(value: String) -> Result<Value, Error> {
 
 fn valid_query(query: &BankWorkspaceQuery) -> bool {
     let valid = |value: &Option<String>, max: usize| {
-        value
-            .as_deref()
-            .is_none_or(|value| value.len() <= max && !value.chars().any(char::is_control))
+        value.as_deref().is_none_or(|value| {
+            value.chars().count() <= max && !value.chars().any(char::is_control)
+        })
     };
     valid(&query.print, 16)
         && valid(&query.transaction_cursor, 4096)
@@ -311,7 +311,7 @@ pub async fn read_bank_workspace(
     query: &BankWorkspaceQuery,
 ) -> Result<BankWorkspace, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || !valid_query(query) {
+    if company.is_empty() || company.chars().count() > 200 || !valid_query(query) {
         return Err(invalid_query());
     }
     let chart = value_or_empty(&query.chart);
@@ -682,5 +682,19 @@ mod tests {
         ] {
             assert!(TRANSACTION_BASE.contains(fragment), "missing: {fragment}");
         }
+    }
+
+    #[test]
+    fn bank_query_bounds_count_unicode_scalars() {
+        let query = BankWorkspaceQuery {
+            q: Some("\u{1F600}".repeat(200)),
+            ..BankWorkspaceQuery::default()
+        };
+        assert!(valid_query(&query));
+        let query = BankWorkspaceQuery {
+            q: Some("\u{1F600}".repeat(201)),
+            ..BankWorkspaceQuery::default()
+        };
+        assert!(!valid_query(&query));
     }
 }

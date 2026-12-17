@@ -275,7 +275,11 @@ pub async fn read_chart_accounts(
     chart_id: &str,
 ) -> Result<FinanceChartAccounts, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || chart_id.is_empty() || chart_id.len() > 200 {
+    if company.is_empty()
+        || company.chars().count() > 200
+        || chart_id.is_empty()
+        || chart_id.chars().count() > 200
+    {
         return Err(unavailable());
     }
     let chart = sqlx::query(

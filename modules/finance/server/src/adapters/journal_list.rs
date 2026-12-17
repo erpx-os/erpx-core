@@ -90,7 +90,10 @@ fn parse_cursor(value: &str) -> Result<(i64, String), Error> {
             "Use the cursor from the current journal page.",
         )
     })?;
-    if !(0..=9_007_199_254_740_991).contains(&created_at) || id.is_empty() || id.len() > 200 {
+    if !(0..=9_007_199_254_740_991).contains(&created_at)
+        || id.is_empty()
+        || id.chars().count() > 200
+    {
         return Err(BusinessError::invalid(
             "FINANCE_JOURNAL_CURSOR_INVALID",
             "Use the cursor from the current journal page.",
@@ -124,7 +127,7 @@ pub async fn read_journal_list(
     cursor: Option<&str>,
 ) -> Result<JournalList, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let charts: Vec<Value> = sqlx::query_scalar::<_, String>(
@@ -263,4 +266,17 @@ pub async fn read_journal_list(
         journals,
         next_cursor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_cursor_id_bound_counts_unicode_scalars() {
+        let at_limit = format!("1:{}", "\u{1F600}".repeat(200));
+        assert!(parse_cursor(&at_limit).is_ok());
+        let over_limit = format!("1:{}", "\u{1F600}".repeat(201));
+        assert!(parse_cursor(&over_limit).is_err());
+    }
 }

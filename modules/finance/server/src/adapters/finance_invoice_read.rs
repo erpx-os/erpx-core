@@ -184,12 +184,12 @@ fn validate_page(query: &InvoicePageQuery) -> Result<(), Error> {
         |code: &'static str, message: &'static str| BusinessError::invalid(code, message).into();
     if !matches!(query.kind.as_str(), "" | "receivable" | "payable")
         || !matches!(query.queue.as_str(), "" | "open")
-        || query.q.len() > 200
-        || query.status.len() > 40
+        || query.q.chars().count() > 200
+        || query.status.chars().count() > 40
         || query
             .chart_id
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > 200)
+            .is_some_and(|value| value.is_empty() || value.chars().count() > 200)
     {
         return Err(invalid(
             "FINANCE_INVOICE_QUERY_INVALID",
@@ -206,7 +206,7 @@ pub async fn read_invoice_page(
 ) -> Result<InvoicePage, Error> {
     serializable(c).await?;
     validate_page(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, query)?;
@@ -411,8 +411,8 @@ pub async fn read_invoice_aging(
     if !matches!(kind, "receivable" | "payable")
         || !valid_calendar_date(as_of)
         || company.is_empty()
-        || company.len() > 200
-        || chart_id.is_some_and(|value| value.is_empty() || value.len() > 200)
+        || company.chars().count() > 200
+        || chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
     {
         return Err(BusinessError::invalid(
             "FINANCE_INVOICE_AGING_QUERY_INVALID",
@@ -488,5 +488,19 @@ mod tests {
             "no caller SQL placeholders"
         );
         assert!(INVOICE_HISTORY_CTE.contains("$1"), "company scope is bound");
+    }
+
+    #[test]
+    fn invoice_page_query_bounds_count_unicode_scalars() {
+        let page_query = |q: String| InvoicePageQuery {
+            q,
+            kind: String::new(),
+            status: String::new(),
+            queue: String::new(),
+            chart_id: None,
+            cursor: None,
+        };
+        assert!(validate_page(&page_query("\u{1F600}".repeat(200))).is_ok());
+        assert!(validate_page(&page_query("\u{1F600}".repeat(201))).is_err());
     }
 }
