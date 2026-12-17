@@ -408,6 +408,12 @@ pub(crate) fn evaluate_current_iam_authority(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{
+        permission_catalog::{PermissionAvailability, PermissionMetadata, PermissionNamespace},
+        work_admission::BusinessRoleModules,
+        work_context::{CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact},
+    };
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, RecordId, UserId};
 
     fn member(login_policy: LoginPolicy, version: i64) -> EffectiveMemberFact {
         EffectiveMemberFact {
@@ -511,5 +517,562 @@ mod tests {
         expired.emergency_until = Some(NOW);
         let error = evaluate_current_iam_authority(&expired, NOW).unwrap_err();
         assert_eq!(error.code, "EMERGENCY_ACCESS_REQUIRED");
+    }
+
+    fn meta(
+        id: &str,
+        module: &str,
+        scopes: Option<Vec<&str>>,
+        availability: PermissionAvailability,
+    ) -> PermissionMetadata {
+        PermissionMetadata {
+            id: id.into(),
+            label: id.into(),
+            module: module.into(),
+            roles: vec!["counter".into()],
+            conditions: vec![],
+            risk: "normal".into(),
+            availability,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: scopes
+                .map(|values| values.iter().map(|value| value.to_string()).collect()),
+            identity_based: false,
+        }
+    }
+
+    fn catalog() -> PermissionCatalog {
+        PermissionCatalog::new(vec![
+            meta("inventory.read", "inventory", None, PermissionAvailability::Live),
+            meta("finance.read", "finance", None, PermissionAvailability::Live),
+            meta("sales.read", "sales", None, PermissionAvailability::Live),
+            meta(
+                "scoped.read",
+                "inventory",
+                Some(vec!["branch", "department"]),
+                PermissionAvailability::Live,
+            ),
+            meta(
+                "holding.read",
+                "inventory",
+                Some(vec!["holding"]),
+                PermissionAvailability::Live,
+            ),
+            meta(
+                "preview.read",
+                "inventory",
+                None,
+                PermissionAvailability::Preview,
+            ),
+            meta(
+                "extension.custom.read",
+                "extension",
+                None,
+                PermissionAvailability::Live,
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn modules() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![BusinessRoleModules {
+            id: "counter".into(),
+            modules: vec!["inventory".into(), "finance".into(), "extension".into()],
+        }])
+        .unwrap()
+    }
+
+    fn selection(
+        role: &str,
+        assigned: Vec<&str>,
+        branch: Option<&str>,
+        department: Option<&str>,
+    ) -> CurrentWorkSelection {
+        let (scope_kind, scope_node_id) = match (branch, department) {
+            (_, Some(department)) => (
+                WorkScopeKind::Department,
+                Some(RecordId::new(department).unwrap()),
+            ),
+            (Some(branch), None) => (
+                WorkScopeKind::Branch,
+                Some(RecordId::new(branch).unwrap()),
+            ),
+            (None, None) => (WorkScopeKind::Holding, None),
+        };
+        CurrentWorkSelection {
+            workspace: WorkspaceLineageFact {
+                company_id: CompanyId::new("company-1").unwrap(),
+                branch_id: branch.map(|value| RecordId::new(value).unwrap()),
+                department_id: department.map(|value| RecordId::new(value).unwrap()),
+                branch_slug: None,
+                department_slug: None,
+            },
+            assignment: WorkAssignmentFact {
+                id: AssignmentId::new("assignment-1").unwrap(),
+                user_id: UserId::new("user-1").unwrap(),
+                company_id: CompanyId::new("company-1").unwrap(),
+                role: role.into(),
+                modules: assigned.iter().map(|value| value.to_string()).collect(),
+                scope_kind,
+                scope_node_id,
+                version: 2,
+                valid_from: 0,
+                valid_until: NOW + 3_600_000,
+                revoked: false,
+            },
+            revision: 5,
+            role_revision: 2,
+            expires_at: NOW + 60_000,
+        }
+    }
+
+    fn authority(
+        role: &str,
+        revision: i64,
+        permissions: Vec<&str>,
+        selection: CurrentWorkSelection,
+        beta: bool,
+    ) -> EffectiveAuthorityFacts {
+        EffectiveAuthorityFacts {
+            selection,
+            iam: CurrentIamAuthorityFacts {
+                role: EffectiveRoleFact {
+                    id: role.into(),
+                    revision,
+                    permissions: permissions.iter().map(|value| value.to_string()).collect(),
+                    grantable_permissions: vec![],
+                    scopes: vec![
+                        "holding".into(),
+                        "branch".into(),
+                        "department".into()
+                    ],
+                },
+                member: None,
+                fallback_person_id: None,
+                aliases: vec![],
+                hr: None,
+                emergency_until: None,
+            },
+            beta,
+        }
+    }
+
+    fn happy_facts() -> EffectiveAuthorityFacts {
+        authority(
+            "counter",
+            2,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        )
+    }
+
+    fn work_request() -> WorkContextRequest {
+        WorkContextRequest {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_slug: None,
+            department_slug: None,
+            session_id: RecordId::new("session-1").unwrap(),
+            user_id: UserId::new("user-1").unwrap(),
+            session_expires_at: NOW + 60_000,
+            expected: None,
+            mutation: false,
+        }
+    }
+
+    fn access_req(
+        permission: WorkPermissionRequirement,
+        module: Option<&str>,
+        destination: &str,
+        api: bool,
+    ) -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission,
+            module: module.map(|value| value.into()),
+            destination: destination.into(),
+            api,
+        }
+    }
+
+    fn authorize(
+        facts: EffectiveAuthorityFacts,
+        access: &WorkAuthorizationRequest,
+    ) -> Result<AuthorizedWorkContext, InitialAdmissionFailure> {
+        authorize_effective_work_tagged(
+            &work_request(),
+            access,
+            facts,
+            &catalog(),
+            &modules(),
+            NOW,
+        )
+    }
+
+    fn denied(
+        facts: EffectiveAuthorityFacts,
+        access: &WorkAuthorizationRequest,
+    ) -> String {
+        match authorize(facts, access) {
+            Ok(_) => panic!("authorization must be denied"),
+            Err(InitialAdmissionFailure::PermissionRequired(error))
+            | Err(InitialAdmissionFailure::Other(error)) => error.code.to_string(),
+        }
+    }
+
+    fn admitted(
+        facts: EffectiveAuthorityFacts,
+        access: &WorkAuthorizationRequest,
+    ) -> AuthorizedWorkContext {
+        match authorize(facts, access) {
+            Ok(context) => context,
+            Err(InitialAdmissionFailure::PermissionRequired(error))
+            | Err(InitialAdmissionFailure::Other(error)) => panic!("denied: {}", error.code),
+        }
+    }
+
+    #[test]
+    fn happy_path_holding_scope_admits_granted_module_and_permission() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let context = admitted(happy_facts(), &access);
+        assert!(context.has_permission("inventory.read"));
+        assert_eq!(context.modules(), ["inventory"]);
+    }
+
+    #[test]
+    fn module_not_granted_denied_despite_held_permission() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("finance"),
+            "/finance",
+            true,
+        );
+        assert_eq!(denied(happy_facts(), &access), "MODULE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn permission_not_held_denied_as_permission_required() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("finance.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        match authorize(happy_facts(), &access) {
+            Err(InitialAdmissionFailure::PermissionRequired(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            Err(InitialAdmissionFailure::Other(_)) => panic!("wrong failure tag"),
+            Ok(_) => panic!("authorization must be denied"),
+        }
+    }
+
+    #[test]
+    fn permission_absent_from_catalogue_denied_despite_role_grant() {
+        let facts = authority(
+            "counter",
+            2,
+            vec!["ghost.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        let access = access_req(
+            WorkPermissionRequirement::Exact("ghost.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert_eq!(denied(facts, &access), "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn preview_permission_denied_despite_role_grant() {
+        let facts = authority(
+            "counter",
+            2,
+            vec!["preview.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        let access = access_req(
+            WorkPermissionRequirement::Exact("preview.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert_eq!(denied(facts, &access), "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn any_of_denied_when_none_held_and_admitted_when_one_held() {
+        let held = access_req(
+            WorkPermissionRequirement::AnyOf(vec![
+                "finance.read".into(),
+                "inventory.read".into(),
+            ]),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert!(authorize(happy_facts(), &held).is_ok());
+        let none = access_req(
+            WorkPermissionRequirement::AnyOf(vec![
+                "finance.read".into(),
+                "sales.read".into(),
+            ]),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert_eq!(denied(happy_facts(), &none), "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn permission_scope_matches_workspace_kind() {
+        let permissions = vec!["scoped.read", "holding.read"];
+        let cases: [(Option<&str>, Option<&str>, &str, bool); 6] = [
+            (Some("branch-1"), None, "scoped.read", true),
+            (Some("branch-1"), Some("department-1"), "scoped.read", true),
+            (Some("branch-1"), Some("department-1"), "holding.read", false),
+            (None, None, "holding.read", true),
+            (None, None, "scoped.read", false),
+            (Some("branch-1"), None, "holding.read", false),
+        ];
+        for (branch, department, permission, allowed) in cases {
+            let facts = authority(
+                "counter",
+                2,
+                permissions.clone(),
+                selection("counter", vec!["inventory"], branch, department),
+                false,
+            );
+            let access = access_req(
+                WorkPermissionRequirement::Exact(permission.into()),
+                Some("inventory"),
+                "/inventory",
+                true,
+            );
+            if allowed {
+                assert!(authorize(facts, &access).is_ok(), "{permission}");
+            } else {
+                assert_eq!(denied(facts, &access), "PERMISSION_REQUIRED", "{permission}");
+            }
+        }
+    }
+
+    #[test]
+    fn stale_role_revision_and_role_mismatch_denied() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let stale = authority(
+            "counter",
+            3,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        assert_eq!(denied(stale, &access), "ROLE_UNAVAILABLE");
+        let mismatched = authority(
+            "auditor",
+            2,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        assert_eq!(denied(mismatched, &access), "ROLE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn beta_empties_modules_and_blocks_non_beta_destination() {
+        let with_module = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "billing",
+            true,
+        );
+        let beta_facts = authority(
+            "counter",
+            2,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            true,
+        );
+        assert_eq!(denied(beta_facts, &with_module), "MODULE_UNAVAILABLE");
+        let blocked = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "inventory",
+            true,
+        );
+        let beta_facts = authority(
+            "counter",
+            2,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            true,
+        );
+        assert_eq!(
+            denied(beta_facts, &blocked),
+            "BETA_CAPABILITY_UNAVAILABLE"
+        );
+        let module_free = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            None,
+            "billing",
+            true,
+        );
+        let beta_facts = authority(
+            "counter",
+            2,
+            vec!["inventory.read"],
+            selection("counter", vec!["inventory"], None, None),
+            true,
+        );
+        let context = admitted(beta_facts, &module_free);
+        assert!(context.modules().is_empty());
+        assert!(context.has_permission("inventory.read"));
+        assert!(context.beta());
+    }
+
+    #[test]
+    fn destination_unchecked_outside_beta() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "unlisted/route",
+            true,
+        );
+        assert!(authorize(happy_facts(), &access).is_ok());
+    }
+
+    #[test]
+    fn selected_assignment_auto_satisfies_but_module_gate_still_applies() {
+        let facts = || {
+            authority(
+                "counter",
+                2,
+                vec![],
+                selection("counter", vec!["inventory"], None, None),
+                false,
+            )
+        };
+        let granted = access_req(
+            WorkPermissionRequirement::SelectedAssignment,
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let context = admitted(facts(), &granted);
+        assert!(context.permissions.is_empty());
+        assert_eq!(context.modules(), ["inventory"]);
+        let ungranted = access_req(
+            WorkPermissionRequirement::SelectedAssignment,
+            Some("finance"),
+            "/finance",
+            true,
+        );
+        assert_eq!(denied(facts(), &ungranted), "MODULE_UNAVAILABLE");
+        let module_free = access_req(
+            WorkPermissionRequirement::SelectedAssignment,
+            None,
+            "/inventory",
+            true,
+        );
+        assert!(authorize(facts(), &module_free).is_ok());
+    }
+
+    #[test]
+    fn extension_grant_cannot_satisfy_core_permission() {
+        let facts = || {
+            authority(
+                "counter",
+                2,
+                vec!["extension.custom.read"],
+                selection("counter", vec!["extension"], None, None),
+                false,
+            )
+        };
+        let core_with_module = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert_eq!(denied(facts(), &core_with_module), "MODULE_UNAVAILABLE");
+        let core_module_free = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            None,
+            "/inventory",
+            true,
+        );
+        assert_eq!(
+            denied(facts(), &core_module_free),
+            "PERMISSION_REQUIRED"
+        );
+        let extension = access_req(
+            WorkPermissionRequirement::Exact("extension.custom.read".into()),
+            Some("extension"),
+            "/extension",
+            true,
+        );
+        let context = admitted(facts(), &extension);
+        assert!(context.has_permission("extension.custom.read"));
+        assert!(!context.has_permission("inventory.read"));
+    }
+
+    #[test]
+    fn custom_role_modules_derive_from_module_permissions() {
+        let with_module_permission = authority(
+            "custom_auditor",
+            2,
+            vec!["module.inventory.read", "inventory.read"],
+            selection("custom_auditor", vec![], None, None),
+            false,
+        );
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let context = admitted(with_module_permission, &access);
+        assert_eq!(context.modules(), ["inventory"]);
+        let without_module_permission = authority(
+            "custom_auditor",
+            2,
+            vec!["inventory.read"],
+            selection("custom_auditor", vec![], None, None),
+            false,
+        );
+        assert_eq!(
+            denied(without_module_permission, &access),
+            "MODULE_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn module_and_permission_gates_do_not_cross_check_catalogue_module() {
+        let facts = authority(
+            "counter",
+            2,
+            vec!["finance.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        let access = access_req(
+            WorkPermissionRequirement::Exact("finance.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        assert!(authorize(facts, &access).is_ok());
     }
 }
