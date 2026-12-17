@@ -93,7 +93,8 @@ use axum::{
 use erpx_commercial_server::public::purchases::current_package_catalogue;
 use erpx_identity_access_server::public::{
     AccountAuthentication, AccountCredentials, AccountInvitations, AccountMailKeyring,
-    AccountPolicy, Argon2Passwords, AuthenticationSecrets, HoldingOrigin, Password,
+    AccountPolicy, Argon2Passwords, AuthenticationSecrets, CreatedFirstAdmin, FirstAdmin,
+    HoldingOrigin, Password, PostgresFirstAdmin,
     PasswordHashing, PostgresAccountCredentials, PostgresAccountInvitations,
     PostgresAccountRepository, PostgresInvitationCredentialAuthority, ProductOrigin,
     SystemAccountClock, SystemAuthenticationSecrets, account_auth_router,
@@ -3920,6 +3921,72 @@ pub async fn run_local_api_file(
     };
     runtime.close().await;
     result.map_err(|_| "PRIVATE_API_HTTP_FAILED")
+}
+
+fn first_admin_local_password(value: Option<String>) -> Result<String, &'static str> {
+    match value {
+        Some(password) if !password.is_empty() => Ok(password),
+        _ => Err("FIRST_ADMIN_PASSWORD_REQUIRED"),
+    }
+}
+
+fn first_admin_local_identity(identity: Option<&(String, String)>) -> Result<(), &'static str> {
+    match identity {
+        Some((database, role))
+            if database
+                .strip_prefix("erpx_local_")
+                .is_some_and(|rest| !rest.is_empty())
+                && role == &format!("{database}_app") =>
+        {
+            Ok(())
+        }
+        _ => Err("EXACT_LOCAL_DATABASE_REQUIRED"),
+    }
+}
+
+fn first_admin_local_configuration(path: &Path) -> Result<LocalApiConfiguration, &'static str> {
+    let configuration = LocalApiConfiguration::from_file(path)?;
+    check_local_data_home(&configuration.data_home)?;
+    first_admin_local_identity(configuration.database.durable_identity())?;
+    Ok(configuration)
+}
+
+pub async fn run_first_admin_local_file(
+    path: &Path,
+    email: &str,
+    name: &str,
+) -> Result<CreatedFirstAdmin, String> {
+    let password = first_admin_local_password(std::env::var("ERPX_FIRST_ADMIN_PASSWORD").ok())
+        .map_err(str::to_owned)?;
+    let configuration = first_admin_local_configuration(path).map_err(str::to_owned)?;
+    apply_local_migrations(&configuration).await.map_err(str::to_owned)?;
+    let limits = PoolLimits {
+        max_connections: 3,
+        acquire_timeout: Duration::from_secs(5),
+    };
+    let pool = configuration
+        .database
+        .connect(limits)
+        .await
+        .map_err(|_| "PRIVATE_API_DATABASE_UNAVAILABLE".to_owned())?;
+    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemAccountClock);
+    let passwords = Arc::new(Argon2Passwords::new(1).map_err(|error| error.code.to_owned())?);
+    let repository = Arc::new(
+        PostgresFirstAdmin::from_control_database(pool.clone(), "development".to_owned(), clock.clone())
+            .map_err(|error| error.code.to_owned())?,
+    );
+    let first_admin = FirstAdmin::new(
+        repository,
+        passwords,
+        Arc::new(SystemAuthenticationSecrets),
+        clock,
+    );
+    let created = first_admin
+        .create(name.to_owned(), email, password)
+        .await
+        .map_err(|error| error.code.to_owned())?;
+    pool.close().await;
+    Ok(created)
 }
 
 struct CheckedAssembly {
@@ -28803,6 +28870,86 @@ mod local_configuration_tests {
             .expect("owner permissions");
         assert!(LocalApiConfiguration::from_file(&path).is_ok());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn first_admin_local_password_requires_a_value() {
+        assert_eq!(
+            first_admin_local_password(None).err(),
+            Some("FIRST_ADMIN_PASSWORD_REQUIRED")
+        );
+        assert_eq!(
+            first_admin_local_password(Some(String::new())).err(),
+            Some("FIRST_ADMIN_PASSWORD_REQUIRED")
+        );
+        assert_eq!(
+            first_admin_local_password(Some("synthetic-secret".to_owned())).unwrap(),
+            "synthetic-secret"
+        );
+    }
+
+    #[test]
+    fn first_admin_local_identity_requires_exact_local_role() {
+        let local = ("erpx_local_main".to_owned(), "erpx_local_main_app".to_owned());
+        let development = (
+            "erpx_dev_control".to_owned(),
+            "erpx_dev_control_app".to_owned(),
+        );
+        let wrong_role = ("erpx_local_main".to_owned(), "other_role".to_owned());
+        assert_eq!(
+            first_admin_local_identity(None).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            first_admin_local_identity(Some(&development)).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            first_admin_local_identity(Some(&wrong_role)).err(),
+            Some("EXACT_LOCAL_DATABASE_REQUIRED")
+        );
+        assert!(first_admin_local_identity(Some(&local)).is_ok());
+    }
+
+    #[test]
+    fn first_admin_local_configuration_rejects_relative_path_and_development_mode() {
+        assert_eq!(
+            first_admin_local_configuration(Path::new("relative/local.json")).err(),
+            Some("PRIVATE_ABSOLUTE_LOCAL_API_CONFIGURATION_REQUIRED")
+        );
+        let mut development = document();
+        development["mode"] = "development".into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&development.to_string()).err(),
+            Some("EXPLICIT_LOCAL_API_REQUIRED")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_admin_local_configuration_requires_existing_private_data_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let suffix = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4());
+        let home = std::env::temp_dir().join(format!("erpx-local-first-admin-home-{suffix}"));
+        let config = std::env::temp_dir().join(format!("erpx-local-first-admin-config-{suffix}.json"));
+        let write_config = |home: &Path| {
+            let mut doc = document();
+            doc["dataHome"] = home.display().to_string().into();
+            let _ = fs::remove_file(&config);
+            fs::write(&config, doc.to_string()).expect("write local configuration");
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600))
+                .expect("owner permissions");
+        };
+        write_config(&home);
+        assert_eq!(
+            first_admin_local_configuration(&config).err(),
+            Some("LOCAL_DATA_HOME_UNAVAILABLE")
+        );
+        fs::create_dir_all(&home).expect("create data home");
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).expect("private data home");
+        assert!(first_admin_local_configuration(&config).is_ok());
+        let _ = fs::remove_file(&config);
+        let _ = fs::remove_dir_all(&home);
     }
 }
 

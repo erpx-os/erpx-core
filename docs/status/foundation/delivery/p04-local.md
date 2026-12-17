@@ -104,3 +104,24 @@ Blocking risks for the lead, in order: G1's data-home decision forks development
 ## Lead decision (2026-12-16)
 
 G1 data-home fork resolved: Local mode gets an owned per-install data home (a new composition profile with its own database set and config directory under the install), while the existing developer profiles keep using the shared development cluster unchanged. Server mode reuses the same owned-home profile shape with operator-supplied configuration. LAN sharing (G3) stays opt-in, loopback-only until G5 TLS lands. The first implementing lane is G1: local profile + command skeleton in `platform/composition/src/main.rs` / `private_development_api.rs`, single writer, lead-reviewed.
+
+## Evidence addendum (2026-12-17): disposable C9 run and independent review
+
+This addendum summarizes two earlier scratch reviews of one disposable native macOS C9 run series (runs r1, r2, r3) and does not change any criterion score. The run lane reported PASS for r3; the independent receipt review rated that report PARTIAL. Both statements are preserved here without upgrading either.
+
+Verified scope (receipt-backed in the r3 run and confirmed against current code):
+
+- Disposable loopback-only run with ephemeral PostgreSQL, API, jobs, and an ephemeral scanner process; health reached status ok before and after restart with scanner, preview, migration, billing scan, jobs, and writes ready and client schema 475/475/475. The pre-jobs health body was degraded, which is sequencing.
+- First-admin sequence: missing password refused, create succeeded, repeat refused. Bootstrap bindings-mismatch refusal was also retained.
+- Sign-in returned 200 and the session probe returned the same session before and after restart. The three harness root causes are proven: an absolute callback URL was rejected by the return-path check, a Secure cookie was not replayed by the command-line client over loopback HTTP, and no scanner process was running so scanner-dependent jobs readiness cascaded to false. Fixes were harness-only; no product code was changed by that lane.
+- Cleanup for the listed items (database data, sockets, configs, manifest, payload and cookie files) was verified, ephemeral ports were free, and the shared database listener was unchanged.
+
+Residuals (not proven by r1-r3):
+
+- No authenticated save/read beyond sign-in and session probe, and no real HTTPS browser run; cookie replay equivalence is by construction, not a browser observation.
+- No actual file scan and no rendered preview artifact; scanner and preview proof is readiness and version/presence only. Billing reconciliation remains not ready and attachments remain disabled, so the billing claim covers scan readiness only.
+- Existing-socket scanner path, stale-definitions path, and two-database degraded mode were not exercised.
+- The cleanup enumeration omits retained installation-identity material under the data home; its values were not read for this addendum and must stay unprinted. Preview binary provenance, copy-hash verification, a removed isolated scanner smoke run, process-absence at cleanup time, and the host binary hash have no retained receipt.
+- Criteria C9, C10, and C11 remain partial and P04-LOCAL remains in review. Still open: a live clean-Mac installer run with load, a signed-in save/quit/relaunch/reopen round trip, a loopback web bundle served from Local, physical second-device LAN sign-in, and schema-mismatch/upgrade recovery.
+
+Integration rerun (2026-12-17, delegated Git integrator under Codex; base `70f30863dc`): the reviewed synthetic C9 runner was rerun as rNF2 on the rebuilt native `private-field-api` binary against disposable loopback PostgreSQL 18 with an ephemeral scanner; verdict PASS with first-admin create/refusals, schema 475/475/475, health ok after jobs once/loop and after restart, sign-in and same-session probes before and after restart, ephemeral ports free, shared listener unchanged (nativeFinal evidence). This rerun does not upgrade any criterion: C9, C10, and C11 remain partial, `P04-LOCAL` and `P04-READY` remain in review, and the clean-Mac live load, save/relaunch round trip, real HTTPS browser run, actual file scan/preview artifact, billing reconciliation, and physical LAN items above remain unproven.

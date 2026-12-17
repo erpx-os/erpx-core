@@ -28,6 +28,13 @@ async fn main() -> std::process::ExitCode {
 pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), String> {
     let arguments: Vec<_> = arguments.into_iter().collect();
     erpx_platform_composition::module_assembly::validate_build().map_err(str::to_owned)?;
+    #[cfg(feature = "existing-business")]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "first-admin")
+    {
+        return run_first_admin(&arguments).await;
+    }
     match arguments.as_slice() {
         #[cfg(feature = "legal-document-worker")]
         [command, once, option, path]
@@ -205,22 +212,6 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
             )
             .await
             .map_err(str::to_owned)
-        }
-        #[cfg(feature = "existing-business")]
-        [
-            command,
-            config_flag,
-            path,
-            email_flag,
-            email,
-            name_flag,
-            name,
-        ] if command == "first-admin"
-            && config_flag == "--development-config"
-            && email_flag == "--email"
-            && name_flag == "--name" =>
-        {
-            run_first_admin_file(std::path::Path::new(path), email, name).await
         }
         #[cfg(feature = "private-development-api")]
         [command, option, path]
@@ -560,36 +551,43 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
                 .await
                 .map_err(|_| "RUST_FOUNDATION_HTTP_FAILED".to_owned())
         }
-        _ => {
-            let mut usage = String::from(
-                "Usage: erpx-server owners | erpx-server api --listen 127.0.0.1:<disposable-port>",
+        _ => Err(cli_usage()),
+    }
+}
+
+fn cli_usage() -> String {
+    let mut usage = String::from(
+        "Usage: erpx-server owners | erpx-server api --listen 127.0.0.1:<disposable-port>",
+    );
+    if cfg!(feature = "legal-document-worker") {
+        usage.push_str(" | erpx-server legal-worker --once --development-config /absolute/private.json | erpx-server legal-worker --once --runtime-config /absolute/private.json [--holding h001] | erpx-server legal-worker --loop --runtime-config /absolute/private.json | erpx-server legal-destruction-worker --once --runtime-config /absolute/private.json [--holding h001] | erpx-server legal-destruction-dispatch --once --runtime-config /absolute/private.json --kind <kind> --company <company> --item <item> --destruction <destruction> --keys <k1,k2> [--holding h001]");
+    }
+    if cfg!(feature = "private-field-api") {
+        usage.push_str(
+            " | erpx-server private-api --development-config /absolute/private.json | erpx-server private-api --test-config /absolute/private.json | erpx-server support-sla-drain --once --development-config /absolute/private.json | erpx-server jobs --once --database-manifest /absolute/databases-jobs.json | erpx-server jobs --loop --database-manifest /absolute/databases-jobs.json | erpx-server local-api --local-config /absolute/private.json",
+        );
+    }
+    if cfg!(feature = "existing-business") {
+        usage.push_str(
+            " | erpx-server sales-notification-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server sales-notification-worker --once --notification <id> --database-manifest /absolute/databases-jobs.json | erpx-server customer-portal-invitation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server position-gpo-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server user-management-worker --once --database-manifest /absolute/databases-jobs.json --company c001 | erpx-server request-ai-drain-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 [--request <id>] | erpx-server executive-generation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001",
+        );
+    }
+    if cfg!(feature = "existing-business") {
+        usage.push_str(
+            " | erpx-server first-admin --development-config /absolute/private.json --email <addr> --name <name>",
+        );
+        if cfg!(feature = "private-field-api") {
+            usage.push_str(
+                " | erpx-server first-admin --local-config /absolute/private.json --email <addr> --name <name>",
             );
-            if cfg!(feature = "legal-document-worker") {
-                usage.push_str(" | erpx-server legal-worker --once --development-config /absolute/private.json | erpx-server legal-worker --once --runtime-config /absolute/private.json [--holding h001] | erpx-server legal-worker --loop --runtime-config /absolute/private.json | erpx-server legal-destruction-worker --once --runtime-config /absolute/private.json [--holding h001] | erpx-server legal-destruction-dispatch --once --runtime-config /absolute/private.json --kind <kind> --company <company> --item <item> --destruction <destruction> --keys <k1,k2> [--holding h001]");
-            }
-            if cfg!(feature = "private-field-api") {
-                usage.push_str(
-                    " | erpx-server private-api --development-config /absolute/private.json | erpx-server private-api --test-config /absolute/private.json | erpx-server support-sla-drain --once --development-config /absolute/private.json | erpx-server jobs --once --database-manifest /absolute/databases-jobs.json | erpx-server jobs --loop --database-manifest /absolute/databases-jobs.json | erpx-server local-api --local-config /absolute/private.json",
-                );
-            }
-            if cfg!(feature = "existing-business") {
-                usage.push_str(
-                    " | erpx-server sales-notification-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server sales-notification-worker --once --notification <id> --database-manifest /absolute/databases-jobs.json | erpx-server customer-portal-invitation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server position-gpo-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server user-management-worker --once --database-manifest /absolute/databases-jobs.json --company c001 | erpx-server request-ai-drain-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 [--request <id>] | erpx-server executive-generation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001",
-                );
-            }
-            if cfg!(feature = "existing-business") {
-                usage.push_str(
-                    " | erpx-server first-admin --development-config /absolute/private.json --email <addr> --name <name>",
-                );
-            }
-            if cfg!(feature = "production-api") {
-                usage.push_str(
-                    " | erpx-server production-api --production-config /absolute/private.json | erpx-server production-worker --production-config /absolute/private.json",
-                );
-            }
-            Err(usage)
         }
     }
+    if cfg!(feature = "production-api") {
+        usage.push_str(
+            " | erpx-server production-api --production-config /absolute/private.json | erpx-server production-worker --production-config /absolute/private.json",
+        );
+    }
+    usage
 }
 
 async fn shutdown() {
@@ -607,6 +605,80 @@ async fn shutdown() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+#[cfg(feature = "existing-business")]
+#[cfg_attr(not(feature = "private-field-api"), allow(dead_code))]
+#[derive(Debug)]
+enum FirstAdminConfig {
+    Development(std::path::PathBuf),
+    Local(std::path::PathBuf),
+}
+#[cfg(feature = "existing-business")]
+fn valid_value(value: &str) -> bool {
+    !value.trim().is_empty() && !value.starts_with("--")
+}
+#[cfg(feature = "existing-business")]
+fn parse_first_admin(
+    arguments: &[String],
+) -> Result<Option<(FirstAdminConfig, String, String)>, String> {
+    if arguments
+        .first()
+        .is_none_or(|argument| argument != "first-admin")
+    {
+        return Ok(None);
+    }
+    let invalid = cli_usage();
+    let (config, email, name) = match arguments {
+        [_, flag, path, email_flag, email, name_flag, name]
+            if email_flag.as_str() == "--email"
+                && name_flag.as_str() == "--name"
+                && valid_value(path)
+                && valid_value(email)
+                && valid_value(name) =>
+        {
+            let config = match flag.as_str() {
+                "--development-config" => {
+                    FirstAdminConfig::Development(std::path::PathBuf::from(path.as_str()))
+                }
+                "--local-config" => {
+                    FirstAdminConfig::Local(std::path::PathBuf::from(path.as_str()))
+                }
+                _ => return Err(invalid),
+            };
+            (config, email.clone(), name.clone())
+        }
+        _ => return Err(invalid),
+    };
+    Ok(Some((config, email, name)))
+}
+#[cfg(feature = "existing-business")]
+async fn run_first_admin(arguments: &[String]) -> Result<(), String> {
+    let Some((config, email, name)) = parse_first_admin(arguments)? else {
+        return Err(cli_usage());
+    };
+    match config {
+        FirstAdminConfig::Development(path) => run_first_admin_file(&path, &email, &name).await,
+        #[cfg(feature = "private-field-api")]
+        FirstAdminConfig::Local(path) => run_first_admin_local(&path, &email, &name).await,
+        #[cfg(not(feature = "private-field-api"))]
+        FirstAdminConfig::Local(_) => Err(cli_usage()),
+    }
+}
+#[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+async fn run_first_admin_local(
+    path: &std::path::Path,
+    email: &str,
+    name: &str,
+) -> Result<(), String> {
+    let created = erpx_platform_composition::private_development_api::run_first_admin_local_file(
+        path, email, name,
+    )
+    .await?;
+    println!(
+        "{}",
+        serde_json::json!({"user_id": created.user_id, "assignment_id": created.assignment_id})
+    );
+    Ok(())
 }
 #[cfg(feature = "existing-business")]
 async fn run_first_admin_file(
@@ -864,4 +936,189 @@ fn first_admin_browser_control(url: &str) -> Result<bool, String> {
         return Ok(false);
     };
     Ok(endpoint.path().trim_matches('/') == format!("erpx_browser_{run}_control_db"))
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().copied().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn parses_development_first_admin() {
+        let parsed = parse_first_admin(&args(&[
+            "first-admin",
+            "--development-config",
+            "/absolute/development.json",
+            "--email",
+            "admin@example.com",
+            "--name",
+            "Admin",
+        ]))
+        .expect("development first-admin")
+        .expect("first-admin invocation");
+        let FirstAdminConfig::Development(path) = parsed.0 else {
+            panic!("development config");
+        };
+        assert_eq!(path, std::path::PathBuf::from("/absolute/development.json"));
+        assert_eq!(parsed.1, "admin@example.com");
+        assert_eq!(parsed.2, "Admin");
+    }
+
+    #[cfg(feature = "private-field-api")]
+    #[test]
+    fn parses_local_first_admin() {
+        let parsed = parse_first_admin(&args(&[
+            "first-admin",
+            "--local-config",
+            "/absolute/local.json",
+            "--email",
+            "admin@example.com",
+            "--name",
+            "Admin",
+        ]))
+        .expect("local first-admin")
+        .expect("first-admin invocation");
+        let FirstAdminConfig::Local(path) = parsed.0 else {
+            panic!("local config");
+        };
+        assert_eq!(path, std::path::PathBuf::from("/absolute/local.json"));
+        assert_eq!(parsed.1, "admin@example.com");
+        assert_eq!(parsed.2, "Admin");
+    }
+
+    #[test]
+    fn ignores_other_commands() {
+        assert!(
+            parse_first_admin(&args(&["owners"]))
+                .expect("other command")
+                .is_none()
+        );
+        assert!(
+            parse_first_admin(&args(&[]))
+                .expect("empty arguments")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn invalid_first_admin_fails_with_usage() {
+        let error = parse_first_admin(&args(&["first-admin"])).expect_err("invalid invocation");
+        assert_eq!(error, cli_usage());
+    }
+
+    #[test]
+    fn rejects_both_configs() {
+        let result = parse_first_admin(&args(&[
+            "first-admin",
+            "--development-config",
+            "/absolute/development.json",
+            "--local-config",
+            "/absolute/local.json",
+            "--email",
+            "admin@example.com",
+            "--name",
+            "Admin",
+        ]));
+        assert_eq!(result.expect_err("both configs"), cli_usage());
+    }
+
+    #[test]
+    fn rejects_malformed_first_admin() {
+        let cases: [&[&str]; 8] = [
+            &[
+                "first-admin",
+                "--development-config",
+                "/absolute/development.json",
+                "--email",
+                "admin@example.com",
+            ],
+            &[
+                "first-admin",
+                "--local-config",
+                "/absolute/local.json",
+                "--local-config",
+                "/absolute/local.json",
+                "--email",
+                "admin@example.com",
+                "--name",
+                "Admin",
+            ],
+            &[
+                "first-admin",
+                "--production-config",
+                "/absolute/production.json",
+                "--email",
+                "admin@example.com",
+                "--name",
+                "Admin",
+            ],
+            &[
+                "first-admin",
+                "--development-config",
+                "/absolute/development.json",
+                "--email",
+                "--name",
+                "--name",
+                "Admin",
+            ],
+            &[
+                "first-admin",
+                "--development-config",
+                "/absolute/development.json",
+                "--email",
+                "",
+                "--name",
+                "Admin",
+            ],
+            &[
+                "first-admin",
+                "--development-config",
+                "/absolute/development.json",
+                "--email",
+                "admin@example.com",
+                "--name",
+                "  ",
+            ],
+            &[
+                "first-admin",
+                "--email",
+                "admin@example.com",
+                "--development-config",
+                "/absolute/development.json",
+                "--name",
+                "Admin",
+            ],
+            &[
+                "first-admin",
+                "--development-config",
+                "/absolute/development.json",
+                "--email",
+                "admin@example.com",
+                "--name",
+                "Admin",
+                "extra",
+            ],
+        ];
+        for case in cases {
+            assert_eq!(
+                parse_first_admin(&args(case)).expect_err("malformed invocation"),
+                cli_usage()
+            );
+        }
+    }
+
+    #[test]
+    fn usage_lists_development_first_admin_without_password() {
+        let usage = cli_usage();
+        assert!(usage.contains("first-admin --development-config"));
+        assert!(!usage.to_lowercase().contains("password"));
+    }
+
+    #[cfg(feature = "private-field-api")]
+    #[test]
+    fn usage_lists_local_first_admin() {
+        assert!(cli_usage().contains("first-admin --local-config"));
+    }
 }
