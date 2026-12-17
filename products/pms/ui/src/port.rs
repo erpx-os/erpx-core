@@ -249,6 +249,9 @@ pub enum StayAction {
     PreviewCheckout,
     CheckOut { late_fee_minor: i64, reason: String },
     Cancel { reason: String },
+    NoShow { reason: String },
+    AssignRoom { room_id: String, reason: String },
+    MoveRoom { room_id: String, reason: String },
 }
 
 impl StayAction {
@@ -258,6 +261,9 @@ impl StayAction {
             StayAction::PreviewCheckout => "stay.preview_checkout",
             StayAction::CheckOut { .. } => "stay.check_out",
             StayAction::Cancel { .. } => "stay.cancel",
+            StayAction::NoShow { .. } => "stay.no_show",
+            StayAction::AssignRoom { .. } => "stay.assign",
+            StayAction::MoveRoom { .. } => "stay.move",
         }
     }
 }
@@ -277,6 +283,10 @@ fn valid_id(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn valid_room_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
+}
+
 pub fn can_check_in(state: &str) -> bool {
     state == "reserved"
 }
@@ -287,6 +297,18 @@ pub fn can_checkout(state: &str) -> bool {
 
 pub fn can_cancel(state: &str) -> bool {
     state == "reserved"
+}
+
+pub fn can_no_show(state: &str) -> bool {
+    state == "reserved"
+}
+
+pub fn can_assign_room(state: &str) -> bool {
+    state == "reserved"
+}
+
+pub fn can_move_room(state: &str) -> bool {
+    state == "in_house"
 }
 
 pub fn parse_minor(value: &str) -> Option<i64> {
@@ -318,6 +340,49 @@ pub fn parse_minor(value: &str) -> Option<i64> {
         return None;
     }
     Some(minor)
+}
+
+fn room_input(
+    stay_id: &str,
+    room_id: &str,
+    reason: &str,
+    stay_version: Option<i64>,
+) -> Result<Value, PmsError> {
+    if !valid_room_id(room_id) {
+        return Err(PmsError::Invalid("choose a room for this stay".into()));
+    }
+    let reason = reason.trim();
+    if reason.chars().count() > 2000 {
+        return Err(PmsError::Invalid(
+            "reason is too long (up to 2000 characters)".into(),
+        ));
+    }
+    let mut input = serde_json::json!({
+        "id": stay_id,
+        "roomId": room_id,
+        "reason": reason,
+    });
+    if let Some(version) = stay_version {
+        input["expectedStayVersion"] = Value::from(version);
+    }
+    Ok(input)
+}
+
+fn void_input(
+    stay_id: &str,
+    reason: &str,
+    stay_version: Option<i64>,
+    message: &str,
+) -> Result<Value, PmsError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 2000 {
+        return Err(PmsError::Invalid(message.into()));
+    }
+    let mut input = serde_json::json!({"id": stay_id, "reason": reason});
+    if let Some(version) = stay_version {
+        input["expectedVersion"] = Value::from(version);
+    }
+    Ok(input)
 }
 
 pub fn build_stay_command(
@@ -365,22 +430,24 @@ pub fn build_stay_command(
                 "reason": reason,
             })
         }
-        StayAction::Cancel { reason } => {
-            let reason = reason.trim();
-            if reason.is_empty() || reason.chars().count() > 2000 {
-                return Err(PmsError::Invalid(
-                    "give a cancellation reason (up to 2000 characters)".into(),
-                ));
-            }
-            let mut input = serde_json::json!({
-                "id": intent.stay_id,
-                "reason": reason,
-            });
-            if let Some(version) = stay_version {
-                input["expectedVersion"] = Value::from(version);
-            }
-            input
+        StayAction::AssignRoom { room_id, reason } => {
+            room_input(&intent.stay_id, room_id, reason, stay_version)?
         }
+        StayAction::MoveRoom { room_id, reason } => {
+            room_input(&intent.stay_id, room_id, reason, stay_version)?
+        }
+        StayAction::Cancel { reason } => void_input(
+            &intent.stay_id,
+            reason,
+            stay_version,
+            "give a cancellation reason (up to 2000 characters)",
+        )?,
+        StayAction::NoShow { reason } => void_input(
+            &intent.stay_id,
+            reason,
+            stay_version,
+            "give a no-show reason (up to 2000 characters)",
+        )?,
     };
     Ok(serde_json::json!({
         "operation": intent.action.operation(),

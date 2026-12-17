@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_manufacturing_product_ui::{HttpManufacturingPort, ManufacturingHome, ManufacturingPort};
+use erpx_manufacturing_product_ui::{
+    HttpManufacturingPort, ManufacturingHome, ManufacturingPort, ScenarioList, SpecList,
+};
 
 #[component]
 pub fn ManufacturingStandalone() -> Element {
@@ -17,6 +19,8 @@ pub fn ManufacturingStandalone() -> Element {
     }
     let port: Arc<dyn ManufacturingPort> = Arc::new(http);
     rsx! {
-        { ManufacturingHome(port, stand.slug) }
+        { ManufacturingHome(port.clone(), stand.slug.clone()) }
+        { SpecList(port.clone(), stand.slug.clone()) }
+        { ScenarioList(port, stand.slug) }
     }
 }

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, Detail, Doc, DocPage, Line, Receipt, ReserveAction, ReserveReceipt, SalesError,
-    SalesPort,
+    Action, Detail, Doc, DocPage, FulfillReceipt, InvoiceReceipt, Line, Receipt, ReserveAction,
+    ReserveReceipt, SalesError, SalesPort, valid_date,
 };
 
 const CSS: &str = include_str!("sales.css");
@@ -110,9 +110,7 @@ pub fn find_doc<'a>(page: &'a DocPage, id: &str) -> Option<&'a Doc> {
 pub fn merge_page(seen: &[Doc], page: &DocPage) -> Vec<Doc> {
     let mut out: Vec<Doc> = Vec::new();
     for doc in &page.items {
-        if seen.iter().any(|held| held.id == doc.id)
-            || out.iter().any(|held| held.id == doc.id)
-        {
+        if seen.iter().any(|held| held.id == doc.id) || out.iter().any(|held| held.id == doc.id) {
             continue;
         }
         out.push(doc.clone());
@@ -249,6 +247,51 @@ pub fn stock_key(id: &str, action: ReserveAction, version: i64, nonce: &str) -> 
     )
 }
 
+pub fn fulfill_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-fulfill-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn invoice_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key("sales-invoice-", id, format!("v{}-{}", version, nonce))
+}
+
+pub fn invoice_due_ok(date: &str, due_date: &str) -> bool {
+    valid_date(date.trim()) && valid_date(due_date.trim()) && due_date.trim() >= date.trim()
+}
+
+fn civil_from_days(days_in: i64) -> (i64, i64, i64) {
+    let shifted = days_in + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn today_text(now_ms: i64) -> Option<String> {
+    if now_ms < 0 {
+        return None;
+    }
+    let (year, month, day) = civil_from_days(now_ms.div_euclid(86_400_000));
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+pub fn completion_date_ok(order_date: &str, date: &str) -> bool {
+    let date = date.trim();
+    if !valid_date(date) {
+        return false;
+    }
+    let order_date = order_date.trim();
+    order_date.is_empty() || !valid_date(order_date) || date >= order_date
+}
+
 pub fn mint_nonce() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -259,10 +302,7 @@ pub fn mint_nonce() -> Option<String> {
 }
 
 pub fn held_retry(error: &SalesError) -> bool {
-    matches!(
-        error,
-        SalesError::Unauthorized | SalesError::Unavailable(_)
-    )
+    matches!(error, SalesError::Unauthorized | SalesError::Unavailable(_))
 }
 
 pub fn same_selection(id: &str, picked: &Option<String>) -> bool {
@@ -295,11 +335,7 @@ pub fn parse_qty_milli(text: &str) -> Option<i64> {
         format!("{frac:0<3}").parse().ok()?
     };
     let value = whole.checked_mul(1000)?.checked_add(frac)?;
-    if value <= 0 {
-        None
-    } else {
-        Some(value)
-    }
+    if value <= 0 { None } else { Some(value) }
 }
 
 pub fn approve_reason_ok(required: bool, reason: &str) -> bool {
@@ -318,15 +354,17 @@ pub fn reserve_expiry(from_ms: i64) -> Option<i64> {
 }
 
 fn receipt_text(receipt: &Receipt) -> String {
-    let mut text = format!("Done — now {} (version {}).", receipt.state, receipt.version);
+    let mut text = format!(
+        "Done — now {} (version {}).",
+        receipt.state, receipt.version
+    );
     if let Some(sales_id) = &receipt.sales_id {
         text.push_str(&format!(" New sales order {sales_id}."));
     }
     text
 }
 
-const SECURE_KEY_TEXT: &str =
-    "Secure request key is unavailable. Reload the page, then try again.";
+const SECURE_KEY_TEXT: &str = "Secure request key is unavailable. Reload the page, then try again.";
 const HELD_TEXT: &str = "The server outcome is unknown. Try again resends the same request with the same key, so it cannot create a duplicate.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,6 +394,171 @@ fn reserve_text(action: ReserveAction, receipt: &ReserveReceipt) -> String {
         ReserveAction::Release => "Reservation released",
     };
     format!("{verb} — order version {}.", receipt.version)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FulAttempt {
+    id: String,
+    version: i64,
+    date: String,
+    note: String,
+    lines: Vec<(String, i64)>,
+    key: String,
+}
+
+fn fulfill_text(receipt: &FulfillReceipt) -> String {
+    format!(
+        "Service completed — now {} (version {}).",
+        receipt.state, receipt.version
+    )
+}
+
+const NEW_FULFILLMENT_VERSION: i64 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DoneFul {
+    id: String,
+    fulfillment_id: String,
+    date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InvAttempt {
+    id: String,
+    fulfillment_id: String,
+    version: i64,
+    date: String,
+    due_date: String,
+    key: String,
+}
+
+fn invoice_text(receipt: &InvoiceReceipt) -> String {
+    format!("Invoice created — invoice {}.", receipt.invoice_id)
+}
+
+fn begin_invoice(
+    due_sig: Signal<String>,
+    inv_attempt: Signal<Option<InvAttempt>>,
+    inv_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    done: &DoneFul,
+    detail_due: &str,
+) {
+    if inv_attempt.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = inv_failed;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let entered = due_sig.read().trim().to_owned();
+    let due_date = if entered.is_empty() {
+        if valid_date(detail_due) && detail_due >= done.date.as_str() {
+            detail_due.to_owned()
+        } else {
+            done.date.clone()
+        }
+    } else {
+        entered
+    };
+    if !invoice_due_ok(&done.date, &due_date) {
+        fail("Use an invoice due date (YYYY-MM-DD) on or after the invoice date.".to_owned());
+        return;
+    }
+    let Some(nonce) = mint_nonce() else {
+        let mut f = inv_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = inv_attempt;
+    a.set(Some(InvAttempt {
+        id: done.id.clone(),
+        fulfillment_id: done.fulfillment_id.clone(),
+        version: NEW_FULFILLMENT_VERSION,
+        date: done.date.clone(),
+        due_date,
+        key: invoice_key(
+            &done.fulfillment_id,
+            NEW_FULFILLMENT_VERSION,
+            &nonce,
+        ),
+    }));
+    let mut f = inv_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_completion(
+    qty_map: Signal<HashMap<String, String>>,
+    note_sig: Signal<String>,
+    date_sig: Signal<String>,
+    ful_attempt: Signal<Option<FulAttempt>>,
+    ful_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    order_id: &str,
+    version: i64,
+    order_date: &str,
+    line_id: &str,
+    unit: &str,
+    remaining: i64,
+) {
+    if ful_attempt.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = ful_failed;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    if version < 1 {
+        fail("Reload the record before completing service.".to_owned());
+        return;
+    }
+    let text = qty_map.read().get(line_id).cloned().unwrap_or_default();
+    let Some(qty_milli) = parse_qty_milli(&text) else {
+        fail("Enter a quantity above zero, with up to three decimal places.".to_owned());
+        return;
+    };
+    if qty_milli > remaining {
+        fail(format!(
+            "Only {} {} is unfulfilled on this line.",
+            qty_text(remaining),
+            unit
+        ));
+        return;
+    }
+    let date_text = date_sig.read().trim().to_owned();
+    if !completion_date_ok(order_date, &date_text) {
+        fail("Use a completion date (YYYY-MM-DD) on or after the order date.".to_owned());
+        return;
+    }
+    let note_text = note_sig.read().trim().to_owned();
+    if !(3..=1000).contains(&note_text.chars().count()) {
+        fail(
+            "Describe the service completed and who confirmed it (3 to 1,000 characters)."
+                .to_owned(),
+        );
+        return;
+    }
+    let Some(nonce) = mint_nonce() else {
+        let mut f = ful_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = ful_attempt;
+    a.set(Some(FulAttempt {
+        id: order_id.to_owned(),
+        version,
+        date: date_text,
+        note: note_text,
+        lines: vec![(line_id.to_owned(), qty_milli)],
+        key: fulfill_key(order_id, version, &nonce),
+    }));
+    let mut f = ful_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,11 +645,7 @@ fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String)
         View::Fail(error) => ("!".to_owned(), error_line(error)),
         View::Ready(page) => {
             let (count, more) = of(page);
-            let caption = if more {
-                "More available"
-            } else {
-                "All shown"
-            };
+            let caption = if more { "More available" } else { "All shown" };
             (count.to_string(), caption.to_owned())
         }
     }
@@ -507,11 +706,23 @@ fn detail_elements(
     res_failed: Signal<Option<SalesError>>,
     res_busy: bool,
     retry_res: Callback<()>,
+    ful_qty: Signal<HashMap<String, String>>,
+    ful_note: Signal<String>,
+    ful_date: Signal<String>,
+    ful_attempt: Signal<Option<FulAttempt>>,
+    ful_failed: Signal<Option<SalesError>>,
+    ful_busy: bool,
+    retry_ful: Callback<()>,
+    inv_due: Signal<String>,
+    inv_attempt: Signal<Option<InvAttempt>>,
+    inv_failed: Signal<Option<SalesError>>,
+    inv_busy: bool,
+    retry_inv: Callback<()>,
+    done_ful: Signal<Option<DoneFul>>,
 ) -> Element {
     let doc = &detail.doc;
     let actions = next_actions(kind, &doc.state);
-    let needs_reason =
-        detail.discount_approval_required && actions.contains(&Action::Approve);
+    let needs_reason = detail.discount_approval_required && actions.contains(&Action::Approve);
     let has_actions = !actions.is_empty();
     let action_ids: Vec<(Action, String)> =
         actions.iter().map(|act| (*act, doc.id.clone())).collect();
@@ -529,8 +740,8 @@ fn detail_elements(
     let approve_ok = approve_reason_ok(needs_reason, &reason_text);
     let discount_required = detail.discount_approval_required;
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
-    let show_stock = kind == "sales"
-        && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
+    let show_stock =
+        kind == "sales" && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
     let qty_values = res_qty.read().clone();
     let res_reason_text = res_reason.read().clone();
     let got_res_failed = res_failed.read().clone();
@@ -596,6 +807,75 @@ fn detail_elements(
             )
         })
         .collect();
+    let show_service = kind == "sales"
+        && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled")
+        && detail.lines.iter().any(|line| line.item_type == "service");
+    let ful_qty_values = ful_qty.read().clone();
+    let ful_note_text = ful_note.read().clone();
+    let ful_date_text = ful_date.read().clone();
+    let got_ful_failed = ful_failed.read().clone();
+    let ful_held = ful_busy && got_ful_failed.as_ref().is_some_and(held_retry);
+    let order_date_text = detail.order_date.clone();
+    let service_rows: Vec<(String, String, String, String, Callback<()>)> = detail
+        .lines
+        .iter()
+        .filter(|line| line.item_type == "service" && remaining_milli(line) > 0)
+        .map(|line| {
+            let row = line_row(line, &doc.currency);
+            let sub = format!(
+                "{} · unfulfilled {} {}",
+                row.sub,
+                qty_text(remaining_milli(line)),
+                line.unit
+            );
+            let qty_value = ful_qty_values.get(&line.id).cloned().unwrap_or_default();
+            let left = remaining_milli(line);
+            let on_order = order_id.clone();
+            let on_line = line.id.clone();
+            let on_unit = line.unit.clone();
+            let on_date = order_date_text.clone();
+            let on_complete = Callback::new(move |_: ()| {
+                begin_completion(
+                    ful_qty,
+                    ful_note,
+                    ful_date,
+                    ful_attempt,
+                    ful_failed,
+                    notice,
+                    &on_order,
+                    version,
+                    &on_date,
+                    &on_line,
+                    &on_unit,
+                    left,
+                );
+            });
+            (line.id.clone(), row.title, sub, qty_value, on_complete)
+        })
+        .collect();
+    let got_done = done_ful.read().clone();
+    let show_invoice =
+        kind == "sales" && got_done.as_ref().is_some_and(|done| done.id == doc.id);
+    let inv_due_text = inv_due.read().clone();
+    let got_inv_failed = inv_failed.read().clone();
+    let inv_held = inv_busy && got_inv_failed.as_ref().is_some_and(held_retry);
+    let detail_due_text = detail.due_date.clone();
+    let inv_date_text = got_done
+        .as_ref()
+        .map(|done| done.date.clone())
+        .unwrap_or_default();
+    let on_invoice = got_done.clone().map(|done| {
+        Callback::new(move |_: ()| {
+            begin_invoice(
+                inv_due,
+                inv_attempt,
+                inv_failed,
+                notice,
+                &done,
+                &detail_due_text,
+            );
+        })
+    });
     rsx! {
         dl { class: "sal-fields",
             div { class: "sal-field", dt { "Number" } dd { "{doc.number}" } }
@@ -736,7 +1016,9 @@ fn detail_elements(
                                 span { class: "sal-row-sub", "{sub}" }
                             }
                             div { class: "sal-res-row",
+                                label { class: "sal-res-label", r#for: "sal-res-qty-{row_id}", "Quantity" }
                                 input {
+                                    id: "sal-res-qty-{row_id}",
                                     class: "sal-input sal-res-qty",
                                     value: "{qty_value}",
                                     inputmode: "decimal",
@@ -774,6 +1056,125 @@ fn detail_elements(
                 }
                 if let Some(error) = &got_res_failed {
                     { fail_block(error, retry_res) }
+                }
+            }
+        }
+        if show_service {
+            section { class: "sal-actions", aria_label: "Complete service",
+                h3 { class: "sal-h3", "Complete service" }
+                p { class: "sal-hint", "Completing a service line uses the current order version (v{version}). Each completion increases the version and the record reloads." }
+                label { class: "sal-label",
+                    "Completion date"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{ful_date_text}",
+                        r#type: "date",
+                        aria_label: "Completion date",
+                        oninput: move |e| {
+                            let mut d = ful_date;
+                            d.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Evidence (who confirmed the completed service)"
+                    textarea {
+                        class: "sal-input",
+                        value: "{ful_note_text}",
+                        rows: "2",
+                        placeholder: "Describe the service completed and who confirmed it",
+                        aria_label: "Completion evidence",
+                        oninput: move |e| {
+                            let mut n = ful_note;
+                            n.set(e.value());
+                        },
+                    }
+                }
+                if service_rows.is_empty() {
+                    p { class: "sal-muted", "All service lines are complete." }
+                }
+                div { class: "sal-rows",
+                    for (row_id, title, sub, qty_value, on_complete) in service_rows {
+                        div {
+                            key: "{row_id}",
+                            class: "sal-line",
+                            span {
+                                span { class: "sal-row-title", "{title}" }
+                                span { class: "sal-row-sub", "{sub}" }
+                            }
+                            div { class: "sal-res-row",
+                                label { class: "sal-res-label", r#for: "sal-ful-qty-{row_id}", "Completed quantity" }
+                                input {
+                                    id: "sal-ful-qty-{row_id}",
+                                    class: "sal-input sal-res-qty",
+                                    value: "{qty_value}",
+                                    inputmode: "decimal",
+                                    aria_label: "Completed quantity for {title}",
+                                    oninput: move |e| {
+                                        let mut m = ful_qty;
+                                        let mut next = (*m.read()).clone();
+                                        next.insert(row_id.clone(), e.value());
+                                        m.set(next);
+                                    },
+                                }
+                                button {
+                                    class: "sal-btn",
+                                    disabled: ful_busy || inv_busy,
+                                    aria_label: "Complete service for {title}",
+                                    onclick: move |_| on_complete.call(()),
+                                    "Complete service"
+                                }
+                            }
+                        }
+                    }
+                }
+                if ful_busy && got_ful_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if ful_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_ful_failed {
+                    { fail_block(error, retry_ful) }
+                }
+            }
+        }
+        if show_invoice {
+            section { class: "sal-actions", aria_label: "Invoice completion",
+                h3 { class: "sal-h3", "Invoice this completion" }
+                p { class: "sal-hint", "Creates a receivable invoice for the service completion on {inv_date_text}. Leave the due date empty to use the order due date when it falls on or after the invoice date." }
+                label { class: "sal-label",
+                    "Invoice due date"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{inv_due_text}",
+                        r#type: "date",
+                        aria_label: "Invoice due date",
+                        oninput: move |e| {
+                            let mut d = inv_due;
+                            d.set(e.value());
+                        },
+                    }
+                }
+                button {
+                    class: "sal-btn",
+                    disabled: inv_busy,
+                    aria_label: "Create invoice for this completion",
+                    onclick: move |_| {
+                        if let Some(cb) = &on_invoice {
+                            cb.call(());
+                        }
+                    },
+                    "Create invoice"
+                }
+                if inv_busy && got_inv_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if inv_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_inv_failed {
+                    { fail_block(error, retry_inv) }
                 }
             }
         }
@@ -949,6 +1350,15 @@ fn list_screen(
     let res_reason = use_signal(String::new);
     let res_attempt = use_signal(|| None::<ResAttempt>);
     let res_failed = use_signal(|| None::<SalesError>);
+    let ful_qty = use_signal(HashMap::<String, String>::new);
+    let ful_note = use_signal(String::new);
+    let ful_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let ful_attempt = use_signal(|| None::<FulAttempt>);
+    let ful_failed = use_signal(|| None::<SalesError>);
+    let inv_due = use_signal(String::new);
+    let inv_attempt = use_signal(|| None::<InvAttempt>);
+    let inv_failed = use_signal(|| None::<SalesError>);
+    let done_ful = use_signal(|| None::<DoneFul>);
     let pick_seen = use_signal(|| None::<String>);
     use_effect(move || {
         let now = picked.read().clone();
@@ -974,6 +1384,22 @@ fn list_screen(
         q.set(HashMap::new());
         let mut rr = res_reason;
         rr.set(String::new());
+        let mut fa = ful_attempt;
+        fa.set(None);
+        let mut ff2 = ful_failed;
+        ff2.set(None);
+        let mut fq = ful_qty;
+        fq.set(HashMap::new());
+        let mut fnote = ful_note;
+        fnote.set(String::new());
+        let mut ia = inv_attempt;
+        ia.set(None);
+        let mut ivf = inv_failed;
+        ivf.set(None);
+        let mut df = done_ful;
+        df.set(None);
+        let mut idu = inv_due;
+        idu.set(String::new());
     });
     let third = port.clone();
     let trans = use_resource(move || {
@@ -1123,6 +1549,176 @@ fn list_screen(
             }
         }
     });
+    let fifth_ful = port.clone();
+    let fulrun = use_resource(move || {
+        let p = fifth_ful.clone();
+        async move {
+            let a = ful_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.complete_service(&a.id, a.version, &a.date, &a.note, &a.lines, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = ful_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*fulrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = ful_attempt;
+            a.set(None);
+            let mut f = ful_failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = ful_attempt;
+                a.set(None);
+                let mut f = ful_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(fulfill_text(&receipt)));
+                let mut df = done_ful;
+                df.set(Some(DoneFul {
+                    id: receipt.id.clone(),
+                    fulfillment_id: receipt.fulfillment_id.clone(),
+                    date: current.date.clone(),
+                }));
+                let mut idu = inv_due;
+                idu.set(String::new());
+                let mut q = ful_qty;
+                let mut next = (*q.read()).clone();
+                if let Some((done_line, _)) = current.lines.first() {
+                    next.remove(done_line);
+                }
+                q.set(next);
+                let mut n = ful_note;
+                n.set(String::new());
+                let mut e = extra;
+                e.set(Vec::new());
+                let mut t = tail;
+                t.set(None);
+                let mut mf = more_for;
+                mf.set(None);
+                let mut ff = more_failed;
+                ff.set(None);
+                let mut rec = record;
+                rec.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = ful_attempt;
+                    a.set(None);
+                }
+                let mut f = ful_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let sixth_inv = port.clone();
+    let invrun = use_resource(move || {
+        let p = sixth_inv.clone();
+        async move {
+            let a = inv_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.invoice_fulfillment(
+                        &a.fulfillment_id,
+                        a.version,
+                        &a.date,
+                        &a.due_date,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = inv_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*invrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = inv_attempt;
+            a.set(None);
+            let mut f = inv_failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) if receipt.id == current.id => {
+                let mut a = inv_attempt;
+                a.set(None);
+                let mut f = inv_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(invoice_text(&receipt)));
+                let mut df = done_ful;
+                let clear_done = df
+                    .read()
+                    .as_ref()
+                    .is_some_and(|done| done.fulfillment_id == current.fulfillment_id);
+                if clear_done {
+                    df.set(None);
+                }
+                let mut e = extra;
+                e.set(Vec::new());
+                let mut t = tail;
+                t.set(None);
+                let mut mf = more_for;
+                mf.set(None);
+                let mut ff = more_failed;
+                ff.set(None);
+                let mut rec = record;
+                rec.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Ok(_) => {
+                let mut a = inv_attempt;
+                a.set(None);
+                let mut f = inv_failed;
+                f.set(Some(SalesError::Unavailable(
+                    "malformed invoice receipt".to_owned(),
+                )));
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = inv_attempt;
+                    a.set(None);
+                }
+                let mut f = inv_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = list.read();
     let first_docs = match view((*got).as_ref()) {
         View::Ready(page) => page.items.clone(),
@@ -1145,6 +1741,8 @@ fn list_screen(
     let want = picked.read().clone();
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
+    let ful_busy = (*ful_attempt.read()).is_some();
+    let inv_busy = (*inv_attempt.read()).is_some();
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let fallback_text = match view((*got).as_ref()) {
@@ -1205,6 +1803,28 @@ fn list_screen(
         f.set(None);
         if res_attempt.read().is_some() {
             let mut t = restrans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_ful = Callback::new(move |_: ()| {
+        let mut f = ful_failed;
+        f.set(None);
+        if ful_attempt.read().is_some() {
+            let mut t = fulrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_inv = Callback::new(move |_: ()| {
+        let mut f = inv_failed;
+        f.set(None);
+        if inv_attempt.read().is_some() {
+            let mut t = invrun;
             t.restart();
         } else {
             let mut r = record;
@@ -1296,6 +1916,19 @@ fn list_screen(
                             res_failed,
                             res_busy,
                             retry_res,
+                            ful_qty,
+                            ful_note,
+                            ful_date,
+                            ful_attempt,
+                            ful_failed,
+                            ful_busy,
+                            retry_ful,
+                            inv_due,
+                            inv_attempt,
+                            inv_failed,
+                            inv_busy,
+                            retry_inv,
+                            done_ful,
                         ),
                         View::Ready(None) => not_found(&missing),
                     }
@@ -1336,6 +1969,15 @@ fn record_screen(
     let res_reason = use_signal(String::new);
     let res_attempt = use_signal(|| None::<ResAttempt>);
     let res_failed = use_signal(|| None::<SalesError>);
+    let ful_qty = use_signal(HashMap::<String, String>::new);
+    let ful_note = use_signal(String::new);
+    let ful_date = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let ful_attempt = use_signal(|| None::<FulAttempt>);
+    let ful_failed = use_signal(|| None::<SalesError>);
+    let inv_due = use_signal(String::new);
+    let inv_attempt = use_signal(|| None::<InvAttempt>);
+    let inv_failed = use_signal(|| None::<SalesError>);
+    let done_ful = use_signal(|| None::<DoneFul>);
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -1446,8 +2088,142 @@ fn record_screen(
             }
         }
     });
+    let fourth_ful = port.clone();
+    let fulrun = use_resource(move || {
+        let p = fourth_ful.clone();
+        async move {
+            let a = ful_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.complete_service(&a.id, a.version, &a.date, &a.note, &a.lines, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = ful_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*fulrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = ful_attempt;
+                a.set(None);
+                let mut f = ful_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(fulfill_text(&receipt)));
+                let mut df = done_ful;
+                df.set(Some(DoneFul {
+                    id: receipt.id.clone(),
+                    fulfillment_id: receipt.fulfillment_id.clone(),
+                    date: current.date.clone(),
+                }));
+                let mut idu = inv_due;
+                idu.set(String::new());
+                let mut q = ful_qty;
+                let mut next = (*q.read()).clone();
+                if let Some((done_line, _)) = current.lines.first() {
+                    next.remove(done_line);
+                }
+                q.set(next);
+                let mut n = ful_note;
+                n.set(String::new());
+                let mut rec = record;
+                rec.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = ful_attempt;
+                    a.set(None);
+                }
+                let mut f = ful_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let fifth_inv = port.clone();
+    let invrun = use_resource(move || {
+        let p = fifth_inv.clone();
+        async move {
+            let a = inv_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.invoice_fulfillment(
+                        &a.fulfillment_id,
+                        a.version,
+                        &a.date,
+                        &a.due_date,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = inv_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*invrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) if receipt.id == current.id => {
+                let mut a = inv_attempt;
+                a.set(None);
+                let mut f = inv_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(invoice_text(&receipt)));
+                let mut df = done_ful;
+                let clear_done = df
+                    .read()
+                    .as_ref()
+                    .is_some_and(|done| done.fulfillment_id == current.fulfillment_id);
+                if clear_done {
+                    df.set(None);
+                }
+                let mut rec = record;
+                rec.restart();
+            }
+            Ok(_) => {
+                let mut a = inv_attempt;
+                a.set(None);
+                let mut f = inv_failed;
+                f.set(Some(SalesError::Unavailable(
+                    "malformed invoice receipt".to_owned(),
+                )));
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = inv_attempt;
+                    a.set(None);
+                }
+                let mut f = inv_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let busy = (*attempt.read()).is_some();
     let res_busy = (*res_attempt.read()).is_some();
+    let ful_busy = (*ful_attempt.read()).is_some();
+    let inv_busy = (*inv_attempt.read()).is_some();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut f = failed;
@@ -1471,6 +2247,28 @@ fn record_screen(
         f.set(None);
         if res_attempt.read().is_some() {
             let mut t = restrans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_ful = Callback::new(move |_: ()| {
+        let mut f = ful_failed;
+        f.set(None);
+        if ful_attempt.read().is_some() {
+            let mut t = fulrun;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_inv = Callback::new(move |_: ()| {
+        let mut f = inv_failed;
+        f.set(None);
+        if inv_attempt.read().is_some() {
+            let mut t = invrun;
             t.restart();
         } else {
             let mut r = record;
@@ -1502,6 +2300,19 @@ fn record_screen(
                         res_failed,
                         res_busy,
                         retry_res,
+                        ful_qty,
+                        ful_note,
+                        ful_date,
+                        ful_attempt,
+                        ful_failed,
+                        ful_busy,
+                        retry_ful,
+                        inv_due,
+                        inv_attempt,
+                        inv_failed,
+                        inv_busy,
+                        retry_inv,
+                        done_ful,
                     ),
                     View::Ready(None) => not_found(&missing),
                 }
@@ -1527,5 +2338,12 @@ pub fn OrderList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn OrderRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
-    record_screen(port, holding_slug, id, "sales", "Sales order", "Sales order")
+    record_screen(
+        port,
+        holding_slug,
+        id,
+        "sales",
+        "Sales order",
+        "Sales order",
+    )
 }

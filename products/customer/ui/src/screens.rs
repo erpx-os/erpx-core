@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
-    OrgList, OrgSwitch, TimelineDetail, TimelineItem, TimelinePage, stale_org_error,
+    OrgList, OrgSwitch, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
+    stale_org_error,
 };
 
 const CSS: &str = include_str!("customer.css");
@@ -316,6 +317,164 @@ pub fn ack_view_for(
     }
 }
 
+pub const SUPPORT_ACTION: &str = "request_support";
+
+pub fn supportable(doc: &Doc) -> bool {
+    !doc.id.is_empty()
+        && doc.binding_version >= 1
+        && ACK_STATES.contains(&doc.state.as_str())
+        && !doc.actions.iter().any(|action| action == SUPPORT_ACTION)
+}
+
+pub fn support_note_error(note: &str) -> Option<String> {
+    let note = note.trim();
+    if note.is_empty() {
+        Some("Write a short note describing the help you need.".to_owned())
+    } else if note.len() > 500 || note.chars().any(char::is_control) {
+        Some("Record a note of at most 500 characters.".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn support_key() -> Option<String> {
+    mint_key("sup")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportIntent {
+    pub doc: Doc,
+    pub note: String,
+    pub sets: Vec<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SupportView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(AckOutcome),
+    AlreadyRecorded,
+    Failed(CustomerError),
+}
+
+pub fn support_view_for(
+    doc: &Doc,
+    intent: Option<&SupportIntent>,
+    result: Option<&Result<Option<AckOutcome>, CustomerError>>,
+) -> SupportView {
+    if let Some(intent) = intent {
+        if intent.doc.id == doc.id {
+            return match result {
+                None => SupportView::Sending,
+                Some(Ok(Some(outcome))) => {
+                    if outcome.action == SUPPORT_ACTION && outcome.binding_id == doc.id {
+                        SupportView::Recorded(outcome.clone())
+                    } else {
+                        SupportView::Failed(CustomerError::Unavailable(
+                            "invalid support request".to_owned(),
+                        ))
+                    }
+                }
+                Some(Ok(None)) => SupportView::Sending,
+                Some(Err(error)) => SupportView::Failed(error.clone()),
+            };
+        }
+        return SupportView::Hidden;
+    }
+    if doc.actions.iter().any(|action| action == SUPPORT_ACTION) {
+        return SupportView::AlreadyRecorded;
+    }
+    if supportable(doc) {
+        SupportView::Ready
+    } else {
+        SupportView::Hidden
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceIntent {
+    pub doc: Doc,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvidenceView {
+    Idle,
+    Loading,
+    Ready(Vec<SupportEvidenceSet>),
+    Failed(CustomerError),
+}
+
+pub fn evidence_view_for(
+    doc: &Doc,
+    intent: Option<&EvidenceIntent>,
+    result: Option<&Result<Option<Vec<SupportEvidenceSet>>, CustomerError>>,
+) -> EvidenceView {
+    let Some(intent) = intent else {
+        return EvidenceView::Idle;
+    };
+    if intent.doc.id != doc.id || intent.doc.binding_version != doc.binding_version {
+        return EvidenceView::Idle;
+    }
+    match result {
+        None => EvidenceView::Loading,
+        Some(Ok(Some(sets))) => EvidenceView::Ready(sets.clone()),
+        Some(Ok(None)) => EvidenceView::Loading,
+        Some(Err(error)) => EvidenceView::Failed(error.clone()),
+    }
+}
+
+pub fn evidence_bindable(doc: &Doc, set: &SupportEvidenceSet) -> bool {
+    set.state == "draft"
+        && set.component_ref == SUPPORT_ACTION
+        && set.expected_target_version == doc.binding_version
+        && set.required_count >= 0
+        && !set.links.is_empty()
+        && (set.links.len() as i64) >= set.required_count
+        && set
+            .links
+            .iter()
+            .all(|link| link.link_state == "draft" && link.source_state == "available")
+}
+
+pub fn evidence_label(set: &SupportEvidenceSet) -> String {
+    let names: Vec<&str> = set
+        .links
+        .iter()
+        .map(|link| link.filename.as_str())
+        .collect();
+    if names.is_empty() {
+        set.id.clone()
+    } else {
+        names.join(", ")
+    }
+}
+
+pub fn toggle_set(selected: &[String], id: &str) -> Vec<String> {
+    let mut next = selected.to_vec();
+    if let Some(pos) = next.iter().position(|seen| seen == id) {
+        next.remove(pos);
+    } else {
+        next.push(id.to_owned());
+    }
+    next
+}
+
+pub fn selected_labels(evidence: &EvidenceView, selected: &[String]) -> Vec<String> {
+    let EvidenceView::Ready(sets) = evidence else {
+        return Vec::new();
+    };
+    selected
+        .iter()
+        .filter_map(|id| {
+            sets.iter()
+                .find(|set| set.id == *id)
+                .map(evidence_label)
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomerLoad {
     pub page: CustomerPage,
@@ -600,12 +759,236 @@ fn ack_section(
     }
 }
 
+fn evidence_block(
+    doc: &Doc,
+    evidence: &EvidenceView,
+    selected_sets: &[String],
+    on_load_evidence: Callback<()>,
+    on_toggle_set: Callback<String>,
+) -> Element {
+    match evidence {
+        EvidenceView::Idle => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "You can also attach a ready file set for this document. The service team checks every file again when your request is sent." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_load_evidence.call(()),
+                        "Load available file sets"
+                    }
+                }
+            }
+        },
+        EvidenceView::Loading => rsx! {
+            p { class: "cus-muted", role: "status", "Loading file sets…" }
+        },
+        EvidenceView::Failed(error) => rsx! {
+            div { class: "cus-load-error",
+                p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                if retryable(error) {
+                    div { class: "cus-ack-actions",
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_load_evidence.call(()),
+                            "Try again"
+                        }
+                    }
+                }
+            }
+        },
+        EvidenceView::Ready(sets) => {
+            if sets.is_empty() {
+                rsx! {
+                    p { class: "cus-muted", "No file sets are available for this document yet. You can send your note without files." }
+                }
+            } else {
+                let rows: Vec<(String, String, bool, bool)> = sets
+                    .iter()
+                    .map(|set| {
+                        (
+                            set.id.clone(),
+                            evidence_label(set),
+                            evidence_bindable(doc, set),
+                            selected_sets.contains(&set.id),
+                        )
+                    })
+                    .collect();
+                rsx! {
+                    div {
+                        for row in rows {
+                            if row.2 {
+                                label { class: "cus-evidence", key: "{row.0}",
+                                    input {
+                                        type: "checkbox",
+                                        checked: row.3,
+                                        onchange: move |_| on_toggle_set.call(row.0.clone()),
+                                    }
+                                    span { "{row.1}" }
+                                }
+                            } else {
+                                p { class: "cus-muted", key: "{row.0}", "{row.1} — not ready to attach yet." }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn attached_line(evidence: &EvidenceView, selected_sets: &[String]) -> Element {
+    let labels = selected_labels(evidence, selected_sets);
+    if labels.is_empty() {
+        rsx! {
+            span {}
+        }
+    } else {
+        rsx! {
+            p { class: "cus-muted", "Attached files: {labels.join(\", \")}" }
+        }
+    }
+}
+
+fn support_section(
+    doc: &Doc,
+    support: &SupportView,
+    note: &str,
+    on_note: Callback<String>,
+    on_support: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+    evidence: &EvidenceView,
+    selected_sets: &[String],
+    on_load_evidence: Callback<()>,
+    on_toggle_set: Callback<String>,
+) -> Element {
+    match support {
+        SupportView::Hidden => rsx! {
+            span {}
+        },
+        SupportView::AlreadyRecorded => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Support requested" }
+                p { class: "cus-muted", "A support request is already recorded for this document." }
+            }
+        },
+        SupportView::Ready => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "Request support sends your note about this document to the service team. Your permission is checked again when it is sent." }
+                label { class: "cus-support-label", r#for: "cus-support-note", "Support note" }
+                textarea {
+                    id: "cus-support-note",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{note}",
+                    placeholder: "Describe what you need help with",
+                    oninput: move |event| on_note.call(event.value()),
+                }
+                if let Some(message) = support_note_error(note) {
+                    if !note.trim().is_empty() {
+                        p { class: "cus-error", role: "alert", "{message}" }
+                    }
+                }
+                {evidence_block(doc, evidence, selected_sets, on_load_evidence, on_toggle_set)}
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: support_note_error(note).is_some(),
+                        onclick: move |_| on_support.call(()),
+                        "Request support"
+                    }
+                }
+            }
+        },
+        SupportView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Sending support request…" }
+                textarea {
+                    id: "cus-support-note",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{note}",
+                    disabled: true,
+                }
+                {attached_line(evidence, selected_sets)}
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Sending…"
+                    }
+                }
+            }
+        },
+        SupportView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Support requested" }
+                p { class: "cus-muted", "Support request recorded {outcome.id} ({outcome.status}). Reload the document to review the updated record." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_refresh.call(()),
+                        "Reload document"
+                    }
+                }
+            }
+        },
+        SupportView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                textarea {
+                    id: "cus-support-note",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{note}",
+                    disabled: true,
+                }
+                {attached_line(evidence, selected_sets)}
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_refresh.call(()),
+                                "Refresh document"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
 fn doc_detail(
     doc: &Doc,
     ack: &AckView,
     on_ack: Callback<()>,
     on_retry: Callback<()>,
     on_refresh: Callback<()>,
+    support: &SupportView,
+    support_note: &str,
+    on_support_note: Callback<String>,
+    on_support: Callback<()>,
+    on_retry_support: Callback<()>,
+    evidence: &EvidenceView,
+    selected_sets: &[String],
+    on_load_evidence: Callback<()>,
+    on_toggle_set: Callback<String>,
 ) -> Element {
     rsx! {
         dl { class: "cus-fields",
@@ -623,6 +1006,7 @@ fn doc_detail(
             }
         }
         {ack_section(doc, ack, on_ack, on_retry, on_refresh)}
+        {support_section(doc, support, support_note, on_support_note, on_support, on_retry_support, on_refresh, evidence, selected_sets, on_load_evidence, on_toggle_set)}
     }
 }
 
@@ -1263,6 +1647,50 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     });
     let mut ack_intent = use_signal(|| None::<AckIntent>);
     let mut ack_local = use_signal(|| None::<CustomerError>);
+    let mut support_intent = use_signal(|| None::<SupportIntent>);
+    let mut support_local = use_signal(|| None::<CustomerError>);
+    let mut support_note = use_signal(String::new);
+    let mut evidence_intent = use_signal(|| None::<EvidenceIntent>);
+    let mut support_sets = use_signal(Vec::<String>::new);
+    let evidence_port = port.clone();
+    let evidence_list = use_resource(move || {
+        let p = evidence_port.clone();
+        async move {
+            match evidence_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let support_port = port.clone();
+    let support_submit = use_resource(move || {
+        let p = support_port.clone();
+        async move {
+            match support_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p
+                        .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
+                        .await
+                        .map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let third = port.clone();
     let ack_submit = use_resource(move || {
         let p = third.clone();
@@ -1304,8 +1732,17 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let ack_refresh = Callback::new(move |_: ()| {
         ack_intent.set(None);
         ack_local.set(None);
+        support_intent.set(None);
+        support_local.set(None);
+        support_note.set(String::new());
+        support_sets.set(Vec::new());
+        evidence_intent.set(None);
         let mut a = ack_submit;
         a.restart();
+        let mut sup = support_submit;
+        sup.restart();
+        let mut ev = evidence_list;
+        ev.restart();
         let mut l = list;
         l.restart();
         let mut r = record;
@@ -1315,14 +1752,25 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         picked.set(None);
         ack_intent.set(None);
         ack_local.set(None);
+        support_intent.set(None);
+        support_local.set(None);
+        support_note.set(String::new());
+        support_sets.set(Vec::new());
+        evidence_intent.set(None);
         let mut a = ack_submit;
         a.restart();
+        let mut sup = support_submit;
+        sup.restart();
+        let mut ev = evidence_list;
+        ev.restart();
         let mut l = list;
         l.restart();
         let mut r = record;
         r.restart();
     });
     let got_ack = ack_submit.read();
+    let got_support = support_submit.read();
+    let got_evidence = evidence_list.read();
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -1351,8 +1799,17 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             onclick: move |_| {
                                 ack_intent.set(None);
                                 ack_local.set(None);
+                                support_intent.set(None);
+                                support_local.set(None);
+                                support_note.set(String::new());
+                                support_sets.set(Vec::new());
+                                evidence_intent.set(None);
                                 let mut s = ack_submit;
                                 s.restart();
+                                let mut sup = support_submit;
+                                sup.restart();
+                                let mut ev = evidence_list;
+                                ev.restart();
                                 picked.set(Some(row.id.clone()));
                             },
                             span {
@@ -1406,6 +1863,86 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                                     }
                                 }
                             });
+                            let support_doc = doc.clone();
+                            let on_support_note = Callback::new(move |text: String| {
+                                support_note.set(text);
+                                support_local.set(None);
+                            });
+                            let evidence_doc = doc.clone();
+                            let on_load_evidence = Callback::new(move |_: ()| {
+                                evidence_intent.set(Some(EvidenceIntent {
+                                    doc: evidence_doc.clone(),
+                                }));
+                                let mut e = evidence_list;
+                                e.restart();
+                            });
+                            let on_toggle_set = Callback::new(move |id: String| {
+                                let current = support_sets.read().clone();
+                                support_sets.set(toggle_set(&current, &id));
+                            });
+                            let on_support = Callback::new(move |_: ()| {
+                                let text = support_note.read().clone();
+                                match support_note_error(&text) {
+                                    Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
+                                    None => match support_key() {
+                                        Some(key) => {
+                                            support_local.set(None);
+                                            support_intent.set(Some(SupportIntent {
+                                                doc: support_doc.clone(),
+                                                note: text.trim().to_owned(),
+                                                sets: support_sets.read().clone(),
+                                                key,
+                                            }));
+                                            let mut s = support_submit;
+                                            s.restart();
+                                        }
+                                        None => support_local.set(Some(entropy_error())),
+                                    },
+                                }
+                            });
+                            let retry_support_doc = doc.clone();
+                            let on_retry_support = Callback::new(move |_: ()| {
+                                if support_intent.read().is_some() {
+                                    let mut s = support_submit;
+                                    s.restart();
+                                } else {
+                                    let text = support_note.read().clone();
+                                    match support_note_error(&text) {
+                                        Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
+                                        None => match support_key() {
+                                            Some(key) => {
+                                                support_local.set(None);
+                                                support_intent.set(Some(SupportIntent {
+                                                    doc: retry_support_doc.clone(),
+                                                    note: text.trim().to_owned(),
+                                                    sets: support_sets.read().clone(),
+                                                    key,
+                                                }));
+                                                let mut s = support_submit;
+                                                s.restart();
+                                            }
+                                            None => support_local.set(Some(entropy_error())),
+                                        },
+                                    }
+                                }
+                            });
+                            let support_intent_now = support_intent.read().clone();
+                            let support_view_now = if support_intent_now.is_none() {
+                                match support_local.read().as_ref() {
+                                    Some(error) => SupportView::Failed(error.clone()),
+                                    None => support_view_for(doc, None, (*got_support).as_ref()),
+                                }
+                            } else {
+                                support_view_for(doc, support_intent_now.as_ref(), (*got_support).as_ref())
+                            };
+                            let support_note_now = support_note.read().clone();
+                            let evidence_intent_now = evidence_intent.read().clone();
+                            let evidence_view_now = evidence_view_for(
+                                doc,
+                                evidence_intent_now.as_ref(),
+                                (*got_evidence).as_ref(),
+                            );
+                            let support_sets_now = support_sets.read().clone();
                             let intent_now = ack_intent.read().clone();
                             let view_now = if intent_now.is_none() {
                                 match ack_local.read().as_ref() {
@@ -1415,7 +1952,7 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             } else {
                                 ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
                             };
-                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh)
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set)
                         },
                         View::Ready(None) => not_found("Document not found"),
                     }
@@ -1452,6 +1989,50 @@ pub fn DocRecord(
     });
     let mut ack_intent = use_signal(|| None::<AckIntent>);
     let mut ack_local = use_signal(|| None::<CustomerError>);
+    let mut support_intent = use_signal(|| None::<SupportIntent>);
+    let mut support_local = use_signal(|| None::<CustomerError>);
+    let mut support_note = use_signal(String::new);
+    let mut evidence_intent = use_signal(|| None::<EvidenceIntent>);
+    let mut support_sets = use_signal(Vec::<String>::new);
+    let evidence_port = port.clone();
+    let evidence_list = use_resource(move || {
+        let p = evidence_port.clone();
+        async move {
+            match evidence_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let support_port = port.clone();
+    let support_submit = use_resource(move || {
+        let p = support_port.clone();
+        async move {
+            match support_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p
+                        .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
+                        .await
+                        .map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let second = port.clone();
     let ack_submit = use_resource(move || {
         let p = second.clone();
@@ -1475,6 +2056,8 @@ pub fn DocRecord(
     });
     let got = record.read();
     let got_ack = ack_submit.read();
+    let got_support = support_submit.read();
+    let got_evidence = evidence_list.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -1482,16 +2065,34 @@ pub fn DocRecord(
     let ack_refresh = Callback::new(move |_: ()| {
         ack_intent.set(None);
         ack_local.set(None);
+        support_intent.set(None);
+        support_local.set(None);
+        support_note.set(String::new());
+        support_sets.set(Vec::new());
+        evidence_intent.set(None);
         let mut a = ack_submit;
         a.restart();
+        let mut sup = support_submit;
+        sup.restart();
+        let mut ev = evidence_list;
+        ev.restart();
         let mut r = record;
         r.restart();
     });
     let reset_org = Callback::new(move |_: ()| {
         ack_intent.set(None);
         ack_local.set(None);
+        support_intent.set(None);
+        support_local.set(None);
+        support_note.set(String::new());
+        support_sets.set(Vec::new());
+        evidence_intent.set(None);
         let mut a = ack_submit;
         a.restart();
+        let mut sup = support_submit;
+        sup.restart();
+        let mut ev = evidence_list;
+        ev.restart();
         let mut r = record;
         r.restart();
     });
@@ -1540,6 +2141,86 @@ pub fn DocRecord(
                                     }
                                 }
                             });
+                            let support_doc = doc.clone();
+                            let on_support_note = Callback::new(move |text: String| {
+                                support_note.set(text);
+                                support_local.set(None);
+                            });
+                            let evidence_doc = doc.clone();
+                            let on_load_evidence = Callback::new(move |_: ()| {
+                                evidence_intent.set(Some(EvidenceIntent {
+                                    doc: evidence_doc.clone(),
+                                }));
+                                let mut e = evidence_list;
+                                e.restart();
+                            });
+                            let on_toggle_set = Callback::new(move |id: String| {
+                                let current = support_sets.read().clone();
+                                support_sets.set(toggle_set(&current, &id));
+                            });
+                            let on_support = Callback::new(move |_: ()| {
+                                let text = support_note.read().clone();
+                                match support_note_error(&text) {
+                                    Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
+                                    None => match support_key() {
+                                        Some(key) => {
+                                            support_local.set(None);
+                                            support_intent.set(Some(SupportIntent {
+                                                doc: support_doc.clone(),
+                                                note: text.trim().to_owned(),
+                                                sets: support_sets.read().clone(),
+                                                key,
+                                            }));
+                                            let mut s = support_submit;
+                                            s.restart();
+                                        }
+                                        None => support_local.set(Some(entropy_error())),
+                                    },
+                                }
+                            });
+                            let retry_support_doc = doc.clone();
+                            let on_retry_support = Callback::new(move |_: ()| {
+                                if support_intent.read().is_some() {
+                                    let mut s = support_submit;
+                                    s.restart();
+                                } else {
+                                    let text = support_note.read().clone();
+                                    match support_note_error(&text) {
+                                        Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
+                                        None => match support_key() {
+                                            Some(key) => {
+                                                support_local.set(None);
+                                                support_intent.set(Some(SupportIntent {
+                                                    doc: retry_support_doc.clone(),
+                                                    note: text.trim().to_owned(),
+                                                    sets: support_sets.read().clone(),
+                                                    key,
+                                                }));
+                                                let mut s = support_submit;
+                                                s.restart();
+                                            }
+                                            None => support_local.set(Some(entropy_error())),
+                                        },
+                                    }
+                                }
+                            });
+                            let support_intent_now = support_intent.read().clone();
+                            let support_view_now = if support_intent_now.is_none() {
+                                match support_local.read().as_ref() {
+                                    Some(error) => SupportView::Failed(error.clone()),
+                                    None => support_view_for(doc, None, (*got_support).as_ref()),
+                                }
+                            } else {
+                                support_view_for(doc, support_intent_now.as_ref(), (*got_support).as_ref())
+                            };
+                            let support_note_now = support_note.read().clone();
+                            let evidence_intent_now = evidence_intent.read().clone();
+                            let evidence_view_now = evidence_view_for(
+                                doc,
+                                evidence_intent_now.as_ref(),
+                                (*got_evidence).as_ref(),
+                            );
+                            let support_sets_now = support_sets.read().clone();
                             let intent_now = ack_intent.read().clone();
                             let view_now = if intent_now.is_none() {
                                 match ack_local.read().as_ref() {
@@ -1549,7 +2230,7 @@ pub fn DocRecord(
                             } else {
                                 ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
                             };
-                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh)
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh, &support_view_now, &support_note_now, on_support_note, on_support, on_retry_support, &evidence_view_now, &support_sets_now, on_load_evidence, on_toggle_set)
                         },
                     View::Ready(None) => not_found("Document not found"),
                 }

@@ -3,11 +3,12 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountRef, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort, Invoice,
-    InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
-    JournalLineDraft, JournalPage, PeriodRef, Voided, command_key, create_key, draft_totals,
-    edit_key, minor_text, parse_fx_micros, parse_minor, valid_date, validate_journal,
-    validate_journal_edit,
+    command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros, parse_minor,
+    reconcile_key, reverse_key, valid_date, validate_journal, validate_journal_edit, AccountRef,
+    BankPage, BankTransaction, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort,
+    Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
+    JournalLineDraft, JournalPage, PaymentCandidate, PeriodRef, Reconciled, ReversedJournal,
+    Voided,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -520,8 +521,7 @@ pub fn confirm_create(
     }
     if draft_totals(&submitted.lines) != Some((created.debit_minor, created.credit_minor)) {
         return Err(
-            "Confirmation mismatch: the confirmed totals do not match the prepared journal."
-                .into(),
+            "Confirmation mismatch: the confirmed totals do not match the prepared journal.".into(),
         );
     }
     if detail.journal.id != created.id {
@@ -603,6 +603,433 @@ pub fn correction_receipt_line(
         "Journal {number} corrected — server confirms status {} (version {}), total {}.",
         edited.status, edited.version, total
     )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReverseBasis {
+    pub version: i64,
+    pub entry_date: String,
+    pub currency: String,
+}
+
+pub fn reverse_basis(detail: &JournalDetail) -> Option<ReverseBasis> {
+    if detail.journal.state != "posted" {
+        return None;
+    }
+    if !matches!(
+        detail.source_type.as_deref(),
+        Some("manual" | "opening_import" | "reversal")
+    ) {
+        return None;
+    }
+    let version = detail.version?;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    if detail.lines.len() < 2 || !detail.balanced() {
+        return None;
+    }
+    let entry_date = detail.entry_date.clone()?;
+    if !valid_date(entry_date.trim()) {
+        return None;
+    }
+    Some(ReverseBasis {
+        version,
+        entry_date,
+        currency: detail.journal.currency.clone(),
+    })
+}
+
+pub fn can_reverse(detail: &JournalDetail) -> bool {
+    reverse_basis(detail).is_some()
+}
+
+pub fn reverse_note(detail: &JournalDetail) -> Option<String> {
+    if can_reverse(detail) {
+        None
+    } else if detail.journal.state == "reversed" {
+        Some("This journal was already reversed.".to_owned())
+    } else if detail.journal.state == "posted" {
+        Some(
+            "Only a balanced posted journal with a recorded version and entry date can be reversed here. Other journals are reversed at their originating document."
+                .to_owned(),
+        )
+    } else {
+        Some("Only posted journals can be reversed here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReverseDraft {
+    pub journal_id: String,
+    pub expected_version: i64,
+    pub period_id: String,
+    pub entry_date: String,
+    pub memo: Option<String>,
+    pub currency: String,
+    pub debit_minor: i64,
+    pub original_lines: Vec<JournalLine>,
+}
+
+pub fn build_reverse(
+    detail: &JournalDetail,
+    periods: &[PeriodRef],
+    period_id: &str,
+    entry_date: &str,
+    memo: &str,
+) -> Result<ReverseDraft, String> {
+    let Some(basis) = reverse_basis(detail) else {
+        return Err(reverse_note(detail)
+            .unwrap_or_else(|| "Refresh the journal, then reverse it again.".to_owned()));
+    };
+    let wanted_period = period_id.trim();
+    if wanted_period.is_empty() {
+        return Err("Choose an open period for the reversal.".into());
+    }
+    let Some(period) = periods.iter().find(|item| item.id == wanted_period) else {
+        return Err(
+            "That period is not open. Refresh the periods, then prepare the reversal again.".into(),
+        );
+    };
+    let wanted_date = entry_date.trim();
+    if !valid_date(wanted_date) {
+        return Err("Choose a valid reversal date.".into());
+    }
+    if wanted_date < basis.entry_date.as_str() {
+        return Err(format!(
+            "The reversal date cannot be before the original entry date ({}).",
+            basis.entry_date
+        ));
+    }
+    if !valid_date(period.start_date.trim())
+        || !valid_date(period.end_date.trim())
+        || wanted_date < period.start_date.trim()
+        || wanted_date > period.end_date.trim()
+    {
+        return Err(format!(
+            "Choose a reversal date inside the selected period ({} to {}).",
+            period.start_date, period.end_date
+        ));
+    }
+    let memo = memo.trim();
+    Ok(ReverseDraft {
+        journal_id: detail.journal.id.clone(),
+        expected_version: basis.version,
+        period_id: wanted_period.to_owned(),
+        entry_date: wanted_date.to_owned(),
+        memo: if memo.is_empty() {
+            None
+        } else {
+            Some(memo.to_owned())
+        },
+        currency: basis.currency,
+        debit_minor: detail.debit_total,
+        original_lines: detail.lines.clone(),
+    })
+}
+
+pub fn reverse_notice(
+    reversed: &ReversedJournal,
+    number: &str,
+    debit_minor: i64,
+    currency: &str,
+) -> String {
+    format!(
+        "Journal {number} reversed — server confirms reversal journal {} for the original journal, total {}.",
+        reversed.reversal_journal_id,
+        money(debit_minor, currency)
+    )
+}
+
+pub fn confirm_reverse(
+    reversed: &ReversedJournal,
+    draft: &ReverseDraft,
+    original_found: &JournalDetail,
+    reversal_found: &JournalDetail,
+) -> Result<(), String> {
+    if reversed.reversed_journal_id != draft.journal_id {
+        return Err(
+            "Confirmation mismatch: the confirmed reversal is for a different journal.".into(),
+        );
+    }
+    if original_found.journal.id != draft.journal_id {
+        return Err("Confirmation mismatch: the journal record is a different journal.".into());
+    }
+    if original_found.journal.state != "reversed" {
+        return Err("Confirmation mismatch: the journal record is not reversed.".into());
+    }
+    let wanted_version = draft
+        .expected_version
+        .checked_add(1)
+        .ok_or("Confirmation mismatch: the journal version overflowed.")?;
+    if original_found.version != Some(wanted_version) {
+        return Err("Confirmation mismatch: the journal record version differs.".into());
+    }
+    if reversal_found.journal.id != reversed.reversal_journal_id {
+        return Err("Confirmation mismatch: the reversal record is a different journal.".into());
+    }
+    if reversal_found.journal.state != "posted" {
+        return Err("Confirmation mismatch: the reversal record is not posted.".into());
+    }
+    if !reversal_found
+        .journal
+        .currency
+        .eq_ignore_ascii_case(&draft.currency)
+    {
+        return Err("Confirmation mismatch: the reversal record currency differs.".into());
+    }
+    if reversal_found.lines.len() < 2
+        || !reversal_found.balanced()
+        || reversal_found.debit_total != draft.debit_minor
+        || reversal_found.credit_total != draft.debit_minor
+    {
+        return Err(
+            "Confirmation mismatch: the reversal record totals do not match the original journal."
+                .into(),
+        );
+    }
+    let inverse = reversal_found.lines.len() == draft.original_lines.len()
+        && reversal_found
+            .lines
+            .iter()
+            .zip(draft.original_lines.iter())
+            .all(|(found, sent)| {
+                found.account_id == sent.account_id
+                    && found.description == sent.description
+                    && found.debit_minor == sent.credit_minor
+                    && found.credit_minor == sent.debit_minor
+            });
+    if !inverse {
+        return Err(
+            "Confirmation mismatch: the reversal record lines are not the exact inverse.".into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedReverse {
+    input: ReverseDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReverseAttempt {
+    key: String,
+    input: ReverseDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReverseReceipt {
+    reversed: ReversedJournal,
+    input: ReverseDraft,
+}
+
+fn held_reverse_uncertain(
+    held: Option<&PreparedReverse>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_reverse_line(held: &PreparedReverse) -> String {
+    format!(
+        "Result unknown: this reversal may already have applied. Try again resends exactly this reversal (total {}) under the same reference, so it cannot post twice. Terms are locked until this resolves — reopen this journal to see whether it landed before changing anything.",
+        money(held.input.debit_minor, &held.input.currency)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconcileDraft {
+    pub transaction_id: String,
+    pub expected_version: i64,
+    pub matched_id: String,
+    pub proof: String,
+}
+
+pub fn bank_row(txn: &BankTransaction) -> Row {
+    let title = if txn.external_id.trim().is_empty() {
+        txn.id.clone()
+    } else {
+        txn.external_id.clone()
+    };
+    Row {
+        id: txn.id.clone(),
+        title,
+        sub: join_bits(&[&txn.transaction_date, &txn.description, &txn.match_status]),
+        amount: money(txn.amount_minor, &txn.currency),
+    }
+}
+
+pub fn bank_rows(page: &BankPage) -> Vec<Row> {
+    page.items.iter().map(bank_row).collect()
+}
+
+pub fn can_reconcile_txn(txn: &BankTransaction) -> bool {
+    txn.version >= 1 && matches!(txn.match_status.as_str(), "unmatched" | "proposed")
+}
+
+pub fn txn_note(txn: &BankTransaction) -> Option<String> {
+    if can_reconcile_txn(txn) {
+        None
+    } else if txn.match_status == "matched" {
+        Some("This bank row is already matched.".to_owned())
+    } else if txn.match_status == "ignored" {
+        Some("This bank row is ignored and cannot be matched.".to_owned())
+    } else {
+        Some("Only unmatched or proposed bank rows can be reconciled here.".to_owned())
+    }
+}
+
+pub fn candidate_signed_minor(candidate: &PaymentCandidate) -> Option<i64> {
+    if candidate.kind == "receipt" {
+        Some(candidate.amount_minor)
+    } else {
+        candidate
+            .amount_minor
+            .checked_sub(candidate.withheld_minor)
+            .map(|value| -value)
+    }
+}
+
+pub fn candidate_block(txn: &BankTransaction, candidate: &PaymentCandidate) -> Option<String> {
+    if !matches!(candidate.status.as_str(), "released" | "settled") {
+        return Some("Payment is not released or settled.".to_owned());
+    }
+    if candidate.currency != txn.currency {
+        return Some("Payment currency differs from this bank row.".to_owned());
+    }
+    if candidate.bank_account.as_deref() != Some(txn.bank_account.as_str()) {
+        return Some("Payment uses a different bank account.".to_owned());
+    }
+    if candidate_signed_minor(candidate) != Some(txn.amount_minor) {
+        return Some("Payment amount does not match this bank row.".to_owned());
+    }
+    None
+}
+
+pub fn build_reconcile(
+    txn: &BankTransaction,
+    candidates: &[PaymentCandidate],
+    matched_id: &str,
+    proof: &str,
+) -> Result<ReconcileDraft, String> {
+    if !can_reconcile_txn(txn) {
+        return Err(txn_note(txn)
+            .unwrap_or_else(|| "Refresh the bank row, then reconcile it again.".to_owned()));
+    }
+    let wanted = matched_id.trim();
+    if wanted.is_empty() {
+        return Err("Choose a released payment to match.".into());
+    }
+    let Some(found) = candidates.iter().find(|candidate| candidate.id == wanted) else {
+        return Err("That payment is no longer available to match. Refresh the bank row.".into());
+    };
+    if let Some(block) = candidate_block(txn, found) {
+        return Err(block);
+    }
+    if proof.trim().is_empty() {
+        return Err("Add review evidence for this match.".into());
+    }
+    Ok(ReconcileDraft {
+        transaction_id: txn.id.clone(),
+        expected_version: txn.version,
+        matched_id: wanted.to_owned(),
+        proof: proof.trim().to_owned(),
+    })
+}
+
+pub fn reconcile_notice(reconciled: &Reconciled) -> String {
+    format!(
+        "Bank row matched — server confirms status {} (version {}), matched payment {}.",
+        reconciled.status, reconciled.version, reconciled.matched_id
+    )
+}
+
+pub fn confirm_reconcile(
+    reconciled: &Reconciled,
+    draft: &ReconcileDraft,
+    found: &BankTransaction,
+) -> Result<(), String> {
+    if reconciled.id != draft.transaction_id {
+        return Err(
+            "Confirmation mismatch: the confirmed match is for a different bank row.".into(),
+        );
+    }
+    if reconciled.matched_id != draft.matched_id {
+        return Err("Confirmation mismatch: the confirmed payment differs.".into());
+    }
+    if draft.expected_version.checked_add(1) != Some(reconciled.version) {
+        return Err("Confirmation mismatch: the confirmed version differs.".into());
+    }
+    if found.id != reconciled.id {
+        return Err("Confirmation mismatch: the bank record is a different bank row.".into());
+    }
+    if found.match_status != "matched" {
+        return Err("Confirmation mismatch: the bank record is not matched.".into());
+    }
+    if found.version != reconciled.version {
+        return Err("Confirmation mismatch: the bank record version differs.".into());
+    }
+    if found.matched_type.as_deref() != Some("payment") {
+        return Err("Confirmation mismatch: the bank record match type differs.".into());
+    }
+    if found.matched_id.as_deref() != Some(draft.matched_id.as_str()) {
+        return Err("Confirmation mismatch: the bank record payment differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedReconcile {
+    input: ReconcileDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReconcileAttempt {
+    key: String,
+    input: ReconcileDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReconcileReceipt {
+    reconciled: Reconciled,
+    input: ReconcileDraft,
+}
+
+fn held_reconcile_uncertain(
+    held: Option<&PreparedReconcile>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_reconcile_line(held: &PreparedReconcile) -> String {
+    format!(
+        "Result unknown: this match may already have applied. Try again resends exactly this match (payment {}) under the same reference, so it cannot match twice. Terms are locked until this resolves — check the bank list, or reload, to see whether it landed before changing anything.",
+        held.input.matched_id
+    )
+}
+
+#[derive(Clone)]
+struct BankPort(Arc<dyn FinancePort>);
+
+impl PartialEq for BankPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn BankReconcileView(port: BankPort) -> Element {
+    BankReconcileForm(port.0)
 }
 
 #[component]
@@ -773,6 +1200,9 @@ fn InvoiceVoid(port: Arc<dyn FinancePort>, detail: InvoiceDetail, done: Callback
     let asking = *confirm.read();
     let version = detail.version;
     let submit = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
         let id = current_id.clone();
         let mut a = attempt;
         a.set(Some(Attempt {
@@ -1181,7 +1611,8 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                             prepared.set(Some(Prepared { input, key }));
                             prep_error.set(None);
                             failed.set(None);
-                            notice.set(None); receipt.set(None);
+                            notice.set(None);
+                            receipt.set(None);
                         }
                         None => {
                             prep_error.set(Some(
@@ -1937,9 +2368,7 @@ fn JournalCorrectionForm(
                     ));
                     prepared.set(None);
                 } else {
-                    match erpx_client::new_intent_nonce()
-                        .and_then(|nonce| edit_key(&nonce))
-                    {
+                    match erpx_client::new_intent_nonce().and_then(|nonce| edit_key(&nonce)) {
                         Some(key) => {
                             prepared.set(Some(PreparedEdit {
                                 input,
@@ -2337,6 +2766,1016 @@ fn JournalCorrectionForm(
     }
 }
 
+#[derive(Clone)]
+struct ReversalPort(Arc<dyn FinancePort>);
+
+impl PartialEq for ReversalPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn JournalReversalView(port: ReversalPort, detail: JournalDetail, done: Callback<()>) -> Element {
+    match reverse_basis(&detail) {
+        Some(basis) => JournalReversalForm(port.0, detail, basis, done),
+        None => match reverse_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn JournalReversalForm(
+    port: Arc<dyn FinancePort>,
+    detail: JournalDetail,
+    basis: ReverseBasis,
+    done: Callback<()>,
+) -> Element {
+    let journal_number = detail.journal.number.clone();
+    let first = port.clone();
+    let periods_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_periods().await }
+    });
+    let mut period_sel = use_signal(String::new);
+    let mut entry_date = use_signal(|| basis.entry_date.clone());
+    let mut memo_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedReverse>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<ReverseAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<ReverseReceipt>);
+    let reverse_port = port.clone();
+    let reverse_res = use_resource(move || {
+        let p = reverse_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.reverse_journal(
+                        &a.input.journal_id,
+                        &a.input.period_id,
+                        &a.input.entry_date,
+                        a.input.memo.as_deref().unwrap_or(""),
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*reverse_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(reversed) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(ReverseReceipt {
+                    reversed,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => {
+                    let result = async {
+                        let original = p
+                            .get_journal_detail(&found.reversed.reversed_journal_id)
+                            .await?;
+                        let reversal = p
+                            .get_journal_detail(&found.reversed.reversal_journal_id)
+                            .await?;
+                        Ok::<_, FinanceError>((original, reversal))
+                    }
+                    .await;
+                    Some(result)
+                }
+                None => None,
+            }
+        }
+    });
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods_res;
+        r.restart();
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let periods_got = periods_res.read();
+    let (periods_now, periods_error, periods_waiting): (
+        Vec<PeriodRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*periods_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let period_now = period_sel.read().clone();
+    let entry_now = entry_date.read().clone();
+    let memo_now = memo_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = prepared_now.is_some()
+        && (*latched_uncertain.read()
+            || held_reverse_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
+    let locked = busy || uncertain || receipt_now.is_some();
+    let can_prepare = prepared_now.is_none() && receipt_now.is_none();
+    let detail_prep = detail.clone();
+    let periods_known = periods_now.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read()
+                || held_reverse_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            if let Some(held_item) = &held_now {
+                prep_error.set(Some(uncertain_reverse_line(held_item)));
+            }
+            return;
+        }
+        let built = build_reverse(
+            &detail_prep,
+            &periods_known,
+            &period_sel.read().clone(),
+            &entry_date.read().clone(),
+            &memo_in.read().clone(),
+        );
+        match built {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| reverse_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedReverse { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(ReverseAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Reverse this posted journal" }
+            p { class: "fin-muted", "Reversing posts a new journal with every line inverted exactly as recorded — debits become credits and credits become debits, with no retranslation. The original journal ({journal_number}, version {basis.version}, total {money(detail.debit_total, &basis.currency)}) is marked reversed. Choose the open period and entry date for the reversal journal; the server checks your permission." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This journal was reversed below. Reopen it to see its current record." }
+            }
+            label { class: "fin-label", r#for: "fin-reverse-period", "Reversal period" }
+            if periods_waiting {
+                p { class: "fin-muted", "Loading periods…" }
+            }
+            if let Some(error) = &periods_error {
+                {fail_block(error, retry_periods)}
+            }
+            if !periods_waiting && periods_error.is_none() {
+                select {
+                    id: "fin-reverse-period",
+                    class: "fin-select",
+                    value: "{period_now}",
+                    disabled: locked,
+                    onchange: move |event| {
+                        period_sel.set(event.value());
+                        prepared.set(None);
+                        prep_error.set(None);
+                        failed.set(None);
+                    },
+                    option { value: "", "Choose an open period" }
+                    for period in periods_now.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} to {period.end_date}" }
+                    }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-reverse-entry-date", "Reversal entry date" }
+                    input {
+                        id: "fin-reverse-entry-date",
+                        class: "fin-input",
+                        r#type: "date",
+                        value: "{entry_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            entry_date.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                    }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-reverse-memo", "Memo (optional)" }
+                    input {
+                        id: "fin-reverse-memo",
+                        class: "fin-input",
+                        value: "{memo_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            memo_in.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                        onkeydown: move |event| {
+                            if event.key() == Key::Named(NamedKey::Enter) && can_prepare {
+                                event.prevent_default();
+                                prepare_cb.call(());
+                            }
+                        },
+                    }
+                    p { class: "fin-muted", "Left blank, the server records “Reversal of {journal_number}”." }
+                }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if prepared_now.is_none() && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn",
+                        disabled: busy || periods_waiting || periods_error.is_some(),
+                        onclick: move |_| prepare_cb.call(()),
+                        "Prepare reversal"
+                    }
+                }
+            }
+            if busy {
+                p { class: "fin-muted", role: "status", aria_live: "polite", "Sending reversal request…" }
+            }
+            if let Some(current) = &prepared_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Prepared reversal" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Journal" } dd { "{journal_number}" } }
+                        div { class: "fin-field", dt { "Reversal period" } dd { "{current.input.period_id}" } }
+                        div { class: "fin-field", dt { "Reversal entry date" } dd { "{current.input.entry_date}" } }
+                        div { class: "fin-field", dt { "Memo" } dd { if let Some(memo) = &current.input.memo { "{memo}" } else { "Reversal of {journal_number}" } } }
+                        div { class: "fin-field", dt { "Total debit" } dd { "{money(current.input.debit_minor, &current.input.currency)}" } }
+                        div { class: "fin-field", dt { "Total credit" } dd { "{money(current.input.debit_minor, &current.input.currency)}" } }
+                        div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                    }
+                    p { class: "fin-muted", "Reversing uses the secure reference held for this prepared reversal. Editing any field discards it — prepare again to mint a new reference." }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy,
+                            onclick: move |_| submit_cb.call(()),
+                            if busy { "Reversing…" } else { "Reverse journal" }
+                        }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if *failed_key == current.key {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                if uncertain {
+                                    p { class: "fin-muted", "{uncertain_reverse_line(current)}" }
+                                } else {
+                                    p { class: "fin-muted", "The server rejected this reversal, so the journal is unchanged. Try again resends exactly this reversal under the same reference; editing any field discards it." }
+                                }
+                                div { class: "fin-void-actions",
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        disabled: busy,
+                                        onclick: move |_| submit_cb.call(()),
+                                        "Try again"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Reversal confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{reverse_notice(&current_receipt.reversed, &journal_number, current_receipt.input.debit_minor, &current_receipt.input.currency)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{journal_number}" } }
+                        div { class: "fin-field", dt { "Reversal journal" } dd { "{current_receipt.reversed.reversal_journal_id}" } }
+                        div { class: "fin-field", dt { "Total debit" } dd { "{money(current_receipt.input.debit_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Total credit" } dd { "{money(current_receipt.input.debit_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Reversal period" } dd { "{current_receipt.input.period_id}" } }
+                        div { class: "fin-field", dt { "Reversal entry date" } dd { "{current_receipt.input.entry_date}" } }
+                        div { class: "fin-field", dt { "Memo" } dd { if let Some(memo) = &current_receipt.input.memo { "{memo}" } else { "Reversal of {journal_number}" } } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the journal records…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The reversal was confirmed, but its records could not be re-read ({error_line(error)}). Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok((None, _)))) | Some(Some(Ok((_, None)))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The reversal was confirmed, but a journal could not be found on re-read. Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok((Some(original_found), Some(reversal_found))))) => match confirm_reverse(&current_receipt.reversed, &current_receipt.input, original_found, reversal_found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the original journal is reversed and the reversal journal carries the exact inverse lines." }
+                                JournalDetailView { detail: reversal_found.clone() }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this journal before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
+    let mut list_tick = use_signal(|| 0u64);
+    let mut picked = use_signal(|| None::<String>);
+    let mut candidate_sel = use_signal(String::new);
+    let mut proof_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedReconcile>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<ReconcileAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<ReconcileReceipt>);
+    let mut page_cursor = use_signal(|| None::<String>);
+    let mut cursor_ready = use_signal(|| false);
+    let mut more_items = use_signal(Vec::<BankTransaction>::new);
+    let mut more_req = use_signal(|| None::<String>);
+    let mut more_tick = use_signal(|| 0u64);
+    let mut more_error = use_signal(|| None::<FinanceError>);
+    let first = port.clone();
+    let list_res = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _run = list_tick.read();
+            p.list_bank_transactions(None).await
+        }
+    });
+    use_effect(move || {
+        if *cursor_ready.read() {
+            return;
+        }
+        if let Some(Ok(page)) = &*list_res.read() {
+            let next = page.next_cursor.clone();
+            page_cursor.set(next);
+            cursor_ready.set(true);
+        }
+    });
+    let more_port = port.clone();
+    let more_res = use_resource(move || {
+        let p = more_port.clone();
+        async move {
+            let _run = more_tick.read();
+            match more_req.read().clone() {
+                Some(cursor) => Some((
+                    cursor.clone(),
+                    p.list_bank_transactions(Some(&cursor)).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = more_req.read().clone() else {
+            return;
+        };
+        let outcome = (*more_res.read()).clone().flatten();
+        let Some((came_cursor, result)) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        more_req.set(None);
+        match result {
+            Ok(page) => {
+                let mut seen: Vec<String> = Vec::new();
+                if let Some(Ok(first_page)) = &*list_res.read() {
+                    seen.extend(first_page.items.iter().map(|txn| txn.id.clone()));
+                }
+                seen.extend(more_items.read().iter().map(|txn| txn.id.clone()));
+                let mut merged = more_items.read().clone();
+                for item in page.items {
+                    if !seen.contains(&item.id) {
+                        seen.push(item.id.clone());
+                        merged.push(item);
+                    }
+                }
+                more_items.set(merged);
+                page_cursor.set(page.next_cursor);
+                more_error.set(None);
+            }
+            Err(error) => {
+                more_error.set(Some(error));
+            }
+        }
+    });
+    let cand_port = port.clone();
+    let cand_res = use_resource(move || {
+        let p = cand_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some(p.get_bank_match(&id).await),
+                None => None,
+            }
+        }
+    });
+    let rec_port = port.clone();
+    let rec_res = use_resource(move || {
+        let p = rec_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.reconcile_bank(
+                        &a.input.transaction_id,
+                        a.input.expected_version,
+                        &a.input.matched_id,
+                        &a.input.proof,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*rec_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(reconciled) => {
+                let confirmed = reconciled.id == current.input.transaction_id
+                    && reconciled.matched_id == current.input.matched_id
+                    && current.input.expected_version.checked_add(1) == Some(reconciled.version);
+                if confirmed {
+                    latched_uncertain.set(false);
+                    receipt.set(Some(ReconcileReceipt {
+                        reconciled,
+                        input: current.input.clone(),
+                    }));
+                    prepared.set(None);
+                    failed.set(None);
+                    prep_error.set(None);
+                    picked.set(None);
+                    candidate_sel.set(String::new());
+                    proof_in.set(String::new());
+                    more_items.set(Vec::new());
+                    more_req.set(None);
+                    more_error.set(None);
+                    page_cursor.set(None);
+                    cursor_ready.set(false);
+                    let next_tick = list_tick.read().saturating_add(1);
+                    list_tick.set(next_tick);
+                } else {
+                    latched_uncertain.set(true);
+                    failed.set(Some((
+                        current.key.clone(),
+                        FinanceError::Unavailable(
+                            "The server confirmation did not match the prepared match, so nothing was shown as matched. Check the bank list, or reload, to see whether it landed before changing anything."
+                                .into(),
+                        ),
+                    )));
+                }
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_bank_match(&found.input.transaction_id).await),
+                None => None,
+            }
+        }
+    });
+    let picked_now = picked.read().clone();
+    let candidate_now = candidate_sel.read().clone();
+    let proof_now = proof_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = prepared_now.is_some()
+        && (*latched_uncertain.read()
+            || held_reconcile_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
+    let locked = busy || uncertain;
+    let can_prepare = prepared_now.is_none();
+    let more_busy = more_req.read().is_some();
+    let list_got = list_res.read();
+    let (first_items, first_cursor, list_error, list_waiting): (
+        Vec<BankTransaction>,
+        Option<String>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*list_got).as_ref()) {
+        View::Ready(page) => (page.items.clone(), page.next_cursor.clone(), None, false),
+        View::Fail(error) => (Vec::new(), None, Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, None, true),
+    };
+    let cursor_now = page_cursor.read().clone().or(first_cursor);
+    let more_now = more_items.read().clone();
+    let more_error_now = more_error.read().clone();
+    let cand_got = cand_res.read();
+    let receipt_got = receipt_res.read();
+    let retry_list = Callback::new(move |_: ()| {
+        more_items.set(Vec::new());
+        more_req.set(None);
+        more_error.set(None);
+        page_cursor.set(None);
+        cursor_ready.set(false);
+        let next_tick = list_tick.read().saturating_add(1);
+        list_tick.set(next_tick);
+    });
+    let load_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let mut cursor = page_cursor.read().clone();
+        if cursor.is_none() {
+            if let Some(Ok(page)) = &*list_res.read() {
+                cursor = page.next_cursor.clone();
+            }
+        }
+        let Some(cursor) = cursor else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
+    let retry_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let Some(cursor) = page_cursor.read().clone() else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
+    let retry_candidates = Callback::new(move |_: ()| {
+        let mut r = cand_res;
+        r.restart();
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read()
+                || held_reconcile_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            if let Some(held_item) = &held_now {
+                prep_error.set(Some(uncertain_reconcile_line(held_item)));
+            }
+            return;
+        }
+        let found = match (*cand_res.read()).clone() {
+            Some(Some(Ok(found))) => Some(found),
+            _ => None,
+        };
+        let Some(found) = found else {
+            prep_error.set(Some("Choose a bank row first.".into()));
+            prepared.set(None);
+            return;
+        };
+        if picked.read().as_deref() != Some(found.selected.id.as_str()) {
+            prep_error.set(Some("Choose a bank row first.".into()));
+            prepared.set(None);
+            return;
+        }
+        match build_reconcile(
+            &found.selected,
+            &found.payments,
+            &candidate_sel.read().clone(),
+            &proof_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| reconcile_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedReconcile { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(ReconcileAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let all_rows: Vec<Row> = first_items
+        .iter()
+        .chain(more_now.iter())
+        .map(bank_row)
+        .collect();
+    rsx! {
+        div {
+            section { class: "fin-card", aria_label: "Bank reconciliation",
+                h2 { class: "fin-h2", "Bank reconciliation" }
+                p { class: "fin-muted", "Match an unmatched bank row to a released or settled payment. The server checks your finance.approve permission and requires the exact amount, currency and bank account." }
+                if list_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !list_waiting && list_error.is_none() && all_rows.is_empty() {
+                    div { class: "fin-empty",
+                        p { class: "fin-empty-title", "No unmatched bank rows" }
+                        p { class: "fin-muted", "Unmatched statement rows will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "fin-rows",
+                    for row in all_rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if picked_now.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                            aria_pressed: if picked_now.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            disabled: locked,
+                            onclick: move |_| {
+                                if attempt.read().is_some() {
+                                    return;
+                                }
+                                picked.set(Some(row.id.clone()));
+                                candidate_sel.set(String::new());
+                                proof_in.set(String::new());
+                                prepared.set(None);
+                                prep_error.set(None);
+                                failed.set(None);
+                                receipt.set(None);
+                            },
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if cursor_now.is_some() || more_busy {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: more_busy || locked,
+                            onclick: move |_| load_more.call(()),
+                            if more_busy { "Loading more bank rows…" } else { "Load more bank rows" }
+                        }
+                    }
+                }
+                if let Some(error) = &more_error_now {
+                    {fail_block(error, retry_more)}
+                }
+            }
+            if picked_now.is_some() {
+                section { class: "fin-card", aria_label: "Bank row match",
+                    h2 { class: "fin-h2", "Match bank row" }
+                    match (*cand_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(None) => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(Some(Err(error))) => fail_block(error, retry_candidates),
+                        Some(Some(Ok(found))) => {
+                            let selected = &found.selected;
+                            let wrong = picked_now.as_ref() != Some(&selected.id);
+                            let note = txn_note(selected);
+                            let desc = if selected.description.trim().is_empty() {
+                                "—".to_owned()
+                            } else {
+                                selected.description.clone()
+                            };
+                            let candidate_rows: Vec<(PaymentCandidate, String)> = found
+                                .payments
+                                .iter()
+                                .map(|payment| {
+                                    let signed = candidate_signed_minor(payment)
+                                        .map(|value| money(value, &payment.currency))
+                                        .unwrap_or_default();
+                                    let bank = payment.bank_account.clone().unwrap_or_default();
+                                    let mut sub = join_bits(&[
+                                        &payment.kind,
+                                        &payment.payment_date,
+                                        &payment.status,
+                                        &bank,
+                                        &signed,
+                                    ]);
+                                    if let Some(block) = candidate_block(selected, payment) {
+                                        sub = format!("{sub} · {block}");
+                                    }
+                                    (payment.clone(), sub)
+                                })
+                                .collect();
+                            let prepared_payment = prepared_now.as_ref().map(|held| {
+                                found
+                                    .payments
+                                    .iter()
+                                    .find(|payment| payment.id == held.input.matched_id)
+                                    .map(|payment| payment.number.clone())
+                                    .unwrap_or_else(|| held.input.matched_id.clone())
+                            });
+                            if wrong {
+                                rsx! { p { class: "fin-muted", "Loading…" } }
+                            } else {
+                                rsx! {
+                                    dl { class: "fin-fields",
+                                        div { class: "fin-field", dt { "External ID" } dd { "{selected.external_id}" } }
+                                        div { class: "fin-field", dt { "Statement" } dd { "{selected.statement_number}" } }
+                                        div { class: "fin-field", dt { "Date" } dd { "{selected.transaction_date}" } }
+                                        div { class: "fin-field", dt { "Description" } dd { "{desc}" } }
+                                        div { class: "fin-field", dt { "Amount" } dd { "{money(selected.amount_minor, &selected.currency)}" } }
+                                        div { class: "fin-field", dt { "Match status" } dd { "{selected.match_status}" } }
+                                        div { class: "fin-field", dt { "Version" } dd { "{selected.version}" } }
+                                    }
+                                    if let Some(message) = &note {
+                                        p { class: "fin-muted", "{message}" }
+                                    }
+                                    label { class: "fin-label", "Released payment" }
+                                    if candidate_rows.is_empty() {
+                                        p { class: "fin-muted", "No released or settled payments are waiting to be matched." }
+                                    }
+                                    div { class: "fin-rows",
+                                        for (entry, sub) in candidate_rows.clone() {
+                                            button {
+                                                key: "{entry.id}",
+                                                class: if candidate_now == entry.id { "fin-row fin-row-active" } else { "fin-row" },
+                                                aria_pressed: if candidate_now == entry.id { "true" } else { "false" },
+                                                disabled: locked,
+                                                onclick: move |_| {
+                                                    if attempt.read().is_some() {
+                                                        return;
+                                                    }
+                                                    candidate_sel.set(entry.id.clone());
+                                                    prepared.set(None);
+                                                    prep_error.set(None);
+                                                    failed.set(None);
+                                                },
+                                                span {
+                                                    span { class: "fin-row-title", "{entry.number}" }
+                                                    span { class: "fin-row-sub", "{sub}" }
+                                                }
+                                                span { class: "fin-row-amount", "{money(entry.amount_minor, &entry.currency)}" }
+                                            }
+                                        }
+                                    }
+                                    label { class: "fin-label", r#for: "fin-bank-proof", "Review evidence" }
+                                    input {
+                                        id: "fin-bank-proof",
+                                        class: "fin-input",
+                                        value: "{proof_now}",
+                                        disabled: locked,
+                                        oninput: move |event| {
+                                            proof_in.set(event.value());
+                                            prepared.set(None);
+                                            prep_error.set(None);
+                                            failed.set(None);
+                                        },
+                                        onkeydown: move |event| {
+                                            if event.key() == Key::Named(NamedKey::Enter) && can_prepare {
+                                                event.prevent_default();
+                                                prepare_cb.call(());
+                                            }
+                                        },
+                                    }
+                                    p { class: "fin-muted", "Evidence for this match, for example the statement reference you checked." }
+                                    if let Some(message) = &prep_error_now {
+                                        p { class: "fin-error", role: "alert", "{message}" }
+                                    }
+                                    if prepared_now.is_none() {
+                                        div { class: "fin-void-actions",
+                                            button {
+                                                class: "fin-btn",
+                                                disabled: busy || locked,
+                                                onclick: move |_| prepare_cb.call(()),
+                                                "Prepare match"
+                                            }
+                                        }
+                                    }
+                                    if busy {
+                                        p { class: "fin-muted", role: "status", aria_live: "polite", "Sending match request…" }
+                                    }
+                                    if let Some(current) = &prepared_now {
+                                        div { class: "fin-void",
+                                            p { class: "fin-void-title", "Prepared match" }
+                                            dl { class: "fin-fields",
+                                                div { class: "fin-field", dt { "Bank row" } dd { "{selected.external_id}" } }
+                                                div { class: "fin-field", dt { "Statement" } dd { "{selected.statement_number}" } }
+                                                div { class: "fin-field", dt { "Bank amount" } dd { "{money(selected.amount_minor, &selected.currency)}" } }
+                                                div { class: "fin-field", dt { "Payment" } dd { "{prepared_payment.clone().unwrap_or_default()}" } }
+                                                div { class: "fin-field", dt { "Review evidence" } dd { "{current.input.proof}" } }
+                                                div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                                            }
+                                            p { class: "fin-muted", "Matching uses the secure reference held for this prepared match. Editing any field discards it — prepare again to mint a new reference." }
+                                            div { class: "fin-void-actions",
+                                                button {
+                                                    class: "fin-btn",
+                                                    disabled: busy,
+                                                    onclick: move |_| submit_cb.call(()),
+                                                    if busy { "Reconciling…" } else { "Reconcile bank row" }
+                                                }
+                                            }
+                                            if let Some((failed_key, error)) = &failed_now {
+                                                if *failed_key == current.key {
+                                                    div { class: "fin-void-fail",
+                                                        p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                                        if uncertain {
+                                                            p { class: "fin-muted", "{uncertain_reconcile_line(current)}" }
+                                                        } else {
+                                                            p { class: "fin-muted", "The server rejected this match, so the bank row is unchanged. Try again resends exactly this match under the same reference; editing any field discards it." }
+                                                        }
+                                                        div { class: "fin-void-actions",
+                                                            button {
+                                                                class: "fin-btn fin-btn-ghost",
+                                                                disabled: busy,
+                                                                onclick: move |_| submit_cb.call(()),
+                                                                "Try again"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                section { class: "fin-card", aria_label: "Match confirmed",
+                    h2 { class: "fin-h2", "Match confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{reconcile_notice(&current_receipt.reconciled)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Bank row" } dd { "{current_receipt.input.transaction_id}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.reconciled.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.reconciled.version}" } }
+                        div { class: "fin-field", dt { "Matched payment" } dd { "{current_receipt.input.matched_id}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the bank record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The match was confirmed, but the bank record could not be re-read ({error_line(error)}). Check the bank list before doing anything else with this row." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_reconcile(&current_receipt.reconciled, &current_receipt.input, &found.selected) {
+                            Ok(()) => rsx! { p { class: "fin-balance-ok", role: "status", "Verified — the bank record shows this payment matched." } },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Check the bank list before doing anything else with this row." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -2373,6 +3812,7 @@ pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     span { class: "fin-tile-caption", "{jou_caption}" }
                 }
             }
+            BankReconcileView { port: BankPort(port.clone()) }
         }
     }
 }
@@ -2611,7 +4051,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                         View::Ready(None) => not_found("Journal not found"),
                     }
                 }
@@ -2664,10 +4104,21 @@ pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                     View::Ready(None) => not_found("Journal not found"),
                 }
             }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Bank reconciliation", &holding_slug)}
+            BankReconcileView { port: BankPort(port.clone()) }
         }
     }
 }
@@ -2874,19 +4325,17 @@ mod review_tests {
             form_line("acct-cash", "10.00", "10.00"),
             form_line("acct-sales", "", "10.00"),
         ];
-        assert!(
-            build_journal_draft(
-                "chart-1",
-                "period-1",
-                "2026-01-15",
-                "THB",
-                "",
-                "",
-                "THB",
-                &both
-            )
-            .is_err()
-        );
+        assert!(build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "THB",
+            "",
+            "",
+            "THB",
+            &both
+        )
+        .is_err());
         let open = vec![
             form_line("acct-cash", "10.00", ""),
             form_line("acct-sales", "", "9.99"),
@@ -2907,19 +4356,17 @@ mod review_tests {
             form_line("", "10.00", ""),
             form_line("acct-sales", "", "10.00"),
         ];
-        assert!(
-            build_journal_draft(
-                "chart-1",
-                "period-1",
-                "2026-01-15",
-                "THB",
-                "",
-                "",
-                "THB",
-                &no_account
-            )
-            .is_err()
-        );
+        assert!(build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "THB",
+            "",
+            "",
+            "THB",
+            &no_account
+        )
+        .is_err());
     }
 
     #[test]
@@ -3216,5 +4663,316 @@ mod review_tests {
             created_notice(&created, "USD"),
             "Journal J-1 created — server confirms status draft (version 1), total 100.00 USD · book currency THB."
         );
+    }
+
+    fn bank_txn(status: &str, version: i64, amount: i64) -> BankTransaction {
+        BankTransaction {
+            id: "bt1".to_owned(),
+            external_id: "EXT-9".to_owned(),
+            description: "Refund".to_owned(),
+            transaction_date: "2026-01-15".to_owned(),
+            amount_minor: amount,
+            currency: "THB".to_owned(),
+            match_status: status.to_owned(),
+            matched_type: None,
+            matched_id: None,
+            version,
+            bank_account: "bank-1".to_owned(),
+            statement_number: "S-1".to_owned(),
+        }
+    }
+
+    fn candidate(
+        kind: &str,
+        status: &str,
+        amount: i64,
+        withheld: i64,
+        currency: &str,
+        bank_account: Option<&str>,
+    ) -> PaymentCandidate {
+        PaymentCandidate {
+            id: "pay1".to_owned(),
+            number: "P-1".to_owned(),
+            kind: kind.to_owned(),
+            status: status.to_owned(),
+            payment_date: "2026-01-14".to_owned(),
+            amount_minor: amount,
+            withheld_minor: withheld,
+            currency: currency.to_owned(),
+            bank_account: bank_account.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn reconcile_gate_mirrors_server_predicate() {
+        assert!(can_reconcile_txn(&bank_txn("unmatched", 2, -5000)));
+        assert!(can_reconcile_txn(&bank_txn("proposed", 1, -5000)));
+        assert!(!can_reconcile_txn(&bank_txn("matched", 2, -5000)));
+        assert!(!can_reconcile_txn(&bank_txn("ignored", 2, -5000)));
+        assert!(!can_reconcile_txn(&bank_txn("unmatched", 0, -5000)));
+        let matched = bank_txn("matched", 2, -5000);
+        assert_eq!(
+            txn_note(&matched).as_deref(),
+            Some("This bank row is already matched.")
+        );
+    }
+
+    #[test]
+    fn candidate_block_uses_signed_amount_rules() {
+        let txn = bank_txn("unmatched", 2, -5000);
+        let payment = candidate("payment", "released", 6000, 1000, "THB", Some("bank-1"));
+        assert_eq!(candidate_signed_minor(&payment), Some(-5000));
+        assert_eq!(candidate_block(&txn, &payment), None);
+        let receipt = candidate("receipt", "settled", 5000, 0, "THB", Some("bank-1"));
+        assert_eq!(candidate_signed_minor(&receipt), Some(5000));
+        assert_eq!(
+            candidate_block(&txn, &receipt).as_deref(),
+            Some("Payment amount does not match this bank row.")
+        );
+        let draft = candidate("payment", "draft", 6000, 1000, "THB", Some("bank-1"));
+        assert_eq!(
+            candidate_block(&txn, &draft).as_deref(),
+            Some("Payment is not released or settled.")
+        );
+        let foreign = candidate("payment", "released", 6000, 1000, "USD", Some("bank-1"));
+        assert_eq!(
+            candidate_block(&txn, &foreign).as_deref(),
+            Some("Payment currency differs from this bank row.")
+        );
+        let other_bank = candidate("payment", "released", 6000, 1000, "THB", Some("bank-2"));
+        assert_eq!(
+            candidate_block(&txn, &other_bank).as_deref(),
+            Some("Payment uses a different bank account.")
+        );
+        let no_bank = candidate("payment", "released", 6000, 1000, "THB", None);
+        assert_eq!(
+            candidate_block(&txn, &no_bank).as_deref(),
+            Some("Payment uses a different bank account.")
+        );
+    }
+
+    #[test]
+    fn build_reconcile_requires_exact_candidate_and_proof() {
+        let txn = bank_txn("unmatched", 2, -5000);
+        let payment = candidate("payment", "released", 6000, 1000, "THB", Some("bank-1"));
+        let draft = build_reconcile(&txn, &[payment.clone()], "pay1", " Statement S-1 checked ")
+            .expect("draft");
+        assert_eq!(draft.transaction_id, "bt1");
+        assert_eq!(draft.expected_version, 2);
+        assert_eq!(draft.matched_id, "pay1");
+        assert_eq!(draft.proof, "Statement S-1 checked");
+        assert!(build_reconcile(&txn, &[payment.clone()], "pay1", "  ").is_err());
+        assert!(build_reconcile(&txn, &[payment.clone()], "other", "evidence").is_err());
+        assert!(build_reconcile(&txn, &[payment.clone()], "", "evidence").is_err());
+        let matched = bank_txn("matched", 2, -5000);
+        assert!(build_reconcile(&matched, &[payment], "pay1", "evidence").is_err());
+    }
+
+    #[test]
+    fn confirm_reconcile_requires_exact_re_read() {
+        let draft = ReconcileDraft {
+            transaction_id: "bt1".to_owned(),
+            expected_version: 2,
+            matched_id: "pay1".to_owned(),
+            proof: "Statement S-1 checked".to_owned(),
+        };
+        let reconciled = Reconciled {
+            id: "bt1".to_owned(),
+            status: "matched".to_owned(),
+            version: 3,
+            matched_type: "payment".to_owned(),
+            matched_id: "pay1".to_owned(),
+        };
+        let mut found = bank_txn("matched", 3, -5000);
+        found.matched_type = Some("payment".to_owned());
+        found.matched_id = Some("pay1".to_owned());
+        assert!(confirm_reconcile(&reconciled, &draft, &found).is_ok());
+        let mut open = found.clone();
+        open.match_status = "unmatched".to_owned();
+        assert!(confirm_reconcile(&reconciled, &draft, &open).is_err());
+        let mut stale = found.clone();
+        stale.version = 2;
+        assert!(confirm_reconcile(&reconciled, &draft, &stale).is_err());
+        let mut wrong_payment = found;
+        wrong_payment.matched_id = Some("pay2".to_owned());
+        let err = confirm_reconcile(&reconciled, &draft, &wrong_payment).expect_err("payment");
+        assert!(err.contains("payment"), "{err}");
+        let notice = reconcile_notice(&reconciled);
+        assert!(notice.contains("matched"), "{notice}");
+        assert!(notice.contains("pay1"), "{notice}");
+    }
+
+    #[test]
+    fn bank_row_renders_signed_amount() {
+        let row = bank_row(&bank_txn("unmatched", 2, -5000));
+        assert_eq!(row.title, "EXT-9");
+        assert_eq!(row.amount, "-50.00 THB");
+        assert!(row.sub.contains("2026-01-15"), "{}", row.sub);
+        assert!(row.sub.contains("unmatched"), "{}", row.sub);
+    }
+
+    fn open_periods() -> Vec<PeriodRef> {
+        vec![
+            PeriodRef {
+                id: "period-1".to_owned(),
+                name: "January".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-01-31".to_owned(),
+                state: "open".to_owned(),
+            },
+            PeriodRef {
+                id: "period-2".to_owned(),
+                name: "February".to_owned(),
+                start_date: "2026-02-01".to_owned(),
+                end_date: "2026-02-28".to_owned(),
+                state: "open".to_owned(),
+            },
+        ]
+    }
+
+    #[test]
+    fn reversal_gate_mirrors_server_predicate() {
+        let open = full_detail("posted", "manual", None, false, 3, balanced_lines());
+        assert!(can_reverse(&open));
+        assert_eq!(reverse_note(&open), None);
+        assert!(can_reverse(&full_detail(
+            "posted",
+            "opening_import",
+            None,
+            true,
+            3,
+            balanced_lines()
+        )));
+        assert!(can_reverse(&full_detail(
+            "posted",
+            "reversal",
+            Some("j0"),
+            false,
+            3,
+            balanced_lines()
+        )));
+        let draft = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        assert!(!can_reverse(&draft));
+        assert_eq!(
+            reverse_note(&draft).as_deref(),
+            Some("Only posted journals can be reversed here.")
+        );
+        let reversed = full_detail("reversed", "manual", None, false, 4, balanced_lines());
+        assert!(!can_reverse(&reversed));
+        assert_eq!(
+            reverse_note(&reversed).as_deref(),
+            Some("This journal was already reversed.")
+        );
+        assert!(!can_reverse(&full_detail(
+            "posted",
+            "invoice",
+            Some("inv-1"),
+            false,
+            3,
+            balanced_lines()
+        )));
+        assert!(!can_reverse(&full_detail(
+            "posted",
+            "manual",
+            None,
+            false,
+            3,
+            vec![
+                line("1000", "Cash", 10_000, 0),
+                line("4000", "Sales", 0, 9_000),
+            ]
+        )));
+        assert!(!can_reverse(&full_detail(
+            "posted",
+            "manual",
+            None,
+            false,
+            0,
+            balanced_lines()
+        )));
+    }
+
+    #[test]
+    fn build_reverse_requires_open_period_containing_date() {
+        let detail = full_detail("posted", "manual", None, false, 3, balanced_lines());
+        let periods = open_periods();
+        let draft = build_reverse(
+            &detail,
+            &periods,
+            " period-1 ",
+            "2026-01-15",
+            " Correction ",
+        )
+        .expect("draft");
+        assert_eq!(draft.journal_id, "j1");
+        assert_eq!(draft.expected_version, 3);
+        assert_eq!(draft.period_id, "period-1");
+        assert_eq!(draft.entry_date, "2026-01-15");
+        assert_eq!(draft.memo.as_deref(), Some("Correction"));
+        assert_eq!(draft.debit_minor, 10_000);
+        assert_eq!(draft.original_lines.len(), 2);
+        let bare = build_reverse(&detail, &periods, "period-2", "2026-02-01", "  ").expect("draft");
+        assert_eq!(bare.memo, None);
+        assert_eq!(bare.period_id, "period-2");
+        let outside =
+            build_reverse(&detail, &periods, "period-2", "2026-01-20", "").expect_err("outside");
+        assert!(outside.contains("inside the selected period"), "{outside}");
+        let closed =
+            build_reverse(&detail, &periods, "period-9", "2026-01-20", "").expect_err("closed");
+        assert!(closed.contains("not open"), "{closed}");
+        let early =
+            build_reverse(&detail, &periods, "period-1", "2026-01-14", "").expect_err("early");
+        assert!(early.contains("cannot be before"), "{early}");
+        assert!(build_reverse(&detail, &periods, "period-1", "2026-02-30", "").is_err());
+        assert!(build_reverse(&detail, &periods, " ", "2026-01-15", "").is_err());
+        let draft_detail = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        assert!(build_reverse(&draft_detail, &periods, "period-1", "2026-01-15", "").is_err());
+    }
+
+    #[test]
+    fn confirm_reverse_requires_exact_re_read() {
+        let detail = full_detail("posted", "manual", None, false, 3, balanced_lines());
+        let draft =
+            build_reverse(&detail, &open_periods(), "period-1", "2026-01-15", "").expect("draft");
+        let reversed = ReversedJournal {
+            reversal_journal_id: "reversal-k1".to_owned(),
+            reversed_journal_id: "j1".to_owned(),
+        };
+        let mut original_found =
+            full_detail("reversed", "manual", None, false, 4, balanced_lines());
+        let mut reversal_found = full_detail(
+            "posted",
+            "reversal",
+            Some("j1"),
+            false,
+            1,
+            vec![
+                line("1000", "Cash", 0, 10_000),
+                line("4000", "Sales", 10_000, 0),
+            ],
+        );
+        reversal_found.journal.id = "reversal-k1".to_owned();
+        assert!(confirm_reverse(&reversed, &draft, &original_found, &reversal_found).is_ok());
+        let mut still_posted = original_found.clone();
+        still_posted.journal.state = "posted".to_owned();
+        let err =
+            confirm_reverse(&reversed, &draft, &still_posted, &reversal_found).expect_err("posted");
+        assert!(err.contains("not reversed"), "{err}");
+        let mut stale = original_found.clone();
+        stale.version = Some(3);
+        let err = confirm_reverse(&reversed, &draft, &stale, &reversal_found).expect_err("version");
+        assert!(err.contains("version differs"), "{err}");
+        let mut same_direction = reversal_found.clone();
+        same_direction.lines = balanced_lines();
+        let err = confirm_reverse(&reversed, &draft, &original_found, &same_direction)
+            .expect_err("inverse");
+        assert!(err.contains("exact inverse"), "{err}");
+        let mut wrong_record = reversal_found;
+        wrong_record.journal.id = "reversal-other".to_owned();
+        assert!(confirm_reverse(&reversed, &draft, &original_found, &wrong_record).is_err());
+        let notice = reverse_notice(&reversed, "JV-1", draft.debit_minor, &draft.currency);
+        assert!(notice.contains("reversal-k1"), "{notice}");
+        assert!(notice.contains("JV-1"), "{notice}");
+        assert!(notice.contains("100.00 THB"), "{notice}");
     }
 }

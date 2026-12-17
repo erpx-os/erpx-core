@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     LeaveCreate, LeaveItem, LeavePreview, LeavePreviewRequest, LeaveSummary, PeopleError,
-    PeoplePort, Person, PersonPage, Run, RunPage, date_span, key_ok, segment_ok, valid_date,
+    PeoplePort, Person, PersonPage, PersonProfile, ProfileFields, Run, RunPage, date_span,
+    key_ok, segment_ok, valid_date,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -360,6 +361,88 @@ fn restricted_notice() -> Element {
     }
 }
 
+pub fn profile_rows(fields: &ProfileFields) -> Vec<(String, String)> {
+    [
+        ("Name", &fields.name),
+        ("Email", &fields.email),
+        ("Work email", &fields.work_email),
+        ("Phone", &fields.phone),
+        ("Work phone", &fields.work_phone),
+        ("Job title", &fields.job_title),
+        ("Worker type", &fields.worker_type),
+        ("Employment type", &fields.employment_type),
+        ("Level", &fields.level_name),
+        ("Start date", &fields.start_date),
+        ("End date", &fields.end_date),
+        ("Engagement status", &fields.engagement_status),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .map(|(label, value)| (label.to_owned(), value.clone()))
+    .collect()
+}
+
+fn profile_view(profile: &PersonProfile) -> Element {
+    let tabs = profile.tabs.join(" · ");
+    match &profile.fields {
+        Some(fields) => rsx! {
+            div {
+                p { class: "ppl-label ppl-section-label", "Full profile" }
+                dl { class: "ppl-fields",
+                    for (label, value) in profile_rows(fields) {
+                        div { class: "ppl-field", key: "{label}", dt { "{label}" } dd { "{value}" } }
+                    }
+                }
+                p { class: "ppl-muted", "Sections: {tabs}" }
+            }
+        },
+        None => rsx! {
+            div {
+                {restricted_notice()}
+                p { class: "ppl-muted", "Sections: {tabs}" }
+            }
+        },
+    }
+}
+
+fn profile_block(
+    id: &str,
+    asked: &Option<String>,
+    paired: &Option<(String, Result<PersonProfile, PeopleError>)>,
+    ready: bool,
+    open: Callback<String>,
+    retry: Callback<()>,
+) -> Element {
+    if !ready {
+        return rsx! {};
+    }
+    match (asked.as_deref(), paired) {
+        (Some(asked_id), Some((pid, Ok(profile))))
+            if asked_id == id && pid.as_str() == id =>
+        {
+            profile_view(profile)
+        }
+        (Some(asked_id), Some((pid, Err(error)))) if asked_id == id && pid.as_str() == id => {
+            fail_block(error, retry)
+        }
+        (Some(asked_id), None) if asked_id == id => {
+            rsx! { p { class: "ppl-muted", "Loading full profile…" } }
+        }
+        _ => {
+            let owned = id.to_owned();
+            rsx! {
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        onclick: move |_| open.call(owned.clone()),
+                        "View full profile"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn directory_detail(person: &Person, note: &str, retry: Callback<()>, show_retry: bool) -> Element {
     rsx! {
         div {
@@ -489,6 +572,17 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut profile_for = use_signal(|| None::<String>);
+    let third = port.clone();
+    let profile = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match profile_for.read().clone() {
+                Some(pid) => Some((pid.clone(), p.get_person_profile(&pid).await)),
+                None => None,
+            }
+        }
+    });
     let got = list.read();
     let query_text = query.read().clone();
     let branch_text = branch_pick.read().clone();
@@ -551,6 +645,28 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         r.restart();
     });
     let list_denied = matches!(list_error, Some(PeopleError::Unauthorized));
+    let asked = profile_for.read().clone();
+    let got_profile = profile.read();
+    let profile_paired = (*got_profile).clone().flatten();
+    let profile_ready = match (&want, view((*got_record).as_ref())) {
+        (Some(pid), View::Ready(Some(person))) => {
+            !list_denied && selected_person(person, pid)
+        }
+        (Some(_), _) => !list_denied && listed.is_some(),
+        _ => false,
+    };
+    let view_profile = {
+        let prof = profile;
+        Callback::new(move |pid: String| {
+            profile_for.set(Some(pid));
+            let mut r = prof;
+            r.restart();
+        })
+    };
+    let retry_profile = Callback::new(move |_: ()| {
+        let mut r = profile;
+        r.restart();
+    });
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -725,6 +841,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             None => not_found("Person not found"),
                         },
                     }
+                    {profile_block(id, &asked, &profile_paired, profile_ready, view_profile, retry_profile)}
                 }
             }
         }
@@ -746,9 +863,46 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
             }
         }
     });
+    let mut profile_for = use_signal(|| None::<String>);
+    let second = port.clone();
+    let want_profile = id.clone();
+    let profile = use_resource(move || {
+        let p = second.clone();
+        let want_profile = want_profile.clone();
+        async move {
+            match profile_for.read().clone() {
+                Some(pid) if pid == want_profile => {
+                    Some((pid.clone(), p.get_person_profile(&pid).await))
+                }
+                _ => None,
+            }
+        }
+    });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
+        r.restart();
+    });
+    let asked = profile_for.read().clone();
+    let got_profile = profile.read();
+    let profile_paired = (*got_profile).clone().flatten();
+    let profile_ready = match view((*got).as_ref()) {
+        View::Ready(Some(person)) => selected_person(person, &id),
+        _ => false,
+    };
+    let view_profile = {
+        let prof = profile;
+        let target = id.clone();
+        Callback::new(move |pid: String| {
+            if pid == target {
+                profile_for.set(Some(pid));
+                let mut r = prof;
+                r.restart();
+            }
+        })
+    };
+    let retry_profile = Callback::new(move |_: ()| {
+        let mut r = profile;
         r.restart();
     });
     rsx! {
@@ -775,6 +929,7 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
                     }
                     View::Ready(None) => not_found("Person not found"),
                 }
+                {profile_block(&id, &asked, &profile_paired, profile_ready, view_profile, retry_profile)}
             }
         }
     }

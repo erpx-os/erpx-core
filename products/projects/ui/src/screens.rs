@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    MemberPage, Milestone, MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError,
-    ProjectsPort, SaveProject, TransitionMilestone, Wbs, js_trim,
+    CreateMilestone, MemberPage, Milestone, MilestonePage, Project, ProjectMember, ProjectPage,
+    ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, TransitionMilestone, Wbs, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -286,6 +286,212 @@ pub fn transition_draft(
         key: key.to_owned(),
     })
 }
+
+pub fn create_key(nonce: &str) -> String {
+    format!("mile-new-{nonce}")
+}
+
+pub fn due_iso(date: &str) -> Option<String> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let num = |start: usize, count: usize| -> Option<i64> {
+        let mut value = 0_i64;
+        for byte in bytes.get(start..start + count)? {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + i64::from(*byte - b'0');
+        }
+        Some(value)
+    };
+    let year = num(0, 4)?;
+    let month = num(5, 2)?;
+    let day = num(8, 2)?;
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day < 1 || day > max_day {
+        return None;
+    }
+    Some(format!("{date}T00:00:00Z"))
+}
+
+pub fn owner_options(owner_id: Option<&str>, members: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for found in owner_id.into_iter().chain(members.iter().map(String::as_str)) {
+        if !found.is_empty() && !out.iter().any(|seen| seen == found) {
+            out.push(found.to_owned());
+        }
+    }
+    out
+}
+
+pub fn create_draft(
+    project_id: &str,
+    title: &str,
+    description: &str,
+    due_date: &str,
+    owner_user_id: &str,
+    reason: &str,
+    key: &str,
+) -> Result<CreateMilestone, String> {
+    if project_id.is_empty() {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err("Enter a title of 2 to 200 characters.".to_owned());
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err("Review the milestone details.".to_owned());
+    }
+    let Some(due_at) = due_iso(due_date) else {
+        return Err("Enter a valid due date.".to_owned());
+    };
+    if owner_user_id.is_empty()
+        || owner_user_id.encode_utf16().count() > 200
+        || owner_user_id.chars().any(char::is_control)
+    {
+        return Err("Choose a milestone owner from the project members.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the milestones and try again.".to_owned());
+    }
+    Ok(CreateMilestone {
+        project_id: project_id.to_owned(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        due_at,
+        owner_user_id: owner_user_id.to_owned(),
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn revise_key(nonce: &str, expected_version: i64) -> String {
+    format!("mile-revise-{nonce}-v{expected_version}")
+}
+
+pub fn revise_options(
+    owner_id: Option<&str>,
+    members: &[String],
+    current_owner: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for found in std::iter::once(current_owner)
+        .chain(owner_id)
+        .chain(members.iter().map(String::as_str))
+    {
+        if !found.is_empty() && !out.iter().any(|seen| seen == found) {
+            out.push(found.to_owned());
+        }
+    }
+    out
+}
+
+pub fn due_iso_at(millis: i64) -> Option<String> {
+    if millis <= 0 {
+        return None;
+    }
+    let date = day_text(millis);
+    let rem = millis % 86_400_000;
+    let hour = rem / 3_600_000;
+    let minute = (rem % 3_600_000) / 60_000;
+    let second = (rem % 60_000) / 1_000;
+    let milli = rem % 1_000;
+    Some(format!(
+        "{date}T{hour:02}:{minute:02}:{second:02}.{milli:03}Z"
+    ))
+}
+
+pub fn revise_due_at(original_millis: i64, seed_date: &str, current_date: &str) -> Option<String> {
+    if !seed_date.is_empty() && current_date == seed_date {
+        due_iso_at(original_millis)
+    } else {
+        due_iso(current_date)
+    }
+}
+
+pub fn revise_draft(
+    project_id: &str,
+    milestone: &Milestone,
+    title: &str,
+    description: &str,
+    due_date: &str,
+    owner_user_id: &str,
+    reason: &str,
+    key: &str,
+) -> Result<ReviseMilestone, String> {
+    if project_id.is_empty() || milestone.version < 1 {
+        return Err("Reload the milestone and try again.".to_owned());
+    }
+    if matches!(milestone.state.as_str(), "completed" | "cancelled") {
+        return Err("Reopen the milestone before editing its details.".to_owned());
+    }
+    if !matches!(milestone.state.as_str(), "planned" | "in_progress") {
+        return Err("Reload the milestone and try again.".to_owned());
+    }
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err("Enter a title of 2 to 200 characters.".to_owned());
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err("Review the milestone details.".to_owned());
+    }
+    let seed_date = if milestone.due_at > 0 {
+        day_text(milestone.due_at)
+    } else {
+        String::new()
+    };
+    let Some(due_at) = revise_due_at(milestone.due_at, &seed_date, due_date) else {
+        return Err("Enter a valid due date.".to_owned());
+    };
+    if owner_user_id.is_empty()
+        || owner_user_id.encode_utf16().count() > 200
+        || owner_user_id.chars().any(char::is_control)
+    {
+        return Err("Choose a milestone owner from the project members.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the milestone and try again.".to_owned());
+    }
+    Ok(ReviseMilestone {
+        project_id: project_id.to_owned(),
+        milestone_id: milestone.id.clone(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        due_at,
+        owner_user_id: owner_user_id.to_owned(),
+        expected_version: milestone.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, String)) -> (String, String) {
     match value {
@@ -710,6 +916,418 @@ fn MilestoneTransition(
     }
 }
 
+
+#[component]
+fn MilestoneCreatePanel(
+    port: EditorPort,
+    project_id: String,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    MilestoneCreate(port.0, project_id, owner_id, members, members_ready, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn MilestoneCreate(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let options = owner_options(owner_id.as_deref(), &members);
+    let seed_owner = options.first().cloned().unwrap_or_default();
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut owner = use_signal(|| seed_owner.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateMilestone>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.create_milestone(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let due_now = due_date.read().clone();
+    let owner_now = owner.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some() || !members_ready || options.is_empty();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_options = options.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Add milestone",
+            h3 { class: "proj-h3", "Add milestone" }
+            p { class: "proj-muted", "Only the project owner may add milestones. The server re-checks owner, membership, project state and purchase admission." }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Adding is available once the member list has loaded." }
+            }
+            if members_ready && options.is_empty() {
+                p { class: "proj-muted", role: "status", "No member can own this milestone yet. Add project members first." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Milestone added" }
+                    p { class: "proj-muted", "Milestone {done.id} was created (version {done.version}). Reload to review milestones." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload milestones"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "mile-new-title-{project_id}", "Title" }
+                input {
+                    id: "mile-new-title-{project_id}",
+                    class: "proj-input",
+                    value: "{title_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| title.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "mile-new-desc-{project_id}", "Description" }
+                textarea {
+                    id: "mile-new-desc-{project_id}",
+                    class: "proj-input",
+                    value: "{description_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| description.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "mile-new-due-{project_id}", "Due date" }
+                input {
+                    id: "mile-new-due-{project_id}",
+                    r#type: "date",
+                    class: "proj-input",
+                    value: "{due_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| due_date.set(event.value()),
+                }
+                span { class: "proj-label", "Milestone owner" }
+                div { class: "proj-tabs", role: "group", aria_label: "Milestone owners",
+                    for opt in options.clone() {
+                        button {
+                            key: "{opt}",
+                            class: if owner_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if owner_now == opt { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| owner.set(opt.to_owned()),
+                            "{opt}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "mile-new-reason-{project_id}", "Reason" }
+                textarea {
+                    id: "mile-new-reason-{project_id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        if !draft_options.iter().any(|seen| seen == &owner.read().clone()) {
+                            validation.set(Some("Choose a milestone owner from the project members.".to_owned()));
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = create_key(&nonce);
+                                match create_draft(
+                                    &draft_project,
+                                    &title.read().clone(),
+                                    &description.read().clone(),
+                                    &due_date.read().clone(),
+                                    &owner.read().clone(),
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Adding…" } else { "Add milestone" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MilestoneRevisePanel(
+    port: EditorPort,
+    project_id: String,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    MilestoneRevise(
+        port.0,
+        project_id,
+        owner_id,
+        members,
+        members_ready,
+        milestone,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn MilestoneRevise(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    owner_id: Option<String>,
+    members: Vec<String>,
+    members_ready: bool,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    let options = revise_options(owner_id.as_deref(), &members, &milestone.owner_user_id);
+    let editable = matches!(milestone.state.as_str(), "planned" | "in_progress");
+    let seed_title = milestone.title.clone();
+    let seed_description = milestone.description.clone();
+    let seed_due = if milestone.due_at > 0 {
+        day_text(milestone.due_at)
+    } else {
+        String::new()
+    };
+    let seed_owner = milestone.owner_user_id.clone();
+    let mut title = use_signal(|| seed_title.clone());
+    let mut description = use_signal(|| seed_description.clone());
+    let mut due_date = use_signal(|| seed_due.clone());
+    let mut owner = use_signal(|| seed_owner.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<ReviseMilestone>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.revise_milestone(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let due_now = due_date.read().clone();
+    let owner_now = owner.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || !editable;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let milestone_id = milestone.id.clone();
+    let milestone_state = milestone.state.clone();
+    let milestone_version = milestone.version;
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    let draft_options = options.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Edit milestone",
+            h3 { class: "proj-h3", "Edit milestone" }
+            p { class: "proj-muted", "State {milestone_state} · Version {milestone_version} · Only the project owner may edit or reassign this milestone. The server re-checks owner, membership, version, project state and purchase admission. Changing the due date sets it to midnight UTC." }
+            if !editable {
+                p { class: "proj-muted", role: "status", "This milestone is {milestone_state}. Reopen it before editing its details or reassigning it." }
+            }
+            if !members_ready {
+                p { class: "proj-muted", role: "status", "Editing is available once the member list has loaded." }
+            }
+            if members_ready && options.is_empty() {
+                p { class: "proj-muted", role: "status", "No member can own this milestone yet. Add project members first." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Milestone updated" }
+                    p { class: "proj-muted", "Milestone {done.id} is now version {done.version}. Reload to review the updated milestone." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload milestones"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if editable {
+                div { class: "proj-form",
+                    label { class: "proj-label", r#for: "mile-revise-title-{milestone_id}", "Title" }
+                    input {
+                        id: "mile-revise-title-{milestone_id}",
+                        class: "proj-input",
+                        value: "{title_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| title.set(event.value()),
+                    }
+                    label { class: "proj-label", r#for: "mile-revise-desc-{milestone_id}", "Description" }
+                    textarea {
+                        id: "mile-revise-desc-{milestone_id}",
+                        class: "proj-input",
+                        value: "{description_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| description.set(event.value()),
+                    }
+                    label { class: "proj-label", r#for: "mile-revise-due-{milestone_id}", "Due date" }
+                    input {
+                        id: "mile-revise-due-{milestone_id}",
+                        r#type: "date",
+                        class: "proj-input",
+                        value: "{due_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| due_date.set(event.value()),
+                    }
+                    span { class: "proj-label", "Milestone owner" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Milestone owners",
+                        for opt in options.clone() {
+                            button {
+                                key: "{opt}",
+                                class: if owner_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if owner_now == opt { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| owner.set(opt.to_owned()),
+                                "{opt}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "mile-revise-reason-{milestone_id}", "Reason" }
+                    textarea {
+                        id: "mile-revise-reason-{milestone_id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: fields_blocked,
+                        onclick: move |_| {
+                            if intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            if !draft_options.iter().any(|seen| seen == &owner.read().clone()) {
+                                validation.set(Some("Choose a milestone owner from the project members.".to_owned()));
+                                return;
+                            }
+                            match transition_nonce() {
+                                Some(nonce) => {
+                                    let key = revise_key(&nonce, milestone_version);
+                                    match revise_draft(
+                                        &draft_project,
+                                        &draft_milestone,
+                                        &title.read().clone(),
+                                        &description.read().clone(),
+                                        &due_date.read().clone(),
+                                        &owner.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Refresh the page and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if submitting { "Saving…" } else { "Save milestone" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -886,12 +1504,35 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                                 milestone: milestone.clone(),
                                                 on_saved: reload_home_milestones,
                                             }
+                                            MilestoneRevisePanel {
+                                                port: EditorPort(port.clone()),
+                                                project_id: milestone.project_id.clone(),
+                                                owner_id: owner_id.clone(),
+                                                members: roster_ids.clone(),
+                                                members_ready: roster_ready,
+                                                milestone: milestone.clone(),
+                                                on_saved: reload_home_milestones,
+                                            }
                                         }
                                     },
                                     None => not_found("Milestone not found"),
                                 }
                             }
                         },
+                    }
+                }
+            }
+            if let Some(project) = &first_project {
+                section { class: "proj-card", aria_label: "Add milestone",
+                    h2 { class: "proj-h2", "Add milestone" }
+                    MilestoneCreatePanel {
+                        key: "mile-new-{project.id}-{roster_key}",
+                        port: EditorPort(port.clone()),
+                        project_id: project.id.clone(),
+                        owner_id: Some(project.owner.clone()),
+                        members: roster_ids.clone(),
+                        members_ready: roster_ready,
+                        on_saved: reload_home_milestones,
                     }
                 }
             }
@@ -1160,10 +1801,28 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                                     milestone: milestone.clone(),
                                                     on_saved: reload_milestones,
                                                 }
+                                                MilestoneRevisePanel {
+                                                    port: EditorPort(port.clone()),
+                                                    project_id: milestone.project_id.clone(),
+                                                    owner_id: owner_id.clone(),
+                                                    members: roster_ids.clone(),
+                                                    members_ready: roster_ready,
+                                                    milestone: milestone.clone(),
+                                                    on_saved: reload_milestones,
+                                                }
                                             }
                                         },
                                         None => not_found("Milestone not found"),
                                     }
+                                }
+                                MilestoneCreatePanel {
+                                    key: "mile-new-{id}-{roster_key}",
+                                    port: EditorPort(port.clone()),
+                                    project_id: id.clone(),
+                                    owner_id: owner_id.clone(),
+                                    members: roster_ids.clone(),
+                                    members_ready: roster_ready,
+                                    on_saved: reload_milestones,
                                 }
                             },
                         }
@@ -1308,6 +1967,32 @@ pub fn MilestoneList(
             }
         }
     });
+    let second = port.clone();
+    let want_members = project_id.clone();
+    let members = use_resource(move || {
+        let p = second.clone();
+        let want_members = want_members.clone();
+        async move {
+            if want_members.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_members(&want_members).await
+            }
+        }
+    });
+    let third = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = third.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -1327,6 +2012,43 @@ pub fn MilestoneList(
         .and_then(|(page, id)| find_milestone(page, id).cloned());
     let reload_list = Callback::new(move |_: ()| {
         let mut r = list;
+        r.restart();
+        let mut m = members;
+        m.restart();
+        let mut p = record;
+        p.restart();
+    });
+    let got_members = members.read();
+    let got_record = record.read();
+    let (roster_ids, roster_ready) = match (*got_members).as_ref() {
+        Some(Ok(page)) => (
+            page.items
+                .iter()
+                .map(|member| member.user_id.clone())
+                .collect::<Vec<String>>(),
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let owner_id = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        _ => None,
+    };
+    let members_error = match (*got_members).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_members = Callback::new(move |_: ()| {
+        let mut r = members;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
         r.restart();
     });
     rsx! {
@@ -1362,6 +2084,24 @@ pub fn MilestoneList(
                     }
                 }
             }
+            section { class: "proj-card", aria_label: "Add milestone",
+                h2 { class: "proj-h2", "Add milestone" }
+                if let Some(error) = &members_error {
+                    {fail_block(error, retry_members)}
+                }
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+                MilestoneCreatePanel {
+                    key: "mile-new-{project_id}-{roster_key}",
+                    port: EditorPort(port.clone()),
+                    project_id: project_id.clone(),
+                    owner_id: owner_id.clone(),
+                    members: roster_ids.clone(),
+                    members_ready: roster_ready,
+                    on_saved: reload_list,
+                }
+            }
             if let Some(id) = &want {
                 section { class: "proj-card", aria_label: "Milestone record",
                     h2 { class: "proj-h2", "Milestone {id}" }
@@ -1372,6 +2112,15 @@ pub fn MilestoneList(
                                 MilestoneTransitionPanel {
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
+                                    milestone: milestone.clone(),
+                                    on_saved: reload_list,
+                                }
+                                MilestoneRevisePanel {
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    owner_id: owner_id.clone(),
+                                    members: roster_ids.clone(),
+                                    members_ready: roster_ready,
                                     milestone: milestone.clone(),
                                     on_saved: reload_list,
                                 }
@@ -1607,6 +2356,7 @@ mod tests {
             version,
             due_at: 0,
             owner: "user-1".to_owned(),
+            owner_user_id: "user-1".to_owned(),
             overdue: false,
             depends_on: Vec::new(),
             blocked_by: Vec::new(),
@@ -1651,6 +2401,207 @@ mod tests {
         assert_eq!(
             transition_draft("", &mile("planned", 2), "start", "Kick off", &key)
                 .expect_err("missing project"),
+            "Reload the milestone and try again."
+        );
+    }
+
+    #[test]
+    fn due_iso_builds_midnight_z_or_rejects() {
+        assert_eq!(due_iso("2028-02-29"), Some("2028-02-29T00:00:00Z".to_owned()));
+        assert_eq!(due_iso("2026-02-29"), None);
+        assert_eq!(due_iso("2026-04-31"), None);
+        assert_eq!(due_iso("2026-13-01"), None);
+        assert_eq!(due_iso("2026-1-01"), None);
+        assert_eq!(due_iso("0000-01-01"), None);
+        assert_eq!(due_iso(""), None);
+        assert_eq!(due_iso("2026-03-01T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn create_key_and_owner_options() {
+        assert_eq!(
+            create_key("0123456789abcdef0123456789abcdef"),
+            "mile-new-0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(
+            owner_options(Some("user-1"), &["user-2".to_owned(), "user-1".to_owned(), "".to_owned()]),
+            vec!["user-1".to_owned(), "user-2".to_owned()]
+        );
+        assert!(owner_options(None, &[]).is_empty());
+    }
+
+    #[test]
+    fn create_draft_builds_or_rejects_locally() {
+        let key = create_key("0123456789abcdef0123456789abcdef");
+        let draft = create_draft(
+            "project-1",
+            " Pour slab ",
+            " Ground floor ",
+            "2026-03-01",
+            "user-2",
+            " Scope confirmed ",
+            &key,
+        )
+        .expect("draft");
+        assert_eq!(draft.due_at, "2026-03-01T00:00:00Z");
+        assert_eq!(draft.owner_user_id, "user-2");
+        assert_eq!(draft.key, key);
+        assert_eq!(
+            create_draft("project-1", " x ", "", "2026-03-01", "user-2", "Scope confirmed", &key)
+                .expect_err("short title"),
+            "Enter a title of 2 to 200 characters."
+        );
+        assert_eq!(
+            create_draft("project-1", "Pour slab", "", "2026-02-30", "user-2", "Scope confirmed", &key)
+                .expect_err("bad date"),
+            "Enter a valid due date."
+        );
+        assert_eq!(
+            create_draft("project-1", "Pour slab", "", "2026-03-01", "", "Scope confirmed", &key)
+                .expect_err("missing owner"),
+            "Choose a milestone owner from the project members."
+        );
+        assert_eq!(
+            create_draft("project-1", "Pour slab", "", "2026-03-01", "user-2", " x ", &key)
+                .expect_err("short reason"),
+            "Enter a reason of 3 to 2000 characters."
+        );
+        assert_eq!(
+            create_draft("", "Pour slab", "", "2026-03-01", "user-2", "Scope confirmed", &key)
+                .expect_err("missing project"),
+            "Reload the project and try again."
+        );
+    }
+
+    #[test]
+    fn revise_key_options_and_due_preservation() {
+        assert_eq!(
+            revise_key("0123456789abcdef0123456789abcdef", 2),
+            "mile-revise-0123456789abcdef0123456789abcdef-v2"
+        );
+        assert_eq!(
+            revise_options(
+                Some("user-1"),
+                &["user-2".to_owned(), "user-1".to_owned()],
+                "user-3",
+            ),
+            vec!["user-3".to_owned(), "user-1".to_owned(), "user-2".to_owned()]
+        );
+        assert_eq!(revise_options(None, &[], ""), Vec::<String>::new());
+        assert_eq!(due_iso_at(1_772_343_000_500), Some("2026-03-01T05:30:00.500Z".to_owned()));
+        assert_eq!(due_iso_at(0), None);
+        assert_eq!(
+            revise_due_at(1_772_343_000_500, "2026-03-01", "2026-03-01"),
+            Some("2026-03-01T05:30:00.500Z".to_owned())
+        );
+        assert_eq!(
+            revise_due_at(1_772_343_000_500, "2026-03-01", "2026-03-02"),
+            Some("2026-03-02T00:00:00Z".to_owned())
+        );
+        assert_eq!(revise_due_at(0, "", ""), None);
+    }
+
+    #[test]
+    fn revise_draft_reassigns_and_rejects_terminal_and_bad_input() {
+        let key = revise_key("0123456789abcdef0123456789abcdef", 2);
+        let mut current = mile("in_progress", 2);
+        current.due_at = 1_772_343_000_500;
+        let draft = revise_draft(
+            "project-1",
+            &current,
+            " Pour slab ",
+            " Ground floor ",
+            "2026-03-01",
+            "user-2",
+            " Reassigned to Ana ",
+            &key,
+        )
+        .expect("draft");
+        assert_eq!(draft.milestone_id, "milestone-1");
+        assert_eq!(draft.owner_user_id, "user-2");
+        assert_eq!(draft.expected_version, 2);
+        assert_eq!(draft.due_at, "2026-03-01T05:30:00.500Z");
+        assert_eq!(draft.key, key);
+        let moved = revise_draft(
+            "project-1",
+            &current,
+            "Pour slab",
+            "",
+            "2026-03-05",
+            "user-1",
+            "Date moved",
+            &key,
+        )
+        .expect("moved draft");
+        assert_eq!(moved.due_at, "2026-03-05T00:00:00Z");
+        assert_eq!(
+            revise_draft(
+                "project-1",
+                &mile("completed", 2),
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &key,
+            )
+            .expect_err("terminal must fail"),
+            "Reopen the milestone before editing its details."
+        );
+        assert_eq!(
+            revise_draft(
+                "project-1",
+                &mile("cancelled", 2),
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &key,
+            )
+            .expect_err("cancelled must fail"),
+            "Reopen the milestone before editing its details."
+        );
+        assert_eq!(
+            revise_draft(
+                "project-1",
+                &current,
+                "Pour slab",
+                "",
+                "2026-02-30",
+                "user-2",
+                "Scope confirmed",
+                &key,
+            )
+            .expect_err("bad date"),
+            "Enter a valid due date."
+        );
+        assert_eq!(
+            revise_draft(
+                "project-1",
+                &current,
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "",
+                "Scope confirmed",
+                &key,
+            )
+            .expect_err("missing owner"),
+            "Choose a milestone owner from the project members."
+        );
+        assert_eq!(
+            revise_draft(
+                "",
+                &current,
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &key,
+            )
+            .expect_err("missing project"),
             "Reload the milestone and try again."
         );
     }

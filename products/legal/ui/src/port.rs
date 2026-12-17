@@ -52,6 +52,14 @@ pub struct TransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub owner_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
     NotFound,
@@ -161,6 +169,29 @@ pub fn transition_key(id: &str, expected_version: i64, state: &str, reason: &str
     command_key("legal-transition", &[id, &version, state, reason])
 }
 
+pub fn checked_owner(owner: &str) -> Option<String> {
+    let owner = js_trim(owner);
+    if !owner.is_empty() && owner.len() <= 200 && !owner.chars().any(char::is_control) {
+        Some(owner.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn assignable_state(state: &str) -> bool {
+    !matches!(
+        state,
+        "archived" | "cancelled" | "closed" | "completed" | "terminated" | "expired"
+    )
+}
+
+pub fn assign_key(id: &str, expected_version: i64, owner: &str, reason: &str) -> String {
+    let version = expected_version.to_string();
+    let owner = js_trim(owner);
+    let reason = js_trim(reason);
+    command_key("legal-assign", &[id, &version, owner, reason])
+}
+
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
         match kind {
@@ -239,6 +270,21 @@ pub trait LegalPort: Send + Sync {
         Box::pin(async move {
             Err(LegalError::Invalid(
                 "record state changes are unavailable".into(),
+            ))
+        })
+    }
+
+    fn assign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        owner_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, AssignReceipt> {
+        let _ = (kind, id, owner_id, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record owner changes are unavailable".into(),
             ))
         })
     }
@@ -428,6 +474,11 @@ impl<T: Transport> HttpLegalPort<T> {
             .get("page")
             .and_then(Value::as_i64)
             .ok_or_else(|| LegalError::Unavailable("missing page in Legal response".into()))?;
+        if total < 0 || shown < 1 || items.len() as i64 > PAGE_SIZE {
+            return Err(LegalError::Unavailable(
+                "malformed page in Legal response".into(),
+            ));
+        }
         Ok(RecordPage {
             has_more: total > shown.saturating_mul(PAGE_SIZE),
             items,
@@ -617,6 +668,73 @@ impl<T: Transport> HttpLegalPort<T> {
             state: state.to_owned(),
         })
     }
+
+    fn fetch_assign(
+        &self,
+        kind: &str,
+        id: &str,
+        owner_id: &str,
+        reason: &str,
+    ) -> Result<AssignReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let owner = checked_owner(owner_id).ok_or_else(|| {
+            LegalError::Invalid("choose an active person to own this record".into())
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot change this record's owner".into(),
+            ));
+        }
+        if !assignable_state(&facts.state) {
+            return Err(LegalError::Invalid(
+                "reopen this record before changing its owner".into(),
+            ));
+        }
+        let Some(next_version) = facts.version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "assign",
+            "id": id,
+            "expectedVersion": facts.version,
+            "ownerId": owner,
+            "reason": reason,
+        })
+        .to_string();
+        let key = assign_key(id, facts.version, &owner, &reason);
+        let reply = self.post_command(&body, &key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(facts.state.as_str())
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal owner change response".into(),
+            ));
+        }
+        Ok(AssignReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: facts.state.clone(),
+            owner_id: owner,
+        })
+    }
 }
 
 enum FetchError {
@@ -721,5 +839,15 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         reason: &'a str,
     ) -> Fut<'a, TransitionReceipt> {
         Box::pin(async move { self.fetch_transition(kind, id, state, reason) })
+    }
+
+    fn assign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        owner_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, AssignReceipt> {
+        Box::pin(async move { self.fetch_assign(kind, id, owner_id, reason) })
     }
 }

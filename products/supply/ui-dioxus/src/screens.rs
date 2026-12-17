@@ -3,8 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, Movement, Rfq,
-    RfqCreateInput, RfqCreateLine, RfqPage, SupplyError, SupplyPort,
+    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountStockOption,
+    Movement, Rfq, RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail,
+    StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
+    StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
+    SupplyError, SupplyPort,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -295,6 +298,112 @@ pub fn quantity_ok(value: &str) -> bool {
         })
 }
 
+pub fn money_ok(value: &str) -> bool {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    !head.is_empty()
+        && head.len() <= 12
+        && head.bytes().all(|byte| byte.is_ascii_digit())
+        && tail.is_none_or(|fraction| {
+            !fraction.is_empty()
+                && fraction.len() <= 2
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub fn date_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = u32::from(bytes[0] - b'0') * 1000
+        + u32::from(bytes[1] - b'0') * 100
+        + u32::from(bytes[2] - b'0') * 10
+        + u32::from(bytes[3] - b'0');
+    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
+    let day = (bytes[8] - b'0') * 10 + (bytes[9] - b'0');
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+pub fn plain_milli(milli: i64) -> String {
+    let sign = if milli < 0 { "-" } else { "" };
+    let abs = milli.unsigned_abs();
+    let frac = abs % 1000;
+    if frac == 0 {
+        format!("{sign}{}", abs / 1000)
+    } else {
+        let mut tail = format!("{frac:03}");
+        while tail.ends_with('0') {
+            tail.pop();
+        }
+        format!("{sign}{}.{}", abs / 1000, tail)
+    }
+}
+
+pub fn plain_minor(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    let frac = abs % 100;
+    if frac == 0 {
+        format!("{sign}{}", abs / 100)
+    } else {
+        let mut tail = format!("{frac:02}");
+        while tail.ends_with('0') {
+            tail.pop();
+        }
+        format!("{sign}{}.{}", abs / 100, tail)
+    }
+}
+
+fn parse_scaled(value: &str, scale: usize) -> Option<i64> {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    let whole: i64 = head.parse().ok()?;
+    let fraction = tail.unwrap_or("");
+    let scaled: i64 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<i64>().ok()? * 10_i64.pow((scale - fraction.len()) as u32)
+    };
+    whole
+        .checked_mul(10_i64.pow(scale as u32))?
+        .checked_add(scaled)
+}
+
+pub fn parse_milli(value: &str) -> Option<i64> {
+    if quantity_ok(value) {
+        parse_scaled(value, 3)
+    } else {
+        None
+    }
+}
+
+pub fn parse_minor(value: &str) -> Option<i64> {
+    if money_ok(value) {
+        parse_scaled(value, 2)
+    } else {
+        None
+    }
+}
+
 pub fn create_problems(
     title: &str,
     warehouse_id: &str,
@@ -432,6 +541,447 @@ fn mint_key(attempt: u64) -> Option<String> {
         return None;
     }
     Some(format!("supply-rfq-{nonce}-{attempt}"))
+}
+
+pub fn count_row(count: &StockCount) -> Row {
+    Row {
+        id: count.id.clone(),
+        title: if count.number.trim().is_empty() {
+            count.id.clone()
+        } else {
+            count.number.clone()
+        },
+        sub: join_bits(&[&count.warehouse_name, &count.status]),
+        tag: count.count_date.clone(),
+    }
+}
+
+pub fn count_rows(page: &StockCountPage) -> Vec<Row> {
+    page.items.iter().map(count_row).collect()
+}
+
+pub fn find_count<'a>(page: &'a StockCountPage, id: &str) -> Option<&'a StockCount> {
+    page.items.iter().find(|count| count.id == id)
+}
+
+pub fn count_actions(status: &str) -> Vec<(String, String)> {
+    let owned = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect::<Vec<(String, String)>>()
+    };
+    match status {
+        "draft" | "rejected" => {
+            owned(&[("submit", "Submit for review"), ("cancel", "Cancel count")])
+        }
+        "submitted" => owned(&[("approve", "Approve"), ("reject", "Reject")]),
+        "approved" => owned(&[("post", "Post adjustment"), ("reject", "Reject")]),
+        _ => Vec::new(),
+    }
+}
+
+pub fn next_count_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "approve" => Some("approved"),
+        "post" => Some("posted"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn count_ready(detail: &StockCountDetail) -> bool {
+    detail.count.version >= 1
+        && detail.quality_hold_id.is_none()
+        && !count_actions(&detail.count.status).is_empty()
+}
+
+pub fn count_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !count_actions(status)
+        .iter()
+        .any(|(value, _)| value == action)
+    {
+        problems.push("Choose an action allowed for this count status.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the stock count before continuing.".to_owned());
+    }
+    let trimmed = reason.trim();
+    let chars = trimmed.chars().count();
+    if action == "submit" {
+        if !trimmed.is_empty() && !(3..=2000).contains(&chars) {
+            problems.push("Reason needs between 3 and 2000 characters.".to_owned());
+        }
+    } else if !(3..=2000).contains(&chars) {
+        problems.push("Reason needs between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn count_input(action: &str, version: i64, reason: &str) -> StockCountTransitionInput {
+    let trimmed = reason.trim();
+    StockCountTransitionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        reason: if action == "submit" && trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        },
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountSaveAllocationDraft {
+    pub lot_id: String,
+    pub lot_code: String,
+    pub serial_number: String,
+    pub manufactured_date: String,
+    pub expiry_date: String,
+    pub counted_quantity: String,
+    pub unit_cost: String,
+}
+
+impl CountSaveAllocationDraft {
+    pub fn empty() -> Self {
+        Self {
+            lot_id: String::new(),
+            lot_code: String::new(),
+            serial_number: String::new(),
+            manufactured_date: String::new(),
+            expiry_date: String::new(),
+            counted_quantity: String::new(),
+            unit_cost: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountSaveLineDraft {
+    pub product_id: String,
+    pub counted_quantity: String,
+    pub unit_cost: String,
+    pub allocations: Vec<CountSaveAllocationDraft>,
+}
+
+impl CountSaveLineDraft {
+    pub fn empty() -> Self {
+        Self {
+            product_id: String::new(),
+            counted_quantity: String::new(),
+            unit_cost: String::new(),
+            allocations: Vec::new(),
+        }
+    }
+}
+
+pub fn count_warehouse_options(options: &StockCountOptions) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.warehouses {
+        if out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = if item.name.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.name.clone()
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn count_product_options(options: &StockCountOptions) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in &options.products {
+        if out.iter().any(|(id, _)| id == &item.id) {
+            continue;
+        }
+        let label = join_bits(&[&item.sku, &item.name]);
+        let label = if label.is_empty() {
+            item.id.clone()
+        } else {
+            label
+        };
+        out.push((item.id.clone(), label));
+    }
+    out
+}
+
+pub fn count_tracking(options: &StockCountOptions, product_id: &str) -> String {
+    options
+        .products
+        .iter()
+        .find(|item| item.id == product_id)
+        .map(|item| item.tracking_mode.clone())
+        .unwrap_or_default()
+}
+
+pub fn count_stock<'a>(
+    options: &'a StockCountOptions,
+    warehouse_id: &str,
+    product_id: &str,
+) -> Option<&'a CountStockOption> {
+    options
+        .stock
+        .iter()
+        .find(|item| item.warehouse_id == warehouse_id && item.product_id == product_id)
+}
+
+pub fn count_save_ready(detail: &StockCountDetail) -> bool {
+    matches!(detail.count.status.as_str(), "draft" | "rejected")
+        && detail.count.version >= 1
+        && detail.quality_hold_id.is_none()
+}
+
+pub fn count_seed_drafts(seed: &StockCountSaveSeed) -> Vec<CountSaveLineDraft> {
+    seed.lines
+        .iter()
+        .map(|line| CountSaveLineDraft {
+            product_id: line.product_id.clone(),
+            counted_quantity: plain_milli(line.counted_quantity_milli),
+            unit_cost: line.unit_cost_minor.map(plain_minor).unwrap_or_default(),
+            allocations: line
+                .lots
+                .iter()
+                .map(|lot| CountSaveAllocationDraft {
+                    lot_id: lot.lot_id.clone().unwrap_or_default(),
+                    lot_code: lot.lot_code.clone().unwrap_or_default(),
+                    serial_number: lot.serial_number.clone().unwrap_or_default(),
+                    manufactured_date: lot.manufactured_date.clone().unwrap_or_default(),
+                    expiry_date: lot.expiry_date.clone().unwrap_or_default(),
+                    counted_quantity: plain_milli(lot.counted_quantity_milli),
+                    unit_cost: lot.unit_cost_minor.map(plain_minor).unwrap_or_default(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+pub fn count_save_problems(
+    warehouse_id: &str,
+    count_date: &str,
+    reason: &str,
+    expected_version: Option<i64>,
+    revising: bool,
+    lines: &[CountSaveLineDraft],
+    options: &StockCountOptions,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if warehouse_id.trim().is_empty() {
+        problems.push("Choose a warehouse.".to_owned());
+    }
+    if !date_ok(count_date.trim()) {
+        problems.push("Choose a valid count date.".to_owned());
+    }
+    if !(5..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Reason needs between 5 and 2000 characters.".to_owned());
+    }
+    let version_ok = match (revising, expected_version) {
+        (true, Some(version)) => version >= 1,
+        (false, None) => true,
+        _ => false,
+    };
+    if !version_ok {
+        problems.push("Refresh the stock count before continuing.".to_owned());
+    }
+    if lines.is_empty() || lines.len() > 50 {
+        problems.push("Count between one and fifty products.".to_owned());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for line in lines {
+        let product_id = line.product_id.trim();
+        if product_id.is_empty() {
+            problems.push("Each line needs a product.".to_owned());
+            continue;
+        }
+        if seen.iter().any(|seen_id| seen_id == product_id) {
+            problems.push("Count each product once.".to_owned());
+        }
+        seen.push(product_id.to_owned());
+        let tracking = count_tracking(options, product_id);
+        if tracking.is_empty() {
+            problems.push("Choose a product from the current options.".to_owned());
+            continue;
+        }
+        let counted = parse_milli(line.counted_quantity.trim());
+        if counted.is_none() {
+            problems
+                .push("Counted quantity must be a number with up to 3 decimal places.".to_owned());
+        }
+        let cost = line.unit_cost.trim();
+        if !cost.is_empty() && parse_minor(cost).is_none() {
+            problems.push("Unit cost must be a number with up to 2 decimal places.".to_owned());
+        }
+        if tracking == "none" {
+            if !line.allocations.is_empty() {
+                problems.push(
+                    "Remove lot allocations — this product is not lot or serial tracked."
+                        .to_owned(),
+                );
+            }
+            if matches!(counted, Some(value) if value > 0) {
+                let on_hand = count_stock(options, warehouse_id.trim(), product_id)
+                    .map(|stock| stock.quantity_milli)
+                    .unwrap_or(0);
+                if on_hand == 0 && parse_minor(cost).is_none_or(|minor| minor <= 0) {
+                    problems.push(
+                        "Enter a verified unit cost for stock without an existing value."
+                            .to_owned(),
+                    );
+                }
+            }
+            continue;
+        }
+        if line.allocations.is_empty() || line.allocations.len() > 500 {
+            problems.push("Add each lot or serial counted for this product.".to_owned());
+            continue;
+        }
+        let mut identities: Vec<String> = Vec::new();
+        let mut total: i64 = 0;
+        let mut totals_ok = counted.is_some();
+        for allocation in &line.allocations {
+            let alloc_counted = parse_milli(allocation.counted_quantity.trim());
+            match alloc_counted {
+                Some(value) => total = total.saturating_add(value),
+                None => {
+                    totals_ok = false;
+                    problems.push(
+                        "Each lot or serial quantity must be a number with up to 3 decimal places."
+                            .to_owned(),
+                    );
+                }
+            }
+            let identity = if tracking == "serial" {
+                allocation.serial_number.trim()
+            } else {
+                allocation.lot_code.trim()
+            };
+            if identity.is_empty() {
+                problems.push(
+                    if tracking == "serial" {
+                        "Enter the serial number found during the count."
+                    } else {
+                        "Enter the lot code found during the count."
+                    }
+                    .to_owned(),
+                );
+            } else if identities
+                .iter()
+                .any(|seen_id| seen_id == &identity.to_lowercase())
+            {
+                problems
+                    .push("Each lot code or serial number may appear once per product.".to_owned());
+            } else {
+                identities.push(identity.to_lowercase());
+            }
+            if tracking == "serial" {
+                if let Some(value) = alloc_counted {
+                    if value != 0 && value != 1000 {
+                        problems.push(
+                            "Each serial number must be counted as zero or one unit.".to_owned(),
+                        );
+                    }
+                }
+            }
+            let alloc_cost = allocation.unit_cost.trim();
+            if !alloc_cost.is_empty() && parse_minor(alloc_cost).is_none() {
+                problems
+                    .push("Lot unit cost must be a number with up to 2 decimal places.".to_owned());
+            }
+            if !allocation.manufactured_date.trim().is_empty()
+                && !date_ok(allocation.manufactured_date.trim())
+            {
+                problems.push("Use a valid manufactured date.".to_owned());
+            }
+            if !allocation.expiry_date.trim().is_empty() && !date_ok(allocation.expiry_date.trim())
+            {
+                problems.push("Use a valid expiry date.".to_owned());
+            }
+            if allocation.lot_id.trim().is_empty() {
+                if alloc_counted == Some(0) {
+                    problems.push(
+                        "A newly found lot or serial must have a positive counted quantity."
+                            .to_owned(),
+                    );
+                } else if matches!(alloc_counted, Some(value) if value > 0)
+                    && parse_minor(alloc_cost).is_none_or(|minor| minor <= 0)
+                {
+                    problems.push(
+                        "Enter a verified unit cost for a newly found lot or serial.".to_owned(),
+                    );
+                }
+            }
+        }
+        if totals_ok && Some(total) != counted {
+            problems.push("The lot or serial quantities must equal the product count.".to_owned());
+        }
+    }
+    problems
+}
+
+fn opt_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+pub fn count_save_input(
+    warehouse_id: &str,
+    count_date: &str,
+    reason: &str,
+    expected_version: Option<i64>,
+    lines: &[CountSaveLineDraft],
+) -> StockCountSaveInput {
+    StockCountSaveInput {
+        warehouse_id: warehouse_id.trim().to_owned(),
+        count_date: count_date.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+        expected_version,
+        lines: lines
+            .iter()
+            .map(|line| StockCountSaveLine {
+                product_id: line.product_id.trim().to_owned(),
+                counted_quantity: line.counted_quantity.trim().to_owned(),
+                unit_cost: opt_trimmed(&line.unit_cost),
+                allocations: line
+                    .allocations
+                    .iter()
+                    .map(|allocation| StockCountSaveAllocation {
+                        lot_id: opt_trimmed(&allocation.lot_id),
+                        lot_code: opt_trimmed(&allocation.lot_code),
+                        serial_number: opt_trimmed(&allocation.serial_number),
+                        manufactured_date: opt_trimmed(&allocation.manufactured_date),
+                        expiry_date: opt_trimmed(&allocation.expiry_date),
+                        counted_quantity: allocation.counted_quantity.trim().to_owned(),
+                        unit_cost: opt_trimmed(&allocation.unit_cost),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn mint_save_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-count-save-{nonce}-{attempt}"))
+}
+
+fn mint_count_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-count-{nonce}-{attempt}"))
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
@@ -793,6 +1343,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                 }
             }
             {StockMovementJourney(port.clone())}
+            {StockCountJourney(port.clone())}
         }
     }
 }
@@ -1502,6 +2053,1228 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                         },
                         View::Ready(None) => not_found("Bill not found"),
                     }
+                }
+            }
+        }
+    }
+}
+
+fn count_detail_view(detail: &StockCountDetail) -> Element {
+    let count = &detail.count;
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Number" } dd { "{count.number}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{count.status}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{count.warehouse_name}" } }
+            div { class: "sup-field", dt { "Count date" } dd { "{count.count_date}" } }
+            div { class: "sup-field", dt { "Reason" } dd { "{count.reason}" } }
+            div { class: "sup-field", dt { "Net value" } dd { "{money(count.net_value_minor, &detail.currency)}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{count.version}" } }
+        }
+    }
+}
+
+fn count_lines_view(lines: Vec<StockCountLine>, currency: &str) -> Element {
+    if lines.is_empty() {
+        rsx! {
+            p { class: "sup-muted", "No counted lines recorded." }
+        }
+    } else {
+        rsx! {
+        div { class: "sup-rows",
+            for line in lines {
+                {
+                    let net = line
+                        .counted_value_minor
+                        .saturating_sub(line.snapshot_value_minor);
+                    let sub = format!(
+                        "{} on hand · {} counted",
+                        qty_text(line.snapshot_quantity_milli, &line.unit),
+                        qty_text(line.counted_quantity_milli, &line.unit)
+                    );
+                    rsx! {
+                        div { class: "sup-row", key: "{line.product_id}",
+                            span {
+                                span { class: "sup-row-title", "{line.description}" }
+                                span { class: "sup-row-sub", "{sub}" }
+                            }
+                            span { class: "sup-row-tag", "{money(net, currency)}" }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: StockCountDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, StockCountTransitionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((count_id, input, key)) => p
+                    .transition_stock_count(&count_id, &input, &key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(|| "submit".to_owned());
+    let mut reason = use_signal(String::new);
+    let count_id_now = detail.count.id.clone();
+    let status_now = detail.count.status.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_count = held_id.as_deref() == Some(count_id_now.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == count_id_now
+                && detail.count.version.checked_add(1) == Some(receipt.version)
+                && matches!(&held_now, Some((held_id, held_input, _)) if *held_id == count_id_now && next_count_status(&held_input.action) == Some(receipt.status.as_str()));
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let transition_error = if held_for_count {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_count && (*got_made).is_none() && decided.is_none();
+    let replay_held =
+        decide_replay_held(held_id.as_deref(), &count_id_now, transition_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_transitioned.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let ready_now = count_ready(&detail);
+    let quality_held = detail.quality_hold_id.is_some();
+    let options_now = count_actions(&status_now);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now
+            .first()
+            .map(|(value, _)| value.clone())
+            .unwrap_or_default()
+    };
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !count_ready(&detail_now) {
+            problems.set(vec![
+                "This count cannot change state from your current access.".to_owned(),
+            ]);
+            return;
+        }
+        let raw_action = action.read().clone();
+        let options = count_actions(&detail_now.count.status);
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options
+                .first()
+                .map(|(value, _)| value.clone())
+                .unwrap_or_default()
+        };
+        let input = count_input(&chosen, detail_now.count.version, &reason.read().clone());
+        let found = count_problems(
+            &input.action,
+            &detail_now.count.status,
+            input.expected_version,
+            input.reason.as_deref().unwrap_or(""),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail_now.count.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_count_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.count.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Count actions" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Count recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if quality_held {
+                p { class: "sup-muted", "This count is under a quality hold. Use the quality disposition workflow for controlled stock." }
+            } else if !ready_now {
+                p { class: "sup-muted", "This count is finished and cannot change state." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-action", "Action" }
+                    select {
+                        id: "sup-count-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-reason", "Reason" }
+                    textarea {
+                        id: "sup-count-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this action being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record action" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your action…" }
+                }
+                if let Some(error) = &transition_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+fn count_allocation_rows(
+    line_index: usize,
+    line: CountSaveLineDraft,
+    tracking: &str,
+    saving: bool,
+    mut form_lines: Signal<Vec<CountSaveLineDraft>>,
+) -> Element {
+    let serial = tracking == "serial";
+    rsx! {
+        for (alloc_index, allocation) in line.allocations.clone().into_iter().enumerate() {
+            div { class: "sup-line-row", key: "{alloc_index}",
+                input {
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: if serial {
+                        allocation.serial_number.clone()
+                    } else {
+                        allocation.lot_code.clone()
+                    },
+                    disabled: saving,
+                    placeholder: if serial { "Serial number" } else { "Lot code" },
+                    aria_label: if serial { "Serial number" } else { "Lot code" },
+                    oninput: move |evt| {
+                        let mut next = form_lines.read().clone();
+                        if serial {
+                            next[line_index].allocations[alloc_index].serial_number =
+                                evt.value();
+                        } else {
+                            next[line_index].allocations[alloc_index].lot_code = evt.value();
+                        }
+                        form_lines.set(next);
+                    },
+                }
+                input {
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{allocation.counted_quantity}",
+                    disabled: saving,
+                    placeholder: if serial { "Counted (0 or 1)" } else { "Counted quantity" },
+                    aria_label: "Counted quantity",
+                    oninput: move |evt| {
+                        let mut next = form_lines.read().clone();
+                        next[line_index].allocations[alloc_index].counted_quantity =
+                            evt.value();
+                        form_lines.set(next);
+                    },
+                }
+                input {
+                    class: "sup-search-input",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{allocation.unit_cost}",
+                    disabled: saving,
+                    placeholder: "Lot unit cost",
+                    aria_label: "Lot unit cost",
+                    oninput: move |evt| {
+                        let mut next = form_lines.read().clone();
+                        next[line_index].allocations[alloc_index].unit_cost = evt.value();
+                        form_lines.set(next);
+                    },
+                }
+                input {
+                    class: "sup-search-input",
+                    r#type: "date",
+                    value: "{allocation.manufactured_date}",
+                    disabled: saving,
+                    aria_label: "Manufactured date",
+                    oninput: move |evt| {
+                        let mut next = form_lines.read().clone();
+                        next[line_index].allocations[alloc_index].manufactured_date =
+                            evt.value();
+                        form_lines.set(next);
+                    },
+                }
+                input {
+                    class: "sup-search-input",
+                    r#type: "date",
+                    value: "{allocation.expiry_date}",
+                    disabled: saving,
+                    aria_label: "Expiry date",
+                    oninput: move |evt| {
+                        let mut next = form_lines.read().clone();
+                        next[line_index].allocations[alloc_index].expiry_date = evt.value();
+                        form_lines.set(next);
+                    },
+                }
+                if line.allocations.len() > 1 {
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving,
+                        aria_label: "Remove lot or serial line",
+                        onclick: move |_| {
+                            let mut next = form_lines.read().clone();
+                            next[line_index].allocations.remove(alloc_index);
+                            form_lines.set(next);
+                        },
+                        "Remove"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn count_line_rows(
+    lines_now: Vec<CountSaveLineDraft>,
+    options: &StockCountOptions,
+    warehouse_now: &str,
+    saving: bool,
+    mut form_lines: Signal<Vec<CountSaveLineDraft>>,
+) -> Element {
+    let products = count_product_options(options);
+    let options_owned = options.clone();
+    let warehouse_owned = warehouse_now.to_owned();
+    rsx! {
+        for (index, line) in lines_now.clone().into_iter().enumerate() {
+            {
+                let options_for_line = options_owned.clone();
+                let tracking = count_tracking(&options_owned, &line.product_id);
+                let tracked = tracking == "lot" || tracking == "serial";
+                let hint = if tracking == "none" && !line.product_id.trim().is_empty() {
+                    match count_stock(&options_owned, &warehouse_owned, &line.product_id) {
+                        Some(stock) => {
+                            let unit = options_owned
+                                .products
+                                .iter()
+                                .find(|item| item.id == line.product_id)
+                                .map(|item| item.unit.clone())
+                                .unwrap_or_default();
+                            format!("On hand {}", qty_text(stock.quantity_milli, &unit))
+                        }
+                        None => "No stock value recorded in this warehouse.".to_owned(),
+                    }
+                } else if tracking == "lot" {
+                    "Lot tracked — count every lot in this warehouse.".to_owned()
+                } else if tracking == "serial" {
+                    "Serial tracked — count every serial in this warehouse.".to_owned()
+                } else {
+                    String::new()
+                };
+                rsx! {
+                    div { key: "{index}",
+                        div { class: "sup-line-row",
+                            if products.is_empty() {
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    value: "{line.product_id}",
+                                    disabled: saving,
+                                    placeholder: "Product id",
+                                    aria_label: "Product",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].product_id = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                            } else {
+                                select {
+                                    class: "sup-search-input",
+                                    value: "{line.product_id}",
+                                    disabled: saving,
+                                    aria_label: "Product",
+                                    onchange: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].product_id = evt.value();
+                                        let next_tracking = count_tracking(
+                                            &options_for_line,
+                                            &next[index].product_id,
+                                        );
+                                        next[index].allocations =
+                                            if next_tracking == "lot"
+                                                || next_tracking == "serial"
+                                            {
+                                                vec![CountSaveAllocationDraft::empty()]
+                                            } else {
+                                                Vec::new()
+                                            };
+                                        form_lines.set(next);
+                                    },
+                                    option { value: "", "Select product" }
+                                    for (id, label) in products.clone() {
+                                        option { key: "{id}", value: "{id}", "{label}" }
+                                    }
+                                }
+                            }
+                            input {
+                                class: "sup-search-input",
+                                r#type: "text",
+                                inputmode: "decimal",
+                                value: "{line.counted_quantity}",
+                                disabled: saving,
+                                placeholder: "Counted quantity",
+                                aria_label: "Counted quantity",
+                                oninput: move |evt| {
+                                    let mut next = form_lines.read().clone();
+                                    next[index].counted_quantity = evt.value();
+                                    form_lines.set(next);
+                                },
+                            }
+                            if !tracked {
+                                input {
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    inputmode: "decimal",
+                                    value: "{line.unit_cost}",
+                                    disabled: saving,
+                                    placeholder: "Unit cost",
+                                    aria_label: "Unit cost",
+                                    oninput: move |evt| {
+                                        let mut next = form_lines.read().clone();
+                                        next[index].unit_cost = evt.value();
+                                        form_lines.set(next);
+                                    },
+                                }
+                            }
+                            if lines_now.len() > 1 {
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    disabled: saving,
+                                    aria_label: "Remove line",
+                                    onclick: move |_| {
+                                        let mut next = form_lines.read().clone();
+                                        next.remove(index);
+                                        form_lines.set(next);
+                                    },
+                                    "Remove"
+                                }
+                            }
+                        }
+                        if !hint.is_empty() {
+                            p { class: "sup-muted", "{hint}" }
+                        }
+                        if tracked {
+                            {count_allocation_rows(index, line.clone(), &tracking, saving, form_lines)}
+                            div { class: "sup-actions",
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    disabled: saving || line.allocations.len() >= 500,
+                                    onclick: move |_| {
+                                        let mut next = form_lines.read().clone();
+                                        if next[index].allocations.len() < 500 {
+                                            next[index]
+                                                .allocations
+                                                .push(CountSaveAllocationDraft::empty());
+                                            form_lines.set(next);
+                                        }
+                                    },
+                                    if tracking == "serial" { "Add serial line" } else { "Add lot line" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let first = port.clone();
+    let options_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_stock_count_options().await }
+    });
+    let mut draft = use_signal(|| None::<(StockCountSaveInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p.save_stock_count(None, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut open = use_signal(|| false);
+    let mut warehouse = use_signal(String::new);
+    let mut count_date = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut form_lines = use_signal(|| vec![CountSaveLineDraft::empty()]);
+    let got_options = options_src.read();
+    let options_now = match view((*got_options).as_ref()) {
+        View::Ready(options) => options.clone(),
+        _ => StockCountOptions {
+            warehouses: Vec::new(),
+            products: Vec::new(),
+            stock: Vec::new(),
+            currency: String::new(),
+        },
+    };
+    let options_ready = matches!(view((*got_options).as_ref()), View::Ready(_));
+    let options_error = match view((*got_options).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let warehouses = count_warehouse_options(&options_now);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let created = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if format!("count-{key}") == receipt.id)
+                && receipt.version == 1 =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let create_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut r = options_src;
+        r.restart();
+    });
+    let options_now_submit = options_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !options_ready {
+            problems.set(vec![
+                "Wait for the warehouse and product options to load.".to_owned(),
+            ]);
+            return;
+        }
+        let lines_now = form_lines.read().clone();
+        let input = count_save_input(
+            &warehouse.read().clone(),
+            &count_date.read().clone(),
+            &reason.read().clone(),
+            None,
+            &lines_now,
+        );
+        let found = count_save_problems(
+            &input.warehouse_id,
+            &input.count_date,
+            &input.reason,
+            input.expected_version,
+            false,
+            &lines_now,
+            &options_now_submit,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_input, _)) = &held {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_save_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let dismiss = Callback::new(move |_: ()| {
+        draft.set(None);
+        announced.set(None);
+    });
+    let warehouse_now = warehouse.read().clone();
+    let date_now = count_date.read().clone();
+    let reason_now = reason.read().clone();
+    let lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    let is_open = open.read().clone();
+    rsx! {
+        section { class: "sup-card", aria_label: "New stock count",
+            div { class: "sup-form-head",
+                h2 { class: "sup-h2", "New stock count" }
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    aria_expanded: if is_open { "true" } else { "false" },
+                    onclick: move |_| {
+                        let now = open.read().clone();
+                        open.set(!now);
+                    },
+                    if is_open { "Close form" } else { "New count" }
+                }
+            }
+            if is_open {
+                if let Some(error) = &options_error {
+                    {fail_block(error, retry_options)}
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-save-warehouse", "Warehouse" }
+                    if warehouses.is_empty() {
+                        input {
+                            id: "sup-count-save-warehouse",
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{warehouse_now}",
+                            disabled: saving,
+                            placeholder: "Warehouse id",
+                            oninput: move |evt| warehouse.set(evt.value()),
+                        }
+                    } else {
+                        select {
+                            id: "sup-count-save-warehouse",
+                            class: "sup-search-input",
+                            value: "{warehouse_now}",
+                            disabled: saving,
+                            onchange: move |evt| warehouse.set(evt.value()),
+                            option { value: "", "Select warehouse" }
+                            for (id, name) in warehouses.clone() {
+                                option { key: "{id}", value: "{id}", "{name}" }
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-save-date", "Count date" }
+                    input {
+                        id: "sup-count-save-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| count_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-save-reason", "Reason" }
+                    textarea {
+                        id: "sup-count-save-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this count being prepared?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                h3 { class: "sup-h3", "Products" }
+                {count_line_rows(lines_now.clone(), &options_now, &warehouse_now, saving, form_lines)}
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving || lines_now.len() >= 50,
+                        onclick: move |_| {
+                            let mut next = form_lines.read().clone();
+                            if next.len() < 50 {
+                                next.push(CountSaveLineDraft::empty());
+                                form_lines.set(next);
+                            }
+                        },
+                        "Add product line"
+                    }
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Creating…" } else { "Create count" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Creating your stock count…" }
+                }
+                if let Some(error) = &create_error {
+                    {fail_block(error, retry_made)}
+                }
+                if let Some(receipt) = &created {
+                    div { class: "sup-created", role: "status",
+                        p { "Stock count created — {receipt.id} (version {receipt.version}). It is selected in the list below." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            onclick: move |_| dismiss.call(()),
+                            "Dismiss"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: StockCountDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    let quality_held = detail.quality_hold_id.is_some();
+    let ready_now = count_save_ready(&detail);
+    let count_id = detail.count.id.clone();
+    let first = port.clone();
+    let seed_want = count_id.clone();
+    let seed_src = use_resource(move || {
+        let p = first.clone();
+        let want = seed_want.clone();
+        async move { p.get_stock_count_save_seed(&want).await }
+    });
+    let second = port.clone();
+    let options_src = use_resource(move || {
+        let p = second.clone();
+        async move { p.list_stock_count_options().await }
+    });
+    let mut draft = use_signal(|| None::<(StockCountSaveInput, String)>);
+    let third = port.clone();
+    let held_id = count_id.clone();
+    let made = use_resource(move || {
+        let p = third.clone();
+        let want = held_id.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((input, key)) => p
+                    .save_stock_count(Some(&want), &input, &key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut seeded_for = use_signal(|| None::<(String, i64)>);
+    let mut warehouse = use_signal(String::new);
+    let mut count_date = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut form_lines = use_signal(Vec::<CountSaveLineDraft>::new);
+    let version_now = detail.count.version;
+    let date_seed = detail.count.count_date.clone();
+    let reason_seed = detail.count.reason.clone();
+    let effect_id = count_id.clone();
+    use_effect(move || {
+        let got = seed_src.read();
+        if let View::Ready(Some(seed)) = view((*got).as_ref()) {
+            let tag = (effect_id.clone(), version_now);
+            if seeded_for.read().as_ref() != Some(&tag) {
+                seeded_for.set(Some(tag));
+                warehouse.set(seed.warehouse_id.clone());
+                count_date.set(date_seed.clone());
+                reason.set(reason_seed.clone());
+                form_lines.set(count_seed_drafts(seed));
+            }
+        }
+    });
+    let got_seed = seed_src.read();
+    let seed_missing = matches!(view((*got_seed).as_ref()), View::Ready(None));
+    let seed_error = match view((*got_seed).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_options = options_src.read();
+    let options_now = match view((*got_options).as_ref()) {
+        View::Ready(options) => options.clone(),
+        _ => StockCountOptions {
+            warehouses: Vec::new(),
+            products: Vec::new(),
+            stock: Vec::new(),
+            currency: String::new(),
+        },
+    };
+    let options_ready = matches!(view((*got_options).as_ref()), View::Ready(_));
+    let options_error = match view((*got_options).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let warehouses = count_warehouse_options(&options_now);
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt))
+            if receipt.id == count_id
+                && receipt.version == version_now.saturating_add(1)
+                && matches!(&held_now, Some((held_input, _)) if held_input.expected_version == Some(version_now)) =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    let save_error = match view((*got_made).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let saving = draft.read().is_some() && (*got_made).is_none() && decided.is_none();
+    let replay_held = draft.read().is_some() && save_error.as_ref().is_some_and(retryable);
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_saved.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_seed = Callback::new(move |_: ()| {
+        let mut r = seed_src;
+        r.restart();
+    });
+    let retry_options = Callback::new(move |_: ()| {
+        let mut r = options_src;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let options_submit = options_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !count_save_ready(&detail_now) {
+            problems.set(vec![
+                "This count cannot be revised from its current status.".to_owned(),
+            ]);
+            return;
+        }
+        if !options_ready {
+            problems.set(vec![
+                "Wait for the warehouse and product options to load.".to_owned(),
+            ]);
+            return;
+        }
+        let lines_now = form_lines.read().clone();
+        let input = count_save_input(
+            &warehouse.read().clone(),
+            &count_date.read().clone(),
+            &reason.read().clone(),
+            Some(detail_now.count.version),
+            &lines_now,
+        );
+        let found = count_save_problems(
+            &input.warehouse_id,
+            &input.count_date,
+            &input.reason,
+            input.expected_version,
+            true,
+            &lines_now,
+            &options_submit,
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_input, _)) = &held {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_save_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((input, key)));
+    });
+    let warehouse_now = warehouse.read().clone();
+    let date_now = count_date.read().clone();
+    let reason_now = reason.read().clone();
+    let lines_now = form_lines.read().clone();
+    let problems_now = problems.read().clone();
+    let blocked_error = seed_error.clone().or_else(|| options_error.clone());
+    let retry_blocked = if seed_error.is_some() {
+        retry_seed
+    } else {
+        retry_options
+    };
+    rsx! {
+        div {
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Count saved — {receipt.status} (version {receipt.version})." }
+                }
+            } else if quality_held {
+                h3 { class: "sup-h3", "Revise count" }
+                p { class: "sup-muted", "This count is under a quality hold. Use the quality disposition workflow for controlled stock." }
+            } else if !ready_now {
+                h3 { class: "sup-h3", "Revise count" }
+                p { class: "sup-muted", "Only draft or rejected counts can be revised." }
+            } else if seed_missing {
+                {not_found("Stock count not found")}
+            } else if blocked_error.is_some() {
+                {fail_block(blocked_error.as_ref().unwrap(), retry_blocked)}
+            } else {
+                h3 { class: "sup-h3", "Revise count" }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-revise-warehouse", "Warehouse" }
+                    if warehouses.is_empty() {
+                        input {
+                            id: "sup-count-revise-warehouse",
+                            class: "sup-search-input",
+                            r#type: "text",
+                            value: "{warehouse_now}",
+                            disabled: true,
+                        }
+                    } else {
+                        select {
+                            id: "sup-count-revise-warehouse",
+                            class: "sup-search-input",
+                            value: "{warehouse_now}",
+                            disabled: true,
+                            option { value: "", "Select warehouse" }
+                            for (id, name) in warehouses.clone() {
+                                option { key: "{id}", value: "{id}", "{name}" }
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-revise-date", "Count date" }
+                    input {
+                        id: "sup-count-revise-date",
+                        class: "sup-search-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: saving,
+                        oninput: move |evt| count_date.set(evt.value()),
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-count-revise-reason", "Reason" }
+                    textarea {
+                        id: "sup-count-revise-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                h3 { class: "sup-h3", "Products" }
+                {count_line_rows(lines_now.clone(), &options_now, &warehouse_now, saving, form_lines)}
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        disabled: saving || lines_now.len() >= 50,
+                        onclick: move |_| {
+                            let mut next = form_lines.read().clone();
+                            if next.len() < 50 {
+                                next.push(CountSaveLineDraft::empty());
+                                form_lines.set(next);
+                            }
+                        },
+                        "Add product line"
+                    }
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Saving…" } else { "Save revision" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Saving your revision…" }
+                }
+                if let Some(error) = &save_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_stock_counts().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_stock_count_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (count_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let on_created = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        {StockCountSaveJourney(port.clone(), on_created)}
+        section { class: "sup-card", aria_label: "Stock counts",
+            h2 { class: "sup-h2", "Stock counts" }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && rows.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No stock counts yet" }
+                    p { class: "sup-muted", "Physical counts will appear here as soon as they are prepared." }
+                }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Stock count record",
+                h2 { class: "sup-h2", "Stock count {id}" }
+                match view((*got_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_record),
+                    View::Ready(Some(detail)) => rsx! {
+                        {count_detail_view(detail)}
+                        h3 { class: "sup-h3", "Counted lines" }
+                        {count_lines_view(detail.lines.clone(), &detail.currency)}
+                        {StockCountReviseJourney(port.clone(), detail.clone(), on_transitioned.clone())}
+                        {StockCountTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Stock count not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock counts", &holding_slug)}
+            {StockCountJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_stock_count_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock count", &holding_slug)}
+            section { class: "sup-card", aria_label: "Stock count record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {count_detail_view(detail)}
+                        h3 { class: "sup-h3", "Counted lines" }
+                        {count_lines_view(detail.lines.clone(), &detail.currency)}
+                        {StockCountReviseJourney(port.clone(), detail.clone(), on_transitioned.clone())}
+                        {StockCountTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Stock count not found"),
                 }
             }
         }

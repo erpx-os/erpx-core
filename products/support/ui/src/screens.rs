@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     CreateIncident, CreateSession, CreateTicket, Incident, IncidentChangeInput, IncidentDetail,
     IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource, SessionChangeInput,
-    SessionDetail, SessionTicketSource, SessionWorkspace, SupportError, SupportPort,
+    SessionDetail, SessionTicketSource, SessionWorkspace, SlaAttach, SupportError, SupportPort,
     SupportSession, Ticket, TicketChangeInput, TicketDetail, TicketPage, TicketResult,
     TicketWorkspace,
 };
@@ -333,6 +333,13 @@ pub fn same_session_change(a: &SessionChangeInput, b: &SessionChangeInput) -> bo
         ) => x == y && x_cap == y_cap,
         _ => false,
     }
+}
+
+pub fn same_sla_attach(a: &SlaAttach, b: &SlaAttach) -> bool {
+    a.expected_version == b.expected_version
+        && a.policy_id == b.policy_id
+        && a.policy_version == b.policy_version
+        && a.reason == b.reason
 }
 
 pub fn ticket_row(ticket: &Ticket) -> Row {
@@ -1311,6 +1318,49 @@ pub fn build_create_session(
     })
 }
 
+pub fn sla_attach_ready(detail: &TicketDetail) -> bool {
+    detail.can_manage
+        && detail.ticket.status == "open"
+        && !detail.has_sla_clock
+        && !detail.ticket.managed
+}
+
+pub fn build_sla_attach(
+    detail: &TicketDetail,
+    policy_id: &str,
+    reason: &str,
+) -> Result<SlaAttach, String> {
+    if detail.ticket.managed {
+        return Err("This case is managed in Field Service.".to_owned());
+    }
+    if !detail.can_manage {
+        return Err("Choose a role that can manage Support tickets.".to_owned());
+    }
+    if detail.has_sla_clock {
+        return Err("A resolution-time target is already attached to this case.".to_owned());
+    }
+    if detail.ticket.status != "open" {
+        return Err("Attach a resolution-time target to an open case.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let policy = detail
+        .sla_policies
+        .iter()
+        .find(|item| item.id == policy_id.trim())
+        .ok_or_else(|| "Choose an approved policy.".to_owned())?;
+    Ok(SlaAttach {
+        expected_version: detail.ticket.version,
+        policy_id: policy.id.clone(),
+        policy_version: policy.version,
+        reason: reason.trim().to_owned(),
+    })
+}
+
 pub fn expiry_ms(value: &str) -> Option<i64> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != 16 && bytes.len() != 19 {
@@ -1535,6 +1585,11 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
     rsx! {
         {ticket_detail(&detail.ticket)}
         {ticket_history(&detail)}
+        SlaAttachPanel {
+            port: port.clone(),
+            detail: detail.clone(),
+            on_refresh: on_refresh.clone(),
+        }
         TicketActionPanel {
             port: port,
             detail: detail,
@@ -2447,6 +2502,196 @@ fn session_action_panel(
                         },
                         "Record change"
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SlaAttachPanel(
+    port: TicketPort,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    sla_attach_panel(port.0, detail, on_refresh)
+}
+
+fn sla_attach_panel(
+    port: Arc<dyn SupportPort>,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut policy = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SlaAttach>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let ticket_id = detail.ticket.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let ticket_id = ticket_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.attach_sla_with_key(&ticket_id, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let ready = sla_attach_ready(&detail);
+    let has_clock = detail.has_sla_clock;
+    let no_policies = detail.sla_policies.is_empty();
+    let policy_now = policy.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let refresh_for_retry = on_refresh.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let detail_for_submit = detail.clone();
+    if has_clock {
+        rsx! {
+            div { class: "sup-actions", aria_label: "Resolution-time target",
+                p { class: "sup-empty-title", "Resolution-time target" }
+                p { class: "sup-muted", role: "status", "A resolution-time target is already attached to this case." }
+            }
+        }
+    } else if !ready {
+        rsx! {
+            div {}
+        }
+    } else {
+        rsx! {
+            div { class: "sup-actions", aria_label: "Resolution-time target",
+                p { class: "sup-empty-title", "Attach an approved resolution-time target" }
+                p { class: "sup-muted", "The clock starts when attached. Its working calendar and target remain unchanged if the policy is later retired." }
+                label { class: "sup-form-label", for: "sup-sla-policy",
+                    "Approved policy"
+                    select {
+                        id: "sup-sla-policy",
+                        class: "sup-input",
+                        value: "{policy_now}",
+                        onchange: move |event| policy.set(event.value()),
+                        option { value: "", "Choose policy" }
+                        for item in detail.sla_policies.clone() {
+                            option { key: "{item.id}", value: "{item.id}", "{item.name} · v{item.version}" }
+                        }
+                    }
+                }
+                label { class: "sup-form-label", for: "sup-sla-reason",
+                    "Evidence and reason"
+                    input {
+                        id: "sup-sla-reason",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Resolution-time target attached" }
+                        p { class: "sup-muted", "Ticket version {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                policy.set(String::new());
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting || no_policies,
+                        onclick: move |_| {
+                            match build_sla_attach(
+                                &detail_for_submit,
+                                &policy.read(),
+                                &reason.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_sla_attach(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("sla-attach", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Start working-time target"
+                    }
+                }
+                if no_policies {
+                    p { class: "sup-muted", "A Company Support manager must prepare a policy and another manager must approve it first." }
                 }
             }
         }

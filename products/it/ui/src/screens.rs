@@ -5,8 +5,11 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::port::{
-    access_apply_key, format_millis, new_grant_change, new_role_change, parse_local_millis,
-    role_delegable, Assignment, AssignmentPage, AccessPreview, AccessSnapshot,
+    access_apply_key, format_millis, new_grant_change, new_invite_change, new_role_change,
+    new_role_edit_change,
+    parse_local_millis,
+    permission_available, role_delegable, role_editable, Assignment, AssignmentPage,
+    AccessPreview, AccessSnapshot,
     Entry, EntryDetail, EntryPage, ItError, ItPort, SCOPE_KINDS, revoke_key, revoke_reason_ok,
 };
 
@@ -1347,6 +1350,7 @@ fn role_setup_panel(
     perms: Signal<Vec<String>>,
     scopes: Signal<Vec<String>>,
     reason: Signal<String>,
+    edit_role: Option<Signal<String>>,
     change: Signal<Option<Value>>,
     marker: Signal<Option<String>>,
     stage: Signal<Option<AccessPreview>>,
@@ -1430,7 +1434,41 @@ fn role_setup_panel(
     let perms_now = perms.read().clone();
     let scopes_now = scopes.read().clone();
     let reason_text = reason.read().clone();
-    let can_review = new_role_change(snapshot, &name_text, &perms_now, &scopes_now, &reason_text).is_some();
+    let is_edit = edit_role.is_some();
+    let edit_text = match edit_role {
+        Some(selected) => selected.read().clone(),
+        None => String::new(),
+    };
+    let can_review = match edit_role {
+        Some(selected) => new_role_edit_change(
+            snapshot,
+            &selected.read(),
+            &name_text,
+            &perms_now,
+            &scopes_now,
+            &reason_text,
+        )
+        .is_some(),
+        None => new_role_change(snapshot, &name_text, &perms_now, &scopes_now, &reason_text).is_some(),
+    };
+    let editable_rows: Vec<(String, String)> = snapshot
+        .roles
+        .iter()
+        .filter(|row| role_editable(row))
+        .map(|row| (row.id.clone(), row.name.clone()))
+        .collect();
+    let reason_placeholder = if is_edit {
+        "Why is this role being changed?"
+    } else {
+        "Why is this role being created?"
+    };
+    let role_note = if is_edit {
+        "A reason of 3 to 1,000 characters is required. Editing roles needs iam.roles.manage access. Review shows the exact change before it is applied."
+    } else {
+        "A reason of 3 to 1,000 characters is required. Creating roles needs iam.roles.manage access."
+    };
+    let review_label = if is_edit { "Review role change" } else { "Review role" };
+    let snap_edit = snapshot.clone();
     let permission_rows: Vec<(String, String)> = snapshot
         .permissions
         .iter()
@@ -1438,6 +1476,66 @@ fn role_setup_panel(
         .collect();
     rsx! {
         div {
+            if is_edit {
+                label { class: "it-form-label",
+                    "Custom role to edit"
+                    select {
+                        class: "it-select",
+                        value: "{edit_text}",
+                        aria_label: "Custom role to edit",
+                        disabled: busy,
+                        onchange: move |evt| {
+                            touch.call(());
+                            let picked = evt.value();
+                            if let Some(selected) = edit_role {
+                                let mut sel = selected;
+                                sel.set(picked.clone());
+                            }
+                            let mut r = reason;
+                            r.set(String::new());
+                            match snap_edit.roles.iter().find(|row| row.id == picked) {
+                                Some(role) if role_editable(role) => {
+                                    let mut n = name;
+                                    n.set(role.name.clone());
+                                    let mut pp = perms;
+                                    pp.set(
+                                        role.permissions
+                                            .iter()
+                                            .filter(|permission| {
+                                                permission_available(&snap_edit, permission.as_str())
+                                            })
+                                            .cloned()
+                                            .collect(),
+                                    );
+                                    let mut sc = scopes;
+                                    sc.set(
+                                        role.scopes
+                                            .iter()
+                                            .filter(|scope| SCOPE_KINDS.contains(&scope.as_str()))
+                                            .cloned()
+                                            .collect(),
+                                    );
+                                }
+                                _ => {
+                                    let mut n = name;
+                                    n.set(String::new());
+                                    let mut pp = perms;
+                                    pp.set(Vec::new());
+                                    let mut sc = scopes;
+                                    sc.set(Vec::new());
+                                }
+                            }
+                        },
+                        option { value: "", "Choose a custom role" }
+                        for (role_id, role_name) in editable_rows.clone() {
+                            option { key: "{role_id}", value: "{role_id}", "{role_name}" }
+                        }
+                    }
+                }
+                if editable_rows.is_empty() {
+                    p { class: "it-muted", "No custom roles in the access snapshot can be edited here. Built-in roles are never edited." }
+                }
+            }
             label { class: "it-form-label",
                 "Role name"
                 input {
@@ -1503,7 +1601,7 @@ fn role_setup_panel(
                     class: "it-search-input",
                     rows: "3",
                     value: "{reason_text}",
-                    placeholder: "Why is this role being created?",
+                    placeholder: "{reason_placeholder}",
                     aria_label: "Role reason",
                     disabled: busy,
                     oninput: move |evt| {
@@ -1513,19 +1611,30 @@ fn role_setup_panel(
                     },
                 }
             }
-            p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Creating roles needs iam.roles.manage access." }
+            p { class: "it-muted", "{role_note}" }
             div { class: "it-action-row",
                 button {
                     class: "it-btn",
                     disabled: busy || !can_review,
                     onclick: move |_| {
-                        let Some(built) = new_role_change(
-                            &snap_click,
-                            &name.read(),
-                            &perms.read(),
-                            &scopes.read(),
-                            &reason.read(),
-                        ) else {
+                        let built_opt = match edit_role {
+                            Some(selected) => new_role_edit_change(
+                                &snap_click,
+                                &selected.read(),
+                                &name.read(),
+                                &perms.read(),
+                                &scopes.read(),
+                                &reason.read(),
+                            ),
+                            None => new_role_change(
+                                &snap_click,
+                                &name.read(),
+                                &perms.read(),
+                                &scopes.read(),
+                                &reason.read(),
+                            ),
+                        };
+                        let Some(built) = built_opt else {
                             return;
                         };
                         let marker_text = built.to_string();
@@ -1546,7 +1655,7 @@ fn role_setup_panel(
                         let mut m = marker;
                         m.set(Some(marker_text));
                     },
-                    "Review role"
+                    "{review_label}"
                 }
             }
             { review_box(stage, preview_failed, held, attempt, apply_failed, notice, key_error, preview_busy, apply_busy, retry_preview, check_apply, cancel_preview) }
@@ -1556,6 +1665,7 @@ fn role_setup_panel(
 
 fn grant_setup_panel(
     snapshot: &AccessSnapshot,
+    invite: bool,
     subject: Signal<String>,
     role: Signal<String>,
     scope: Signal<String>,
@@ -1653,19 +1763,38 @@ fn grant_setup_panel(
     } else {
         Some(node_text.as_str())
     };
-    let can_review = new_grant_change(
-        snapshot,
-        &subject_text,
-        &role_text,
-        &scope_text,
-        node_arg,
-        until_ms,
-        &reason_text,
-    )
-    .is_some();
+    let built_now = if invite {
+        new_invite_change(
+            snapshot,
+            &subject_text,
+            &role_text,
+            &scope_text,
+            node_arg,
+            until_ms,
+            &reason_text,
+        )
+    } else {
+        new_grant_change(
+            snapshot,
+            &subject_text,
+            &role_text,
+            &scope_text,
+            node_arg,
+            until_ms,
+            &reason_text,
+        )
+    };
+    let can_review = built_now.is_some();
     let subject_rows: Vec<(String, String, bool)> = snapshot
         .subjects
         .iter()
+        .filter(|row| {
+            if invite {
+                !row.has_user && !row.email.trim().is_empty()
+            } else {
+                true
+            }
+        })
         .map(|row| (row.id.clone(), row.name.clone(), row.has_user))
         .collect();
     let role_rows: Vec<(String, String)> = snapshot
@@ -1691,7 +1820,7 @@ fn grant_setup_panel(
             select {
                 class: "it-select",
                 value: "{subject_text}",
-                aria_label: "Person for access",
+                aria_label: if invite { "Person to invite" } else { "Person for access" },
                 disabled: busy,
                 onchange: move |evt| {
                     touch.call(());
@@ -1704,8 +1833,14 @@ fn grant_setup_panel(
                 }
             }
         }
-        if picked_subject.as_ref().is_some_and(|row| !row.has_user) {
-            p { class: "it-muted", "This person has no account yet, so access cannot be granted here." }
+        if picked_subject.as_ref().is_some_and(|row| !row.has_user) && !invite {
+            p { class: "it-muted", "This person has no account yet, so access cannot be granted here. Use Invite person below." }
+        }
+        if picked_subject.as_ref().is_some_and(|row| row.has_user) && invite {
+            p { class: "it-muted", "This person already has an account, so they cannot be invited here. Use Access request above." }
+        }
+        if subject_rows.is_empty() && invite {
+            p { class: "it-muted", "No person without an account and with an email address is available to invite. Nothing can be prepared here." }
         }
         label { class: "it-form-label",
             "Role"
@@ -1794,8 +1929,8 @@ fn grant_setup_panel(
                 class: "it-search-input",
                 rows: "3",
                 value: "{reason_text}",
-                placeholder: "Why is this access being requested?",
-                aria_label: "Access reason",
+                placeholder: if invite { "Why is this person being invited?" } else { "Why is this access being requested?" },
+                aria_label: if invite { "Invitation reason" } else { "Access reason" },
                 disabled: busy,
                 oninput: move |evt| {
                     touch.call(());
@@ -1804,7 +1939,12 @@ fn grant_setup_panel(
                 },
             }
         }
-        p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Granting access needs iam.access.apply access." }
+        if invite {
+            p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Inviting needs iam.access.apply access. The person is invited to the email address on file." }
+        }
+        if !invite {
+            p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Granting access needs iam.access.apply access." }
+        }
         div { class: "it-action-row",
             button {
                 class: "it-btn",
@@ -1817,15 +1957,28 @@ fn grant_setup_panel(
                         Some(node_now.as_str())
                     };
                     let until_now = parse_local_millis(&until.read()).unwrap_or(0);
-                    let Some(built) = new_grant_change(
-                        &snap_click,
-                        &subject.read(),
-                        &role.read(),
-                        &scope.read(),
-                        node_ref,
-                        until_now,
-                        &reason.read(),
-                    ) else {
+                    let built_opt = if invite {
+                        new_invite_change(
+                            &snap_click,
+                            &subject.read(),
+                            &role.read(),
+                            &scope.read(),
+                            node_ref,
+                            until_now,
+                            &reason.read(),
+                        )
+                    } else {
+                        new_grant_change(
+                            &snap_click,
+                            &subject.read(),
+                            &role.read(),
+                            &scope.read(),
+                            node_ref,
+                            until_now,
+                            &reason.read(),
+                        )
+                    };
+                    let Some(built) = built_opt else {
                         return;
                     };
                     let marker_text = built.to_string();
@@ -1846,7 +1999,7 @@ fn grant_setup_panel(
                     let mut m = marker;
                     m.set(Some(marker_text));
                 },
-                "Review access request"
+                {if invite { "Review invitation" } else { "Review access request" }}
             }
         }
         { review_box(stage, preview_failed, held, attempt, apply_failed, notice, key_error, preview_busy, apply_busy, retry_preview, check_apply, cancel_preview) }
@@ -2088,6 +2241,236 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let i_subject = use_signal(String::new);
+    let i_role = use_signal(String::new);
+    let i_scope = use_signal(|| "holding".to_owned());
+    let i_node = use_signal(String::new);
+    let i_until = use_signal(String::new);
+    let i_reason = use_signal(String::new);
+    let i_change = use_signal(|| None::<Value>);
+    let i_marker = use_signal(|| None::<String>);
+    let i_stage = use_signal(|| None::<AccessPreview>);
+    let i_preview_failed = use_signal(|| None::<ItError>);
+    let i_held = use_signal(|| None::<HeldApply>);
+    let i_attempt = use_signal(|| None::<HeldApply>);
+    let i_apply_failed = use_signal(|| None::<ItError>);
+    let i_notice = use_signal(|| None::<String>);
+    let i_key_error = use_signal(|| None::<String>);
+    let i_preview_port = port.clone();
+    let i_preview_r = use_resource(move || {
+        let p = i_preview_port.clone();
+        async move {
+            let marker = i_marker.read().clone();
+            match marker {
+                Some(marker) => match i_change.read().clone() {
+                    Some(change) => Some((marker, p.preview_access_change(&change).await)),
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let i_apply_port = port.clone();
+    let i_apply_r = use_resource(move || {
+        let p = i_apply_port.clone();
+        async move {
+            let held_now = i_attempt.read().clone();
+            match held_now {
+                Some(held_now) => Some((
+                    held_now.key.clone(),
+                    p.apply_access_change(&held_now.token, &held_now.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(marker) = i_marker.read().clone() else {
+            return;
+        };
+        let outcome = (*i_preview_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != marker {
+            return;
+        }
+        let mut m = i_marker;
+        m.set(None);
+        match result {
+            Ok(preview) => {
+                let mut s = i_stage;
+                s.set(Some(preview));
+            }
+            Err(error) => {
+                let mut f = i_preview_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let spent = i_attempt.read().clone();
+        let Some(spent) = spent else {
+            return;
+        };
+        let outcome = (*i_apply_r.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != spent.key {
+            return;
+        }
+        let mut a = i_attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let text = match &receipt.invitation_id {
+                    Some(invitation_id) => {
+                        format!("Invitation sent. Invitation {invitation_id} is ready for the person to accept.")
+                    }
+                    None => "Invitation sent.".to_owned(),
+                };
+                let mut n = i_notice;
+                n.set(Some(text));
+                let mut s = i_stage;
+                s.set(None);
+                let mut c = i_change;
+                c.set(None);
+                let mut h = i_held;
+                h.set(None);
+                let mut su = i_subject;
+                su.set(String::new());
+                let mut ro = i_role;
+                ro.set(String::new());
+                let mut sc = i_scope;
+                sc.set("holding".to_owned());
+                let mut nd = i_node;
+                nd.set(String::new());
+                let mut un = i_until;
+                un.set(String::new());
+                let mut rs = i_reason;
+                rs.set(String::new());
+                let mut snap = snapshot_r;
+                snap.restart();
+            }
+            Err(error) => {
+                let mut f = i_apply_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let e_role = use_signal(String::new);
+    let e_name = use_signal(String::new);
+    let e_perms = use_signal(Vec::<String>::new);
+    let e_scopes = use_signal(|| vec!["holding".to_owned()]);
+    let e_reason = use_signal(String::new);
+    let e_change = use_signal(|| None::<Value>);
+    let e_marker = use_signal(|| None::<String>);
+    let e_stage = use_signal(|| None::<AccessPreview>);
+    let e_preview_failed = use_signal(|| None::<ItError>);
+    let e_held = use_signal(|| None::<HeldApply>);
+    let e_attempt = use_signal(|| None::<HeldApply>);
+    let e_apply_failed = use_signal(|| None::<ItError>);
+    let e_notice = use_signal(|| None::<String>);
+    let e_key_error = use_signal(|| None::<String>);
+    let e_preview_port = port.clone();
+    let e_preview_r = use_resource(move || {
+        let p = e_preview_port.clone();
+        async move {
+            let marker = e_marker.read().clone();
+            match marker {
+                Some(marker) => match e_change.read().clone() {
+                    Some(change) => Some((marker, p.preview_access_change(&change).await)),
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let e_apply_port = port.clone();
+    let e_apply_r = use_resource(move || {
+        let p = e_apply_port.clone();
+        async move {
+            let held_now = e_attempt.read().clone();
+            match held_now {
+                Some(held_now) => Some((
+                    held_now.key.clone(),
+                    p.apply_access_change(&held_now.token, &held_now.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(marker) = e_marker.read().clone() else {
+            return;
+        };
+        let outcome = (*e_preview_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != marker {
+            return;
+        }
+        let mut m = e_marker;
+        m.set(None);
+        match result {
+            Ok(preview) => {
+                let mut st = e_stage;
+                st.set(Some(preview));
+            }
+            Err(error) => {
+                let mut f = e_preview_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let spent = e_attempt.read().clone();
+        let Some(spent) = spent else {
+            return;
+        };
+        let outcome = (*e_apply_r.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != spent.key {
+            return;
+        }
+        let mut a = e_attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let mut n = e_notice;
+                n.set(Some(format!(
+                    "Role updated ({}). The snapshot is reloading.",
+                    receipt.id
+                )));
+                let mut st = e_stage;
+                st.set(None);
+                let mut c = e_change;
+                c.set(None);
+                let mut h = e_held;
+                h.set(None);
+                let mut ro = e_role;
+                ro.set(String::new());
+                let mut nm = e_name;
+                nm.set(String::new());
+                let mut ps = e_perms;
+                ps.set(Vec::new());
+                let mut sc = e_scopes;
+                sc.set(vec!["holding".to_owned()]);
+                let mut rs = e_reason;
+                rs.set(String::new());
+                let mut snap = snapshot_r;
+                snap.restart();
+            }
+            Err(error) => {
+                let mut f = e_apply_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let reload_setup = Callback::new(move |_: ()| {
         let mut r = snapshot_r;
         r.restart();
@@ -2119,12 +2502,22 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                                 section { class: "it-card", aria_label: "Role settings",
                                     h2 { class: "it-h2", "Role settings" }
                                     p { class: "it-muted", "Create a role from permissions you can grant. The role is reviewed before it is created." }
-                                    { role_setup_panel(snapshot, r_name, r_perms, r_scopes, r_reason, r_change, r_marker, r_stage, r_preview_failed, r_held, r_attempt, r_apply_failed, r_notice, r_key_error, reload_setup.clone()) }
+                                    { role_setup_panel(snapshot, r_name, r_perms, r_scopes, r_reason, None, r_change, r_marker, r_stage, r_preview_failed, r_held, r_attempt, r_apply_failed, r_notice, r_key_error, reload_setup.clone()) }
+                                }
+                                section { class: "it-card", aria_label: "Edit custom role",
+                                    h2 { class: "it-h2", "Edit custom role" }
+                                    p { class: "it-muted", "Change the name, permissions, or scopes of a custom role from the access snapshot. Built-in roles cannot be edited. The change is reviewed before it is applied." }
+                                    { role_setup_panel(snapshot, e_name, e_perms, e_scopes, e_reason, Some(e_role), e_change, e_marker, e_stage, e_preview_failed, e_held, e_attempt, e_apply_failed, e_notice, e_key_error, reload_setup.clone()) }
                                 }
                                 section { class: "it-card", aria_label: "Access request",
                                     h2 { class: "it-h2", "Access request" }
                                     p { class: "it-muted", "Request access for a person with a delegable role. The request is reviewed before it is granted." }
-                                    { grant_setup_panel(snapshot, g_subject, g_role, g_scope, g_node, g_until, g_reason, g_change, g_marker, g_stage, g_preview_failed, g_held, g_attempt, g_apply_failed, g_notice, g_key_error, reload_setup) }
+                                    { grant_setup_panel(snapshot, false, g_subject, g_role, g_scope, g_node, g_until, g_reason, g_change, g_marker, g_stage, g_preview_failed, g_held, g_attempt, g_apply_failed, g_notice, g_key_error, reload_setup.clone()) }
+                                }
+                                section { class: "it-card", aria_label: "Invite person",
+                                    h2 { class: "it-h2", "Invite person" }
+                                    p { class: "it-muted", "Invite a person who has no account yet to an email address on file with a delegable role. The invitation is reviewed before it is sent." }
+                                    { grant_setup_panel(snapshot, true, i_subject, i_role, i_scope, i_node, i_until, i_reason, i_change, i_marker, i_stage, i_preview_failed, i_held, i_attempt, i_apply_failed, i_notice, i_key_error, reload_setup) }
                                 }
                             }
                         }

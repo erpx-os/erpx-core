@@ -5,8 +5,8 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::port::{
-    AppsError, AppsPort, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post, PostPage,
-    PublishedMenu,
+    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post,
+    PostComment, PostPage, PublishedMenu,
 };
 
 const CSS: &str = include_str!("apps.css");
@@ -339,6 +339,100 @@ pub fn posts_cursor(current: Option<&str>, page: &PostPage) -> Option<String> {
         .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
 }
 
+pub const COMMENT_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this comment may already have been posted. Try again resends exactly this text under the same reference, so it cannot post a duplicate. Posting is locked until this resolves; opening another post discards the held reference.";
+
+pub fn comment_row(comment: &PostComment) -> Row {
+    Row {
+        id: comment.id.clone(),
+        title: comment.author_name.clone(),
+        sub: comment.body.clone(),
+        meta: match &comment.parent_author_name {
+            Some(parent) => format!("Reply to {parent}"),
+            None => String::new(),
+        },
+    }
+}
+
+pub fn comment_rows(page: &CommentPage) -> Vec<Row> {
+    page.items.iter().map(comment_row).collect()
+}
+
+pub fn join_comments(pages: Vec<CommentPage>) -> CommentPage {
+    let mut items: Vec<PostComment> = Vec::new();
+    let mut next_cursor: Option<String> = None;
+    for page in pages {
+        next_cursor = page.next_cursor;
+        for comment in page.items {
+            if !items.iter().any(|seen| seen.id == comment.id) {
+                items.push(comment);
+            }
+        }
+    }
+    CommentPage { items, next_cursor }
+}
+
+pub fn comments_cursor(current: Option<&str>, page: &CommentPage) -> Option<String> {
+    page.next_cursor
+        .clone()
+        .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
+}
+
+pub type CommentKey = (String, String);
+
+static COMMENT_REVISIONS: GlobalSignal<BTreeMap<CommentKey, u64>> =
+    GlobalSignal::new(|| BTreeMap::<CommentKey, u64>::new());
+
+pub fn revision_of(map: &BTreeMap<CommentKey, u64>, key: &CommentKey) -> u64 {
+    map.get(key).copied().unwrap_or(0)
+}
+
+pub fn bump_revision(map: &mut BTreeMap<CommentKey, u64>, key: &CommentKey) {
+    let next = map.get(key).copied().unwrap_or(0) + 1;
+    map.insert(key.clone(), next);
+}
+
+fn shared_revision(key: &CommentKey) -> u64 {
+    let store = COMMENT_REVISIONS.read();
+    revision_of(&store, key)
+}
+
+fn bump_shared_revision(key: &CommentKey) {
+    let mut store = COMMENT_REVISIONS.write();
+    bump_revision(&mut store, key);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentIntent {
+    pub post_id: String,
+    pub body: String,
+}
+
+pub fn same_comment_intent(held: &CommentIntent, post_id: &str, body: &str) -> bool {
+    held.post_id == post_id && held.body == body
+}
+
+pub fn comment_locked(
+    held: Option<&CommentIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn comment_draft(body: &str) -> Result<String, String> {
+    let text = body.trim();
+    if text.is_empty() {
+        return Err("Write a comment first.".to_owned());
+    }
+    if text.chars().count() > 24_000 {
+        return Err("Keep comments shorter than that.".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
 pub fn notice_rows(page: &NoticePage) -> Vec<Row> {
     page.items.iter().map(notice_row).collect()
 }
@@ -608,6 +702,32 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut query = use_signal(|| String::new());
     let mut scope = use_signal(|| Scope::All);
     let mut opened = use_signal(|| None::<Launch>);
+    use_effect(move || {
+        let got_posts = posts.read();
+        let got_notices = notices.read();
+        let post_error = match (*got_posts).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let notice_error = match (*got_notices).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(post_error.as_ref()) || browse_cleared(notice_error.as_ref()) {
+            if shown_posts.read().is_some() {
+                shown_posts.set(None);
+            }
+            if opened.read().is_some() {
+                opened.set(None);
+            }
+            if !query.read().is_empty() {
+                query.set(String::new());
+            }
+            if *scope.read() != Scope::All {
+                scope.set(Scope::All);
+            }
+        }
+    });
     let third = port.clone();
     let post_record = use_resource(move || {
         let p = third.clone();
@@ -629,7 +749,15 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         }
     });
     let got_posts = posts.read();
-    let shown_posts_now = shown_posts.read().clone();
+    let post_error_now = match (*got_posts).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_posts_now = if browse_cleared(post_error_now.as_ref()) {
+        None
+    } else {
+        shown_posts.read().clone()
+    };
     let (post_value, post_caption) = match &shown_posts_now {
         Some(page) => tile(View::Ready(page), |page: &PostPage| {
             (page.items.len(), page.next_cursor.is_some())
@@ -737,7 +865,20 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Some(0)
     })
     .map(|(posts, notices)| posts + notices);
-    let status_text = if waiting {
+    let opened_post_id = match &opened_now {
+        Some(Launch::Post(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let post_detail_ready = opened_post_id.is_some()
+        && matches!(
+            view((*got_post_record).as_ref()),
+            View::Ready(Some(_))
+        );
+    let status_text = if browse_cleared(post_error.as_ref())
+        || browse_cleared(notice_error.as_ref())
+    {
+        String::new()
+    } else if waiting {
         "Loading…".to_owned()
     } else if let Some(launch) = &opened_now {
         format!("Opened {} {}", launch.tag(), launch.id())
@@ -856,6 +997,11 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 section { class: "app-card", aria_label: "Opened record",
                     h2 { class: "app-h2", "{detail_title}" }
                     {detail}
+                    if post_detail_ready {
+                        if let Some(post_id) = &opened_post_id {
+                            { PostComments(port.clone(), holding_slug.clone(), post_id.clone(), "home") }
+                        }
+                    }
                     button {
                         class: "app-btn app-btn-ghost",
                         onclick: move |_| opened.set(None),
@@ -902,6 +1048,24 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(|| String::new());
+    use_effect(move || {
+        let got = list.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if shown_posts.read().is_some() {
+                shown_posts.set(None);
+            }
+            if picked.read().is_some() {
+                picked.set(None);
+            }
+            if !query.read().is_empty() {
+                query.set(String::new());
+            }
+        }
+    });
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -914,7 +1078,15 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let shown_now = shown_posts.read().clone();
+    let list_error_now = match (*got).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_now = if browse_cleared(list_error_now.as_ref()) {
+        None
+    } else {
+        shown_posts.read().clone()
+    };
     let (rows, list_error) = match &shown_now {
         Some(page) => (
             post_rows(page),
@@ -939,7 +1111,9 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let want = picked.read().clone();
     let query_text = query.read().clone();
     let hits = filter_rows(rows.clone(), &query_text);
-    let status_text = if waiting {
+    let status_text = if browse_cleared(list_error.as_ref()) {
+        String::new()
+    } else if waiting {
         "Loading…".to_owned()
     } else if let Some(id) = &want {
         format!(
@@ -1065,6 +1239,9 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         View::Ready(Some(post)) => post_detail(post),
                         View::Ready(None) => not_found("Post not found"),
                     }
+                    if matches!(view((*got_record).as_ref()), View::Ready(Some(_))) {
+                        { PostComments(port.clone(), holding_slug.clone(), id.clone(), "list") }
+                    }
                     button {
                         class: "app-btn app-btn-ghost",
                         onclick: move |_| picked.set(None),
@@ -1101,6 +1278,409 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
                     View::Ready(Some(post)) => post_detail(post),
                     View::Ready(None) => not_found("Post not found"),
                 }
+                if matches!(view((*got).as_ref()), View::Ready(Some(_))) {
+                    { PostComments(port.clone(), holding_slug.clone(), id.clone(), "record") }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostComments(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    post_id: String,
+    surface: &'static str,
+) -> Element {
+    let mut want_pages = use_signal(|| 1usize);
+    let mut shown = use_signal(|| None::<((String, String), CommentPage)>);
+    let mut draft = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CommentIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut notice = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let mut seen_revision = use_signal(|| 0u64);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut wanted = use_signal(|| Some(post_id.clone()));
+    let mut key_sync = use_signal(|| (post_id.clone(), stamp_now.clone()));
+    let mut applied = use_signal(|| (post_id.clone(), stamp_now.clone()));
+    let port_changed = !Arc::ptr_eq(&live_port.read(), &port);
+    if port_changed {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = (post_id.clone(), current_stamp.clone());
+    if *key_sync.read() != current_key {
+        key_sync.set(current_key.clone());
+    }
+    if wanted.read().as_ref() != Some(&post_id) {
+        wanted.set(Some(post_id.clone()));
+    }
+    let comments: Resource<Result<CommentPage, AppsError>> = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match wanted.read().clone() {
+            Some(id) => {
+                let want = *want_pages.read();
+                let mut got: Vec<CommentPage> = Vec::new();
+                let mut cursor: Option<String> = None;
+                for _ in 0..want {
+                    let page = p.list_post_comments(&id, cursor.as_deref()).await?;
+                    let next = comments_cursor(cursor.as_deref(), &page);
+                    let done = next.is_none();
+                    got.push(page);
+                    cursor = next;
+                    if done {
+                        break;
+                    }
+                }
+                let mut joined = join_comments(got);
+                joined.next_cursor = cursor;
+                Ok(joined)
+            }
+            None => Ok(CommentPage {
+                items: Vec::new(),
+                next_cursor: None,
+            }),
+        }
+    });
+    let publish = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.publish_comment(&want.post_id, &want.body, &held)
+                    .await
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let got = comments.read();
+        if let Some(Ok(page)) = (*got).as_ref() {
+            let key = key_sync.read().clone();
+            if wanted.read().as_ref() == Some(&key.0) {
+                shown.set(Some((key, page.clone())));
+            }
+        }
+    });
+    use_effect(move || {
+        let current = key_sync.read().clone();
+        if *applied.read() == current {
+            return;
+        }
+        applied.set(current.clone());
+        if wanted.read().as_ref() != Some(&current.0) {
+            wanted.set(Some(current.0.clone()));
+        }
+        want_pages.set(1);
+        shown.set(None);
+        draft.set(String::new());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        notice.set(String::new());
+        latched.set(false);
+        seen_revision.set(shared_revision(&current));
+        let mut next = comments;
+        next.restart();
+        let mut again = publish;
+        again.restart();
+    });
+    use_effect(move || {
+        let got = publish.read();
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(_))) => {
+                if wanted.read().as_ref() == Some(&want.post_id) {
+                    draft.set(String::new());
+                    notice.set("Comment posted.".to_owned());
+                    let key = (want.post_id.clone(), key_sync.read().1.clone());
+                    bump_shared_revision(&key);
+                    seen_revision.set(shared_revision(&key));
+                }
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                let mut next = comments;
+                next.restart();
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let key = key_sync.read().clone();
+        let current = shared_revision(&key);
+        if *seen_revision.read() == current {
+            return;
+        }
+        seen_revision.set(current);
+        let mut next = comments;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = comments.read();
+        let list_error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let got_publish = publish.read();
+        let publish_error = match (*got_publish).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let list_denied = browse_cleared(list_error.as_ref());
+        let denied = list_denied || browse_cleared(publish_error.as_ref());
+        if denied {
+            if shown.read().is_some() {
+                shown.set(None);
+            }
+            if *want_pages.read() != 1 {
+                want_pages.set(1);
+            }
+        }
+        if list_denied && intent.read().is_some() {
+            intent.set(None);
+        }
+        if denied {
+            if !draft.read().is_empty() {
+                draft.set(String::new());
+            }
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !validation.read().is_empty() {
+                validation.set(String::new());
+            }
+            if !notice.read().is_empty() {
+                notice.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_comments = comments.read();
+    let key_now = (post_id.clone(), current_stamp.clone());
+    let shown_page = shown
+        .read()
+        .clone()
+        .and_then(|(key, page)| if key == key_now { Some(page) } else { None });
+    let (mut rows, list_error, mut ready_for_post) = match &shown_page {
+        Some(page) => (
+            comment_rows(page),
+            match (*got_comments).as_ref() {
+                Some(Err(error)) => Some(error.clone()),
+                _ => None,
+            },
+            true,
+        ),
+        None => match view((*got_comments).as_ref()) {
+            View::Ready(page) => {
+                if wanted.read().as_ref() == Some(&post_id) {
+                    (comment_rows(page), None, true)
+                } else {
+                    (Vec::new(), None, false)
+                }
+            }
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, false),
+        },
+    };
+    let busy = (*got_comments).is_none();
+    let waiting = shown_page.is_none() && busy;
+    let loaded_comments = shown_page.as_ref().map(|page| page.items.len()).unwrap_or(0);
+    let comments_more = shown_page
+        .as_ref()
+        .map(|page| page.next_cursor.is_some())
+        .unwrap_or(false);
+    let got_publish = publish.read();
+    let intent_now = intent.read().clone();
+    let publish_error = match ((*got_publish).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let denied = browse_cleared(list_error.as_ref()) || browse_cleared(publish_error.as_ref());
+    if denied {
+        rows.clear();
+        ready_for_post = false;
+    }
+    let submitting = intent_now.is_some() && (*got_publish).is_none();
+    let locked = comment_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        publish_error.as_ref(),
+        *latched.read(),
+    );
+    let draft_now = draft.read().clone();
+    let validation_now = validation.read().clone();
+    let notice_now = notice.read().clone();
+    let status_text = if denied {
+        String::new()
+    } else if waiting {
+        "Loading\u{2026}".to_owned()
+    } else if shown_page.is_some() {
+        showing_line(rows.len(), Some(loaded_comments), "comment", "comments")
+    } else {
+        String::new()
+    };
+    let retry_comments = Callback::new(move |_: ()| {
+        let mut r = comments;
+        r.restart();
+    });
+    let load_more_comments = Callback::new(move |_: ()| {
+        let next = *want_pages.read() + 1;
+        want_pages.set(next);
+        let mut r = comments;
+        r.restart();
+    });
+    let do_publish = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let post_now = post_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = publish;
+                next.restart();
+                return;
+            }
+            match comment_draft(&draft.read()) {
+                Err(message) => validation.set(message),
+                Ok(body) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_comment_intent(want, &post_now, &body));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure posting key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    notice.set(String::new());
+                    intent.set(Some(CommentIntent {
+                        post_id: post_now.clone(),
+                        body,
+                    }));
+                    let mut next = publish;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_publish = {
+        let do_publish = do_publish.clone();
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = publish;
+                next.restart();
+                return;
+            }
+            do_publish.call(());
+        })
+    };
+    let draft_id = format!("app-comment-{surface}-draft");
+    let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
+    rsx! {
+        section { class: "app-card app-comments", aria_label: "Comments",
+            h2 { class: "app-h2", "Comments" }
+            p { class: "app-muted", role: "status", "{status_text}" }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_comments)}
+            }
+            if ready_for_post && list_error.is_none() && rows.is_empty() {
+                div { class: "app-empty",
+                    p { class: "app-empty-title", "No comments yet" }
+                    p { class: "app-muted", "Be the first to comment on this post." }
+                }
+            }
+            div { class: "app-rows",
+                for row in rows.clone() {
+                    div {
+                        key: "{row.id}",
+                        class: "app-row app-comment-row",
+                        span {
+                            span { class: "app-row-title", "{row.title}" }
+                            span { class: "app-row-sub", "{row.sub}" }
+                        }
+                        if !row.meta.is_empty() {
+                            span { class: "app-row-amount", "{row.meta}" }
+                        }
+                    }
+                }
+            }
+            if comments_more && !denied {
+                button {
+                    class: "app-btn app-btn-ghost app-more",
+                    disabled: busy,
+                    onclick: move |_| load_more_comments.call(()),
+                    if busy { "Loading\u{2026}" }
+                    if !busy { "Load more comments" }
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{draft_id}", "Write a comment" }
+                textarea {
+                    id: "{draft_id}",
+                    class: "app-input app-area",
+                    rows: "3",
+                    placeholder: "Write a comment",
+                    value: "{draft_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        draft.set(evt.value());
+                        held_key.set(String::new());
+                        notice.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !notice_now.is_empty() {
+                p { class: "app-muted", role: "status", "{notice_now}" }
+            }
+            if let Some(error) = &publish_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{COMMENT_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_publish.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this comment, so it was not posted. Correct the text above and try again." }
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_publish.call(()),
+                if submitting { "Posting\u{2026}" }
+                if !submitting { "Post comment" }
             }
         }
     }
@@ -1728,6 +2308,18 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
             if !menu_query.read().is_empty() {
                 menu_query.set(String::new());
+            }
+            if !texts.read().is_empty() {
+                texts.set(BTreeMap::new());
+            }
+            if !flags.read().is_empty() {
+                flags.set(BTreeMap::new());
+            }
+            if seeded.read().is_some() {
+                seeded.set(None);
+            }
+            if *latched.read() {
+                latched.set(false);
             }
         }
     });
@@ -2433,5 +3025,114 @@ mod menu_form_tests {
             form_fault_line(&offline, false),
             form_fault_line(&offline, true)
         );
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+
+    fn comment(id: &str, author: &str, body: &str, parent: Option<&str>) -> PostComment {
+        PostComment {
+            id: id.to_owned(),
+            post_id: "post-1".to_owned(),
+            author_name: author.to_owned(),
+            body: body.to_owned(),
+            created_at: 10,
+            parent_author_name: parent.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn rows_carry_author_body_and_reply_parent() {
+        let reply = comment("c2", "Bo", "Second", Some("Ada"));
+        let row = comment_row(&reply);
+        assert_eq!(row.title, "Bo");
+        assert_eq!(row.sub, "Second");
+        assert_eq!(row.meta, "Reply to Ada");
+        let top = comment("c1", "Ada", "First", None);
+        assert_eq!(comment_row(&top).meta, "");
+        assert!(finds(&comment_row(&reply), "ada"));
+        assert!(finds(&comment_row(&reply), "second"));
+    }
+
+    #[test]
+    fn join_dedupes_ancestors_across_pages_in_order() {
+        let first = CommentPage {
+            items: vec![
+                comment("c3", "Cy", "Third", None),
+                comment("c2", "Bo", "Second", Some("Ada")),
+            ],
+            next_cursor: Some("cur-1".to_owned()),
+        };
+        let second = CommentPage {
+            items: vec![
+                comment("c2", "Bo", "Second", Some("Ada")),
+                comment("c1", "Ada", "First", None),
+            ],
+            next_cursor: None,
+        };
+        let joined = join_comments(vec![first, second]);
+        let ids: Vec<&str> = joined.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["c3", "c2", "c1"]);
+        assert_eq!(joined.next_cursor, None);
+    }
+
+    #[test]
+    fn cursor_stops_on_empty_or_repeated_value() {
+        let page = CommentPage {
+            items: Vec::new(),
+            next_cursor: Some("cur-1".to_owned()),
+        };
+        assert_eq!(comments_cursor(None, &page), Some("cur-1".to_owned()));
+        assert_eq!(comments_cursor(Some("cur-1"), &page), None);
+        let empty = CommentPage {
+            items: Vec::new(),
+            next_cursor: Some(String::new()),
+        };
+        assert_eq!(comments_cursor(None, &empty), None);
+    }
+
+    #[test]
+    fn draft_trims_and_rejects_blank() {
+        assert_eq!(comment_draft("  hello  "), Ok("hello".to_owned()));
+        assert!(comment_draft("   ").is_err());
+        assert!(comment_draft("").is_err());
+    }
+
+    #[test]
+    fn locked_holds_only_uncertain_outcomes_with_the_same_key() {
+        let held = CommentIntent {
+            post_id: "post-1".to_owned(),
+            body: "hello".to_owned(),
+        };
+        let down = AppsError::Unavailable("down".to_owned());
+        assert!(comment_locked(Some(&held), "key-0001", Some(&down), false));
+        assert!(comment_locked(Some(&held), "key-0001", None, true));
+        assert!(!comment_locked(
+            Some(&held),
+            "key-0001",
+            Some(&AppsError::Invalid("bad".to_owned())),
+            false
+        ));
+        assert!(!comment_locked(Some(&held), "", Some(&down), true));
+        assert!(!comment_locked(None, "key-0001", Some(&down), true));
+        assert!(same_comment_intent(&held, "post-1", "hello"));
+        assert!(!same_comment_intent(&held, "post-2", "hello"));
+        assert!(!same_comment_intent(&held, "post-1", "changed"));
+    }
+
+    #[test]
+    fn revision_bumps_only_its_own_key() {
+        let home: CommentKey = ("post-1".to_owned(), "acme\u{1f}a".to_owned());
+        let list: CommentKey = ("post-1".to_owned(), "acme\u{1f}a".to_owned());
+        let other: CommentKey = ("post-2".to_owned(), "acme\u{1f}a".to_owned());
+        let mut map: BTreeMap<CommentKey, u64> = BTreeMap::new();
+        assert_eq!(revision_of(&map, &home), 0);
+        bump_revision(&mut map, &home);
+        assert_eq!(revision_of(&map, &list), 1);
+        assert_eq!(revision_of(&map, &other), 0);
+        bump_revision(&mut map, &home);
+        assert_eq!(revision_of(&map, &home), 2);
     }
 }

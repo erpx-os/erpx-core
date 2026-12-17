@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt, Owner,
-    ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition,
-    RequisitionPage,
+    Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
+    OfferAction, OfferReceipt, Owner, ProposalAction, ProposalReceipt, Recommendation,
+    RecruitError, RecruitPort, Requisition, RequisitionPage,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -299,6 +299,166 @@ pub fn proposal_review_key() -> Option<String> {
     mint_proposal_key("rec-proposal-review-")
 }
 
+pub fn offer_create_key() -> Option<String> {
+    mint_proposal_key("rec-offer-")
+}
+
+pub fn offer_change_key() -> Option<String> {
+    mint_proposal_key("rec-offer-change-")
+}
+
+pub fn currency_of(text: &str) -> Option<String> {
+    let text = text.trim();
+    (text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .then(|| text.to_ascii_uppercase())
+}
+
+pub fn amount_minor_of(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 32 {
+        return None;
+    }
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text, None),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || whole.len() > 18
+        || fraction.is_some_and(|seen| {
+            seen.is_empty() || seen.len() > 2 || !seen.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let fraction: i64 = match fraction {
+        None => 0,
+        Some(value) if value.len() == 1 => value.parse::<i64>().ok()? * 10,
+        Some(value) => value.parse().ok()?,
+    };
+    let amount = whole.checked_mul(100)?.checked_add(fraction)?;
+    (amount <= 9_000_000_000_000_000).then_some(amount)
+}
+
+pub fn date_ok(text: &str) -> bool {
+    let value = text.trim();
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let Ok(year) = value[..4].parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = value[8..].parse::<u32>() else {
+        return false;
+    };
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+pub fn offer_draft_ok(
+    currency: &str,
+    amount: &str,
+    start: &str,
+    expires: &str,
+    terms: &str,
+) -> bool {
+    currency_of(currency).is_some()
+        && amount_minor_of(amount).is_some()
+        && date_ok(start)
+        && date_ok(expires)
+        && start.trim() <= expires.trim()
+        && (3..=3000).contains(&terms.trim().chars().count())
+}
+
+pub fn offer_change_ok(action: OfferAction, reason: &str, evidence: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+        && (action != OfferAction::Accept || (3..=3000).contains(&evidence.trim().chars().count()))
+}
+
+pub fn amount_label(minor: i64, currency: &str) -> String {
+    format!("{currency} {}.{:02}", minor / 100, minor % 100)
+}
+
+pub fn offer_status_label(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_owned(),
+        "approved" => "Approved".to_owned(),
+        "sent" => "Sent".to_owned(),
+        "accepted" => "Accepted".to_owned(),
+        "declined" => "Declined".to_owned(),
+        "withdrawn" => "Withdrawn".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn offer_action_label(action: OfferAction) -> &'static str {
+    match action {
+        OfferAction::Approve => "Approve offer",
+        OfferAction::Send => "Send offer",
+        OfferAction::Accept => "Accept offer",
+        OfferAction::Decline => "Decline offer",
+        OfferAction::Withdraw => "Withdraw offer",
+    }
+}
+
+pub fn can_draft_offer(detail: &ApplicationDetail) -> bool {
+    detail.can_write == Some(true)
+        && detail.application.state == "selected"
+        && detail.offer.is_none()
+        && detail.version.is_some_and(|version| version >= 1)
+        && detail.proposal_status.as_deref() == Some("accepted")
+}
+
+pub fn legal_offer_actions(detail: &ApplicationDetail) -> Vec<OfferAction> {
+    if detail.can_write != Some(true) {
+        return Vec::new();
+    }
+    let Some(offer) = &detail.offer else {
+        return Vec::new();
+    };
+    let independent = detail.can_review == Some(true)
+        && matches!(
+            (detail.actor_id.as_deref(), offer.created_by.as_deref()),
+            (Some(actor), Some(created))
+                if !actor.is_empty() && !created.is_empty() && actor != created
+        );
+    match offer.status.as_str() {
+        "draft" => {
+            let mut actions = Vec::new();
+            if independent {
+                actions.push(OfferAction::Approve);
+            }
+            actions.push(OfferAction::Withdraw);
+            actions
+        }
+        "approved" => vec![OfferAction::Send, OfferAction::Withdraw],
+        "sent" => vec![
+            OfferAction::Accept,
+            OfferAction::Decline,
+            OfferAction::Withdraw,
+        ],
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposalCreateDraft {
     pub application_id: String,
@@ -330,6 +490,48 @@ pub struct ProposalHandlers {
 pub struct ReviewHandlers {
     pub pick: Callback<ProposalAction>,
     pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferCreateDraft {
+    pub application_id: String,
+    pub application_version: i64,
+    pub currency: String,
+    pub base_amount: String,
+    pub start_date: String,
+    pub expires_on: String,
+    pub terms: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferChangeDraft {
+    pub offer_id: String,
+    pub action: OfferAction,
+    pub expected_version: i64,
+    pub reason: String,
+    pub acceptance_evidence: Option<String>,
+    pub key: String,
+}
+
+pub struct OfferHandlers {
+    pub currency: Callback<String>,
+    pub amount: Callback<String>,
+    pub start: Callback<String>,
+    pub expires: Callback<String>,
+    pub terms: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+pub struct OfferChangeHandlers {
+    pub pick: Callback<OfferAction>,
+    pub reason: Callback<String>,
+    pub evidence: Callback<String>,
     pub submit: Callback<()>,
     pub retry: Callback<()>,
     pub refresh: Callback<()>,
@@ -888,6 +1090,312 @@ fn review_view(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn offer_view(
+    detail: &ApplicationDetail,
+    currency: &str,
+    amount: &str,
+    start: &str,
+    expires: &str,
+    terms: &str,
+    saving: bool,
+    saved: Option<&OfferReceipt>,
+    error: Option<&RecruitError>,
+    h: OfferHandlers,
+) -> Element {
+    if detail.can_write != Some(true) {
+        return rsx! {};
+    }
+    if let Some(offer) = &detail.offer {
+        return rsx! {
+            div { class: "rec-actions",
+                h3 { class: "rec-h3", "Offer" }
+                dl { class: "rec-fields",
+                    div { class: "rec-field",
+                        dt { "Offer status" }
+                        dd { "{offer_status_label(&offer.status)}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Monthly compensation" }
+                        dd { "{amount_label(offer.base_amount_minor, &offer.currency)}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Start date" }
+                        dd { "{offer.start_date}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Expiry date" }
+                        dd { "{offer.expires_on}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Terms" }
+                        dd { "{offer.terms}" }
+                    }
+                    if let Some(evidence) = &offer.accepted_evidence {
+                        div { class: "rec-field",
+                            dt { "Acceptance evidence" }
+                            dd { "{evidence}" }
+                        }
+                    }
+                }
+            }
+        };
+    }
+    if detail.application.state != "selected" {
+        return rsx! {};
+    }
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Offer drafted" }
+                p { class: "rec-muted", "{offer_status_label(&receipt.status)} · Version {receipt.version}" }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh application"
+                }
+            }
+        };
+    }
+    if !can_draft_offer(detail) {
+        let note = match detail.proposal_status.as_deref() {
+            Some("accepted") => "Refresh the application before drafting an offer.",
+            _ => "Drafting an offer needs an accepted proposal for this selected candidate.",
+        };
+        return rsx! {
+            p { class: "rec-muted rec-actions", "{note}" }
+        };
+    }
+    let ready_ok = offer_draft_ok(currency, amount, start, expires, terms);
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Draft offer" }
+            div { class: "rec-filters",
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-offer-currency", "Currency" }
+                    input {
+                        id: "rec-offer-currency",
+                        class: "rec-input",
+                        r#type: "text",
+                        placeholder: "THB",
+                        value: "{currency}",
+                        disabled: saving,
+                        oninput: move |event| h.currency.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-offer-amount", "Monthly amount" }
+                    input {
+                        id: "rec-offer-amount",
+                        class: "rec-input",
+                        r#type: "text",
+                        placeholder: "45000.50",
+                        value: "{amount}",
+                        disabled: saving,
+                        oninput: move |event| h.amount.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-offer-start", "Start date" }
+                    input {
+                        id: "rec-offer-start",
+                        class: "rec-input",
+                        r#type: "date",
+                        value: "{start}",
+                        disabled: saving,
+                        oninput: move |event| h.start.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-offer-expires", "Expiry date" }
+                    input {
+                        id: "rec-offer-expires",
+                        class: "rec-input",
+                        r#type: "date",
+                        value: "{expires}",
+                        disabled: saving,
+                        oninput: move |event| h.expires.call(event.value()),
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-offer-terms", "Terms" }
+                textarea {
+                    id: "rec-offer-terms",
+                    class: "rec-input rec-area",
+                    rows: "3",
+                    placeholder: "Terms of this offer",
+                    value: "{terms}",
+                    disabled: saving,
+                    oninput: move |event| h.terms.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else {
+                        "Draft offer"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh application"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn offer_change_view(
+    detail: &ApplicationDetail,
+    action: Option<OfferAction>,
+    reason: &str,
+    evidence: &str,
+    saving: bool,
+    saved: Option<&OfferReceipt>,
+    error: Option<&RecruitError>,
+    h: OfferChangeHandlers,
+) -> Element {
+    if detail.can_write != Some(true) {
+        return rsx! {};
+    }
+    let Some(offer) = &detail.offer else {
+        return rsx! {};
+    };
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Offer saved" }
+                p { class: "rec-muted", "{offer_status_label(&receipt.status)} · Version {receipt.version}" }
+                if let Some(handoff) = &receipt.handoff_id {
+                    p { class: "rec-muted", "Hire handoff {handoff}" }
+                }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh application"
+                }
+            }
+        };
+    }
+    let actions = legal_offer_actions(detail);
+    if actions.is_empty() {
+        let note = match (
+            offer.status.as_str(),
+            detail.actor_id.as_deref(),
+            offer.created_by.as_deref(),
+        ) {
+            ("draft", Some(actor), Some(created)) if !actor.is_empty() && actor == created => {
+                "An independent reviewer must approve this offer."
+            }
+            ("draft", ..) if detail.can_review != Some(true) => {
+                "Offer approval needs reviewer access in this workspace."
+            }
+            ("draft", ..) => "This offer is waiting for an independent review.",
+            _ => "",
+        };
+        if note.is_empty() {
+            return rsx! {};
+        }
+        return rsx! {
+            p { class: "rec-muted rec-actions", "{note}" }
+        };
+    }
+    let ready_ok = action.is_some_and(|act| offer_change_ok(act, reason, evidence));
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Change offer" }
+            div { class: "rec-stages", role: "group", aria_label: "Offer change",
+                for act in actions.clone() {
+                    button {
+                        key: "{act.wire()}",
+                        class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
+                        aria_pressed: if Some(act) == action { "true" } else { "false" },
+                        disabled: saving,
+                        onclick: move |_| h.pick.call(act),
+                        span { class: "rec-stage-label", "{offer_action_label(act)}" }
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-offer-change-reason", "Reason" }
+                input {
+                    id: "rec-offer-change-reason",
+                    class: "rec-input",
+                    r#type: "text",
+                    placeholder: "Why is this offer changing?",
+                    value: "{reason}",
+                    disabled: saving,
+                    oninput: move |event| h.reason.call(event.value()),
+                }
+            }
+            if action == Some(OfferAction::Accept) {
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-offer-evidence", "Candidate acceptance evidence" }
+                    textarea {
+                        id: "rec-offer-evidence",
+                        class: "rec-input rec-area",
+                        rows: "3",
+                        placeholder: "How did the candidate accept?",
+                        value: "{evidence}",
+                        disabled: saving,
+                        oninput: move |event| h.evidence.call(event.value()),
+                    }
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else if let Some(act) = action {
+                        "{offer_action_label(act)}"
+                    } else {
+                        "Change offer"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh application"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "rec-empty",
@@ -1092,6 +1600,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let mut review_reason_pick = use_signal(String::new);
     let mut prop_draft = use_signal(|| None::<ProposalCreateDraft>);
     let mut review_draft = use_signal(|| None::<ProposalReviewDraft>);
+    let mut offer_currency = use_signal(String::new);
+    let mut offer_amount = use_signal(String::new);
+    let mut offer_start = use_signal(String::new);
+    let mut offer_expires = use_signal(String::new);
+    let mut offer_terms = use_signal(String::new);
+    let mut offer_pick = use_signal(|| None::<OfferAction>);
+    let mut offer_reason = use_signal(String::new);
+    let mut offer_evidence = use_signal(String::new);
+    let mut offer_draft = use_signal(|| None::<OfferCreateDraft>);
+    let mut offer_change_draft = use_signal(|| None::<OfferChangeDraft>);
     let change_port = port.clone();
     let change = use_resource(move || {
         let p = change_port.clone();
@@ -1146,6 +1664,50 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                         want.action,
                         want.expected_version,
                         &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let offer_port = port.clone();
+    let offer_create = use_resource(move || {
+        let p = offer_port.clone();
+        async move {
+            let current = offer_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_offer(
+                        &want.application_id,
+                        want.application_version,
+                        &want.currency,
+                        &want.base_amount,
+                        &want.start_date,
+                        &want.expires_on,
+                        &want.terms,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let offer_change_port = port.clone();
+    let offer_change = use_resource(move || {
+        let p = offer_change_port.clone();
+        async move {
+            let current = offer_change_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_offer(
+                        &want.offer_id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        want.acceptance_evidence.as_deref(),
                         &want.key,
                     )
                     .await
@@ -1254,6 +1816,50 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         .as_ref()
         .is_some_and(can_review_proposal)
         .then(|| review_pick.read().clone().unwrap_or(ProposalAction::Accept));
+    let offer_currency_now = offer_currency.read().clone();
+    let offer_amount_now = offer_amount.read().clone();
+    let offer_start_now = offer_start.read().clone();
+    let offer_expires_now = offer_expires.read().clone();
+    let offer_terms_now = offer_terms.read().clone();
+    let offer_reason_now = offer_reason.read().clone();
+    let offer_evidence_now = offer_evidence.read().clone();
+    let offer_draft_now = offer_draft.read().clone();
+    let offer_change_draft_now = offer_change_draft.read().clone();
+    let got_offer = offer_create.read();
+    let offer_saved = match view((*got_offer).as_ref()) {
+        View::Ready(Some(receipt)) => offer_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-offer-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let offer_error = match view((*got_offer).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let offer_saving = offer_draft_now.is_some() && (*got_offer).is_none();
+    let got_offer_change = offer_change.read();
+    let offer_change_saved = match view((*got_offer_change).as_ref()) {
+        View::Ready(Some(receipt)) => offer_change_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.offer_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let offer_change_error = match view((*got_offer_change).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let offer_change_saving = offer_change_draft_now.is_some() && (*got_offer_change).is_none();
+    let offer_legal_now = detail_now
+        .as_ref()
+        .map(legal_offer_actions)
+        .unwrap_or_default();
+    let offer_action_now = offer_pick
+        .read()
+        .clone()
+        .filter(|act| offer_legal_now.contains(act))
+        .or_else(|| offer_legal_now.first().copied());
     let retry_proposal = Callback::new(move |_: ()| {
         let mut r = prop_create;
         r.restart();
@@ -1272,6 +1878,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let refresh_review = Callback::new(move |_: ()| {
         let mut r = record;
@@ -1283,6 +1899,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let submit_proposal = {
         let detail_for_submit = detail_now.clone();
@@ -1356,6 +1982,126 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         retry: retry_review,
         refresh: refresh_review,
     };
+    let retry_offer = Callback::new(move |_: ()| {
+        let mut r = offer_create;
+        r.restart();
+    });
+    let retry_offer_change = Callback::new(move |_: ()| {
+        let mut r = offer_change;
+        r.restart();
+    });
+    let refresh_offer = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
+    });
+    let refresh_offer_change = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
+    });
+    let submit_offer = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let Some(detail) = &detail_for_submit else {
+                return;
+            };
+            if !can_draft_offer(detail) {
+                return;
+            }
+            let currency = offer_currency.read().trim().to_owned();
+            let amount = offer_amount.read().trim().to_owned();
+            let start = offer_start.read().trim().to_owned();
+            let expires = offer_expires.read().trim().to_owned();
+            let terms = offer_terms.read().trim().to_owned();
+            if !offer_draft_ok(&currency, &amount, &start, &expires, &terms) {
+                return;
+            }
+            let Some(key) = offer_create_key() else {
+                return;
+            };
+            offer_draft.set(Some(OfferCreateDraft {
+                application_id: detail.application.id.clone(),
+                application_version: detail.version.unwrap_or(0),
+                currency: currency.to_ascii_uppercase(),
+                base_amount: amount,
+                start_date: start,
+                expires_on: expires,
+                terms,
+                key,
+            }));
+        })
+    };
+    let submit_offer_change = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
+                return;
+            };
+            if !legal_offer_actions(detail).contains(&act) {
+                return;
+            }
+            let Some(offer) = &detail.offer else {
+                return;
+            };
+            let reason = offer_reason.read().trim().to_owned();
+            let evidence = offer_evidence.read().trim().to_owned();
+            if !offer_change_ok(act, &reason, &evidence) {
+                return;
+            }
+            let Some(key) = offer_change_key() else {
+                return;
+            };
+            offer_change_draft.set(Some(OfferChangeDraft {
+                offer_id: offer.id.clone(),
+                action: act,
+                expected_version: offer.version,
+                reason,
+                acceptance_evidence: if act == OfferAction::Accept {
+                    Some(evidence)
+                } else {
+                    None
+                },
+                key,
+            }));
+        })
+    };
+    let offer_handlers = OfferHandlers {
+        currency: Callback::new(move |value: String| offer_currency.set(value)),
+        amount: Callback::new(move |value: String| offer_amount.set(value)),
+        start: Callback::new(move |value: String| offer_start.set(value)),
+        expires: Callback::new(move |value: String| offer_expires.set(value)),
+        terms: Callback::new(move |value: String| offer_terms.set(value)),
+        submit: submit_offer,
+        retry: retry_offer,
+        refresh: refresh_offer,
+    };
+    let offer_change_handlers = OfferChangeHandlers {
+        pick: Callback::new(move |act: OfferAction| offer_pick.set(Some(act))),
+        reason: Callback::new(move |value: String| offer_reason.set(value)),
+        evidence: Callback::new(move |value: String| offer_evidence.set(value)),
+        submit: submit_offer_change,
+        retry: retry_offer_change,
+        refresh: refresh_offer_change,
+    };
     let retry_change = Callback::new(move |_: ()| {
         let mut r = change;
         r.restart();
@@ -1376,6 +2122,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
@@ -1426,6 +2182,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -1549,6 +2315,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                                                 evidence_pick.set(String::new());
                                                 review_pick.set(None);
                                                 review_reason_pick.set(String::new());
+                                                offer_draft.set(None);
+                                                offer_change_draft.set(None);
+                                                offer_currency.set(String::new());
+                                                offer_amount.set(String::new());
+                                                offer_start.set(String::new());
+                                                offer_expires.set(String::new());
+                                                offer_terms.set(String::new());
+                                                offer_pick.set(None);
+                                                offer_reason.set(String::new());
+                                                offer_evidence.set(String::new());
                                                 picked.set(Some(row.id.clone()))
                                             },
                                             span {
@@ -1588,6 +2364,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                             {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
+                        {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
+                        {offer_change_view(detail, offer_action_now, &offer_reason_now, &offer_evidence_now, offer_change_saving, offer_change_saved.as_ref(), offer_change_error.as_ref(), offer_change_handlers)}
                         },
                         View::Ready(None) => not_found("Application not found"),
                     }
@@ -1631,6 +2409,16 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let mut review_reason_pick = use_signal(String::new);
     let mut prop_draft = use_signal(|| None::<ProposalCreateDraft>);
     let mut review_draft = use_signal(|| None::<ProposalReviewDraft>);
+    let mut offer_currency = use_signal(String::new);
+    let mut offer_amount = use_signal(String::new);
+    let mut offer_start = use_signal(String::new);
+    let mut offer_expires = use_signal(String::new);
+    let mut offer_terms = use_signal(String::new);
+    let mut offer_pick = use_signal(|| None::<OfferAction>);
+    let mut offer_reason = use_signal(String::new);
+    let mut offer_evidence = use_signal(String::new);
+    let mut offer_draft = use_signal(|| None::<OfferCreateDraft>);
+    let mut offer_change_draft = use_signal(|| None::<OfferChangeDraft>);
     let change_port = port.clone();
     let change = use_resource(move || {
         let p = change_port.clone();
@@ -1685,6 +2473,50 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                         want.action,
                         want.expected_version,
                         &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let offer_port = port.clone();
+    let offer_create = use_resource(move || {
+        let p = offer_port.clone();
+        async move {
+            let current = offer_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_offer(
+                        &want.application_id,
+                        want.application_version,
+                        &want.currency,
+                        &want.base_amount,
+                        &want.start_date,
+                        &want.expires_on,
+                        &want.terms,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let offer_change_port = port.clone();
+    let offer_change = use_resource(move || {
+        let p = offer_change_port.clone();
+        async move {
+            let current = offer_change_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_offer(
+                        &want.offer_id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        want.acceptance_evidence.as_deref(),
                         &want.key,
                     )
                     .await
@@ -1768,6 +2600,50 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         .as_ref()
         .is_some_and(can_review_proposal)
         .then(|| review_pick.read().clone().unwrap_or(ProposalAction::Accept));
+    let offer_currency_now = offer_currency.read().clone();
+    let offer_amount_now = offer_amount.read().clone();
+    let offer_start_now = offer_start.read().clone();
+    let offer_expires_now = offer_expires.read().clone();
+    let offer_terms_now = offer_terms.read().clone();
+    let offer_reason_now = offer_reason.read().clone();
+    let offer_evidence_now = offer_evidence.read().clone();
+    let offer_draft_now = offer_draft.read().clone();
+    let offer_change_draft_now = offer_change_draft.read().clone();
+    let got_offer = offer_create.read();
+    let offer_saved = match view((*got_offer).as_ref()) {
+        View::Ready(Some(receipt)) => offer_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-offer-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let offer_error = match view((*got_offer).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let offer_saving = offer_draft_now.is_some() && (*got_offer).is_none();
+    let got_offer_change = offer_change.read();
+    let offer_change_saved = match view((*got_offer_change).as_ref()) {
+        View::Ready(Some(receipt)) => offer_change_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.offer_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let offer_change_error = match view((*got_offer_change).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let offer_change_saving = offer_change_draft_now.is_some() && (*got_offer_change).is_none();
+    let offer_legal_now = detail_now
+        .as_ref()
+        .map(legal_offer_actions)
+        .unwrap_or_default();
+    let offer_action_now = offer_pick
+        .read()
+        .clone()
+        .filter(|act| offer_legal_now.contains(act))
+        .or_else(|| offer_legal_now.first().copied());
     let retry_proposal = Callback::new(move |_: ()| {
         let mut r = prop_create;
         r.restart();
@@ -1786,6 +2662,16 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let refresh_review = Callback::new(move |_: ()| {
         let mut r = record;
@@ -1797,6 +2683,16 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let submit_proposal = {
         let detail_for_submit = detail_now.clone();
@@ -1870,6 +2766,126 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         retry: retry_review,
         refresh: refresh_review,
     };
+    let retry_offer = Callback::new(move |_: ()| {
+        let mut r = offer_create;
+        r.restart();
+    });
+    let retry_offer_change = Callback::new(move |_: ()| {
+        let mut r = offer_change;
+        r.restart();
+    });
+    let refresh_offer = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
+    });
+    let refresh_offer_change = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
+    });
+    let submit_offer = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let Some(detail) = &detail_for_submit else {
+                return;
+            };
+            if !can_draft_offer(detail) {
+                return;
+            }
+            let currency = offer_currency.read().trim().to_owned();
+            let amount = offer_amount.read().trim().to_owned();
+            let start = offer_start.read().trim().to_owned();
+            let expires = offer_expires.read().trim().to_owned();
+            let terms = offer_terms.read().trim().to_owned();
+            if !offer_draft_ok(&currency, &amount, &start, &expires, &terms) {
+                return;
+            }
+            let Some(key) = offer_create_key() else {
+                return;
+            };
+            offer_draft.set(Some(OfferCreateDraft {
+                application_id: detail.application.id.clone(),
+                application_version: detail.version.unwrap_or(0),
+                currency: currency.to_ascii_uppercase(),
+                base_amount: amount,
+                start_date: start,
+                expires_on: expires,
+                terms,
+                key,
+            }));
+        })
+    };
+    let submit_offer_change = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
+                return;
+            };
+            if !legal_offer_actions(detail).contains(&act) {
+                return;
+            }
+            let Some(offer) = &detail.offer else {
+                return;
+            };
+            let reason = offer_reason.read().trim().to_owned();
+            let evidence = offer_evidence.read().trim().to_owned();
+            if !offer_change_ok(act, &reason, &evidence) {
+                return;
+            }
+            let Some(key) = offer_change_key() else {
+                return;
+            };
+            offer_change_draft.set(Some(OfferChangeDraft {
+                offer_id: offer.id.clone(),
+                action: act,
+                expected_version: offer.version,
+                reason,
+                acceptance_evidence: if act == OfferAction::Accept {
+                    Some(evidence)
+                } else {
+                    None
+                },
+                key,
+            }));
+        })
+    };
+    let offer_handlers = OfferHandlers {
+        currency: Callback::new(move |value: String| offer_currency.set(value)),
+        amount: Callback::new(move |value: String| offer_amount.set(value)),
+        start: Callback::new(move |value: String| offer_start.set(value)),
+        expires: Callback::new(move |value: String| offer_expires.set(value)),
+        terms: Callback::new(move |value: String| offer_terms.set(value)),
+        submit: submit_offer,
+        retry: retry_offer,
+        refresh: refresh_offer,
+    };
+    let offer_change_handlers = OfferChangeHandlers {
+        pick: Callback::new(move |act: OfferAction| offer_pick.set(Some(act))),
+        reason: Callback::new(move |value: String| offer_reason.set(value)),
+        evidence: Callback::new(move |value: String| offer_evidence.set(value)),
+        submit: submit_offer_change,
+        retry: retry_offer_change,
+        refresh: refresh_offer_change,
+    };
     let retry_change = Callback::new(move |_: ()| {
         let mut r = change;
         r.restart();
@@ -1888,6 +2904,16 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         evidence_pick.set(String::new());
         review_pick.set(None);
         review_reason_pick.set(String::new());
+        offer_draft.set(None);
+        offer_change_draft.set(None);
+        offer_currency.set(String::new());
+        offer_amount.set(String::new());
+        offer_start.set(String::new());
+        offer_expires.set(String::new());
+        offer_terms.set(String::new());
+        offer_pick.set(None);
+        offer_reason.set(String::new());
+        offer_evidence.set(String::new());
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
@@ -1933,6 +2959,8 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                         {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
+                        {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
+                        {offer_change_view(detail, offer_action_now, &offer_reason_now, &offer_evidence_now, offer_change_saving, offer_change_saved.as_ref(), offer_change_error.as_ref(), offer_change_handlers)}
                     },
                     View::Ready(None) => not_found("Application not found"),
                 }
@@ -1944,13 +2972,15 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
 #[cfg(test)]
 mod tests {
     use super::{
-        can_review_proposal, can_submit_proposal, change_key, change_ok, filter_applications,
-        legal_actions, next_step, pipeline_jobs, proposal_ok, recommendation_label,
-        recommendation_of, review_ok, score_label, score_of, stage_counts, stage_label,
+        amount_label, amount_minor_of, can_draft_offer, can_review_proposal, can_submit_proposal,
+        change_key, change_ok, currency_of, date_ok, filter_applications, legal_actions,
+        legal_offer_actions, next_step, offer_action_label, offer_change_ok, offer_draft_ok,
+        offer_status_label, pipeline_jobs, proposal_ok, recommendation_label, recommendation_of,
+        review_ok, score_label, score_of, stage_counts, stage_label,
     };
     use crate::port::{
-        Application, ApplicationAction, ApplicationDetail, ApplicationPage, Owner, Proposal,
-        Recommendation,
+        Application, ApplicationAction, ApplicationDetail, ApplicationPage, Offer, OfferAction,
+        Owner, Proposal, Recommendation,
     };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {
@@ -2085,6 +3115,7 @@ mod tests {
             proposal_status: proposal.as_ref().map(|row| row.status.clone()),
             owners: Vec::new(),
             proposal,
+            offer: None,
             can_review,
             actor_id: actor.map(str::to_owned),
             owner_id: owner.map(str::to_owned),
@@ -2190,5 +3221,168 @@ mod tests {
         assert_eq!(next_step("accepted"), Some("Hired"));
         assert_eq!(next_step("rejected"), None);
         assert_eq!(next_step("withdrawn"), None);
+    }
+
+    fn offer_row(status: &str, created_by: &str) -> Offer {
+        Offer {
+            id: "talent-offer-1".to_owned(),
+            application_id: Some("a1".to_owned()),
+            application_version: 4,
+            currency: "THB".to_owned(),
+            base_amount_minor: 4500050,
+            start_date: "2026-11-25".to_owned(),
+            expires_on: "2026-12-01".to_owned(),
+            terms: "Twelve-month contract".to_owned(),
+            status: status.to_owned(),
+            created_by: Some(created_by.to_owned()),
+            approved_by: None,
+            accepted_evidence: None,
+            version: 2,
+        }
+    }
+
+    fn selected_detail(offer: Option<Offer>) -> ApplicationDetail {
+        let mut detail = detail(
+            "selected",
+            Some(proposal("accepted", "user-1")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        detail.offer = offer;
+        detail
+    }
+
+    #[test]
+    fn offer_gates_fail_closed_without_proven_facts() {
+        assert!(can_draft_offer(&selected_detail(None)));
+        assert!(!can_draft_offer(&selected_detail(Some(offer_row(
+            "draft", "user-1"
+        )))));
+        let interview = detail(
+            "interview",
+            Some(proposal("accepted", "user-1")),
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        assert!(!can_draft_offer(&interview));
+        let submitted = detail(
+            "selected",
+            Some(proposal("submitted", "user-1")),
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        assert!(!can_draft_offer(&submitted));
+        let mut read_only = selected_detail(None);
+        read_only.can_write = Some(false);
+        assert!(!can_draft_offer(&read_only));
+        assert!(legal_offer_actions(&selected_detail(None)).is_empty());
+        assert_eq!(
+            legal_offer_actions(&selected_detail(Some(offer_row("draft", "user-1")))),
+            vec![OfferAction::Approve, OfferAction::Withdraw]
+        );
+        assert_eq!(
+            legal_offer_actions(&selected_detail(Some(offer_row("draft", "user-2")))),
+            vec![OfferAction::Withdraw]
+        );
+        let mut no_review = selected_detail(Some(offer_row("draft", "user-1")));
+        no_review.can_review = Some(false);
+        assert_eq!(legal_offer_actions(&no_review), vec![OfferAction::Withdraw]);
+        assert_eq!(
+            legal_offer_actions(&selected_detail(Some(offer_row("approved", "user-1")))),
+            vec![OfferAction::Send, OfferAction::Withdraw]
+        );
+        assert_eq!(
+            legal_offer_actions(&selected_detail(Some(offer_row("sent", "user-1")))),
+            vec![
+                OfferAction::Accept,
+                OfferAction::Decline,
+                OfferAction::Withdraw
+            ]
+        );
+        assert!(
+            legal_offer_actions(&selected_detail(Some(offer_row("accepted", "user-1")))).is_empty()
+        );
+        assert!(
+            legal_offer_actions(&selected_detail(Some(offer_row("withdrawn", "user-1"))))
+                .is_empty()
+        );
+        let mut read_only_offer = selected_detail(Some(offer_row("sent", "user-1")));
+        read_only_offer.can_write = Some(false);
+        assert!(legal_offer_actions(&read_only_offer).is_empty());
+    }
+
+    #[test]
+    fn offer_inputs_follow_owner_bounds() {
+        assert_eq!(amount_minor_of("45000.50"), Some(4500050));
+        assert_eq!(amount_minor_of("45000"), Some(4500000));
+        assert_eq!(amount_minor_of("45000.5"), Some(4500050));
+        assert_eq!(amount_minor_of("0.05"), Some(5));
+        assert_eq!(amount_minor_of("45.005"), None);
+        assert_eq!(amount_minor_of("-1"), None);
+        assert_eq!(amount_minor_of(""), None);
+        assert_eq!(amount_minor_of("90000000000000.01"), None);
+        assert_eq!(currency_of(" thb "), Some("THB".to_owned()));
+        assert_eq!(currency_of("TH"), None);
+        assert_eq!(currency_of("T1B"), None);
+        assert!(date_ok("2028-02-29"));
+        assert!(!date_ok("2026-02-29"));
+        assert!(!date_ok("2026-13-01"));
+        assert!(!date_ok("2026-1-01"));
+        assert!(offer_draft_ok(
+            "THB",
+            "45000.50",
+            "2026-11-25",
+            "2026-12-01",
+            "Twelve-month contract"
+        ));
+        assert!(!offer_draft_ok(
+            "THB",
+            "45000.50",
+            "2026-12-01",
+            "2026-11-25",
+            "Twelve-month contract"
+        ));
+        assert!(!offer_draft_ok(
+            "THB",
+            "bad",
+            "2026-11-25",
+            "2026-12-01",
+            "Twelve-month contract"
+        ));
+        assert!(!offer_draft_ok(
+            "THB",
+            "45000.50",
+            "2026-11-25",
+            "2026-12-01",
+            "no"
+        ));
+        assert!(offer_change_ok(
+            OfferAction::Accept,
+            "Candidate accepted it",
+            "Signed letter received"
+        ));
+        assert!(!offer_change_ok(
+            OfferAction::Accept,
+            "Candidate accepted it",
+            ""
+        ));
+        assert!(!offer_change_ok(
+            OfferAction::Accept,
+            "no",
+            "Signed letter received"
+        ));
+        assert!(offer_change_ok(
+            OfferAction::Send,
+            "Send the approved offer",
+            ""
+        ));
+        assert_eq!(amount_label(4500050, "THB"), "THB 45000.50");
+        assert_eq!(amount_label(5, "THB"), "THB 0.05");
+        assert_eq!(offer_status_label("sent"), "Sent");
+        assert_eq!(offer_action_label(OfferAction::Accept), "Accept offer");
+        assert_eq!(offer_action_label(OfferAction::Approve), "Approve offer");
     }
 }

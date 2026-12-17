@@ -3,8 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage, Course,
-    CoursePage, LearnError, LearnPort,
+    Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
+    AssignmentRequest, CertificateRevocation, Course, CourseAction, CourseChange, CoursePage,
+    CourseRequest, LearnError, LearnPort, Person, WorkspaceAccess,
 };
 
 const CSS: &str = include_str!("learn.css");
@@ -339,7 +340,7 @@ pub struct ChangeDraft {
     pub key: String,
 }
 
-fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> {
+fn mint_nonce_key(id: &str, version: i64, tag: &str) -> Option<String> {
     if id.is_empty() {
         return None;
     }
@@ -348,11 +349,15 @@ fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> 
         return None;
     }
     let version = version.to_string();
-    let key = erpx_client::wire::command_key("learn", &[id, &version, action.wire(), &nonce]);
+    let key = erpx_client::wire::command_key("learn", &[id, &version, tag, &nonce]);
     if !erpx_client::wire::valid_command_key(&key) {
         return None;
     }
     Some(key)
+}
+
+fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> {
+    mint_nonce_key(id, version, action.wire())
 }
 
 pub fn plan_draft(
@@ -397,6 +402,293 @@ pub fn plan_draft(
     let key = mint_key(&detail.assignment.id, detail.version, action)?;
     Some(ChangeDraft {
         id: detail.assignment.id.clone(),
+        change,
+        key,
+    })
+}
+
+pub fn can_revoke(detail: &AssignmentDetail) -> bool {
+    if !detail.can_write || !detail.can_review || detail.version < 1 {
+        return false;
+    }
+    match &detail.certificate {
+        Some(cert) => {
+            !cert.id.is_empty()
+                && cert.revocation_id.is_empty()
+                && cert.source_assignment_version >= 1
+                && cert.source_assignment_version <= detail.version
+        }
+        None => false,
+    }
+}
+
+pub fn revoke_ok(reason: &str) -> bool {
+    (8..=2000).contains(&reason.trim().chars().count())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevokeDraft {
+    pub id: String,
+    pub certificate_id: String,
+    pub revocation: CertificateRevocation,
+    pub key: String,
+}
+
+pub fn plan_revoke(
+    current: &Option<RevokeDraft>,
+    detail: &AssignmentDetail,
+    reason: &str,
+) -> Option<RevokeDraft> {
+    if !revoke_ok(reason) || !can_revoke(detail) {
+        return None;
+    }
+    let cert = detail.certificate.as_ref()?;
+    let revocation = CertificateRevocation {
+        expected_assignment_version: cert.source_assignment_version,
+        reason: reason.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.id == detail.assignment.id
+            && held.certificate_id == cert.id
+            && held.revocation == revocation
+            && !held.key.is_empty()
+        {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_nonce_key(&detail.assignment.id, cert.source_assignment_version, "revoke")?;
+    Some(RevokeDraft {
+        id: detail.assignment.id.clone(),
+        certificate_id: cert.id.clone(),
+        revocation,
+        key,
+    })
+}
+
+pub fn due_ok(text: &str) -> bool {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(year) = text[0..4].parse::<i64>() else {
+        return false;
+    };
+    let Ok(month) = text[5..7].parse::<i64>() else {
+        return false;
+    };
+    let Ok(day) = text[8..10].parse::<i64>() else {
+        return false;
+    };
+    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    (1..=max_day).contains(&day)
+}
+
+pub fn can_enroll(course: &Course, access: &WorkspaceAccess) -> bool {
+    access.can_write
+        && access.can_review
+        && !course.id.is_empty()
+        && course.version >= 1
+        && course.state == "published"
+}
+
+pub fn enroll_ok(learner_id: &str, due: &str, reason: &str, people: &[Person]) -> bool {
+    let learner_id = learner_id.trim();
+    !learner_id.is_empty()
+        && people.iter().any(|person| person.id == learner_id)
+        && due_ok(due)
+        && (3..=3000).contains(&reason.trim().chars().count())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollDraft {
+    pub course_id: String,
+    pub request: AssignmentRequest,
+    pub key: String,
+}
+
+pub fn plan_enroll(
+    current: &Option<EnrollDraft>,
+    course: &Course,
+    access: &WorkspaceAccess,
+    learner_id: &str,
+    due: &str,
+    reason: &str,
+) -> Option<EnrollDraft> {
+    if !can_enroll(course, access) || !enroll_ok(learner_id, due, reason, &access.people) {
+        return None;
+    }
+    let request = AssignmentRequest {
+        course_id: course.id.clone(),
+        course_version: course.version,
+        learner_id: learner_id.trim().to_owned(),
+        due_date: due.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.course_id == course.id && held.request == request && !held.key.is_empty() {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_nonce_key(&course.id, course.version, "enroll")?;
+    Some(EnrollDraft {
+        course_id: course.id.clone(),
+        request,
+        key,
+    })
+}
+
+pub fn duration_of(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value = text.parse::<i64>().ok()?;
+    if (1..=9_007_199_254_740_991).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn text_ok(value: &str, min: usize, max: usize) -> bool {
+    let trimmed = value.trim();
+    (min..=max).contains(&trimmed.chars().count()) && !trimmed.contains('\0')
+}
+
+pub fn course_create_ok(
+    title: &str,
+    description: &str,
+    provider: &str,
+    duration: &str,
+    required_for: &str,
+) -> bool {
+    let required_for = required_for.trim();
+    text_ok(title, 3, 160)
+        && text_ok(description, 3, 3000)
+        && text_ok(provider, 2, 160)
+        && duration_of(duration).is_some()
+        && (required_for.is_empty() || text_ok(required_for, 2, 120))
+}
+
+pub fn can_create_course(access: &WorkspaceAccess) -> bool {
+    access.can_write && !access.actor_id.trim().is_empty()
+}
+
+pub fn course_actions_for(course: &Course, access: &WorkspaceAccess) -> Vec<CourseAction> {
+    if !access.can_write
+        || !access.can_review
+        || access.actor_id.trim().is_empty()
+        || course.id.is_empty()
+        || course.version < 1
+        || course.created_by.trim().is_empty()
+        || course.created_by == access.actor_id
+    {
+        return Vec::new();
+    }
+    [CourseAction::Publish, CourseAction::Reject, CourseAction::Retire]
+        .into_iter()
+        .filter(|action| action.allows(&course.state))
+        .collect()
+}
+
+pub fn course_change_ok(reason: &str) -> bool {
+    text_ok(reason, 3, 3000)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourseCreateDraft {
+    pub actor_id: String,
+    pub request: CourseRequest,
+    pub key: String,
+}
+
+pub fn plan_create_course(
+    current: &Option<CourseCreateDraft>,
+    access: &WorkspaceAccess,
+    title: &str,
+    description: &str,
+    provider: &str,
+    duration: &str,
+    required_for: &str,
+) -> Option<CourseCreateDraft> {
+    if !can_create_course(access)
+        || !course_create_ok(title, description, provider, duration, required_for)
+    {
+        return None;
+    }
+    let required_for = required_for.trim();
+    let request = CourseRequest {
+        title: title.trim().to_owned(),
+        description: description.trim().to_owned(),
+        provider: provider.trim().to_owned(),
+        duration_minutes: duration_of(duration)?,
+        required_for: if required_for.is_empty() {
+            None
+        } else {
+            Some(required_for.to_owned())
+        },
+    };
+    if let Some(held) = current {
+        if held.actor_id == access.actor_id && held.request == request && !held.key.is_empty() {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_nonce_key(&access.actor_id, 1, "course-create")?;
+    Some(CourseCreateDraft {
+        actor_id: access.actor_id.clone(),
+        request,
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourseChangeDraft {
+    pub course_id: String,
+    pub change: CourseChange,
+    pub key: String,
+}
+
+pub fn plan_course_change(
+    current: &Option<CourseChangeDraft>,
+    course: &Course,
+    access: &WorkspaceAccess,
+    action: CourseAction,
+    reason: &str,
+) -> Option<CourseChangeDraft> {
+    if !course_actions_for(course, access).contains(&action) || !course_change_ok(reason) {
+        return None;
+    }
+    let change = CourseChange {
+        action,
+        expected_version: course.version,
+        reason: reason.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.course_id == course.id && held.change == change && !held.key.is_empty() {
+            return Some(held.clone());
+        }
+    }
+    let tag = format!("course-{}", action.wire());
+    let key = mint_nonce_key(&course.id, course.version, &tag)?;
+    Some(CourseChangeDraft {
+        course_id: course.id.clone(),
         change,
         key,
     })
@@ -457,6 +749,8 @@ fn course_detail(course: &Course) -> Element {
             div { class: "lrn-field", dt { "Duration" } dd { "{dur_text(course.duration_min)}" } }
             div { class: "lrn-field", dt { "Required for" } dd { "{course.required_for}" } }
             div { class: "lrn-field", dt { "State" } dd { "{course.state}" } }
+            div { class: "lrn-field", dt { "Version" } dd { "{course.version}" } }
+            div { class: "lrn-field", dt { "Created by" } dd { "{dash(&course.created_by)}" } }
         }
     }
 }
@@ -698,6 +992,448 @@ fn enrollment_actions(
     }
 }
 
+pub struct RevokeHandlers {
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+fn certificate_revoke_block(
+    detail: &AssignmentDetail,
+    reason: &str,
+    saving: bool,
+    saved: Option<&AssignmentDetail>,
+    error: Option<&LearnError>,
+    h: RevokeHandlers,
+) -> Element {
+    let show = match &detail.certificate {
+        Some(cert) => cert.revocation_id.is_empty() || saved.is_some(),
+        None => false,
+    };
+    let ready = revoke_ok(reason) && can_revoke(detail);
+    let revocable = can_revoke(detail);
+    rsx! {
+        if show {
+            div { class: "lrn-actions-block",
+                h3 { class: "lrn-h3", "Certificate revocation" }
+                if let Some(done) = saved {
+                    div { class: "lrn-notice", role: "status",
+                        p { class: "lrn-notice-title", "Certificate revoked" }
+                        p { class: "lrn-muted", "Enrollment version {done.version} · refresh to see the updated certificate." }
+                        div { class: "lrn-actions",
+                            button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh enrollment" }
+                            button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                        }
+                    }
+                }
+                if saved.is_none() {
+                    if revocable {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-revoke-reason", "Revocation reason" }
+                                input {
+                                    id: "lrn-revoke-reason",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Why is this certificate being revoked?",
+                                    value: "{reason}",
+                                    disabled: saving,
+                                    oninput: move |event| h.reason.call(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: saving || !ready,
+                                onclick: move |_| h.submit.call(()),
+                                if saving { "Revoking…" } else { "Revoke certificate" }
+                            }
+                            if saving {
+                                span { class: "lrn-muted", role: "status", "Revoking…" }
+                            }
+                        }
+                    }
+                    if !revocable {
+                        p { class: "lrn-muted", "Only a reviewer with write access can revoke this certificate." }
+                    }
+                }
+                if let Some(error) = error {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+pub struct EnrollHandlers {
+    pub learner: Callback<String>,
+    pub due: Callback<String>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+fn enroll_block(
+    course: &Course,
+    access: Option<&WorkspaceAccess>,
+    learner: &str,
+    due: &str,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Assignment>,
+    error: Option<&LearnError>,
+    h: EnrollHandlers,
+) -> Element {
+    let enrollable = match access {
+        Some(value) => can_enroll(course, value),
+        None => false,
+    };
+    let ready = match access {
+        Some(value) => enroll_ok(learner, due, reason, &value.people),
+        None => false,
+    } && enrollable;
+    let people: Vec<Person> = match access {
+        Some(value) => value.people.clone(),
+        None => Vec::new(),
+    };
+    let blocked_text = if course.state != "published" {
+        "Enrollments open when this course is published."
+    } else {
+        "Only a reviewer with write access can enroll learners."
+    };
+    rsx! {
+        div { class: "lrn-actions-block",
+            h3 { class: "lrn-h3", "Enroll a learner" }
+            if let Some(done) = saved {
+                div { class: "lrn-notice", role: "status",
+                    p { class: "lrn-notice-title", "Enrollment created" }
+                    p { class: "lrn-muted", "{done.learner_name} · due {done.due_date} · {state_label(&done.state)}" }
+                    div { class: "lrn-actions",
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh course" }
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if saved.is_none() {
+                if access.is_none() {
+                    p { class: "lrn-muted", "Loading enrollment options…" }
+                }
+                if let Some(value) = access {
+                    if !enrollable {
+                        p { class: "lrn-muted", "{blocked_text}" }
+                    }
+                    if enrollable {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-enroll-learner", "Learner" }
+                                select {
+                                    id: "lrn-enroll-learner",
+                                    class: "lrn-input",
+                                    value: "{learner}",
+                                    disabled: saving,
+                                    onchange: move |event| h.learner.call(event.value()),
+                                    option { value: "", "Choose learner" }
+                                    for person in people.clone() {
+                                        option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-enroll-due", "Due date" }
+                                input {
+                                    id: "lrn-enroll-due",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "2026-01-15",
+                                    value: "{due}",
+                                    disabled: saving,
+                                    oninput: move |event| h.due.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-enroll-reason", "Reason" }
+                                input {
+                                    id: "lrn-enroll-reason",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Why is this learner being enrolled?",
+                                    value: "{reason}",
+                                    disabled: saving,
+                                    oninput: move |event| h.reason.call(event.value()),
+                                }
+                            }
+                        }
+                        if value.people.is_empty() {
+                            p { class: "lrn-muted", "No learners are available in this workspace yet." }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: saving || !ready,
+                                onclick: move |_| h.submit.call(()),
+                                if saving { "Enrolling…" } else { "Enroll learner" }
+                            }
+                            if saving {
+                                span { class: "lrn-muted", role: "status", "Enrolling…" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+pub struct CourseCreateHandlers {
+    pub title: Callback<String>,
+    pub description: Callback<String>,
+    pub provider: Callback<String>,
+    pub duration: Callback<String>,
+    pub required_for: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+fn course_create_block(
+    access: Option<&WorkspaceAccess>,
+    title: &str,
+    description: &str,
+    provider: &str,
+    duration: &str,
+    required_for: &str,
+    saving: bool,
+    saved: Option<&Course>,
+    error: Option<&LearnError>,
+    h: CourseCreateHandlers,
+) -> Element {
+    let createable = match access {
+        Some(value) => can_create_course(value),
+        None => false,
+    };
+    let ready = createable
+        && course_create_ok(title, description, provider, duration, required_for);
+    rsx! {
+        div { class: "lrn-actions-block",
+            h3 { class: "lrn-h3", "Create a course" }
+            if let Some(done) = saved {
+                div { class: "lrn-notice", role: "status",
+                    p { class: "lrn-notice-title", "Course created" }
+                    p { class: "lrn-muted", "{done.title} · {state_label(&done.state)} · version {done.version}" }
+                    div { class: "lrn-actions",
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh courses" }
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if saved.is_none() {
+                if access.is_none() {
+                    p { class: "lrn-muted", "Loading course options…" }
+                }
+                if let Some(value) = access {
+                    if !createable {
+                        p { class: "lrn-muted", "Only a user with write access can create courses." }
+                    }
+                    if createable {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-title", "Title" }
+                                input {
+                                    id: "lrn-course-title",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Course title",
+                                    value: "{title}",
+                                    disabled: saving,
+                                    oninput: move |event| h.title.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-provider", "Provider" }
+                                input {
+                                    id: "lrn-course-provider",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Provider",
+                                    value: "{provider}",
+                                    disabled: saving,
+                                    oninput: move |event| h.provider.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-duration", "Duration (minutes)" }
+                                input {
+                                    id: "lrn-course-duration",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "60",
+                                    value: "{duration}",
+                                    disabled: saving,
+                                    oninput: move |event| h.duration.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-required", "Required for (optional)" }
+                                input {
+                                    id: "lrn-course-required",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "All staff",
+                                    value: "{required_for}",
+                                    disabled: saving,
+                                    oninput: move |event| h.required_for.call(event.value()),
+                                }
+                            }
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-description", "Description" }
+                                input {
+                                    id: "lrn-course-description",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "What does this course cover?",
+                                    value: "{description}",
+                                    disabled: saving,
+                                    oninput: move |event| h.description.call(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: saving || !ready,
+                                onclick: move |_| h.submit.call(()),
+                                if saving { "Creating…" } else { "Create course" }
+                            }
+                            if saving {
+                                span { class: "lrn-muted", role: "status", "Creating…" }
+                            }
+                        }
+                        if value.can_write {
+                            p { class: "lrn-muted", "New courses start as drafts for independent review." }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+pub struct CourseReviewHandlers {
+    pub pick: Callback<CourseAction>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+fn course_review_block(
+    course: &Course,
+    access: Option<&WorkspaceAccess>,
+    pick: CourseAction,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Course>,
+    error: Option<&LearnError>,
+    h: CourseReviewHandlers,
+) -> Element {
+    let actions = match access {
+        Some(value) => course_actions_for(course, value),
+        None => Vec::new(),
+    };
+    let ready = actions.contains(&pick) && course_change_ok(reason);
+    let blocked_text = match access {
+        Some(value) if !value.can_write || !value.can_review => {
+            "Only a reviewer with write access can review this course.".to_owned()
+        }
+        Some(value)
+            if !course.created_by.trim().is_empty() && course.created_by == value.actor_id =>
+        {
+            "The course creator cannot review this course. Another reviewer must act.".to_owned()
+        }
+        _ => "This course can no longer be reviewed.".to_owned(),
+    };
+    rsx! {
+        div { class: "lrn-actions-block",
+            h3 { class: "lrn-h3", "Review course" }
+            if let Some(done) = saved {
+                div { class: "lrn-notice", role: "status",
+                    p { class: "lrn-notice-title", "Course reviewed" }
+                    p { class: "lrn-muted", "{state_label(&done.state)} · version {done.version}" }
+                    div { class: "lrn-actions",
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh course" }
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if saved.is_none() {
+                if access.is_none() {
+                    p { class: "lrn-muted", "Loading review options…" }
+                }
+                if let Some(_value) = access {
+                    if actions.is_empty() {
+                        p { class: "lrn-muted", "{blocked_text}" }
+                    }
+                    if !actions.is_empty() {
+                        div { class: "lrn-controls", role: "group", aria_label: "Course review action",
+                            for act in actions.clone() {
+                                button {
+                                    key: "{act.wire()}",
+                                    class: if act == pick { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
+                                    aria_pressed: if act == pick { "true" } else { "false" },
+                                    disabled: saving,
+                                    onclick: move |_| h.pick.call(act),
+                                    "{act.label()}"
+                                }
+                            }
+                        }
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-course-review-reason", "Review reason" }
+                                input {
+                                    id: "lrn-course-review-reason",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Why is this course being reviewed this way?",
+                                    value: "{reason}",
+                                    disabled: saving,
+                                    oninput: move |event| h.reason.call(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: saving || !ready,
+                                onclick: move |_| h.submit.call(()),
+                                if saving { "Saving…" } else { "{pick.label()}" }
+                            }
+                            if saving {
+                                span { class: "lrn-muted", role: "status", "Saving…" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
 fn course_progress_block(items: &[Assignment], course_id: &str) -> Element {
     let enrolled = course_assignments(items, course_id);
     let progress = progress_of(&enrolled);
@@ -917,6 +1653,19 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         async move { p.list_courses().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut enroll_learner = use_signal(String::new);
+    let mut enroll_due = use_signal(String::new);
+    let mut enroll_reason = use_signal(String::new);
+    let mut enroll_draft = use_signal(|| None::<EnrollDraft>);
+    let mut create_title = use_signal(String::new);
+    let mut create_description = use_signal(String::new);
+    let mut create_provider = use_signal(String::new);
+    let mut create_duration = use_signal(String::new);
+    let mut create_required = use_signal(String::new);
+    let mut create_draft = use_signal(|| None::<CourseCreateDraft>);
+    let mut review_pick = use_signal(|| CourseAction::Publish);
+    let mut review_reason = use_signal(String::new);
+    let mut review_draft = use_signal(|| None::<CourseChangeDraft>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -932,6 +1681,48 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let enroll = use_resource(move || {
         let p = third.clone();
         async move { p.list_assignments().await }
+    });
+    let fourth = port.clone();
+    let access = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.get_workspace_access().await }
+    });
+    let fifth = port.clone();
+    let enroll_write = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = enroll_draft.read().clone();
+            match current {
+                Some(want) => p.create_assignment(&want.request, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let sixth = port.clone();
+    let create_write = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = create_draft.read().clone();
+            match current {
+                Some(want) => p.create_course(&want.request, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let seventh = port.clone();
+    let review_write = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = review_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_course(&want.course_id, &want.change, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
     });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
@@ -961,6 +1752,257 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut r = enroll;
         r.restart();
     });
+    let got_access = access.read();
+    let shown_access = match view((*got_access).as_ref()) {
+        View::Ready(value) => Some(value.clone()),
+        _ => None,
+    };
+    let shown_course = match view((*got_record).as_ref()) {
+        View::Ready(Some(course)) => Some(course.clone()),
+        _ => None,
+    };
+    let got_enroll_write = enroll_write.read();
+    let saved_assignment = match view((*got_enroll_write).as_ref()) {
+        View::Ready(Some(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let enroll_fail = match view((*got_enroll_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let enroll_saving = enroll_draft.read().is_some() && (*got_enroll_write).is_none();
+    let learner_now = enroll_learner.read().clone();
+    let due_now = enroll_due.read().clone();
+    let enroll_reason_now = enroll_reason.read().clone();
+    let enroll_handlers = EnrollHandlers {
+        learner: Callback::new(move |value: String| enroll_learner.set(value)),
+        due: Callback::new(move |value: String| enroll_due.set(value)),
+        reason: Callback::new(move |value: String| enroll_reason.set(value)),
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_access.clone();
+            let learner_for_submit = learner_now.clone();
+            let due_for_submit = due_now.clone();
+            let reason_for_submit = enroll_reason_now.clone();
+            let write_for_submit = enroll_write;
+            let mut draft_for_submit = enroll_draft;
+            Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                let Some(value) = access_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_enroll(
+                    &draft_for_submit.read().clone(),
+                    &course,
+                    &value,
+                    &learner_for_submit,
+                    &due_for_submit,
+                    &reason_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut e = enroll;
+            e.restart();
+            let mut a = access;
+            a.restart();
+            enroll_draft.set(None);
+            enroll_learner.set(String::new());
+            enroll_due.set(String::new());
+            enroll_reason.set(String::new());
+            review_draft.set(None);
+            review_reason.set(String::new());
+            review_pick.set(CourseAction::Publish);
+            let mut rw = review_write;
+            rw.restart();
+            let mut w = enroll_write;
+            w.restart();
+        }),
+        retry: {
+            let write_for_retry = enroll_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = enroll_write;
+            Callback::new(move |_: ()| {
+                enroll_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let got_review_write = review_write.read();
+    let saved_review = match view((*got_review_write).as_ref()) {
+        View::Ready(Some(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let review_fail = match view((*got_review_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
+    let review_reason_now = review_reason.read().clone();
+    let review_actions_now = match (&shown_course, &shown_access) {
+        (Some(course), Some(value)) => course_actions_for(course, value),
+        _ => Vec::new(),
+    };
+    let review_pick_raw = review_pick.read().clone();
+    let review_pick_now = if review_actions_now.contains(&review_pick_raw) {
+        review_pick_raw
+    } else {
+        review_actions_now
+            .first()
+            .copied()
+            .unwrap_or(CourseAction::Publish)
+    };
+    let review_handlers = CourseReviewHandlers {
+        pick: Callback::new(move |value: CourseAction| review_pick.set(value)),
+        reason: Callback::new(move |value: String| review_reason.set(value)),
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_access.clone();
+            let pick_for_submit = review_pick_now;
+            let reason_for_submit = review_reason_now.clone();
+            let write_for_submit = review_write;
+            let mut draft_for_submit = review_draft;
+            Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                let Some(value) = access_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_course_change(
+                    &draft_for_submit.read().clone(),
+                    &course,
+                    &value,
+                    pick_for_submit,
+                    &reason_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut a = access;
+            a.restart();
+            review_draft.set(None);
+            review_reason.set(String::new());
+            review_pick.set(CourseAction::Publish);
+            let mut w = review_write;
+            w.restart();
+        }),
+        retry: {
+            let write_for_retry = review_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = review_write;
+            Callback::new(move |_: ()| {
+                review_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let got_create_write = create_write.read();
+    let saved_course = match view((*got_create_write).as_ref()) {
+        View::Ready(Some(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let create_fail = match view((*got_create_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let create_saving = create_draft.read().is_some() && (*got_create_write).is_none();
+    let create_title_now = create_title.read().clone();
+    let create_description_now = create_description.read().clone();
+    let create_provider_now = create_provider.read().clone();
+    let create_duration_now = create_duration.read().clone();
+    let create_required_now = create_required.read().clone();
+    let create_handlers = CourseCreateHandlers {
+        title: Callback::new(move |value: String| create_title.set(value)),
+        description: Callback::new(move |value: String| create_description.set(value)),
+        provider: Callback::new(move |value: String| create_provider.set(value)),
+        duration: Callback::new(move |value: String| create_duration.set(value)),
+        required_for: Callback::new(move |value: String| create_required.set(value)),
+        submit: {
+            let access_for_submit = shown_access.clone();
+            let title_for_submit = create_title_now.clone();
+            let description_for_submit = create_description_now.clone();
+            let provider_for_submit = create_provider_now.clone();
+            let duration_for_submit = create_duration_now.clone();
+            let required_for_submit = create_required_now.clone();
+            let write_for_submit = create_write;
+            let mut draft_for_submit = create_draft;
+            Callback::new(move |_: ()| {
+                let Some(value) = access_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_create_course(
+                    &draft_for_submit.read().clone(),
+                    &value,
+                    &title_for_submit,
+                    &description_for_submit,
+                    &provider_for_submit,
+                    &duration_for_submit,
+                    &required_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut l = list;
+            l.restart();
+            create_draft.set(None);
+            create_title.set(String::new());
+            create_description.set(String::new());
+            create_provider.set(String::new());
+            create_duration.set(String::new());
+            create_required.set(String::new());
+            let mut w = create_write;
+            w.restart();
+        }),
+        retry: {
+            let write_for_retry = create_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = create_write;
+            Callback::new(move |_: ()| {
+                create_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -985,7 +2027,20 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                enroll_draft.set(None);
+                                enroll_learner.set(String::new());
+                                enroll_due.set(String::new());
+                                enroll_reason.set(String::new());
+                                review_draft.set(None);
+                                review_reason.set(String::new());
+                                review_pick.set(CourseAction::Publish);
+                                let mut rw = review_write;
+                                rw.restart();
+                                let mut w = enroll_write;
+                                w.restart();
+                            },
                             span {
                                 span { class: "lrn-row-title", "{row.title}" }
                                 span { class: "lrn-row-sub", "{row.sub}" }
@@ -994,6 +2049,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                {course_create_block(shown_access.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
             }
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Course record",
@@ -1001,7 +2057,11 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(course)) => course_detail(course),
+                        View::Ready(Some(course)) => rsx! {
+                            {course_detail(course)}
+                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                        },
                         View::Ready(None) => not_found("Course not found"),
                     }
                     if enroll_waiting {
@@ -1033,6 +2093,44 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         let p = second.clone();
         async move { p.list_assignments().await }
     });
+    let mut enroll_learner = use_signal(String::new);
+    let mut enroll_due = use_signal(String::new);
+    let mut enroll_reason = use_signal(String::new);
+    let mut enroll_draft = use_signal(|| None::<EnrollDraft>);
+    let mut review_pick = use_signal(|| CourseAction::Publish);
+    let mut review_reason = use_signal(String::new);
+    let mut review_draft = use_signal(|| None::<CourseChangeDraft>);
+    let third = port.clone();
+    let access = use_resource(move || {
+        let p = third.clone();
+        async move { p.get_workspace_access().await }
+    });
+    let fourth = port.clone();
+    let enroll_write = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = enroll_draft.read().clone();
+            match current {
+                Some(want) => p.create_assignment(&want.request, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let review_write = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = review_draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_course(&want.course_id, &want.change, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got = record.read();
     let got_enroll = enroll.read();
     let (enroll_items, enroll_error) = match view((*got_enroll).as_ref()) {
@@ -1049,6 +2147,179 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         let mut r = enroll;
         r.restart();
     });
+    let got_access = access.read();
+    let shown_access = match view((*got_access).as_ref()) {
+        View::Ready(value) => Some(value.clone()),
+        _ => None,
+    };
+    let shown_course = match view((*got).as_ref()) {
+        View::Ready(Some(course)) => Some(course.clone()),
+        _ => None,
+    };
+    let got_enroll_write = enroll_write.read();
+    let saved_assignment = match view((*got_enroll_write).as_ref()) {
+        View::Ready(Some(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let enroll_fail = match view((*got_enroll_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let enroll_saving = enroll_draft.read().is_some() && (*got_enroll_write).is_none();
+    let learner_now = enroll_learner.read().clone();
+    let due_now = enroll_due.read().clone();
+    let enroll_reason_now = enroll_reason.read().clone();
+    let enroll_handlers = EnrollHandlers {
+        learner: Callback::new(move |value: String| enroll_learner.set(value)),
+        due: Callback::new(move |value: String| enroll_due.set(value)),
+        reason: Callback::new(move |value: String| enroll_reason.set(value)),
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_access.clone();
+            let learner_for_submit = learner_now.clone();
+            let due_for_submit = due_now.clone();
+            let reason_for_submit = enroll_reason_now.clone();
+            let write_for_submit = enroll_write;
+            let mut draft_for_submit = enroll_draft;
+            Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                let Some(value) = access_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_enroll(
+                    &draft_for_submit.read().clone(),
+                    &course,
+                    &value,
+                    &learner_for_submit,
+                    &due_for_submit,
+                    &reason_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut e = enroll;
+            e.restart();
+            let mut a = access;
+            a.restart();
+            enroll_draft.set(None);
+            enroll_learner.set(String::new());
+            enroll_due.set(String::new());
+            enroll_reason.set(String::new());
+            review_draft.set(None);
+            review_reason.set(String::new());
+            review_pick.set(CourseAction::Publish);
+            let mut rw = review_write;
+            rw.restart();
+            let mut w = enroll_write;
+            w.restart();
+        }),
+        retry: {
+            let write_for_retry = enroll_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = enroll_write;
+            Callback::new(move |_: ()| {
+                enroll_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let got_review_write = review_write.read();
+    let saved_review = match view((*got_review_write).as_ref()) {
+        View::Ready(Some(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let review_fail = match view((*got_review_write).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
+    let review_reason_now = review_reason.read().clone();
+    let review_actions_now = match (&shown_course, &shown_access) {
+        (Some(course), Some(value)) => course_actions_for(course, value),
+        _ => Vec::new(),
+    };
+    let review_pick_raw = review_pick.read().clone();
+    let review_pick_now = if review_actions_now.contains(&review_pick_raw) {
+        review_pick_raw
+    } else {
+        review_actions_now
+            .first()
+            .copied()
+            .unwrap_or(CourseAction::Publish)
+    };
+    let review_handlers = CourseReviewHandlers {
+        pick: Callback::new(move |value: CourseAction| review_pick.set(value)),
+        reason: Callback::new(move |value: String| review_reason.set(value)),
+        submit: {
+            let course_for_submit = shown_course.clone();
+            let access_for_submit = shown_access.clone();
+            let pick_for_submit = review_pick_now;
+            let reason_for_submit = review_reason_now.clone();
+            let write_for_submit = review_write;
+            let mut draft_for_submit = review_draft;
+            Callback::new(move |_: ()| {
+                let Some(course) = course_for_submit.clone() else {
+                    return;
+                };
+                let Some(value) = access_for_submit.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_course_change(
+                    &draft_for_submit.read().clone(),
+                    &course,
+                    &value,
+                    pick_for_submit,
+                    &reason_for_submit,
+                ) else {
+                    return;
+                };
+                draft_for_submit.set(Some(planned));
+                let mut r = write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut a = access;
+            a.restart();
+            review_draft.set(None);
+            review_reason.set(String::new());
+            review_pick.set(CourseAction::Publish);
+            let mut w = review_write;
+            w.restart();
+        }),
+        retry: {
+            let write_for_retry = review_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = review_write;
+            Callback::new(move |_: ()| {
+                review_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -1057,7 +2328,11 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(course)) => course_detail(course),
+                    View::Ready(Some(course)) => rsx! {
+                            {course_detail(course)}
+                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                        },
                     View::Ready(None) => not_found("Course not found"),
                 }
                 if enroll_waiting {
@@ -1089,6 +2364,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
+    let mut revoke_reason = use_signal(String::new);
+    let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
     let fourth = port.clone();
     let write = use_resource(move || {
         let p = fourth.clone();
@@ -1097,6 +2374,25 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             match current {
                 Some(want) => p
                     .change_assignment(&want.id, &want.change, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let revoke_write = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = revoke_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .revoke_certificate(
+                        &want.id,
+                        &want.certificate_id,
+                        &want.revocation,
+                        &want.key,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -1139,6 +2435,17 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         _ => None,
     };
     let saving = draft.read().is_some() && (*got_write).is_none();
+    let got_revoke = revoke_write.read();
+    let revoke_saved = match view((*got_revoke).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let revoke_error = match view((*got_revoke).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let revoke_saving = revoke_draft.read().is_some() && (*got_revoke).is_none();
+    let revoke_reason_now = revoke_reason.read().clone();
     let shown_detail = match view((*got_record).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
@@ -1157,8 +2464,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        revoke_draft.set(None);
+        revoke_reason.set(String::new());
         let mut w = write;
         w.restart();
+        let mut rw = revoke_write;
+        rw.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -1205,6 +2516,63 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             Callback::new(move |_: ()| {
                 draft.set(None);
                 let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let revoke_refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+        draft.set(None);
+        reason.set(String::new());
+        score_text_in.set(String::new());
+        evidence_text.set(String::new());
+        revoke_draft.set(None);
+        revoke_reason.set(String::new());
+        let mut w = write;
+        w.restart();
+        let mut rw = revoke_write;
+        rw.restart();
+    });
+    let revoke_handlers = RevokeHandlers {
+        reason: Callback::new(move |value: String| revoke_reason.set(value)),
+        submit: {
+            let shown_for_revoke = shown_detail.clone();
+            let reason_for_revoke = revoke_reason_now.clone();
+            let revoke_write_for_submit = revoke_write;
+            let mut revoke_draft_for_submit = revoke_draft;
+            Callback::new(move |_: ()| {
+                let Some(detail) = shown_for_revoke.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_revoke(
+                    &revoke_draft_for_submit.read().clone(),
+                    &detail,
+                    &reason_for_revoke,
+                ) else {
+                    return;
+                };
+                revoke_draft_for_submit.set(Some(planned));
+                let mut r = revoke_write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: revoke_refresh,
+        retry: {
+            let revoke_write_for_retry = revoke_write;
+            Callback::new(move |_: ()| {
+                let mut r = revoke_write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let revoke_write_for_dismiss = revoke_write;
+            Callback::new(move |_: ()| {
+                revoke_draft.set(None);
+                revoke_reason.set(String::new());
+                let mut r = revoke_write_for_dismiss;
                 r.restart();
             })
         },
@@ -1276,8 +2644,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                                 reason.set(String::new());
                                 score_text_in.set(String::new());
                                 evidence_text.set(String::new());
+                                revoke_draft.set(None);
+                                revoke_reason.set(String::new());
                                 let mut w = write;
                                 w.restart();
+                                let mut rw = revoke_write;
+                                rw.restart();
                             },
                             span {
                                 span { class: "lrn-row-title", "{row.title}" }
@@ -1294,7 +2666,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -1322,6 +2694,8 @@ pub fn AssignmentRecord(
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
+    let mut revoke_reason = use_signal(String::new);
+    let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
     let second = port.clone();
     let write = use_resource(move || {
         let p = second.clone();
@@ -1330,6 +2704,25 @@ pub fn AssignmentRecord(
             match current {
                 Some(want) => p
                     .change_assignment(&want.id, &want.change, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let revoke_write = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = revoke_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .revoke_certificate(
+                        &want.id,
+                        &want.certificate_id,
+                        &want.revocation,
+                        &want.key,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -1347,6 +2740,17 @@ pub fn AssignmentRecord(
         _ => None,
     };
     let saving = draft.read().is_some() && (*got_write).is_none();
+    let got_revoke = revoke_write.read();
+    let revoke_saved = match view((*got_revoke).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let revoke_error = match view((*got_revoke).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let revoke_saving = revoke_draft.read().is_some() && (*got_revoke).is_none();
+    let revoke_reason_now = revoke_reason.read().clone();
     let shown_detail = match view((*got).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
@@ -1367,8 +2771,12 @@ pub fn AssignmentRecord(
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        revoke_draft.set(None);
+        revoke_reason.set(String::new());
         let mut w = write;
         w.restart();
+        let mut rw = revoke_write;
+        rw.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -1419,6 +2827,61 @@ pub fn AssignmentRecord(
             })
         },
     };
+    let revoke_refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        draft.set(None);
+        reason.set(String::new());
+        score_text_in.set(String::new());
+        evidence_text.set(String::new());
+        revoke_draft.set(None);
+        revoke_reason.set(String::new());
+        let mut w = write;
+        w.restart();
+        let mut rw = revoke_write;
+        rw.restart();
+    });
+    let revoke_handlers = RevokeHandlers {
+        reason: Callback::new(move |value: String| revoke_reason.set(value)),
+        submit: {
+            let shown_for_revoke = shown_detail.clone();
+            let reason_for_revoke = revoke_reason_now.clone();
+            let revoke_write_for_submit = revoke_write;
+            let mut revoke_draft_for_submit = revoke_draft;
+            Callback::new(move |_: ()| {
+                let Some(detail) = shown_for_revoke.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_revoke(
+                    &revoke_draft_for_submit.read().clone(),
+                    &detail,
+                    &reason_for_revoke,
+                ) else {
+                    return;
+                };
+                revoke_draft_for_submit.set(Some(planned));
+                let mut r = revoke_write_for_submit;
+                r.restart();
+            })
+        },
+        refresh: revoke_refresh,
+        retry: {
+            let revoke_write_for_retry = revoke_write;
+            Callback::new(move |_: ()| {
+                let mut r = revoke_write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let revoke_write_for_dismiss = revoke_write;
+            Callback::new(move |_: ()| {
+                revoke_draft.set(None);
+                revoke_reason.set(String::new());
+                let mut r = revoke_write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -1427,7 +2890,7 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }

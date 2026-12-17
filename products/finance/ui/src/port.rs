@@ -156,6 +156,62 @@ pub struct EditedJournal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReversedJournal {
+    pub reversal_journal_id: String,
+    pub reversed_journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankTransaction {
+    pub id: String,
+    pub external_id: String,
+    pub description: String,
+    pub transaction_date: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub match_status: String,
+    pub matched_type: Option<String>,
+    pub matched_id: Option<String>,
+    pub version: i64,
+    pub bank_account: String,
+    pub statement_number: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankPage {
+    pub items: Vec<BankTransaction>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentCandidate {
+    pub id: String,
+    pub number: String,
+    pub kind: String,
+    pub status: String,
+    pub payment_date: String,
+    pub amount_minor: i64,
+    pub withheld_minor: i64,
+    pub currency: String,
+    pub bank_account: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankMatch {
+    pub selected: BankTransaction,
+    pub payments: Vec<PaymentCandidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reconciled {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub matched_type: String,
+    pub matched_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     NotFound,
@@ -262,6 +318,52 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "journal correction is not available on this connection".into(),
+            ))
+        })
+    }
+    fn reverse_journal<'a>(
+        &'a self,
+        id: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        memo: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReversedJournal> {
+        let _ = (id, period_id, entry_date, memo, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "journal reversal is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_bank_transactions<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, BankPage> {
+        let _ = cursor;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank transactions are not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank match candidates are not available on this connection".into(),
+            ))
+        })
+    }
+    fn reconcile_bank<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        matched_id: &'a str,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Reconciled> {
+        let _ = (id, expected_version, matched_id, proof, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank reconciliation is not available on this connection".into(),
             ))
         })
     }
@@ -459,6 +561,37 @@ impl<T: Transport> HttpFinancePort<T> {
             items,
             next_cursor: cursor_of(&data, "journal")?,
         })
+    }
+
+    fn bank_page(&self, cursor: Option<&str>) -> Result<BankPage, FinanceError> {
+        let suffix = match cursor.filter(|value| !value.is_empty()) {
+            Some(value) => format!("/bank?view=unmatched&transactionCursor={}", escape(value)),
+            None => "/bank?view=unmatched".to_owned(),
+        };
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        let items = rows_of(&data, "transactions", "bank transaction")?
+            .iter()
+            .map(|row| {
+                bank_txn_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction".into()))
+            })
+            .collect::<Result<Vec<BankTransaction>, FinanceError>>()?;
+        let page = data
+            .get("transactionPage")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction page".into()))?;
+        Ok(BankPage {
+            items,
+            next_cursor: cursor_of(page, "bank transaction")?,
+        })
+    }
+
+    fn bank_match(&self, id: &str) -> Result<BankMatch, FinanceError> {
+        let suffix = format!("/bank?match={}", escape(id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        bank_match_of(&data, id)
     }
 }
 
@@ -1034,13 +1167,162 @@ fn edited_of(data: &Value, id: &str, expected_version: i64) -> Result<EditedJour
             .filter(|value| *value >= 2)
             .ok_or_else(malformed)?,
     };
-    let wanted = expected_version
-        .checked_add(1)
-        .ok_or_else(malformed)?;
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
     if edited.id != id || edited.status != "draft" || edited.version != wanted {
         return Err(malformed());
     }
     Ok(edited)
+}
+
+fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+        Some(Value::String(_)) => Some(None),
+        Some(_) => None,
+    }
+}
+
+fn bank_txn_of(row: &Value) -> Option<BankTransaction> {
+    let id = req_text(row, "id").filter(|value| !value.is_empty())?;
+    let version = req_minor(row, "version").filter(|value| *value >= 1)?;
+    Some(BankTransaction {
+        id,
+        external_id: req_text(row, "external_id")?,
+        description: req_text(row, "description").unwrap_or_default(),
+        transaction_date: req_text(row, "transaction_date")?,
+        amount_minor: req_minor(row, "amount_minor")?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        match_status: req_text(row, "match_status").filter(|value| !value.is_empty())?,
+        matched_type: opt_text(row, "matched_type")?,
+        matched_id: opt_text(row, "matched_id")?,
+        version,
+        bank_account: req_text(row, "bank_account").unwrap_or_default(),
+        statement_number: req_text(row, "statement_number").unwrap_or_default(),
+    })
+}
+
+fn payment_candidate_of(row: &Value) -> Result<PaymentCandidate, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment candidate".into());
+    let text = |key: &str| -> Result<String, FinanceError> {
+        req_text(row, key)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)
+    };
+    let amount_minor = req_minor(row, "amount_minor")
+        .filter(|value| *value > 0)
+        .ok_or_else(malformed)?;
+    let withheld_minor = match row.get("withheld_minor") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(_)) => req_minor(row, "withheld_minor")
+            .filter(|value| *value >= 0 && *value < amount_minor)
+            .ok_or_else(malformed)?,
+        Some(_) => return Err(malformed()),
+    };
+    let bank_account = match row.get("bank_account") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(Value::String(_)) => None,
+        Some(_) => return Err(malformed()),
+    };
+    Ok(PaymentCandidate {
+        id: text("id")?,
+        number: text("payment_number")?,
+        kind: text("kind")?,
+        status: text("status")?,
+        payment_date: text("payment_date")?,
+        amount_minor,
+        withheld_minor,
+        currency: text("currency")?,
+        bank_account,
+    })
+}
+
+fn bank_match_of(data: &Value, id: &str) -> Result<BankMatch, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed bank match".into());
+    let raw = data
+        .get("selectedTransaction")
+        .filter(|v| !v.is_null())
+        .ok_or_else(malformed)?;
+    let selected = bank_txn_of(raw).ok_or_else(malformed)?;
+    if selected.id != id {
+        return Err(malformed());
+    }
+    let payments = rows_of(data, "payments", "payment candidate")?
+        .iter()
+        .map(payment_candidate_of)
+        .collect::<Result<Vec<PaymentCandidate>, FinanceError>>()?;
+    Ok(BankMatch { selected, payments })
+}
+
+fn reconciled_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    matched_id: &str,
+) -> Result<Reconciled, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed reconciled result".into());
+    let text = |key: &str| -> Result<String, FinanceError> {
+        req_text(data, key)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)
+    };
+    let reconciled = Reconciled {
+        id: text("id")?,
+        status: text("status")?,
+        version: req_minor(data, "version").ok_or_else(malformed)?,
+        matched_type: text("matchedType")?,
+        matched_id: text("matchedId")?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if reconciled.id != id
+        || reconciled.status != "matched"
+        || reconciled.version != wanted
+        || reconciled.matched_type != "payment"
+        || reconciled.matched_id != matched_id
+    {
+        return Err(malformed());
+    }
+    Ok(reconciled)
+}
+
+pub fn validate_reconcile(
+    expected_version: i64,
+    matched_id: &str,
+    proof: &str,
+) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the bank row, then reconcile it again.".into());
+    }
+    if matched_id.trim().is_empty() {
+        return Err("Choose a released payment to match.".into());
+    }
+    if proof.trim().is_empty() {
+        return Err("Add review evidence for this match.".into());
+    }
+    Ok(())
+}
+
+pub fn reconcile_body(
+    expected_version: i64,
+    matched_id: &str,
+    proof: &str,
+) -> Result<String, String> {
+    validate_reconcile(expected_version, matched_id, proof)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "matchedType": "payment",
+        "matchedId": matched_id.trim(),
+        "proof": proof.trim(),
+    })
+    .to_string())
+}
+
+pub fn reconcile_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-bank-reconcile", &[nonce]))
 }
 
 pub fn validate_journal_edit(
@@ -1061,7 +1343,11 @@ pub fn validate_journal_edit(
         return Err("A correction keeps this journal chart.".into());
     }
     let wanted_currency = currency.trim().to_uppercase();
-    if wanted_currency.len() != 3 || !wanted_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+    if wanted_currency.len() != 3
+        || !wanted_currency
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic())
+    {
         return Err("A correction keeps this journal currency.".into());
     }
     if !input.currency.trim().eq_ignore_ascii_case(&wanted_currency) {
@@ -1111,6 +1397,56 @@ pub fn edit_key(nonce: &str) -> Option<String> {
         return None;
     }
     Some(wire_command_key("finance-journal-edit", &[nonce]))
+}
+
+fn reversed_of(data: &Value, id: &str, key: &str) -> Result<ReversedJournal, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed reversed journal".into());
+    let text = |field: &str| -> Result<String, FinanceError> {
+        req_text(data, field)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)
+    };
+    let reversed = ReversedJournal {
+        reversal_journal_id: text("reversalJournalId")?,
+        reversed_journal_id: text("reversedJournalId")?,
+    };
+    if reversed.reversed_journal_id != id
+        || reversed.reversal_journal_id != format!("reversal-{key}")
+    {
+        return Err(malformed());
+    }
+    Ok(reversed)
+}
+
+pub fn validate_reverse(period_id: &str, entry_date: &str) -> Result<(), String> {
+    let period = period_id.trim();
+    if period.is_empty() || period.chars().count() > 128 {
+        return Err("Choose an open period for the reversal.".into());
+    }
+    if !valid_date(entry_date.trim()) {
+        return Err("Choose a valid reversal date.".into());
+    }
+    Ok(())
+}
+
+pub fn reverse_body(period_id: &str, entry_date: &str, memo: &str) -> Result<String, String> {
+    validate_reverse(period_id, entry_date)?;
+    let mut body = serde_json::json!({
+        "periodId": period_id.trim(),
+        "entryDate": entry_date.trim(),
+    });
+    let memo = memo.trim();
+    if !memo.is_empty() {
+        body["memo"] = Value::String(memo.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+pub fn reverse_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-journal-reverse", &[nonce]))
 }
 
 pub fn command_key(id: &str, expected_version: i64) -> String {
@@ -1365,6 +1701,81 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             let suffix = format!("/journals/{}/edit", escape(id.trim()));
             let reply = self.post(&suffix, &body, &extra)?;
             edited_of(&data_of(&reply.body)?, id.trim(), expected_version)
+        })
+    }
+
+    fn reverse_journal<'a>(
+        &'a self,
+        id: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        memo: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReversedJournal> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(FinanceError::Invalid("journal id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = reverse_body(period_id, entry_date, memo).map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let suffix = format!("/journals/{}/reverse", escape(id.trim()));
+            let reply = self.post(&suffix, &body, &extra)?;
+            reversed_of(&data_of(&reply.body)?, id.trim(), key)
+        })
+    }
+
+    fn list_bank_transactions<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, BankPage> {
+        Box::pin(async move { self.bank_page(cursor) })
+    }
+
+    fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(FinanceError::Invalid(
+                    "bank transaction id is required".into(),
+                ));
+            }
+            self.bank_match(id)
+        })
+    }
+
+    fn reconcile_bank<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        matched_id: &'a str,
+        proof: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Reconciled> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(FinanceError::Invalid(
+                    "bank transaction id is required".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = reconcile_body(expected_version, matched_id, proof)
+                .map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let suffix = format!("/bank/transactions/{}/reconcile", escape(id.trim()));
+            let reply = self.post(&suffix, &body, &extra)?;
+            reconciled_of(
+                &data_of(&reply.body)?,
+                id.trim(),
+                expected_version,
+                matched_id.trim(),
+            )
         })
     }
 }
@@ -1807,8 +2218,8 @@ mod detail_tests {
 
     #[test]
     fn edit_body_is_strict_wire_shape() {
-        let body = journal_edit_body(&draft_input(), 3, "  Correct a typo in the memo  ")
-            .expect("body");
+        let body =
+            journal_edit_body(&draft_input(), 3, "  Correct a typo in the memo  ").expect("body");
         let value: Value = serde_json::from_str(&body).expect("json");
         assert_eq!(value["chartId"], "chart-1");
         assert_eq!(value["currency"], "THB");
@@ -1817,7 +2228,12 @@ mod detail_tests {
         assert_eq!(value["lines"][0]["debit"], "100.00");
         assert!(value.get("fxRate").is_none());
         assert!(value.get("sourceType").is_none());
-        let keys: Vec<&str> = value.as_object().expect("object").keys().map(String::as_str).collect();
+        let keys: Vec<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(keys.len(), 8, "{keys:?}");
     }
 
@@ -1826,8 +2242,12 @@ mod detail_tests {
         let input = draft_input();
         assert!(validate_journal_edit(&input, "chart-1", "THB", "short", 1).is_err());
         assert!(validate_journal_edit(&input, "other", "THB", "A long enough reason", 1).is_err());
-        assert!(validate_journal_edit(&input, "chart-1", "USD", "A long enough reason", 1).is_err());
-        assert!(validate_journal_edit(&input, "chart-1", "THB", "A long enough reason", 0).is_err());
+        assert!(
+            validate_journal_edit(&input, "chart-1", "USD", "A long enough reason", 1).is_err()
+        );
+        assert!(
+            validate_journal_edit(&input, "chart-1", "THB", "A long enough reason", 0).is_err()
+        );
         let mut rated = draft_input();
         rated.fx_rate = Some("31.25".to_owned());
         let err = validate_journal_edit(&rated, "chart-1", "THB", "A long enough reason", 1)
@@ -1925,5 +2345,354 @@ mod detail_tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].code, "1000");
         assert_eq!(list[0].currency, None);
+    }
+
+    fn bank_txn_json() -> Value {
+        serde_json::json!({
+            "id": "bt1",
+            "statement_id": "st1",
+            "transaction_date": "2026-01-15",
+            "external_id": "EXT-9",
+            "description": "Refund",
+            "amount_minor": -5000,
+            "currency": "THB",
+            "match_status": "unmatched",
+            "matched_type": null,
+            "matched_id": null,
+            "version": 2,
+            "bank_account": "bank-1",
+            "statement_number": "S-1",
+            "page_key": "2026-01-15"
+        })
+    }
+
+    #[test]
+    fn bank_txn_parses_signed_amount_and_version() {
+        let txn = bank_txn_of(&bank_txn_json()).expect("txn");
+        assert_eq!(txn.id, "bt1");
+        assert_eq!(txn.amount_minor, -5000);
+        assert_eq!(txn.version, 2);
+        assert_eq!(txn.bank_account, "bank-1");
+        let mut no_version = bank_txn_json();
+        no_version["version"] = serde_json::json!(0);
+        assert!(bank_txn_of(&no_version).is_none());
+        let mut no_amount = bank_txn_json();
+        no_amount["amount_minor"] = serde_json::json!("-5000");
+        assert!(bank_txn_of(&no_amount).is_none());
+    }
+
+    #[test]
+    fn payment_candidate_parses_withheld_and_rejects_bad_rows() {
+        let row = serde_json::json!({
+            "id": "pay1",
+            "payment_number": "P-1",
+            "kind": "payment",
+            "status": "released",
+            "payment_date": "2026-01-14",
+            "amount_minor": 6000,
+            "withheld_minor": 1000,
+            "currency": "THB",
+            "bank_account": "bank-1"
+        });
+        let candidate = payment_candidate_of(&row).expect("candidate");
+        assert_eq!(candidate.withheld_minor, 1000);
+        assert_eq!(candidate.bank_account.as_deref(), Some("bank-1"));
+        let mut legacy = row.clone();
+        legacy["withheld_minor"] = Value::Null;
+        legacy["bank_account"] = Value::Null;
+        let candidate = payment_candidate_of(&legacy).expect("legacy candidate");
+        assert_eq!(candidate.withheld_minor, 0);
+        assert_eq!(candidate.bank_account, None);
+        let mut bad_withheld = row.clone();
+        bad_withheld["withheld_minor"] = serde_json::json!(6000);
+        assert!(payment_candidate_of(&bad_withheld).is_err());
+        let mut zero_amount = row;
+        zero_amount["amount_minor"] = serde_json::json!(0);
+        assert!(payment_candidate_of(&zero_amount).is_err());
+    }
+
+    #[test]
+    fn bank_match_requires_selected_id() {
+        let body = serde_json::json!({
+            "selectedTransaction": bank_txn_json(),
+            "payments": [{
+                "id": "pay1",
+                "payment_number": "P-1",
+                "kind": "receipt",
+                "status": "settled",
+                "payment_date": "2026-01-14",
+                "amount_minor": 5000,
+                "withheld_minor": 0,
+                "currency": "THB",
+                "bank_account": "bank-1"
+            }]
+        });
+        let found = bank_match_of(&body, "bt1").expect("match");
+        assert_eq!(found.selected.id, "bt1");
+        assert_eq!(found.payments.len(), 1);
+        assert!(bank_match_of(&body, "other").is_err());
+        let missing = serde_json::json!({"selectedTransaction": null, "payments": []});
+        assert!(bank_match_of(&missing, "bt1").is_err());
+    }
+
+    #[test]
+    fn reconciled_parses_and_rejects_mismatch() {
+        let body = r#"{"id":"bt1","status":"matched","version":3,"matchedType":"payment","matchedId":"pay1"}"#;
+        let parsed: Value = serde_json::from_str(body).expect("json");
+        let done = reconciled_of(&parsed, "bt1", 2, "pay1").expect("reconciled");
+        assert_eq!(done.version, 3);
+        assert!(reconciled_of(&parsed, "bt1", 2, "pay2").is_err());
+        assert!(reconciled_of(&parsed, "bt1", 3, "pay1").is_err());
+        assert!(reconciled_of(&parsed, "other", 2, "pay1").is_err());
+        let open = r#"{"id":"bt1","status":"unmatched","version":3,"matchedType":"payment","matchedId":"pay1"}"#;
+        let parsed: Value = serde_json::from_str(open).expect("json");
+        assert!(reconciled_of(&parsed, "bt1", 2, "pay1").is_err());
+    }
+
+    #[test]
+    fn reconcile_body_is_strict_wire_shape() {
+        let body = reconcile_body(2, " pay1 ", " Statement S-1 checked ").expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "expectedVersion": 2,
+                "matchedType": "payment",
+                "matchedId": "pay1",
+                "proof": "Statement S-1 checked"
+            })
+        );
+        assert!(reconcile_body(0, "pay1", "evidence").is_err());
+        assert!(reconcile_body(2, " ", "evidence").is_err());
+        assert!(reconcile_body(2, "pay1", "  ").is_err());
+    }
+
+    #[test]
+    fn reconcile_key_uses_nonce_shape() {
+        let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(
+            key,
+            reconcile_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_ne!(
+            key,
+            reconcile_key("fedcba9876543210fedcba9876543210").expect("key")
+        );
+        assert_eq!(reconcile_key("short"), None);
+    }
+
+    #[test]
+    fn bank_page_reads_unmatched_view_and_cursor() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":{"transactions":[{"id":"bt1","transaction_date":"2026-01-15","external_id":"EXT-9","description":"Refund","amount_minor":-5000,"currency":"THB","match_status":"unmatched","version":2,"bank_account":"bank-1","statement_number":"S-1"}],"transactionPage":{"items":[],"nextCursor":"cur-2","previousCursor":null,"hasMore":true},"payments":[],"selectedTransaction":null},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        let page = run(port.list_bank_transactions(None)).expect("bank page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].amount_minor, -5000);
+        assert_eq!(page.next_cursor.as_deref(), Some("cur-2"));
+    }
+
+    #[test]
+    fn reconcile_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"bt1","status":"matched","version":3,"matchedType":"payment","matchedId":"pay1"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
+        let done = run(port.reconcile_bank("bt1", 2, "pay1", "Statement S-1 checked", &key))
+            .expect("reconciled");
+        assert_eq!(done.status, "matched");
+        assert_eq!(done.version, 3);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0]
+            .0
+            .ends_with("/finance/bank/transactions/bt1/reconcile"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["matchedType"], "payment");
+        assert_eq!(sent["matchedId"], "pay1");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn reconcile_denied_surfaces_as_unauthorized() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"No access."},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error =
+            run(port.reconcile_bank("bt1", 2, "pay1", "evidence", &key)).expect_err("denied");
+        assert_eq!(error, FinanceError::Unauthorized);
+    }
+
+    #[test]
+    fn reconcile_rejects_stale_version_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error =
+            run(port.reconcile_bank("bt1", 0, "pay1", "evidence", &key)).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn reversed_parses_and_rejects_mismatch() {
+        let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        let body = format!(r#"{{"reversalJournalId":"reversal-{key}","reversedJournalId":"j1"}}"#);
+        let parsed: Value = serde_json::from_str(&body).expect("json");
+        let done = reversed_of(&parsed, "j1", &key).expect("reversed");
+        assert_eq!(done.reversed_journal_id, "j1");
+        assert_eq!(done.reversal_journal_id, format!("reversal-{key}"));
+        assert!(reversed_of(&parsed, "other", &key).is_err());
+        assert!(reversed_of(&parsed, "j1", "another-key").is_err());
+        let foreign = r#"{"reversalJournalId":"reversal-other","reversedJournalId":"j1"}"#;
+        let parsed: Value = serde_json::from_str(foreign).expect("json");
+        assert!(reversed_of(&parsed, "j1", &key).is_err());
+    }
+
+    #[test]
+    fn reverse_body_is_strict_wire_shape() {
+        let body = reverse_body(" period-2 ", "2026-02-01", " Correction posted ").expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "periodId": "period-2",
+                "entryDate": "2026-02-01",
+                "memo": "Correction posted"
+            })
+        );
+        let bare = reverse_body("period-2", "2026-02-01", "  ").expect("body");
+        let sent: Value = serde_json::from_str(&bare).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({"periodId": "period-2", "entryDate": "2026-02-01"})
+        );
+        assert!(reverse_body(" ", "2026-02-01", "").is_err());
+        assert!(reverse_body("period-2", "2026-02-30", "").is_err());
+        assert!(reverse_body("period-2", "01/02/2026", "").is_err());
+    }
+
+    #[test]
+    fn reverse_key_uses_nonce_shape() {
+        let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(
+            key,
+            reverse_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_ne!(
+            key,
+            reverse_key("fedcba9876543210fedcba9876543210").expect("key")
+        );
+        assert_eq!(reverse_key("short"), None);
+        assert_eq!(reverse_key("0123456789abcdef0123456789abcdeg"), None);
+    }
+
+    #[test]
+    fn reverse_posts_body_and_key() {
+        let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: format!(
+                    r#"{{"data":{{"reversalJournalId":"reversal-{key}","reversedJournalId":"j1"}},"context":{{}}}}"#
+                ),
+                seen: seen.clone(),
+            },
+        );
+        let done =
+            run(port.reverse_journal("j1", "period-2", "2026-02-01", "Correction posted", &key))
+                .expect("reversed");
+        assert_eq!(done.reversed_journal_id, "j1");
+        assert_eq!(done.reversal_journal_id, format!("reversal-{key}"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/journals/j1/reverse"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["periodId"], "period-2");
+        assert_eq!(sent["entryDate"], "2026-02-01");
+        assert_eq!(sent["memo"], "Correction posted");
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn reverse_denied_surfaces_as_unauthorized() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"No access."},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.reverse_journal("j1", "period-2", "2026-02-01", "", &key))
+            .expect_err("denied");
+        assert_eq!(error, FinanceError::Unauthorized);
+    }
+
+    #[test]
+    fn reverse_rejects_bad_date_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.reverse_journal("j1", "period-2", "2026-13-01", "", &key))
+            .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
     }
 }

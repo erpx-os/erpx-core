@@ -2,8 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{error_code, error_message, escape};
+use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,6 +313,34 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Visit completion is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn resume_visit<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit resume is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn report_visit_exception<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit exception reporting is not available from this client.".to_owned(),
             ))
         })
     }
@@ -730,6 +758,56 @@ fn complete_body(
     .to_string())
 }
 
+fn resume_body(id: &str, expected_version: i64, reason: &str) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "resume",
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn visit_exception_body(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "exception",
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
 fn rows_of(parent: &Value, key: &str) -> Result<Vec<Value>, ServiceError> {
     parent
         .get(key)
@@ -1014,6 +1092,54 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 customer_confirmation,
                 reason,
             )?;
+            self.post("", &body, key.trim())?;
+            match self.job_detail_now(id)? {
+                Some(detail) => Ok(detail.job),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )),
+            }
+        })
+    }
+
+    fn resume_visit<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = resume_body(id, expected_version, reason)?;
+            self.post("", &body, key.trim())?;
+            match self.job_detail_now(id)? {
+                Some(detail) => Ok(detail.job),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )),
+            }
+        })
+    }
+
+    fn report_visit_exception<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = visit_exception_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
             match self.job_detail_now(id)? {
                 Some(detail) => Ok(detail.job),
@@ -1770,6 +1896,214 @@ mod tests {
             "key-complete-3",
         ))
         .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn resume_body_field_shapes() {
+        let body = resume_body("job1", 4, "  Access restored  ").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "resume");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["reason"], "Access restored");
+        assert!(value.get("technicianId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+        assert!(value.get("laborMinutes").is_none());
+    }
+
+    #[test]
+    fn resume_body_rejects_local_gaps() {
+        assert!(matches!(
+            resume_body("", 1, "Access restored"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            resume_body("job1", 0, "Access restored"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            resume_body("job1", 9_007_199_254_740_992, "Access restored"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            resume_body("job1", 1, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            resume_body("job1", 1, &"x".repeat(3001)),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(resume_body("job1", 1, &"x".repeat(3000)).is_ok());
+    }
+
+    #[test]
+    fn resume_visit_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let job =
+            run(port(stub.clone()).resume_visit("job1", 4, "Access restored", "key-resume-1"))
+                .expect("job");
+        assert_eq!(job.status, "in_visit");
+        assert_eq!(job.version, 5);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-resume-1"));
+        assert!(!calls[0]
+            .2
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("origin")));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "resume");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn resume_visit_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).resume_visit("job1", 4, "Access restored", "key-resume-2"))
+            .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn resume_visit_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).resume_visit("job1", 4, "no", "key-resume-3"))
+            .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn visit_exception_body_field_shapes() {
+        let body = visit_exception_body("job1", 4, "  No access to plant room  ").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "exception");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["reason"], "No access to plant room");
+        assert!(value.get("technicianId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+        assert!(value.get("laborMinutes").is_none());
+        assert!(value.get("evidence").is_none());
+    }
+
+    #[test]
+    fn visit_exception_body_rejects_local_gaps() {
+        assert!(matches!(
+            visit_exception_body("", 1, "No access to plant room"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_exception_body("job1", 0, "No access to plant room"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_exception_body("job1", 9_007_199_254_740_992, "No access to plant room"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_exception_body("job1", 1, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            visit_exception_body("job1", 1, &"x".repeat(3001)),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(visit_exception_body("job1", 1, &"x".repeat(3000)).is_ok());
+    }
+
+    #[test]
+    fn visit_exception_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"exception","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":"No access to plant room"},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let job = run(port(stub.clone()).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-exception-1",
+        ))
+        .expect("job");
+        assert_eq!(job.status, "exception");
+        assert_eq!(job.version, 5);
+        assert_eq!(job.exception_reason, "No access to plant room");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-exception-1"));
+        assert!(!calls[0]
+            .2
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("origin")));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "exception");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn visit_exception_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-exception-2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn visit_exception_denial_maps() {
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FIELD_SERVICE_OWNER_REQUIRED","message":"The technician or an eligible reviewer must perform this action."}}"#,
+        );
+        let err = run(port(stub).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-exception-3",
+        ))
+        .expect_err("unauthorized");
+        assert_eq!(err, ServiceError::Unauthorized);
+    }
+
+    #[test]
+    fn visit_exception_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err =
+            run(port(stub.clone()).report_visit_exception("job1", 4, "no", "key-exception-4"))
+                .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
     }

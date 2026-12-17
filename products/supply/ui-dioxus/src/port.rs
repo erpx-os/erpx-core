@@ -136,6 +136,149 @@ pub struct RfqReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCount {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub warehouse_name: String,
+    pub count_date: String,
+    pub reason: String,
+    pub net_value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountLine {
+    pub product_id: String,
+    pub description: String,
+    pub unit: String,
+    pub snapshot_quantity_milli: i64,
+    pub counted_quantity_milli: i64,
+    pub snapshot_value_minor: i64,
+    pub counted_value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountDetail {
+    pub count: StockCount,
+    pub currency: String,
+    pub quality_hold_id: Option<String>,
+    pub lines: Vec<StockCountLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountPage {
+    pub items: Vec<StockCount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountTransitionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountTransitionReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountWarehouseOption {
+    pub id: String,
+    pub name: String,
+    pub branch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountProductOption {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountStockOption {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountOptions {
+    pub warehouses: Vec<CountWarehouseOption>,
+    pub products: Vec<CountProductOption>,
+    pub stock: Vec<CountStockOption>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveAllocation {
+    pub lot_id: Option<String>,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveLine {
+    pub product_id: String,
+    pub counted_quantity: String,
+    pub unit_cost: Option<String>,
+    pub allocations: Vec<StockCountSaveAllocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveInput {
+    pub warehouse_id: String,
+    pub count_date: String,
+    pub reason: String,
+    pub expected_version: Option<i64>,
+    pub lines: Vec<StockCountSaveLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveSeedLot {
+    pub lot_id: Option<String>,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub manufactured_date: Option<String>,
+    pub expiry_date: Option<String>,
+    pub counted_quantity_milli: i64,
+    pub unit_cost_minor: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveSeedLine {
+    pub product_id: String,
+    pub counted_quantity_milli: i64,
+    pub unit_cost_minor: Option<i64>,
+    pub lots: Vec<StockCountSaveSeedLot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountSaveSeed {
+    pub warehouse_id: String,
+    pub lines: Vec<StockCountSaveSeedLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SupplyError {
     Unauthorized,
     NotFound,
@@ -205,6 +348,69 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "deciding supplier bills is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_stock_counts<'a>(&'a self) -> Fut<'a, StockCountPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock counts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_stock_count_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
+        Box::pin(async move {
+            let page = self.list_stock_counts().await?;
+            Ok(page
+                .items
+                .into_iter()
+                .find(|count| count.id == id)
+                .map(|count| StockCountDetail {
+                    count,
+                    currency: String::new(),
+                    quality_hold_id: None,
+                    lines: Vec::new(),
+                }))
+        })
+    }
+    fn transition_stock_count<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a StockCountTransitionInput,
+        _key: &'a str,
+    ) -> Fut<'a, StockCountTransitionReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "transitioning stock counts is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_stock_count_options<'a>(&'a self) -> Fut<'a, StockCountOptions> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock count options are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn save_stock_count<'a>(
+        &'a self,
+        _id: Option<&'a str>,
+        _input: &'a StockCountSaveInput,
+        _key: &'a str,
+    ) -> Fut<'a, StockCountSaveReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "saving stock counts is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_stock_count_save_seed<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<StockCountSaveSeed>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "stock count save seed is not supported by this port".to_owned(),
             ))
         })
     }
@@ -692,6 +898,608 @@ fn decide_receipt_of(
     })
 }
 
+fn valid_stock_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn count_of(row: &Value) -> Option<StockCount> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let number = req_text(row, "number")?;
+    let status = req_text(row, "status")?;
+    if number.is_empty()
+        || !matches!(
+            status.as_str(),
+            "draft" | "submitted" | "approved" | "rejected" | "cancelled" | "posted"
+        )
+    {
+        return None;
+    }
+    let version = req_minor(row, "version")?;
+    let count_date = req_text(row, "count_date")?;
+    let net_value_minor = req_minor(row, "net_value_minor")?;
+    if !(1..=MAX_SAFE).contains(&version)
+        || !valid_date(&count_date)
+        || !bounded_signed(net_value_minor)
+    {
+        return None;
+    }
+    Some(StockCount {
+        id,
+        number,
+        status,
+        version,
+        warehouse_name: req_text(row, "warehouse_name")?,
+        count_date,
+        reason: req_text(row, "reason")?,
+        net_value_minor,
+    })
+}
+
+fn count_line_of(row: &Value) -> Option<StockCountLine> {
+    let product_id = req_text(row, "product_id")?;
+    if !valid_stock_id(&product_id) {
+        return None;
+    }
+    let description = req_text(row, "description")
+        .filter(|value| !value.is_empty())
+        .or_else(|| req_text(row, "sku").filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| product_id.clone());
+    let item = StockCountLine {
+        product_id,
+        description,
+        unit: req_text(row, "unit")?,
+        snapshot_quantity_milli: req_minor(row, "snapshot_quantity_milli")?,
+        counted_quantity_milli: req_minor(row, "counted_quantity_milli")?,
+        snapshot_value_minor: req_minor(row, "snapshot_value_minor")?,
+        counted_value_minor: req_minor(row, "counted_value_minor")?,
+    };
+    if !bounded_at_least_zero(item.snapshot_quantity_milli)
+        || !bounded_at_least_zero(item.counted_quantity_milli)
+        || !bounded_at_least_zero(item.snapshot_value_minor)
+        || !bounded_at_least_zero(item.counted_value_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn count_quality_hold(row: &Value) -> Result<Option<String>, SupplyError> {
+    match row.get("quality_hold_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => {
+            Ok(Some(value.clone()))
+        }
+        _ => Err(SupplyError::Unavailable(
+            "malformed stock count quality hold".into(),
+        )),
+    }
+}
+
+fn transition_body(input: &StockCountTransitionInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !matches!(
+        input.action.as_str(),
+        "submit" | "approve" | "post" | "reject" | "cancel"
+    ) {
+        return Err(invalid("Choose a valid count action."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the stock count before continuing."));
+    }
+    let reason = input
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if input.action != "submit" && reason.is_none() {
+        return Err(invalid("Reason needs between 3 and 2000 characters."));
+    }
+    if let Some(value) = reason {
+        if !(3..=2000).contains(&value.chars().count()) {
+            return Err(invalid("Reason needs between 3 and 2000 characters."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "expectedVersion": input.expected_version,
+    });
+    if let Some(value) = reason {
+        body["reason"] = Value::String(value.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn next_count_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "approve" => Some("approved"),
+        "post" => Some("posted"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+fn count_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &StockCountTransitionInput,
+) -> Result<StockCountTransitionReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock count transition receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let want_status = next_count_status(&input.action).ok_or_else(bad)?;
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    let journal_ok = match data.get("journalId") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) => !value.is_empty() && value.len() <= 200,
+        Some(_) => false,
+    };
+    if rid != id || version != want_version || status != want_status || !journal_ok {
+        return Err(bad());
+    }
+    Ok(StockCountTransitionReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        Some(_) => None,
+    }
+}
+
+fn opt_minor(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => value.as_i64().map(Some),
+    }
+}
+
+fn warehouse_option_of(row: &Value) -> Option<CountWarehouseOption> {
+    let id = req_text(row, "id")?;
+    let name = req_text(row, "name")?;
+    if !valid_stock_id(&id) || name.trim().is_empty() || name.len() > 1000 {
+        return None;
+    }
+    let branch_id = opt_text(row, "branch_id")?;
+    if branch_id
+        .as_ref()
+        .is_some_and(|value| value.is_empty() || value.len() > 200)
+    {
+        return None;
+    }
+    Some(CountWarehouseOption {
+        id,
+        name,
+        branch_id,
+    })
+}
+
+fn product_option_of(row: &Value) -> Option<CountProductOption> {
+    let id = req_text(row, "id")?;
+    let name = req_text(row, "name")?;
+    let tracking_mode = req_text(row, "tracking_mode")?;
+    if !valid_stock_id(&id)
+        || name.trim().is_empty()
+        || name.len() > 1000
+        || !matches!(tracking_mode.as_str(), "none" | "lot" | "serial")
+    {
+        return None;
+    }
+    let sku = req_text(row, "sku")?;
+    let unit = req_text(row, "unit")?;
+    if sku.len() > 200 || unit.len() > 100 {
+        return None;
+    }
+    Some(CountProductOption {
+        id,
+        sku,
+        name,
+        unit,
+        tracking_mode,
+    })
+}
+
+fn stock_option_of(row: &Value) -> Option<CountStockOption> {
+    let warehouse_id = req_text(row, "warehouse_id")?;
+    let product_id = req_text(row, "product_id")?;
+    if !valid_stock_id(&warehouse_id) || !valid_stock_id(&product_id) {
+        return None;
+    }
+    let item = CountStockOption {
+        warehouse_id,
+        product_id,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        value_minor: req_minor(row, "value_minor")?,
+        version: req_minor(row, "version")?,
+    };
+    if !bounded_at_least_zero(item.quantity_milli)
+        || !bounded_at_least_zero(item.value_minor)
+        || !bounded_at_least_zero(item.version)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn options_of(data: &Value) -> Result<StockCountOptions, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock count options".into());
+    let raw = data
+        .get("options")
+        .filter(|value| value.is_object())
+        .ok_or_else(bad)?;
+    for key in ["warehouses", "products", "stock", "lots"] {
+        array_of(raw, key, key)?;
+    }
+    let currency = req_text(raw, "currency")
+        .filter(|value| value.len() <= 32)
+        .ok_or_else(bad)?;
+    let pick = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(bad)
+            .map(|rows| rows.to_vec())
+    };
+    let warehouses = pick("warehouses")?
+        .iter()
+        .map(|row| warehouse_option_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<CountWarehouseOption>, SupplyError>>()?;
+    let products = pick("products")?
+        .iter()
+        .map(|row| product_option_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<CountProductOption>, SupplyError>>()?;
+    let stock = pick("stock")?
+        .iter()
+        .map(|row| stock_option_of(row).ok_or_else(bad))
+        .collect::<Result<Vec<CountStockOption>, SupplyError>>()?;
+    Ok(StockCountOptions {
+        warehouses,
+        products,
+        stock,
+        currency,
+    })
+}
+
+fn valid_money_shape(value: &str) -> bool {
+    let (head, tail) = match value.split_once('.') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    !head.is_empty()
+        && head.len() <= 12
+        && head.bytes().all(|byte| byte.is_ascii_digit())
+        && tail.is_none_or(|fraction| {
+            !fraction.is_empty()
+                && fraction.len() <= 2
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn save_quantity(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if valid_quantity_shape(trimmed) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn save_money(value: &Option<String>) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if valid_money_shape(trimmed) {
+                Some(Some(trimmed.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn save_short_text(value: &Option<String>) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 200 {
+                Some(Some(trimmed.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn save_date_text(value: &Option<String>) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else if valid_date(trimmed) {
+                Some(Some(trimmed.to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn save_body(
+    input: &StockCountSaveInput,
+    key: &str,
+    revision: bool,
+) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !valid_stock_id(&input.warehouse_id) {
+        return Err(invalid("Choose a warehouse."));
+    }
+    if !valid_date(&input.count_date) {
+        return Err(invalid("Choose a valid count date."));
+    }
+    let reason = input.reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) {
+        return Err(invalid("Reason needs between 5 and 2000 characters."));
+    }
+    match (revision, input.expected_version) {
+        (true, Some(version)) if (1..=MAX_SAFE).contains(&version) => {}
+        (true, _) => return Err(invalid("Refresh the stock count before continuing.")),
+        (false, None) => {}
+        (false, Some(_)) => return Err(invalid("Refresh the stock count before continuing.")),
+    }
+    if input.lines.is_empty() || input.lines.len() > 50 {
+        return Err(invalid("Count between one and fifty products."));
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        if !valid_stock_id(&line.product_id) {
+            return Err(invalid("Each line needs a product."));
+        }
+        if seen.contains(&line.product_id.as_str()) {
+            return Err(invalid("Count each product once."));
+        }
+        seen.push(line.product_id.as_str());
+        let counted = save_quantity(&line.counted_quantity).ok_or_else(|| {
+            invalid("Counted quantity must be a number with up to 3 decimal places.")
+        })?;
+        let unit_cost = save_money(&line.unit_cost)
+            .ok_or_else(|| invalid("Unit cost must be a number with up to 2 decimal places."))?;
+        if line.allocations.len() > 500 {
+            return Err(invalid("Use at most 500 lot allocations per product."));
+        }
+        let bad_alloc = || invalid("Each lot or serial allocation needs a counted quantity.");
+        let mut allocations = Vec::with_capacity(line.allocations.len());
+        for allocation in &line.allocations {
+            let lot_id = match &allocation.lot_id {
+                None => None,
+                Some(value) if valid_stock_id(value) => Some(value.clone()),
+                Some(_) => return Err(bad_alloc()),
+            };
+            let lot_code = save_short_text(&allocation.lot_code).ok_or_else(bad_alloc)?;
+            let serial_number = save_short_text(&allocation.serial_number).ok_or_else(bad_alloc)?;
+            let manufactured_date =
+                save_date_text(&allocation.manufactured_date).ok_or_else(bad_alloc)?;
+            let expiry_date = save_date_text(&allocation.expiry_date).ok_or_else(bad_alloc)?;
+            let alloc_counted =
+                save_quantity(&allocation.counted_quantity).ok_or_else(bad_alloc)?;
+            let alloc_cost = save_money(&allocation.unit_cost).ok_or_else(bad_alloc)?;
+            let mut row = serde_json::json!({ "countedQuantity": alloc_counted });
+            if let Some(value) = lot_id {
+                row["lotId"] = Value::String(value);
+            }
+            if let Some(value) = lot_code {
+                row["lotCode"] = Value::String(value);
+            }
+            if let Some(value) = serial_number {
+                row["serialNumber"] = Value::String(value);
+            }
+            if let Some(value) = manufactured_date {
+                row["manufacturedDate"] = Value::String(value);
+            }
+            if let Some(value) = expiry_date {
+                row["expiryDate"] = Value::String(value);
+            }
+            if let Some(value) = alloc_cost {
+                row["unitCost"] = Value::String(value);
+            }
+            allocations.push(row);
+        }
+        let mut row = serde_json::json!({
+            "productId": line.product_id,
+            "countedQuantity": counted,
+        });
+        if let Some(value) = unit_cost {
+            row["unitCost"] = Value::String(value);
+        }
+        if !allocations.is_empty() {
+            row["allocations"] = Value::Array(allocations);
+        }
+        lines.push(row);
+    }
+    let mut body = serde_json::json!({
+        "warehouseId": input.warehouse_id,
+        "countDate": input.count_date,
+        "reason": reason,
+        "lines": lines,
+    });
+    if let Some(version) = input.expected_version {
+        body["expectedVersion"] = Value::from(version);
+    }
+    Ok(body.to_string())
+}
+
+fn save_receipt_of(
+    data: &Value,
+    want_id: &str,
+    want_version: i64,
+) -> Result<StockCountSaveReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock count save receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    if rid != want_id || version != want_version || status != "draft" {
+        return Err(bad());
+    }
+    Ok(StockCountSaveReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn seed_line_id(row: &Value) -> Option<String> {
+    let id = req_text(row, "id")?;
+    if valid_stock_id(&id) { Some(id) } else { None }
+}
+
+fn seed_product_id(row: &Value) -> Option<String> {
+    let product_id = req_text(row, "product_id")?;
+    if valid_stock_id(&product_id) {
+        Some(product_id)
+    } else {
+        None
+    }
+}
+
+fn seed_lot_of(row: &Value) -> Option<StockCountSaveSeedLot> {
+    let tracking_mode = req_text(row, "tracking_mode")?;
+    if !matches!(tracking_mode.as_str(), "lot" | "serial") {
+        return None;
+    }
+    let lot_id = opt_text(row, "source_lot_id")?;
+    if lot_id.as_ref().is_some_and(|value| !valid_stock_id(value)) {
+        return None;
+    }
+    let lot_code = opt_text(row, "lot_code")?;
+    if lot_code
+        .as_ref()
+        .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+    {
+        return None;
+    }
+    let serial_number = opt_text(row, "serial_number")?;
+    if serial_number
+        .as_ref()
+        .is_some_and(|value| value.trim().is_empty() || value.len() > 200)
+    {
+        return None;
+    }
+    let manufactured_date = opt_text(row, "manufactured_date")?;
+    if manufactured_date
+        .as_ref()
+        .is_some_and(|value| !valid_date(value))
+    {
+        return None;
+    }
+    let expiry_date = opt_text(row, "expiry_date")?;
+    if expiry_date.as_ref().is_some_and(|value| !valid_date(value)) {
+        return None;
+    }
+    let counted_quantity_milli = req_minor(row, "counted_quantity_milli")?;
+    let unit_cost_minor = opt_minor(row, "unit_cost_minor")?;
+    if !bounded_at_least_zero(counted_quantity_milli)
+        || unit_cost_minor.is_some_and(|value| !bounded_at_least_zero(value))
+    {
+        return None;
+    }
+    Some(StockCountSaveSeedLot {
+        lot_id,
+        lot_code,
+        serial_number,
+        manufactured_date,
+        expiry_date,
+        counted_quantity_milli,
+        unit_cost_minor,
+    })
+}
+
+fn save_seed_of(data: &Value, id: &str) -> Result<StockCountSaveSeed, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed stock count save seed".into());
+    let raw = data
+        .get("count")
+        .filter(|value| value.is_object())
+        .ok_or_else(bad)?;
+    let count = count_of(raw).ok_or_else(bad)?;
+    if count.id != id {
+        return Err(bad());
+    }
+    let warehouse_id = req_text(raw, "warehouse_id")
+        .filter(|value| valid_stock_id(value))
+        .ok_or_else(bad)?;
+    for key in ["lines", "lotLines"] {
+        array_of(data, key, key)?;
+    }
+    let line_rows = data
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    let lot_rows = data
+        .get("lotLines")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    let mut lots: Vec<(String, StockCountSaveSeedLot)> = Vec::new();
+    for row in lot_rows {
+        let line_id = req_text(row, "count_line_id")
+            .filter(|value| valid_stock_id(value))
+            .ok_or_else(bad)?;
+        let lot = seed_lot_of(row).ok_or_else(bad)?;
+        lots.push((line_id, lot));
+    }
+    let mut lines = Vec::with_capacity(line_rows.len());
+    let mut line_ids: Vec<String> = Vec::with_capacity(line_rows.len());
+    for row in line_rows {
+        let line_id = seed_line_id(row).ok_or_else(bad)?;
+        line_ids.push(line_id.clone());
+        let product_id = seed_product_id(row).ok_or_else(bad)?;
+        let counted_quantity_milli = req_minor(row, "counted_quantity_milli")
+            .filter(|value| bounded_at_least_zero(*value))
+            .ok_or_else(bad)?;
+        let unit_cost_minor = opt_minor(row, "unit_cost_minor")
+            .filter(|value| value.is_none_or(|minor| bounded_at_least_zero(minor)))
+            .ok_or_else(bad)?;
+        let own: Vec<StockCountSaveSeedLot> = lots
+            .iter()
+            .filter(|(owner, _)| *owner == line_id)
+            .map(|(_, lot)| lot.clone())
+            .collect();
+        lines.push(StockCountSaveSeedLine {
+            product_id,
+            counted_quantity_milli,
+            unit_cost_minor,
+            lots: own,
+        });
+    }
+    if lots.iter().any(|(owner, _)| !line_ids.contains(owner)) {
+        return Err(bad());
+    }
+    Ok(StockCountSaveSeed {
+        warehouse_id,
+        lines,
+    })
+}
+
 fn array_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<(), SupplyError> {
     match data.get(key) {
         Some(Value::Array(_)) => Ok(()),
@@ -949,6 +1757,169 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post("/procurement-rfqs", &body, &key)?;
             let data = data_of(&reply.body)?;
             receipt_of(&data)
+        })
+    }
+
+    fn list_stock_counts<'a>(&'a self) -> Fut<'a, StockCountPage> {
+        Box::pin(async move {
+            let reply = self.get("/stock-counts")?;
+            let data = data_of(&reply.body)?;
+            if !matches!(data.get("options"), Some(Value::Object(_))) {
+                return Err(SupplyError::Unavailable("missing options".into()));
+            }
+            let rows = data
+                .get("counts")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    SupplyError::Unavailable("missing counts in Supply response".into())
+                })?;
+            let items = rows
+                .iter()
+                .map(|row| {
+                    count_of(row)
+                        .ok_or_else(|| SupplyError::Unavailable("malformed stock count row".into()))
+                })
+                .collect::<Result<Vec<StockCount>, SupplyError>>()?;
+            Ok(StockCountPage { items })
+        })
+    }
+
+    fn get_stock_count_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current stock count.".to_owned(),
+                ));
+            }
+            let suffix = format!("/stock-counts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND", "NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("count")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing count".into()))?;
+            for key in ["lines", "lotLines", "history", "decisions"] {
+                array_of(&data, key, key)?;
+            }
+            let count = count_of(raw)
+                .ok_or_else(|| SupplyError::Unavailable("malformed stock count row".into()))?;
+            if count.id != id {
+                return Err(SupplyError::Unavailable("stock count id mismatch".into()));
+            }
+            let currency = req_text(raw, "currency")
+                .ok_or_else(|| SupplyError::Unavailable("missing currency".into()))?;
+            let quality_hold_id = count_quality_hold(raw)?;
+            let rows = data
+                .get("lines")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing lines".into()))?;
+            let lines = rows
+                .iter()
+                .map(|row| {
+                    count_line_of(row).ok_or_else(|| {
+                        SupplyError::Unavailable("malformed stock count line row".into())
+                    })
+                })
+                .collect::<Result<Vec<StockCountLine>, SupplyError>>()?;
+            Ok(Some(StockCountDetail {
+                count,
+                currency,
+                quality_hold_id,
+                lines,
+            }))
+        })
+    }
+
+    fn transition_stock_count<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a StockCountTransitionInput,
+        key: &'a str,
+    ) -> Fut<'a, StockCountTransitionReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the stock count before continuing.".to_owned(),
+                ));
+            }
+            let body = transition_body(&input, &key)?;
+            let suffix = format!("/stock-counts/{}/{}", escape(&id), input.action);
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            count_receipt_of(&data, &id, &input)
+        })
+    }
+
+    fn list_stock_count_options<'a>(&'a self) -> Fut<'a, StockCountOptions> {
+        Box::pin(async move {
+            let reply = self.get("/stock-counts")?;
+            let data = data_of(&reply.body)?;
+            if !matches!(data.get("counts"), Some(Value::Array(_))) {
+                return Err(SupplyError::Unavailable(
+                    "missing counts in Supply response".into(),
+                ));
+            }
+            options_of(&data)
+        })
+    }
+
+    fn save_stock_count<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a StockCountSaveInput,
+        key: &'a str,
+    ) -> Fut<'a, StockCountSaveReceipt> {
+        let id = id.map(str::to_owned);
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let revision = id.is_some();
+            if let Some(value) = &id {
+                if !valid_stock_id(value) {
+                    return Err(SupplyError::Invalid(
+                        "Refresh the stock count before continuing.".to_owned(),
+                    ));
+                }
+            }
+            let body = save_body(&input, &key, revision)?;
+            let want_version = match input.expected_version {
+                Some(version) => version.checked_add(1).ok_or_else(|| {
+                    SupplyError::Invalid("Refresh the stock count before continuing.".to_owned())
+                })?,
+                None => 1,
+            };
+            let want_id = match &id {
+                Some(value) => value.clone(),
+                None => format!("count-{key}"),
+            };
+            let suffix = match &id {
+                Some(value) => format!("/stock-counts/{}", escape(value)),
+                None => "/stock-counts".to_owned(),
+            };
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            save_receipt_of(&data, &want_id, want_version)
+        })
+    }
+
+    fn get_stock_count_save_seed<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StockCountSaveSeed>> {
+        Box::pin(async move {
+            if !valid_stock_id(id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current stock count.".to_owned(),
+                ));
+            }
+            let suffix = format!("/stock-counts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND", "NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(save_seed_of(&data, id)?))
         })
     }
 }

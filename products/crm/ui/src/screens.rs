@@ -254,6 +254,13 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
             "",
         ),
         act(
+            "win-pms",
+            "Record PMS win — close opportunity",
+            "won",
+            true,
+            "",
+        ),
+        act(
             "lose",
             "Record loss — close opportunity",
             "lost",
@@ -280,6 +287,15 @@ pub fn closing_readiness(opp: &Opportunity) -> Vec<(String, bool)> {
             opp.linked_sales.iter().any(|sale| sale.version >= 1)
                 || (opp.sales_id.is_some()
                     && opp.sales_version.is_some_and(|version| version >= 1)),
+        ),
+        (
+            "PMS reservation with its property".to_owned(),
+            opp.reservation_id
+                .as_deref()
+                .is_some_and(valid_close_reference)
+                && opp.property_id
+                    .as_deref()
+                    .is_some_and(valid_close_reference),
         ),
     ]
 }
@@ -424,15 +440,99 @@ pub fn build_close_change(
     })
 }
 
+pub fn build_pms_win_change(
+    opp: &Opportunity,
+    reservation_reference: &str,
+    property_reference: &str,
+    confirmed: bool,
+    reason: &str,
+) -> Result<OpportunityChange, String> {
+    if opp.opportunity_id.is_none() {
+        return Err("This lead has no opportunity to close yet.".to_owned());
+    }
+    if !is_open_stage(&opp.stage) {
+        return Err("This opportunity is already closed.".to_owned());
+    }
+    if !versions_ready(opp) {
+        return Err(VERSIONS_BLOCKED.to_owned());
+    }
+    if opp.can_act == Some(false) {
+        return Err(OWNER_BLOCKED.to_owned());
+    }
+    if !confirmed {
+        return Err(
+            "Confirm that you verified this outcome with the customer.".to_owned(),
+        );
+    }
+    let entered_reservation = reservation_reference.trim();
+    let reservation = if !entered_reservation.is_empty() {
+        entered_reservation
+    } else {
+        opp.reservation_id.as_deref().unwrap_or("")
+    };
+    if !valid_close_reference(reservation) {
+        return Err("Enter the reservation reference for this PMS win.".to_owned());
+    }
+    let entered_property = property_reference.trim();
+    let property = if !entered_property.is_empty() {
+        entered_property
+    } else {
+        opp.property_id.as_deref().unwrap_or("")
+    };
+    if entered_property.is_empty()
+        && !entered_reservation.is_empty()
+        && opp
+            .reservation_id
+            .as_deref()
+            .is_some_and(|attached| attached != entered_reservation)
+    {
+        return Err("Enter the property reference for this PMS win.".to_owned());
+    }
+    if entered_reservation.is_empty()
+        && !entered_property.is_empty()
+        && opp
+            .property_id
+            .as_deref()
+            .is_some_and(|attached| attached != entered_property)
+    {
+        return Err("Enter the reservation reference for this PMS win.".to_owned());
+    }
+    if !valid_close_reference(property) {
+        return Err("Enter the property reference for this PMS win.".to_owned());
+    }
+    let trimmed = reason.trim();
+    let reason_len = trimmed.encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(
+            "Add a reason of at least 3 characters before recording the change.".to_owned(),
+        );
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_OPPORTUNITY.to_owned())?;
+    Ok(OpportunityChange {
+        action: "win-pms".to_owned(),
+        expected_version: opp.opportunity_version.unwrap_or_default(),
+        lead_version: opp.lead_version.unwrap_or_default(),
+        quote_id: None,
+        quote_version: None,
+        loss_reason: None,
+        sales_id: None,
+        sales_version: None,
+        reservation_id: Some(reservation.to_owned()),
+        property_id: Some(property.to_owned()),
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
 pub fn build_change(
     opp: &Opportunity,
     action: &str,
     reason: &str,
     loss_reason: Option<&str>,
 ) -> Result<OpportunityChange, String> {
-    if matches!(action, "win" | "lose") {
+    if matches!(action, "win" | "lose" | "win-pms") {
         return Err(
-            "Won or lost needs the verified close panel with its sales reference and confirmation."
+            "Won or lost needs the verified close panel with its sales or reservation reference and confirmation."
                 .to_owned(),
         );
     }
@@ -735,6 +835,8 @@ pub fn OpportunityPanel(
     let mut close_version = use_signal(String::new);
     let mut close_note = use_signal(String::new);
     let mut close_ok = use_signal(|| false);
+    let mut pms_ref = use_signal(String::new);
+    let mut pms_prop = use_signal(String::new);
     let mut intent = use_signal(|| None::<OpportunityChange>);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
@@ -778,6 +880,8 @@ pub fn OpportunityPanel(
     let close_version_now = close_version.read().clone();
     let close_note_now = close_note.read().clone();
     let close_ok_now = *close_ok.read();
+    let pms_ref_now = pms_ref.read().clone();
+    let pms_prop_now = pms_prop.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let retry_opp = Callback::new(move |_: ()| {
@@ -969,8 +1073,42 @@ pub fn OpportunityPanel(
                                 }
                             }
                         }
+                        if picked_now.as_deref() == Some("win-pms") {
+                            label { class: "crm-form-label", r#for: "crm-pms-ref",
+                                "Reservation reference"
+                                input {
+                                    id: "crm-pms-ref",
+                                    class: "crm-input",
+                                    value: "{pms_ref_now}",
+                                    placeholder: if opp.reservation_id.is_some() {
+                                        "Attached reservation, or enter another reference"
+                                    } else {
+                                        "Enter the reservation reference"
+                                    },
+                                    oninput: move |event| pms_ref.set(event.value()),
+                                }
+                            }
+                            label { class: "crm-form-label", r#for: "crm-pms-prop",
+                                "Property reference"
+                                input {
+                                    id: "crm-pms-prop",
+                                    class: "crm-input",
+                                    value: "{pms_prop_now}",
+                                    placeholder: if opp.property_id.is_some() {
+                                        "Attached property, or enter another reference"
+                                    } else {
+                                        "Enter the property reference"
+                                    },
+                                    oninput: move |event| pms_prop.set(event.value()),
+                                }
+                            }
+                            p { class: "crm-muted",
+                                "The win is verified against this confirmed reservation before the opportunity closes as won."
+                            }
+                        }
                         if picked_now.as_deref() == Some("win")
                             || picked_now.as_deref() == Some("lose")
+                            || picked_now.as_deref() == Some("win-pms")
                         {
                             label { class: "crm-form-label", r#for: "crm-close-ok",
                                 input {
@@ -1015,6 +1153,8 @@ pub fn OpportunityPanel(
                                         close_version.set(String::new());
                                         close_note.set(String::new());
                                         close_ok.set(false);
+                                        pms_ref.set(String::new());
+                                        pms_prop.set(String::new());
                                         let mut s = submit;
                                         s.restart();
                                         let mut o = opp_res;
@@ -1038,8 +1178,15 @@ pub fn OpportunityPanel(
                                         ));
                                         return;
                                     };
-                                    let built =
-                                        if matches!(action.as_str(), "win" | "lose") {
+                                    let built = if action == "win-pms" {
+                                        build_pms_win_change(
+                                            &opp,
+                                            &pms_ref.read(),
+                                            &pms_prop.read(),
+                                            *close_ok.read(),
+                                            &reason.read(),
+                                        )
+                                    } else if matches!(action.as_str(), "win" | "lose") {
                                             let version = close_version
                                                 .read()
                                                 .trim()

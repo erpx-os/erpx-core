@@ -6,6 +6,6 @@ pub use port::{
     HttpServicePort, Job, JobDetail, JobPage, Person, ServiceError, ServicePort,
 };
 pub use screens::{
-    CompleteDraft, ExceptionDraft, ExceptionList, ExceptionRecord, JobList, JobRecord, ServiceHome,
-    VisitDraft,
+    CompleteDraft, ExceptionDraft, ExceptionList, ExceptionRecord, JobList, JobRecord, ResumeDraft,
+    ServiceHome, VisitDraft, VisitExceptionDraft,
 };

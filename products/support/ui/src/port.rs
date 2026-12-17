@@ -94,9 +94,32 @@ pub struct TicketDetail {
     pub can_report: bool,
     pub can_confirm: bool,
     pub can_reopen: bool,
+    pub has_sla_clock: bool,
+    pub sla_policies: Vec<SlaPolicyChoice>,
     pub recipients: Vec<Recipient>,
     pub notes: Vec<ContactNote>,
     pub history: Vec<TicketHistoryEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaPolicyChoice {
+    pub id: String,
+    pub name: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaAttach {
+    pub expected_version: i64,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaResult {
+    pub id: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -647,6 +670,8 @@ pub trait SupportPort: Send + Sync {
                 can_report: false,
                 can_confirm: false,
                 can_reopen: false,
+                has_sla_clock: false,
+                sla_policies: Vec::new(),
                 recipients: Vec::new(),
                 notes: Vec::new(),
                 history: Vec::new(),
@@ -795,6 +820,21 @@ pub trait SupportPort: Send + Sync {
             }
             Err(SupportError::Unavailable(
                 "session changes with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn attach_sla_with_key<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _input: &'a SlaAttach,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "SLA attachment with a held key is unavailable in this port".into(),
             ))
         })
     }
@@ -1378,6 +1418,12 @@ fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut sla_policies = Vec::new();
+    if let Some(rows) = data.get("slaPolicies").and_then(Value::as_array) {
+        for row in rows {
+            sla_policies.push(sla_policy_of(row)?);
+        }
+    }
     Ok(TicketDetail {
         ticket,
         can_work: bool_of(data, "canWork", "ticket")?,
@@ -1385,6 +1431,8 @@ fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
         can_report: bool_of(data, "canReport", "ticket")?,
         can_confirm: bool_of(data, "canConfirm", "ticket")?,
         can_reopen: bool_of(data, "canReopen", "ticket")?,
+        has_sla_clock: matches!(data.get("slaClock"), Some(value) if !value.is_null()),
+        sla_policies,
         recipients,
         notes,
         history,
@@ -1851,6 +1899,57 @@ fn session_detail_of(data: &Value) -> Result<SessionDetail, SupportError> {
     })
 }
 
+fn sla_policy_of(row: &Value) -> Result<SlaPolicyChoice, SupportError> {
+    let id = req_text(row, "id", "SLA policy")?;
+    if id.is_empty() {
+        return Err(malformed("SLA policy"));
+    }
+    Ok(SlaPolicyChoice {
+        id,
+        name: req_text(row, "name", "SLA policy")?,
+        version: req_num(row, "version", "SLA policy")?,
+    })
+}
+
+fn sla_result_of(data: &Value) -> Result<SlaResult, SupportError> {
+    let id = req_text(data, "id", "SLA result")?;
+    if id.is_empty() {
+        return Err(malformed("SLA result"));
+    }
+    Ok(SlaResult {
+        id,
+        version: req_num(data, "version", "SLA result")?,
+    })
+}
+
+fn validate_sla_attach(input: &SlaAttach) -> Result<(), SupportError> {
+    if !version_ok(input.expected_version) {
+        return Err(invalid("Reload the ticket before attaching a target."));
+    }
+    if !bounded(&input.policy_id, 1, 200) || !version_ok(input.policy_version) {
+        return Err(invalid("Choose an approved policy."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn sla_attach_body(ticket_id: &str, input: &SlaAttach) -> Result<String, SupportError> {
+    validate_sla_attach(input)?;
+    Ok(serde_json::json!({
+        "action": "attach",
+        "id": ticket_id,
+        "expectedVersion": input.expected_version,
+        "policyId": input.policy_id.trim(),
+        "policyVersion": input.policy_version,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
 impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
         Box::pin(async move {
@@ -2118,6 +2217,26 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let reply = self.post("/sessions", &body, key)?;
             let data = data_of(&reply.body)?;
             result_of(&data)
+        })
+    }
+
+    fn attach_sla_with_key<'a>(
+        &'a self,
+        ticket_id: &'a str,
+        input: &'a SlaAttach,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if ticket_id.is_empty() {
+                return Err(SupportError::Invalid("ticket id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = sla_attach_body(ticket_id, input)?;
+            let reply = self.post("/sla", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_of(&data)
         })
     }
 }

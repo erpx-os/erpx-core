@@ -15,6 +15,8 @@ pub struct Course {
     pub duration_min: i64,
     pub required_for: String,
     pub state: String,
+    pub version: i64,
+    pub created_by: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +56,7 @@ pub struct Certificate {
     pub valid_from: String,
     pub expires_on: String,
     pub evidence_ref: String,
+    pub source_assignment_version: i64,
     pub revocation_id: String,
 }
 
@@ -129,6 +132,91 @@ pub struct AssignmentChange {
     pub attendance: Option<String>,
     pub score_bps: Option<i64>,
     pub evidence: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertificateRevocation {
+    pub expected_assignment_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentRequest {
+    pub course_id: String,
+    pub course_version: i64,
+    pub learner_id: String,
+    pub due_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CourseAction {
+    Publish,
+    Reject,
+    Retire,
+}
+
+impl CourseAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Publish => "publish",
+            Self::Reject => "reject",
+            Self::Retire => "retire",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Publish => "Publish",
+            Self::Reject => "Reject",
+            Self::Retire => "Retire",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Publish => "published",
+            Self::Reject => "rejected",
+            Self::Retire => "retired",
+        }
+    }
+
+    pub fn allows(self, state: &str) -> bool {
+        match self {
+            Self::Publish | Self::Reject => state == "draft",
+            Self::Retire => state == "published",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourseRequest {
+    pub title: String,
+    pub description: String,
+    pub provider: String,
+    pub duration_minutes: i64,
+    pub required_for: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourseChange {
+    pub action: CourseAction,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceAccess {
+    pub can_write: bool,
+    pub can_review: bool,
+    pub actor_id: String,
+    pub people: Vec<Person>,
 }
 
 pub fn command_key(id: &str, version: i64, action: AssignmentAction, attempt: u64) -> String {
@@ -215,6 +303,68 @@ pub trait LearnPort: Send + Sync {
         Box::pin(async move {
             Err(LearnError::Invalid(
                 "This workspace cannot record Learning actions.".into(),
+            ))
+        })
+    }
+
+    fn revoke_certificate<'a>(
+        &'a self,
+        _id: &'a str,
+        _certificate_id: &'a str,
+        _revocation: &'a CertificateRevocation,
+        _key: &'a str,
+    ) -> Fut<'a, AssignmentDetail> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot revoke certificates.".into(),
+            ))
+        })
+    }
+
+    fn get_workspace_access<'a>(&'a self) -> Fut<'a, WorkspaceAccess> {
+        Box::pin(async move {
+            Ok(WorkspaceAccess {
+                can_write: false,
+                can_review: false,
+                actor_id: String::new(),
+                people: Vec::new(),
+            })
+        })
+    }
+
+    fn create_assignment<'a>(
+        &'a self,
+        _request: &'a AssignmentRequest,
+        _key: &'a str,
+    ) -> Fut<'a, Assignment> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot enroll learners.".into(),
+            ))
+        })
+    }
+
+    fn create_course<'a>(
+        &'a self,
+        _request: &'a CourseRequest,
+        _key: &'a str,
+    ) -> Fut<'a, Course> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot create courses.".into(),
+            ))
+        })
+    }
+
+    fn change_course<'a>(
+        &'a self,
+        _id: &'a str,
+        _change: &'a CourseChange,
+        _key: &'a str,
+    ) -> Fut<'a, Course> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot review courses.".into(),
             ))
         })
     }
@@ -472,6 +622,201 @@ fn change_body(change: &AssignmentChange) -> Result<String, LearnError> {
     Ok(body.to_string())
 }
 
+fn revoke_body(revocation: &CertificateRevocation) -> Result<String, LearnError> {
+    if revocation.expected_assignment_version < 1 {
+        return Err(LearnError::Invalid(
+            "Refresh the enrollment before continuing.".into(),
+        ));
+    }
+    let reason = revocation.reason.trim();
+    if !(8..=2000).contains(&reason.chars().count()) {
+        return Err(LearnError::Invalid(
+            "Give a revocation reason of at least 8 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "expectedAssignmentVersion": revocation.expected_assignment_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn valid_due(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(year) = value[0..4].parse::<i64>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<i64>() else {
+        return false;
+    };
+    let Ok(day) = value[8..10].parse::<i64>() else {
+        return false;
+    };
+    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    (1..=max_day).contains(&day)
+}
+
+fn create_body(request: &AssignmentRequest) -> Result<String, LearnError> {
+    if request.course_id.trim().is_empty() {
+        return Err(LearnError::Invalid("Open a course before enrolling.".into()));
+    }
+    if request.course_version < 1 {
+        return Err(LearnError::Invalid(
+            "Refresh the course before enrolling.".into(),
+        ));
+    }
+    if request.learner_id.trim().is_empty() {
+        return Err(LearnError::Invalid("Choose a learner to enroll.".into()));
+    }
+    if !valid_due(request.due_date.trim()) {
+        return Err(LearnError::Invalid(
+            "Enter a due date as YYYY-MM-DD.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(&request.reason) else {
+        return Err(LearnError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "courseId": request.course_id.trim(),
+        "courseVersion": request.course_version,
+        "learnerId": request.learner_id.trim(),
+        "dueDate": request.due_date.trim(),
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn course_text(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if (min..=max).contains(&trimmed.chars().count()) && !trimmed.contains('\0') {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn course_create_body(request: &CourseRequest) -> Result<String, LearnError> {
+    let Some(title) = course_text(&request.title, 3, 160) else {
+        return Err(LearnError::Invalid(
+            "Give a course title of at least 3 characters.".into(),
+        ));
+    };
+    let Some(description) = course_text(&request.description, 3, 3000) else {
+        return Err(LearnError::Invalid(
+            "Give a course description of at least 3 characters.".into(),
+        ));
+    };
+    let Some(provider) = course_text(&request.provider, 2, 160) else {
+        return Err(LearnError::Invalid(
+            "Give a course provider of at least 2 characters.".into(),
+        ));
+    };
+    if !(1..=9_007_199_254_740_991).contains(&request.duration_minutes) {
+        return Err(LearnError::Invalid(
+            "Enter a duration of at least 1 minute.".into(),
+        ));
+    }
+    let required_for = match request.required_for.as_deref() {
+        None => serde_json::Value::Null,
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                serde_json::Value::Null
+            } else if (2..=120).contains(&trimmed.chars().count())
+                && !trimmed.contains('\0')
+            {
+                serde_json::json!(trimmed)
+            } else {
+                return Err(LearnError::Invalid(
+                    "Give a required-for code of at least 2 characters, or leave it empty.".into(),
+                ));
+            }
+        }
+    };
+    Ok(serde_json::json!({
+        "title": title,
+        "description": description,
+        "provider": provider,
+        "durationMinutes": request.duration_minutes,
+        "requiredFor": required_for,
+    })
+    .to_string())
+}
+
+fn course_change_body(change: &CourseChange) -> Result<String, LearnError> {
+    if change.expected_version < 1 {
+        return Err(LearnError::Invalid(
+            "Refresh the course before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(&change.reason).filter(|value| !value.contains('\0')) else {
+        return Err(LearnError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "action": change.action.wire(),
+        "expectedVersion": change.expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn course_receipt(
+    reply: &TransportResponse,
+    status: &str,
+    version: i64,
+) -> Result<String, LearnError> {
+    let data = data_of(&reply.body)?;
+    let id = req_text(&data, "id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| LearnError::Unavailable("missing course id after saving".into()))?;
+    let receipt_status = req_text(&data, "status").ok_or_else(|| {
+        LearnError::Unavailable("missing course status after saving".into())
+    })?;
+    let receipt_version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1)
+        .ok_or_else(|| LearnError::Unavailable("missing course version after saving".into()))?;
+    if receipt_status != status || receipt_version != version {
+        return Err(LearnError::Unavailable(
+            "Saved, but the course receipt did not match after saving. Refresh the courses.".into(),
+        ));
+    }
+    Ok(id)
+}
+
+fn person_of(row: &Value) -> Option<Person> {
+    let id = req_text(row, "id")?;
+    let name = req_text(row, "name")?;
+    if id.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(Person { id, name })
+}
+
 fn req_text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -506,6 +851,11 @@ fn course_of(row: &Value) -> Option<Course> {
         duration_min: row.get("duration_minutes").and_then(Value::as_i64)?,
         required_for: req_nullable_text(row, "required_for")?,
         state: req_text(row, "status")?,
+        version: row
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 1)?,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
     })
 }
 
@@ -576,6 +926,10 @@ fn certificate_of(row: &Value) -> Option<Certificate> {
         valid_from: req_text(row, "valid_from")?,
         expires_on: opt_nullable_text(row, "expires_on")?,
         evidence_ref: req_text(row, "evidence_ref")?,
+        source_assignment_version: row
+            .get("source_assignment_version")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 1)?,
         revocation_id: opt_nullable_text(row, "revocation_id")?,
     })
 }
@@ -830,6 +1184,227 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 ))),
                 None => Err(LearnError::Unavailable(
                     "Saved, but the updated enrollment could not be re-read. Refresh the enrollment.".into(),
+                )),
+            }
+        })
+    }
+
+    fn revoke_certificate<'a>(
+        &'a self,
+        id: &'a str,
+        certificate_id: &'a str,
+        revocation: &'a CertificateRevocation,
+        key: &'a str,
+    ) -> Fut<'a, AssignmentDetail> {
+        Box::pin(async move {
+            self.check_record(id, "assignment id is required")?;
+            self.check_record(certificate_id, "certificate id is required")?;
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid action key. Retry the action.".into(),
+                ));
+            }
+            let body = revoke_body(revocation)?;
+            let suffix = format!("/certificates/{}/revoke", escape(certificate_id));
+            self.post(&suffix, &body, key)?;
+            match self.get_assignment_detail(id).await? {
+                Some(detail)
+                    if detail.certificate.as_ref().is_some_and(|cert| {
+                        cert.id == certificate_id && !cert.revocation_id.is_empty()
+                    }) =>
+                {
+                    Ok(detail)
+                }
+                Some(_) => Err(LearnError::Unavailable(
+                    "Saved, but the certificate did not become revoked after saving. Refresh the enrollment.".into(),
+                )),
+                None => Err(LearnError::Unavailable(
+                    "Saved, but the updated enrollment could not be re-read. Refresh the enrollment.".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_workspace_access<'a>(&'a self) -> Fut<'a, WorkspaceAccess> {
+        Box::pin(async move {
+            let reply = self.get("/workspace")?;
+            let data = data_of(&reply.body)?;
+            let can_write = data
+                .get("canWrite")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing canWrite in Learning workspace".into())
+                })?;
+            let can_review = data
+                .get("canReview")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing canReview in Learning workspace".into())
+                })?;
+            let actor_id = req_text(&data, "actorId")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing actorId in Learning workspace".into())
+                })?;
+            let people_rows = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    LearnError::Unavailable("missing people in Learning workspace".into())
+                })?;
+            let mut people = Vec::with_capacity(people_rows.len());
+            for row in people_rows {
+                people.push(person_of(row).ok_or_else(|| {
+                    LearnError::Unavailable("malformed person row".into())
+                })?);
+            }
+            Ok(WorkspaceAccess {
+                can_write,
+                can_review,
+                actor_id,
+                people,
+            })
+        })
+    }
+
+    fn create_assignment<'a>(
+        &'a self,
+        request: &'a AssignmentRequest,
+        key: &'a str,
+    ) -> Fut<'a, Assignment> {
+        Box::pin(async move {
+            self.check_record(&request.course_id, "course id is required")?;
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid enrollment key. Retry enrolling.".into(),
+                ));
+            }
+            let body = create_body(request)?;
+            let reply = self.post("/assignments", &body, key)?;
+            let data = data_of(&reply.body)?;
+            let receipt_id = req_text(&data, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| LearnError::Unavailable("missing enrollment id after saving".into()))?;
+            let receipt_status = req_text(&data, "status").ok_or_else(|| {
+                LearnError::Unavailable("missing enrollment status after saving".into())
+            })?;
+            let receipt_version = data
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value >= 1)
+                .ok_or_else(|| LearnError::Unavailable("missing enrollment version after saving".into()))?;
+            if receipt_status != "assigned" || receipt_version != 1 {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the enrollment receipt was not assigned at version 1. Refresh the course.".into(),
+                ));
+            }
+            match self.get_assignment_detail(&receipt_id).await? {
+                Some(detail)
+                    if detail.assignment.id == receipt_id
+                        && detail.assignment.course_id == request.course_id.trim()
+                        && detail.learner_id == request.learner_id.trim()
+                        && detail.assignment.due_date == request.due_date.trim()
+                        && detail.assignment.state == "assigned" =>
+                {
+                    Ok(detail.assignment)
+                }
+                Some(_) => Err(LearnError::Unavailable(
+                    "Saved, but the new enrollment did not match after saving. Refresh the course.".into(),
+                )),
+                None => Err(LearnError::Unavailable(
+                    "Saved, but the new enrollment could not be re-read. Refresh the course.".into(),
+                )),
+            }
+        })
+    }
+
+    fn create_course<'a>(
+        &'a self,
+        request: &'a CourseRequest,
+        key: &'a str,
+    ) -> Fut<'a, Course> {
+        Box::pin(async move {
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid course key. Retry creating the course.".into(),
+                ));
+            }
+            let body = course_create_body(request)?;
+            let reply = self.post("/courses", &body, key)?;
+            let id = course_receipt(&reply, "draft", 1)?;
+            let required_for = request
+                .required_for
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_default();
+            match self.get_course(&id).await? {
+                Some(course)
+                    if course.id == id
+                        && course.title == request.title.trim()
+                        && course.description == request.description.trim()
+                        && course.provider == request.provider.trim()
+                        && course.duration_min == request.duration_minutes
+                        && course.required_for == required_for
+                        && course.state == "draft"
+                        && course.version == 1
+                        && !course.created_by.is_empty() =>
+                {
+                    Ok(course)
+                }
+                Some(_) => Err(LearnError::Unavailable(
+                    "Saved, but the new course did not match after saving. Refresh the courses.".into(),
+                )),
+                None => Err(LearnError::Unavailable(
+                    "Saved, but the new course could not be re-read. Refresh the courses.".into(),
+                )),
+            }
+        })
+    }
+
+    fn change_course<'a>(
+        &'a self,
+        id: &'a str,
+        change: &'a CourseChange,
+        key: &'a str,
+    ) -> Fut<'a, Course> {
+        Box::pin(async move {
+            self.check_record(id, "course id is required")?;
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid review key. Retry reviewing the course.".into(),
+                ));
+            }
+            let body = course_change_body(change)?;
+            let suffix = format!("/courses/{}", escape(id));
+            let reply = self.post(&suffix, &body, key)?;
+            let receipt_id = course_receipt(
+                &reply,
+                change.action.status(),
+                change.expected_version + 1,
+            )?;
+            if receipt_id != id {
+                return Err(LearnError::Unavailable(
+                    "Saved, but the reviewed course did not match after saving. Refresh the course.".into(),
+                ));
+            }
+            match self.get_course(id).await? {
+                Some(course)
+                    if course.id == id
+                        && course.state == change.action.status()
+                        && course.version == change.expected_version + 1 =>
+                {
+                    Ok(course)
+                }
+                Some(_) => Err(LearnError::Unavailable(
+                    "Saved, but the course review did not match after saving. Refresh the course.".into(),
+                )),
+                None => Err(LearnError::Unavailable(
+                    "Saved, but the reviewed course could not be re-read. Refresh the course.".into(),
                 )),
             }
         })

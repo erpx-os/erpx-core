@@ -131,6 +131,31 @@ pub struct RecommendationCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderEvent {
+    pub id: String,
+    pub order_id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderEventPage {
+    pub items: Vec<OrderEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManufacturingError {
     Unauthorized,
     NotFound,
@@ -237,6 +262,28 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
                 "recommendation review is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn list_order_events<'a>(&'a self, _order_id: &'a str) -> Fut<'a, OrderEventPage> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "production progress read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order cancellation is unavailable here".to_owned(),
             ))
         })
     }
@@ -630,6 +677,63 @@ fn scenario_command_of(body: &str) -> Result<ScenarioCommand, ManufacturingError
     })
 }
 
+fn order_event_of(row: &Value) -> Option<OrderEvent> {
+    Some(OrderEvent {
+        id: row.get("id")?.as_str()?.to_owned(),
+        order_id: row.get("order_id")?.as_str()?.to_owned(),
+        version: row.get("version")?.as_i64()?,
+        action: row.get("action")?.as_str()?.to_owned(),
+        actor_id: row.get("actor_id")?.as_str()?.to_owned(),
+        reason: row.get("reason")?.as_str()?.to_owned(),
+        status: row.get("status")?.as_str()?.to_owned(),
+        created_at: row.get("created_at")?.as_i64()?,
+    })
+}
+
+fn order_events_of(rows: &[Value]) -> Result<Vec<OrderEvent>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            order_event_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed production event row".to_owned())
+            })
+        })
+        .collect()
+}
+
+fn order_command_of(body: &str) -> Result<OrderCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed =
+        || ManufacturingError::Unavailable("malformed work order command result".to_owned());
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?
+        .to_owned();
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?
+        .to_owned();
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(malformed)?;
+    let journal_raw = data.get("journalId").ok_or_else(malformed)?;
+    let journal_id = match journal_raw {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(malformed()),
+    };
+    Ok(OrderCommand {
+        id,
+        status,
+        version,
+        journal_id,
+    })
+}
+
 fn reason_ok(reason: &str) -> bool {
     let trimmed = reason.trim();
     (3..=3000).contains(&trimmed.chars().count())
@@ -902,6 +1006,50 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             let suffix = format!("/planning/recommendations/{}", escape(id));
             let reply = self.post(&suffix, key, &body)?;
             rec_command_of(&reply.body)
+        })
+    }
+
+    fn list_order_events<'a>(&'a self, order_id: &'a str) -> Fut<'a, OrderEventPage> {
+        Box::pin(async move {
+            self.check_record(order_id, "work order id is required")?;
+            let suffix = format!("/production/orders/{}/events", escape(order_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| ManufacturingError::Unavailable("missing events list".to_owned()))?;
+            let items = order_events_of(rows)?;
+            Ok(OrderEventPage { items })
+        })
+    }
+
+    fn cancel_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            self.check_record(id, "work order id is required")?;
+            check_key(key)?;
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the work order before cancelling".to_owned(),
+                ));
+            }
+            if !reason_ok(reason) {
+                return Err(ManufacturingError::Invalid(
+                    "give a cancellation reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+            });
+            let suffix = format!("/manufacturing/orders/{}/cancel", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            order_command_of(&reply.body)
         })
     }
 }

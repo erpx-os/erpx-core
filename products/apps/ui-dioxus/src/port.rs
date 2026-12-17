@@ -39,6 +39,29 @@ pub struct NoticePage {
     pub items: Vec<Notice>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostComment {
+    pub id: String,
+    pub post_id: String,
+    pub author_name: String,
+    pub body: String,
+    pub created_at: i64,
+    pub parent_author_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentPage {
+    pub items: Vec<PostComment>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedComment {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuFieldKind {
     Text,
@@ -171,6 +194,31 @@ pub trait AppsPort: Send + Sync {
         })
     }
 
+    fn list_post_comments<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, CommentPage> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "post comments are unavailable".into(),
+            ))
+        })
+    }
+
+    fn publish_comment<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _body: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostedComment> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "post comment posting is unavailable".into(),
+            ))
+        })
+    }
+
     fn scope_stamp(&self) -> String {
         String::new()
     }
@@ -298,6 +346,16 @@ impl<T: Transport> HttpAppsPort<T> {
     }
 
     fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, AppsError> {
+        self.post_inner(suffix, body, key, false)
+    }
+
+    fn post_inner(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+        with_origin: bool,
+    ) -> Result<TransportResponse, AppsError> {
         if self.slug.is_empty() {
             return Err(AppsError::Invalid("holding slug is required".into()));
         }
@@ -305,7 +363,13 @@ impl<T: Transport> HttpAppsPort<T> {
         headers.retain(|(name, _)| {
             !name.eq_ignore_ascii_case("content-type")
                 && !name.eq_ignore_ascii_case("idempotency-key")
+                && !(with_origin && name.eq_ignore_ascii_case("origin"))
         });
+        if with_origin {
+            if let Some(origin) = origin_of_base(&self.base) {
+                headers.push(("origin".to_owned(), origin));
+            }
+        }
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
@@ -425,6 +489,32 @@ fn notice_detail_of(row: &Value) -> Option<Notice> {
         delivered: req_int(row, "completedCount")?,
         created_at: req_int(row, "created_at")?,
     })
+}
+
+fn key_ok(value: &str) -> bool {
+    (8..=180).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+}
+
+fn origin_of_base(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    let mut scheme_chars = scheme.chars();
+    if !scheme_chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    if !scheme
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
 }
 
 fn menu_id_ok(value: &str) -> bool {
@@ -638,6 +728,62 @@ fn submitted_of(row: &Value, menu_id: &str, version: i64) -> Option<SubmittedMen
     })
 }
 
+fn comment_of(row: &Value) -> Option<PostComment> {
+    let parent = match row.get("parent_author_name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    Some(PostComment {
+        id: id_of(row)?,
+        post_id: req_str(row, "post_id")?,
+        author_name: req_str(row, "author_name")?,
+        body: req_str(row, "body")?,
+        created_at: req_int(row, "created_at")?,
+        parent_author_name: parent,
+    })
+}
+
+fn comment_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
+    let next_cursor = match data.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            return Err(AppsError::Unavailable("malformed comment cursor".into()));
+        }
+    };
+    let has_more = match data.get("hasMore") {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => {
+            return Err(AppsError::Unavailable("malformed comment page".into()));
+        }
+    };
+    if next_cursor.as_deref() == Some("") {
+        return Err(AppsError::Unavailable("malformed comment cursor".into()));
+    }
+    if has_more != Some(next_cursor.is_some()) {
+        return Err(AppsError::Unavailable("malformed comment page".into()));
+    }
+    Ok(next_cursor)
+}
+
+fn posted_comment_of(row: &Value) -> Option<PostedComment> {
+    let id = row.get("id")?.as_str()?;
+    if !bounded_text(id, 180) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    let status = row.get("status")?.as_str()?;
+    if version < 1 || status != "published" {
+        return None;
+    }
+    Some(PostedComment {
+        id: id.to_owned(),
+        version,
+        status: status.to_owned(),
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, AppsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AppsError::Unavailable(error.to_string()))?;
@@ -763,6 +909,62 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         })
     }
 
+    fn list_post_comments<'a>(
+        &'a self,
+        post_id: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, CommentPage> {
+        Box::pin(async move {
+            self.check_record(post_id, "post id is required")?;
+            let suffix = format!("/posts/{}/comments{}", escape(post_id), cursor_suffix(cursor));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AppsError::Unavailable("missing comment items".into()))?;
+            let mut items = Vec::new();
+            for row in rows {
+                let comment = comment_of(row)
+                    .ok_or_else(|| AppsError::Unavailable("malformed comment row".into()))?;
+                if comment.post_id != post_id {
+                    return Err(AppsError::Unavailable("comment post id mismatch".into()));
+                }
+                items.push(comment);
+            }
+            Ok(CommentPage {
+                items,
+                next_cursor: comment_cursor_of(&data)?,
+            })
+        })
+    }
+
+    fn publish_comment<'a>(
+        &'a self,
+        post_id: &'a str,
+        body: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedComment> {
+        Box::pin(async move {
+            self.check_record(post_id, "post id is required")?;
+            let text = body.trim();
+            if text.is_empty() || text.chars().count() > 24_000 {
+                return Err(AppsError::Invalid("comment text is required".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid(
+                    "a valid posting key is required".into(),
+                ));
+            }
+            let sent = serde_json::json!({ "body": text }).to_string();
+            let suffix = format!("/posts/{}/comments", escape(post_id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            posted_comment_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed comment receipt".into()))
+        })
+    }
+
     fn get_published_menu<'a>(&'a self, menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
         Box::pin(async move {
             check_menu_ref(&self.slug, menu_id)?;
@@ -800,11 +1002,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if values.len() > 100 {
                 return Err(AppsError::Invalid("too many submitted fields".into()));
             }
-            if !(8..=180).contains(&idempotency_key.len())
-                || !idempotency_key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
-            {
+            if !key_ok(idempotency_key) {
                 return Err(AppsError::Invalid(
                     "a valid submission key is required".into(),
                 ));
@@ -1051,5 +1249,104 @@ mod menu_tests {
                 "published menu version is required".into()
             ))
         );
+    }
+
+    #[test]
+    fn comments_page_parses_rows_cursor_and_parent() {
+        let body = r#"{"data":{"items":[{"id":"c2","post_id":"post-1","body":"Second","author_id":"u2","author_name":"Bo","created_at":20,"author_kind":"person","parent_comment_id":"c1","parent_author_name":"Ada","mentions":[]},{"id":"c1","post_id":"post-1","body":"First","author_id":"u1","author_name":"Ada","created_at":10,"author_kind":"person","parent_comment_id":null,"parent_author_name":null,"mentions":[]}],"hasMore":true,"nextCursor":"10:c1"}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let page = run(port.list_post_comments("post-1", Some("30:c3"))).expect("comment page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].author_name, "Bo");
+        assert_eq!(page.items[0].parent_author_name, Some("Ada".to_owned()));
+        assert_eq!(page.items[1].parent_author_name, None);
+        assert_eq!(page.next_cursor, Some("10:c1".to_owned()));
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1/comments?cursor=30%3Ac3"
+        );
+    }
+
+    #[test]
+    fn comments_reject_post_mismatch_and_bad_cursor() {
+        let wrong = r#"{"data":{"items":[{"id":"c1","post_id":"other","body":"First","author_name":"Ada","created_at":10,"parent_author_name":null}],"hasMore":false,"nextCursor":null}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, wrong)]),
+        );
+        assert!(matches!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::Unavailable(_))
+        ));
+        let bad = r#"{"data":{"items":[],"hasMore":true,"nextCursor":null}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, bad)]),
+        );
+        assert!(matches!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn publish_comment_posts_body_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"comment-key-00000001","version":1,"status":"published"}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let done = run(port.publish_comment("post-1", "  Hello there  ", "key-00000001"))
+            .expect("posted comment");
+        assert_eq!(done.id, "comment-key-00000001");
+        assert_eq!(done.version, 1);
+        assert_eq!(done.status, "published");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1/comments"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["body"], "Hello there");
+        assert_eq!(body.get("parentCommentId"), None);
+    }
+
+    #[test]
+    fn publish_comment_rejects_empty_text_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_comment("post-1", "   ", "key-00000001")),
+            Err(AppsError::Invalid("comment text is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
     }
 }

@@ -89,6 +89,74 @@ pub struct ProposalReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub id: String,
+    pub application_id: Option<String>,
+    pub application_version: i64,
+    pub currency: String,
+    pub base_amount_minor: i64,
+    pub start_date: String,
+    pub expires_on: String,
+    pub terms: String,
+    pub status: String,
+    pub created_by: Option<String>,
+    pub approved_by: Option<String>,
+    pub accepted_evidence: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferAction {
+    Approve,
+    Send,
+    Accept,
+    Decline,
+    Withdraw,
+}
+
+impl OfferAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            OfferAction::Approve => "approve-offer",
+            OfferAction::Send => "send",
+            OfferAction::Accept => "accept-offer",
+            OfferAction::Decline => "decline",
+            OfferAction::Withdraw => "withdraw",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            OfferAction::Approve => "approved",
+            OfferAction::Send => "sent",
+            OfferAction::Accept => "accepted",
+            OfferAction::Decline => "declined",
+            OfferAction::Withdraw => "withdrawn",
+        }
+    }
+
+    pub fn target(self, current: &str) -> Option<&'static str> {
+        match self {
+            OfferAction::Approve => (current == "draft").then_some("approved"),
+            OfferAction::Send => (current == "approved").then_some("sent"),
+            OfferAction::Accept => (current == "sent").then_some("accepted"),
+            OfferAction::Decline => (current == "sent").then_some("declined"),
+            OfferAction::Withdraw => {
+                matches!(current, "draft" | "approved" | "sent").then_some("withdrawn")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub handoff_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
     pub requisition_id: Option<String>,
@@ -100,6 +168,7 @@ pub struct ApplicationDetail {
     pub proposal_status: Option<String>,
     pub owners: Vec<Owner>,
     pub proposal: Option<Proposal>,
+    pub offer: Option<Offer>,
     pub can_review: Option<bool>,
     pub actor_id: Option<String>,
     pub owner_id: Option<String>,
@@ -189,6 +258,7 @@ pub trait RecruitPort: Send + Sync {
                     proposal_status: None,
                     owners: Vec::new(),
                     proposal: None,
+                    offer: None,
                     can_review: None,
                     actor_id: None,
                     owner_id: None,
@@ -238,6 +308,39 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Proposal review is unavailable here.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_offer<'a>(
+        &'a self,
+        _application_id: &'a str,
+        _application_version: i64,
+        _currency: &'a str,
+        _base_amount: &'a str,
+        _start_date: &'a str,
+        _expires_on: &'a str,
+        _terms: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, OfferReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Offer drafting is unavailable here.".into(),
+            ))
+        })
+    }
+    fn change_offer<'a>(
+        &'a self,
+        _offer_id: &'a str,
+        _action: OfferAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _acceptance_evidence: Option<&'a str>,
+        _key: &'a str,
+    ) -> Fut<'a, OfferReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Offer changes are unavailable here.".into(),
             ))
         })
     }
@@ -574,11 +677,114 @@ fn proposal_of(data: &Value, application_id: &str) -> Result<Option<Proposal>, R
     }
 }
 
+fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let Ok(year) = value[..4].parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = value[8..].parse::<u32>() else {
+        return false;
+    };
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+fn offer_of(data: &Value, application_id: &str) -> Result<Option<Offer>, RecruitError> {
+    match data.get("offer") {
+        None | Some(Value::Null) => Ok(None),
+        Some(row @ Value::Object(_)) => {
+            let application_id_of = opt_text(row, "application_id")?;
+            if application_id_of
+                .as_deref()
+                .is_some_and(|seen| seen != application_id)
+            {
+                return Err(RecruitError::Unavailable("malformed offer".into()));
+            }
+            let status = req_text(row, "status")
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            if !matches!(
+                status.as_str(),
+                "draft" | "approved" | "sent" | "accepted" | "declined" | "withdrawn"
+            ) {
+                return Err(RecruitError::Unavailable("malformed offer".into()));
+            }
+            let currency = req_text(row, "currency")
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Err(RecruitError::Unavailable("malformed offer".into()));
+            }
+            let base_amount_minor = req_int(row, "base_amount_minor")
+                .filter(|amount| (0..=9_000_000_000_000_000).contains(amount))
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            let application_version = req_int(row, "application_version")
+                .filter(|version| *version >= 1)
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            let version = req_int(row, "version")
+                .filter(|version| *version >= 1)
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            let start_date = req_text(row, "start_date")
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            let expires_on = req_text(row, "expires_on")
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            if !valid_date(&start_date) || !valid_date(&expires_on) || expires_on < start_date {
+                return Err(RecruitError::Unavailable("malformed offer".into()));
+            }
+            let terms = req_text(row, "terms")
+                .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?;
+            if terms.chars().count() > 3000 {
+                return Err(RecruitError::Unavailable("malformed offer".into()));
+            }
+            Ok(Some(Offer {
+                id: req_text(row, "id")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed offer".into()))?,
+                application_id: application_id_of,
+                application_version,
+                currency,
+                base_amount_minor,
+                start_date,
+                expires_on,
+                terms,
+                status,
+                created_by: opt_text(row, "created_by")?,
+                approved_by: opt_text(row, "approved_by")?,
+                accepted_evidence: opt_text(row, "accepted_evidence")?,
+                version,
+            }))
+        }
+        Some(_) => Err(RecruitError::Unavailable(
+            "malformed application detail".into(),
+        )),
+    }
+}
+
 fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, RecruitError> {
     let application = application_of(row)
         .ok_or_else(|| RecruitError::Unavailable("malformed application".into()))?;
     let proposal = match data {
         Some(parent) => proposal_of(parent, &application.id)?,
+        None => None,
+    };
+    let offer = match data {
+        Some(parent) => offer_of(parent, &application.id)?,
         None => None,
     };
     let proposal_status = proposal.as_ref().map(|seen| seen.status.clone());
@@ -599,6 +805,7 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
             None => Vec::new(),
         },
         proposal,
+        offer,
         can_review: match data {
             Some(parent) => opt_flag(parent, "canReview")?,
             None => None,
@@ -781,6 +988,198 @@ fn proposal_review_receipt_of(
     Ok(receipt)
 }
 
+fn offer_currency(text: &str) -> Option<String> {
+    let text = text.trim();
+    (text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .then(|| text.to_ascii_uppercase())
+}
+
+fn offer_amount_minor(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 32 {
+        return None;
+    }
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text, None),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || whole.len() > 18
+        || fraction.is_some_and(|seen| {
+            seen.is_empty() || seen.len() > 2 || !seen.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let fraction: i64 = match fraction {
+        None => 0,
+        Some(value) if value.len() == 1 => value.parse::<i64>().ok()? * 10,
+        Some(value) => value.parse().ok()?,
+    };
+    let amount = whole.checked_mul(100)?.checked_add(fraction)?;
+    (amount <= 9_000_000_000_000_000).then_some(amount)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn offer_body(
+    application_id: &str,
+    application_version: i64,
+    currency: &str,
+    base_amount: &str,
+    start_date: &str,
+    expires_on: &str,
+    terms: &str,
+) -> Result<String, RecruitError> {
+    if application_id.is_empty() || application_id.chars().count() > 200 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    if application_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    let currency = offer_currency(currency)
+        .ok_or_else(|| RecruitError::Invalid("Give a three-letter currency code.".into()))?;
+    let base_amount = base_amount.trim();
+    if offer_amount_minor(base_amount).is_none() {
+        return Err(RecruitError::Invalid(
+            "Give the monthly amount as e.g. 45000.50.".into(),
+        ));
+    }
+    let start_date = start_date.trim();
+    let expires_on = expires_on.trim();
+    if !valid_date(start_date) || !valid_date(expires_on) {
+        return Err(RecruitError::Invalid(
+            "Give valid start and expiry dates.".into(),
+        ));
+    }
+    if expires_on < start_date {
+        return Err(RecruitError::Invalid(
+            "Offer expiry must not precede the start date.".into(),
+        ));
+    }
+    let terms = terms.trim();
+    if !(3..=3000).contains(&terms.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give offer terms of at least 3 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "applicationId": application_id,
+        "applicationVersion": application_version,
+        "currency": currency,
+        "baseAmount": base_amount,
+        "startDate": start_date,
+        "expiresOn": expires_on,
+        "terms": terms,
+    })
+    .to_string())
+}
+
+fn offer_change_body(
+    action: OfferAction,
+    expected_version: i64,
+    reason: &str,
+    acceptance_evidence: Option<&str>,
+) -> Result<String, RecruitError> {
+    if expected_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    let reason = reason.trim();
+    if !(3..=3000).contains(&reason.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    }
+    let evidence = acceptance_evidence
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if action == OfferAction::Accept {
+        let Some(evidence) = evidence else {
+            return Err(RecruitError::Invalid(
+                "Record candidate acceptance evidence.".into(),
+            ));
+        };
+        if !(3..=3000).contains(&evidence.chars().count()) {
+            return Err(RecruitError::Invalid(
+                "Record candidate acceptance evidence.".into(),
+            ));
+        }
+        return Ok(serde_json::json!({
+            "action": action.wire(),
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "acceptanceEvidence": evidence,
+        })
+        .to_string());
+    }
+    if evidence.is_some() {
+        return Err(RecruitError::Invalid(
+            "Acceptance evidence is only used when accepting an offer.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn offer_receipt_of(data: &Value, id: &str) -> Result<OfferReceipt, RecruitError> {
+    let handoff_id = opt_text(data, "handoffId")
+        .map_err(|_| RecruitError::Unavailable("malformed offer receipt".into()))?;
+    let receipt = OfferReceipt {
+        id: req_text(data, "id")
+            .ok_or_else(|| RecruitError::Unavailable("malformed offer receipt".into()))?,
+        status: req_text(data, "status")
+            .ok_or_else(|| RecruitError::Unavailable("malformed offer receipt".into()))?,
+        version: req_int(data, "version")
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| RecruitError::Unavailable("malformed offer receipt".into()))?,
+        handoff_id,
+    };
+    if receipt.id != id {
+        return Err(RecruitError::Unavailable("offer id mismatch".into()));
+    }
+    Ok(receipt)
+}
+
+fn offer_create_receipt_of(data: &Value, key: &str) -> Result<OfferReceipt, RecruitError> {
+    let want = format!("talent-offer-{key}");
+    let receipt = offer_receipt_of(data, &want)?;
+    if receipt.status != "draft" || receipt.version != 1 || receipt.handoff_id.is_some() {
+        return Err(RecruitError::Unavailable("malformed offer receipt".into()));
+    }
+    Ok(receipt)
+}
+
+fn offer_change_receipt_of(
+    data: &Value,
+    offer_id: &str,
+    action: OfferAction,
+    expected_version: i64,
+) -> Result<OfferReceipt, RecruitError> {
+    let receipt = offer_receipt_of(data, offer_id)?;
+    let handoff_ok = match action {
+        OfferAction::Accept => receipt.handoff_id.is_some(),
+        _ => receipt.handoff_id.is_none(),
+    };
+    if receipt.status != action.status()
+        || receipt.version != expected_version.saturating_add(1)
+        || !handoff_ok
+    {
+        return Err(RecruitError::Unavailable("malformed offer receipt".into()));
+    }
+    Ok(receipt)
+}
+
 fn data_of(body: &str) -> Result<Value, RecruitError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
@@ -959,6 +1358,64 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             proposal_review_receipt_of(&data, proposal_id, action, expected_version)
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_offer<'a>(
+        &'a self,
+        application_id: &'a str,
+        application_version: i64,
+        currency: &'a str,
+        base_amount: &'a str,
+        start_date: &'a str,
+        expires_on: &'a str,
+        terms: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, OfferReceipt> {
+        Box::pin(async move {
+            check_id(application_id, "application id is required")?;
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = offer_body(
+                application_id,
+                application_version,
+                currency,
+                base_amount,
+                start_date,
+                expires_on,
+                terms,
+            )?;
+            let reply = self.post("/offers", &body, key)?;
+            let data = data_of(&reply.body)?;
+            offer_create_receipt_of(&data, key)
+        })
+    }
+
+    fn change_offer<'a>(
+        &'a self,
+        offer_id: &'a str,
+        action: OfferAction,
+        expected_version: i64,
+        reason: &'a str,
+        acceptance_evidence: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, OfferReceipt> {
+        Box::pin(async move {
+            check_id(offer_id, "offer id is required")?;
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = offer_change_body(action, expected_version, reason, acceptance_evidence)?;
+            let suffix = format!("/offers/{}", escape(offer_id));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            offer_change_receipt_of(&data, offer_id, action, expected_version)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -966,9 +1423,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApplicationAction, ProposalAction, Recommendation, change_body, detail_full, detail_of,
-        key_ok, proposal_body, proposal_change_body, proposal_create_receipt_of,
-        proposal_review_receipt_of, receipt_of,
+        ApplicationAction, OfferAction, ProposalAction, Recommendation, change_body, detail_full,
+        detail_of, offer_body, offer_change_body, offer_change_receipt_of, offer_create_receipt_of,
+        proposal_body, proposal_change_body, proposal_create_receipt_of,
+        proposal_review_receipt_of, receipt_of, valid_command_key,
     };
 
     #[test]
@@ -1213,5 +1671,335 @@ mod tests {
         assert!(!valid_command_key("short"));
         assert!(!valid_command_key("bad key with spaces"));
         assert!(!valid_command_key(&"a".repeat(181)));
+    }
+
+    #[test]
+    fn detail_full_parses_offer() {
+        let data = json!({
+            "application": {
+                "id": "app1",
+                "job_title": "Engineer",
+                "candidate_name": "Jane Doe",
+                "status": "selected",
+                "version": 4,
+                "owner_eligible": 1
+            },
+            "proposal": {
+                "id": "talent-proposal-1",
+                "application_id": "app1",
+                "recommendation": "hire",
+                "score_bps": 8750,
+                "evidence": "Strong interview evidence",
+                "status": "accepted",
+                "submitted_by": "user-1",
+                "version": 2
+            },
+            "offer": {
+                "id": "talent-offer-1",
+                "application_id": "app1",
+                "application_version": 4,
+                "currency": "THB",
+                "base_amount_minor": 4500050,
+                "start_date": "2026-11-25",
+                "expires_on": "2026-12-01",
+                "terms": "Twelve-month contract",
+                "status": "draft",
+                "created_by": "user-1",
+                "approved_by": null,
+                "accepted_evidence": null,
+                "version": 1
+            },
+            "canWrite": true,
+            "canReview": true,
+            "actorId": "user-2"
+        });
+        let detail = detail_full(&data).expect("full detail");
+        let offer = detail.offer.expect("offer");
+        assert_eq!(offer.id, "talent-offer-1");
+        assert_eq!(offer.application_id.as_deref(), Some("app1"));
+        assert_eq!(offer.application_version, 4);
+        assert_eq!(offer.currency, "THB");
+        assert_eq!(offer.base_amount_minor, 4500050);
+        assert_eq!(offer.start_date, "2026-11-25");
+        assert_eq!(offer.expires_on, "2026-12-01");
+        assert_eq!(offer.terms, "Twelve-month contract");
+        assert_eq!(offer.status, "draft");
+        assert_eq!(offer.created_by.as_deref(), Some("user-1"));
+        assert_eq!(offer.approved_by, None);
+        assert_eq!(offer.accepted_evidence, None);
+        assert_eq!(offer.version, 1);
+    }
+
+    #[test]
+    fn detail_full_fails_closed_on_malformed_offer() {
+        let app =
+            json!({"id":"a1","job_title":"E","candidate_name":"J","status":"selected","version":4});
+        let base = json!({
+            "id": "talent-offer-1",
+            "application_id": "a1",
+            "application_version": 4,
+            "currency": "THB",
+            "base_amount_minor": 100,
+            "start_date": "2026-11-25",
+            "expires_on": "2026-12-01",
+            "terms": "Twelve-month contract",
+            "status": "draft",
+            "version": 1
+        });
+        for patch in [
+            json!({"application_id": "other"}),
+            json!({"status": "pending"}),
+            json!({"currency": "TH"}),
+            json!({"currency": "T1B"}),
+            json!({"base_amount_minor": -1}),
+            json!({"application_version": 0}),
+            json!({"version": 0}),
+            json!({"start_date": "2026-02-30"}),
+            json!({"expires_on": "2026-11-01"}),
+            json!({"terms": ""}),
+        ] {
+            let mut offer = base.clone();
+            offer.as_object_mut().expect("object").extend(
+                patch
+                    .as_object()
+                    .expect("object")
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            let data = json!({"application": app, "offer": offer});
+            assert!(detail_full(&data).is_err(), "data: {data}");
+        }
+        let data = json!({"application": app, "offer": "draft"});
+        assert!(detail_full(&data).is_err(), "data: {data}");
+    }
+
+    #[test]
+    fn offer_bodies_match_owner_contract() {
+        let body: Value = serde_json::from_str(
+            &offer_body(
+                "app1",
+                4,
+                " thb ",
+                " 45000.50 ",
+                "2026-11-25",
+                "2026-12-01",
+                "  Twelve-month contract  ",
+            )
+            .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["applicationId"], "app1");
+        assert_eq!(body["applicationVersion"], 4);
+        assert_eq!(body["currency"], "THB");
+        assert_eq!(body["baseAmount"], "45000.50");
+        assert_eq!(body["startDate"], "2026-11-25");
+        assert_eq!(body["expiresOn"], "2026-12-01");
+        assert_eq!(body["terms"], "Twelve-month contract");
+        assert!(
+            offer_body(
+                "app1",
+                0,
+                "THB",
+                "1.00",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "TH",
+                "1.00",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "T1B",
+                "1.00",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "THB",
+                "45.005",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "THB",
+                "-5",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "THB",
+                "90000000000000.01",
+                "2026-11-25",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "THB",
+                "1.00",
+                "2026-02-30",
+                "2026-12-01",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_body(
+                "app1",
+                1,
+                "THB",
+                "1.00",
+                "2026-12-01",
+                "2026-11-25",
+                "Valid terms"
+            )
+            .is_err()
+        );
+        assert!(offer_body("app1", 1, "THB", "1.00", "2026-11-25", "2026-12-01", "no").is_err());
+        let body: Value = serde_json::from_str(
+            &offer_change_body(OfferAction::Send, 2, "  Send the approved offer  ", None)
+                .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["action"], "send");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Send the approved offer");
+        assert!(body.get("acceptanceEvidence").is_none());
+        let body: Value = serde_json::from_str(
+            &offer_change_body(
+                OfferAction::Accept,
+                3,
+                "Candidate accepted by signed letter",
+                Some("  Signed letter received  "),
+            )
+            .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["action"], "accept-offer");
+        assert_eq!(body["acceptanceEvidence"], "Signed letter received");
+        assert!(offer_change_body(OfferAction::Accept, 3, "Valid reason", None).is_err());
+        assert!(offer_change_body(OfferAction::Accept, 3, "Valid reason", Some("no")).is_err());
+        assert!(
+            offer_change_body(
+                OfferAction::Approve,
+                1,
+                "Valid reason",
+                Some("Some evidence")
+            )
+            .is_err()
+        );
+        assert!(offer_change_body(OfferAction::Send, 0, "Valid reason", None).is_err());
+        assert!(offer_change_body(OfferAction::Send, 1, "no", None).is_err());
+    }
+
+    #[test]
+    fn offer_receipts_are_id_checked() {
+        let created = offer_create_receipt_of(
+            &json!({"id":"talent-offer-k1","status":"draft","version":1}),
+            "k1",
+        )
+        .expect("create receipt");
+        assert_eq!(created.version, 1);
+        assert_eq!(created.handoff_id, None);
+        assert!(
+            offer_create_receipt_of(
+                &json!({"id":"talent-offer-other","status":"draft","version":1}),
+                "k1"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_create_receipt_of(
+                &json!({"id":"talent-offer-k1","status":"approved","version":1}),
+                "k1"
+            )
+            .is_err()
+        );
+        assert!(
+            offer_create_receipt_of(
+                &json!({"id":"talent-offer-k1","status":"draft","version":1,"handoffId":"talent-hire-k1"}),
+                "k1"
+            )
+            .is_err()
+        );
+        let sent = offer_change_receipt_of(
+            &json!({"id":"talent-offer-1","status":"sent","version":3}),
+            "talent-offer-1",
+            OfferAction::Send,
+            2,
+        )
+        .expect("change receipt");
+        assert_eq!(sent.status, "sent");
+        let accepted = offer_change_receipt_of(
+            &json!({"id":"talent-offer-1","status":"accepted","version":4,"handoffId":"talent-hire-k2"}),
+            "talent-offer-1",
+            OfferAction::Accept,
+            3,
+        )
+        .expect("accept receipt");
+        assert_eq!(accepted.handoff_id.as_deref(), Some("talent-hire-k2"));
+        assert!(
+            offer_change_receipt_of(
+                &json!({"id":"talent-offer-1","status":"accepted","version":4}),
+                "talent-offer-1",
+                OfferAction::Accept,
+                3
+            )
+            .is_err()
+        );
+        assert!(
+            offer_change_receipt_of(
+                &json!({"id":"talent-offer-1","status":"sent","version":2}),
+                "talent-offer-1",
+                OfferAction::Send,
+                2
+            )
+            .is_err()
+        );
+        assert!(
+            offer_change_receipt_of(
+                &json!({"id":"talent-offer-2","status":"sent","version":3}),
+                "talent-offer-1",
+                OfferAction::Send,
+                2
+            )
+            .is_err()
+        );
     }
 }

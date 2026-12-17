@@ -68,6 +68,8 @@ pub struct DocPage {
     pub items: Vec<Doc>,
 }
 
+pub type PortalOutcome = AckOutcome;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AckOutcome {
     pub id: String,
@@ -76,6 +78,24 @@ pub struct AckOutcome {
     pub action: String,
     pub status: String,
     pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportEvidenceLink {
+    pub id: String,
+    pub filename: String,
+    pub source_state: String,
+    pub link_state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportEvidenceSet {
+    pub id: String,
+    pub component_ref: String,
+    pub expected_target_version: i64,
+    pub required_count: i64,
+    pub state: String,
+    pub links: Vec<SupportEvidenceLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +169,45 @@ pub trait CustomerPort: Send + Sync {
             Err(CustomerError::Invalid(
                 "Delivery acknowledgement is not available for this document.".into(),
             ))
+        })
+    }
+    fn request_support<'a>(
+        &'a self,
+        doc: &'a Doc,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        let _ = (doc, note, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Support requests are not available for this document.".into(),
+            ))
+        })
+    }
+    fn list_support_evidence<'a>(&'a self, doc: &'a Doc) -> Fut<'a, Vec<SupportEvidenceSet>> {
+        let _ = doc;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Support file sets are not available for this document.".into(),
+            ))
+        })
+    }
+    fn request_support_evidence<'a>(
+        &'a self,
+        doc: &'a Doc,
+        note: &'a str,
+        sets: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        Box::pin(async move {
+            if sets.is_empty() {
+                self.request_support(doc, note, key).await
+            } else {
+                Err(CustomerError::Invalid(
+                    "Support requests with file sets are not available for this document."
+                        .into(),
+                ))
+            }
         })
     }
     fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
@@ -311,6 +370,15 @@ impl<T: Transport> HttpCustomerPort<T> {
         )
     }
 
+    fn portal_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/customer-portal/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn check(&self, id: &str, message: &str) -> Result<(), CustomerError> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
@@ -330,6 +398,16 @@ impl<T: Transport> HttpCustomerPort<T> {
     }
 
     fn get_with(&self, suffix: &str, scoped: bool) -> Result<TransportResponse, CustomerError> {
+        let url = self.url(suffix);
+        self.get_url(&url, scoped)
+    }
+
+    fn get_portal(&self, suffix: &str) -> Result<TransportResponse, CustomerError> {
+        let url = self.portal_url(suffix);
+        self.get_url(&url, true)
+    }
+
+    fn get_url(&self, url: &str, scoped: bool) -> Result<TransportResponse, CustomerError> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
@@ -340,7 +418,7 @@ impl<T: Transport> HttpCustomerPort<T> {
         };
         let reply = self
             .transport
-            .get(&self.url(suffix), &headers)
+            .get(url, &headers)
             .map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -414,6 +492,68 @@ impl<T: Transport> HttpCustomerPort<T> {
         }
         Err(map_command_status(reply.status, &reply.body))
     }
+    fn request_support_with(
+        &self,
+        doc: &Doc,
+        note: &str,
+        sets: &[String],
+        key: &str,
+    ) -> Result<PortalOutcome, CustomerError> {
+        self.check(&doc.id, "portal document id is required")?;
+        if doc.binding_version < 1 {
+            return Err(CustomerError::Invalid(
+                "Document access version is missing. Refresh the document, then try again."
+                    .into(),
+            ));
+        }
+        if !valid_ack_key(key) {
+            return Err(CustomerError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(CustomerError::Invalid(
+                "Write a short note describing the help you need.".into(),
+            ));
+        }
+        if note.len() > 500 || note.chars().any(char::is_control) {
+            return Err(CustomerError::Invalid(
+                "Record a note of at most 500 characters.".into(),
+            ));
+        }
+        if sets.len() > 20 {
+            return Err(CustomerError::Invalid(
+                "Choose at most 20 available attachments.".into(),
+            ));
+        }
+        let mut seen: Vec<&String> = Vec::new();
+        for set in sets {
+            if set.is_empty()
+                || set.len() > 180
+                || set.chars().any(char::is_control)
+                || seen.contains(&set)
+            {
+                return Err(CustomerError::Invalid(
+                    "Choose available file sets to attach.".into(),
+                ));
+            }
+            seen.push(set);
+        }
+        let body = serde_json::json!({
+            "bindingId": doc.id,
+            "expectedBindingVersion": doc.binding_version,
+            "action": "request_support",
+            "note": note,
+            "attachmentSetIds": sets
+        })
+        .to_string();
+        let generation = self.generation();
+        let reply = self.post_command("/customer-portal", key, &body)?;
+        self.check_generation(generation)?;
+        let data = data_of(&reply.body)?;
+        portal_outcome_of(&data, &doc.id, "request_support")
+    }
 }
 
 pub fn stale_org_error() -> CustomerError {
@@ -450,7 +590,11 @@ fn valid_ack_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
 }
 
-fn ack_outcome_of(data: &Value, binding_id: &str) -> Result<AckOutcome, CustomerError> {
+fn portal_outcome_of(
+    data: &Value,
+    binding_id: &str,
+    action: &str,
+) -> Result<AckOutcome, CustomerError> {
     let bad = || CustomerError::Unavailable("invalid portal acknowledgement".into());
     let text = |keys: &[&str]| -> Result<String, CustomerError> {
         let value = text_of(data, keys);
@@ -473,10 +617,95 @@ fn ack_outcome_of(data: &Value, binding_id: &str) -> Result<AckOutcome, Customer
         status: text(&["status"])?,
         created_at,
     };
-    if outcome.binding_id != binding_id || outcome.action != "acknowledge_delivery" {
+    if outcome.binding_id != binding_id || outcome.action != action {
         return Err(bad());
     }
     Ok(outcome)
+}
+
+fn evidence_sets_of(data: &Value) -> Result<Vec<SupportEvidenceSet>, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid support evidence sets".into());
+    let rows = match data.as_array() {
+        Some(rows) => rows.clone(),
+        None => data
+            .get("sets")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(bad)?,
+    };
+    let mut sets = Vec::new();
+    for row in &rows {
+        let id = text_of(row, &["id"]);
+        let state = text_of(row, &["state"]);
+        let component_ref = match row.get("componentRef") {
+            Some(Value::String(value)) => value.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(_) => return Err(bad()),
+        };
+        let expected_target_version = row
+            .get("expectedTargetVersion")
+            .or_else(|| row.get("expected_target_version"))
+            .and_then(Value::as_i64)
+            .ok_or_else(bad)?;
+        let required_count = row
+            .get("requiredCount")
+            .or_else(|| row.get("required_count"))
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)
+            .ok_or_else(bad)?;
+        let link_rows = row.get("links").and_then(Value::as_array).ok_or_else(bad)?;
+        if id.is_empty()
+            || id.len() > 180
+            || id.chars().any(char::is_control)
+            || state.is_empty()
+            || sets
+                .iter()
+                .any(|seen: &SupportEvidenceSet| seen.id == id)
+        {
+            return Err(bad());
+        }
+        let mut links = Vec::new();
+        for link in link_rows {
+            let link_id = text_of(link, &["id"]);
+            let filename = text_of(link, &["filename"]);
+            let link_state = text_of(link, &["linkState", "link_state"]);
+            let source_state = match link
+                .get("sourceState")
+                .or_else(|| link.get("source_state"))
+            {
+                Some(Value::String(value)) => value.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(_) => return Err(bad()),
+            };
+            if link_id.is_empty()
+                || link_id.len() > 180
+                || link_id.chars().any(char::is_control)
+                || filename.is_empty()
+                || filename.chars().any(char::is_control)
+                || link_state.is_empty()
+                || links
+                    .iter()
+                    .any(|seen: &SupportEvidenceLink| seen.id == link_id)
+            {
+                return Err(bad());
+            }
+            links.push(SupportEvidenceLink {
+                id: link_id,
+                filename,
+                source_state,
+                link_state,
+            });
+        }
+        sets.push(SupportEvidenceSet {
+            id,
+            component_ref,
+            expected_target_version,
+            required_count,
+            state,
+            links,
+        });
+    }
+    Ok(sets)
 }
 
 fn org_list_of(data: &Value, active_id: Option<String>) -> Result<OrgList, CustomerError> {
@@ -836,10 +1065,50 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
             let reply = self.post_command("/customer-portal", key, &body)?;
             self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
-            ack_outcome_of(&data, &doc.id)
+            portal_outcome_of(&data, &doc.id, "acknowledge_delivery")
         })
     }
 
+    fn request_support<'a>(
+        &'a self,
+        doc: &'a Doc,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        Box::pin(async move { self.request_support_with(doc, note, &[], key) })
+    }
+
+    fn request_support_evidence<'a>(
+        &'a self,
+        doc: &'a Doc,
+        note: &'a str,
+        sets: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        Box::pin(async move { self.request_support_with(doc, note, sets, key) })
+    }
+
+    fn list_support_evidence<'a>(&'a self, doc: &'a Doc) -> Fut<'a, Vec<SupportEvidenceSet>> {
+        Box::pin(async move {
+            self.check(&doc.id, "portal document id is required")?;
+            if doc.binding_version < 1 {
+                return Err(CustomerError::Invalid(
+                    "Document access version is missing. Refresh the document, then try again."
+                        .into(),
+                ));
+            }
+            let suffix = format!(
+                "/attachments/attachment-sets?targetType=customer_access_binding&targetId={}&purposeKey=customer_support_evidence&componentKind=action&expectedTargetVersion={}",
+                escape(&doc.id),
+                doc.binding_version
+            );
+            let generation = self.generation();
+            let reply = self.get_portal(&suffix)?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            evidence_sets_of(&data)
+        })
+    }
     fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
         Box::pin(async move {
             if self.slug.is_empty() {

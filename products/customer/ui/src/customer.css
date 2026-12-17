@@ -39,3 +39,8 @@
 .cus-ack-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .cus-btn:disabled{opacity:.55;cursor:default}
 .cus-row:disabled{opacity:.75;cursor:default}
+.cus-support-label{display:block;font-size:13px;font-weight:600;margin-top:12px}
+.cus-input{display:block;width:100%;box-sizing:border-box;border:1px solid #b9cbdf;border-radius:8px;padding:10px 12px;font:inherit;font-size:14px;margin:8px 0}
+.cus-input:disabled{opacity:.6}
+.cus-evidence{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:8px 0;cursor:pointer}
+.cus-evidence input{margin-top:3px}

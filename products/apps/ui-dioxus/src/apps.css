@@ -44,3 +44,6 @@
 .app-form-errors{margin:8px 0}
 .app-menu-item{display:flex;gap:8px;align-items:center;border-top:1px solid #e6ecf2}
 .app-menu-item .app-row{flex:1;border-top:0}
+.app-area{width:100%;box-sizing:border-box;min-height:72px;resize:vertical}
+.app-comment-row{cursor:default}
+.app-comments{margin-top:16px}

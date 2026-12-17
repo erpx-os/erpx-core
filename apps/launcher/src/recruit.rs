@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_recruit_product_ui::{HttpRecruitPort, RecruitHome, RecruitPort};
+use erpx_recruit_product_ui::{
+    CandidatePipeline, HttpRecruitPort, RecruitHome, RecruitPort, RequisitionList,
+};
 
 #[component]
 pub fn RecruitStandalone() -> Element {
@@ -17,6 +19,8 @@ pub fn RecruitStandalone() -> Element {
     }
     let port: Arc<dyn RecruitPort> = Arc::new(http);
     rsx! {
-        { RecruitHome(port, stand.slug) }
+        { RecruitHome(port.clone(), stand.slug.clone()) }
+        { RequisitionList(port.clone(), stand.slug.clone()) }
+        { CandidatePipeline(port, stand.slug) }
     }
 }

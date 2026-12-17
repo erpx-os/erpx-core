@@ -160,6 +160,30 @@ pub struct LeaveCreated {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileFields {
+    pub name: String,
+    pub email: String,
+    pub work_email: String,
+    pub phone: String,
+    pub work_phone: String,
+    pub job_title: String,
+    pub worker_type: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub level_name: String,
+    pub engagement_status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonProfile {
+    pub person_id: String,
+    pub engagement_id: String,
+    pub tabs: Vec<String>,
+    pub fields: Option<ProfileFields>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeopleError {
     Unauthorized,
     NotFound,
@@ -185,6 +209,13 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PeopleError>> + Send
 pub trait PeoplePort: Send + Sync {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage>;
     fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>>;
+    fn get_person_profile<'a>(&'a self, _person_id: &'a str) -> Fut<'a, PersonProfile> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "person profile is unavailable".into(),
+            ))
+        })
+    }
     fn list_runs<'a>(&'a self) -> Fut<'a, RunPage>;
     fn get_run<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Run>>;
     fn get_leave_summary<'a>(&'a self) -> Fut<'a, LeaveSummary> {
@@ -436,6 +467,19 @@ impl<T: Transport> HttpPeoplePort<T> {
         }
         Ok(())
     }
+
+    fn person_raw(&self, id: &str) -> Result<Option<Value>, PeopleError> {
+        self.check_record(id, "person id is required")?;
+        let suffix = format!("/people/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["PERSON_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        let raw = data
+            .get("person")
+            .ok_or_else(|| PeopleError::Unavailable("missing person".into()))?;
+        Ok(Some(raw.clone()))
+    }
 }
 
 enum FetchError {
@@ -555,6 +599,93 @@ fn person_detail_of(row: &Value) -> Option<Person> {
         job_title: opt_str(row, "job_title")?,
         branch: opt_str(row, "branch_id")?,
         state: opt_str(row, "status")?,
+    })
+}
+
+fn query_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 180
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn profile_fields_of(row: &Value) -> Option<ProfileFields> {
+    let legal = opt_str(row, "legal_name")?;
+    let preferred = opt_str(row, "preferred_name")?;
+    Some(ProfileFields {
+        name: if legal.is_empty() { preferred } else { legal },
+        email: opt_str(row, "email").unwrap_or_default(),
+        work_email: opt_str(row, "work_email").unwrap_or_default(),
+        phone: opt_str(row, "phone").unwrap_or_default(),
+        work_phone: opt_str(row, "work_phone").unwrap_or_default(),
+        job_title: opt_str(row, "job_title").unwrap_or_default(),
+        worker_type: opt_str(row, "worker_type").unwrap_or_default(),
+        employment_type: opt_str(row, "employment_type").unwrap_or_default(),
+        start_date: opt_str(row, "start_date").unwrap_or_default(),
+        end_date: opt_str(row, "end_date").unwrap_or_default(),
+        level_name: opt_str(row, "level_name").unwrap_or_default(),
+        engagement_status: opt_str(row, "engagement_status").unwrap_or_default(),
+    })
+}
+
+fn person_profile_of(
+    data: &Value,
+    person_id: &str,
+    engagement_id: &str,
+) -> Option<PersonProfile> {
+    let selection = data.get("selection")?;
+    if req_str(selection, "kind")? != "person" || req_str(selection, "id")? != engagement_id {
+        return None;
+    }
+    if req_str(data, "tab")? != "Profile" {
+        return None;
+    }
+    let tab_rows = data.get("tabs")?.as_array()?;
+    if tab_rows.is_empty() || tab_rows.len() > 8 {
+        return None;
+    }
+    let mut tabs = Vec::new();
+    for row in tab_rows {
+        let tab = row.as_str()?;
+        if tab.is_empty() || tab.len() > 40 {
+            return None;
+        }
+        tabs.push(tab.to_owned());
+    }
+    if !tabs.iter().any(|tab| tab == "Profile") {
+        return None;
+    }
+    let fields = match data.get("privatePerson") {
+        None | Some(Value::Null) => None,
+        Some(private) if private.is_object() => match private.get("person") {
+            None | Some(Value::Null) => None,
+            Some(person) if person.is_object() => {
+                if let Some(seen) = person.get("engagement_id").and_then(Value::as_str) {
+                    if seen != engagement_id {
+                        return None;
+                    }
+                }
+                if let Some(seen) = person.get("id").and_then(Value::as_str) {
+                    if seen != person_id {
+                        return None;
+                    }
+                }
+                profile_fields_of(person)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(PersonProfile {
+        person_id: person_id.to_owned(),
+        engagement_id: engagement_id.to_owned(),
+        tabs,
+        fields,
     })
 }
 
@@ -840,21 +971,43 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
 
     fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>> {
         Box::pin(async move {
-            self.check_record(id, "person id is required")?;
-            let suffix = format!("/people/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["PERSON_NOT_FOUND"])? else {
+            let Some(raw) = self.person_raw(id)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
-            let raw = data
-                .get("person")
-                .ok_or_else(|| PeopleError::Unavailable("missing person".into()))?;
-            let person = person_detail_of(raw)
+            let person = person_detail_of(&raw)
                 .ok_or_else(|| PeopleError::Unavailable("malformed person".into()))?;
             if person.id != id {
                 return Err(PeopleError::Unavailable("person id mismatch".into()));
             }
             Ok(Some(person))
+        })
+    }
+
+    fn get_person_profile<'a>(&'a self, person_id: &'a str) -> Fut<'a, PersonProfile> {
+        Box::pin(async move {
+            let Some(raw) = self.person_raw(person_id)? else {
+                return Err(PeopleError::NotFound);
+            };
+            if id_of(&raw).as_deref() != Some(person_id) {
+                return Err(PeopleError::Unavailable("person id mismatch".into()));
+            }
+            let engagement_id = req_str(&raw, "engagement_id")
+                .filter(|value| query_id_ok(value))
+                .ok_or_else(|| PeopleError::Unavailable("missing engagement".into()))?;
+            let archived = req_str(&raw, "status").as_deref() == Some("archived")
+                || req_str(&raw, "engagement_status").as_deref() == Some("ended");
+            let mut suffix = format!(
+                "/people/explorer-detail?kind=person&id={engagement_id}&tab=Profile"
+            );
+            if archived {
+                suffix.push_str("&archived=true");
+            }
+            let Some(reply) = self.get_opt(&suffix, &["EXPLORER_ITEM_NOT_FOUND"])? else {
+                return Err(PeopleError::NotFound);
+            };
+            let data = data_of(&reply.body)?;
+            person_profile_of(&data, person_id, &engagement_id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed person profile".into()))
         })
     }
 

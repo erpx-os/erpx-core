@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CalculateScenario, CreateSpec, ManufacturingError, ManufacturingPort, Recommendation,
-    RecommendationCommand, RecommendationPage, Scenario, ScenarioPage, Spec, SpecLine, SpecOp,
-    SpecPage,
+    CalculateScenario, CreateSpec, ManufacturingError, ManufacturingPort, OrderEvent,
+    OrderEventPage, Recommendation, RecommendationCommand, RecommendationPage, Scenario,
+    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -365,6 +365,29 @@ pub fn proposed_count(page: &RecommendationPage) -> usize {
         .count()
 }
 
+pub fn order_current(page: &OrderEventPage) -> Option<OrderEvent> {
+    page.items.iter().max_by_key(|event| event.version).cloned()
+}
+
+pub fn can_cancel_order(status: &str) -> bool {
+    matches!(status, "planned" | "reserved")
+}
+
+pub fn order_event_row(event: &OrderEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: format!("v{} \u{b7} {}", event.version, event.action),
+        sub: join_bits(&[&event.status, &event.reason]),
+        amount: event.actor_id.clone(),
+    }
+}
+
+pub fn order_event_rows(page: &OrderEventPage) -> Vec<Row> {
+    let mut events: Vec<&OrderEvent> = page.items.iter().collect();
+    events.sort_by_key(|event| event.version);
+    events.iter().map(|event| order_event_row(event)).collect()
+}
+
 pub fn retryable(error: &ManufacturingError) -> bool {
     matches!(
         error,
@@ -676,6 +699,13 @@ struct CancelIntent {
 struct RecIntent {
     id: String,
     action: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderCancelIntent {
+    id: String,
     version: i64,
     reason: String,
 }
@@ -1668,6 +1698,39 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
+    let mut o_lookup = use_signal(|| String::new());
+    let mut o_order = use_signal(|| None::<String>);
+    let o_events_port = port.clone();
+    let o_events = use_resource(move || {
+        let p = o_events_port.clone();
+        async move {
+            match o_order.read().clone() {
+                Some(id) => Some(p.list_order_events(&id).await),
+                None => None,
+            }
+        }
+    });
+    let mut o_reason = use_signal(|| String::new());
+    let mut o_intent = use_signal(|| None::<OrderCancelIntent>);
+    let mut o_key = use_signal(|| String::new());
+    let mut o_problem = use_signal(|| None::<String>);
+    let mut o_c_problem = use_signal(|| None::<String>);
+    let o_cancel_port = port.clone();
+    let o_cancel_done = use_resource(move || {
+        let p = o_cancel_port.clone();
+        async move {
+            match o_intent.read().clone() {
+                Some(intent) => {
+                    let key = o_key.read().clone();
+                    Some(
+                        p.cancel_order(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
     let mut form_open = use_signal(|| false);
     let mut c_warehouse = use_signal(|| String::new());
     let mut c_spec = use_signal(|| None::<String>);
@@ -1804,6 +1867,73 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         e.restart();
         let mut l = list;
         l.restart();
+    });
+    let got_o_events = o_events.read();
+    let (o_page, o_events_error) = match (*got_o_events).as_ref() {
+        Some(Some(Ok(page))) => (Some(page.clone()), None),
+        Some(Some(Err(error))) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let o_current = o_page.as_ref().and_then(order_current);
+    let o_loaded_id = o_order.read().clone();
+    let got_o_cancel = o_cancel_done.read();
+    let o_intent_now = o_intent.read().clone();
+    let o_mine = o_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (o_receipt, o_error) = if o_mine {
+        match (*got_o_cancel).as_ref() {
+            Some(Some(Ok(done))) => (Some(done.clone()), None),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let o_busy = o_intent.read().is_some() && (*got_o_cancel).is_none();
+    let o_lookup_now = o_lookup.read().clone();
+    let o_reason_now = o_reason.read().clone();
+    let o_problem_now = o_problem.read().clone();
+    let o_c_problem_now = o_c_problem.read().clone();
+    let o_track_click = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
+    let o_version_now = o_current.as_ref().map(|event| event.version).unwrap_or(0);
+    let o_submit_id = o_loaded_id.clone().unwrap_or_default();
+    let o_events_waiting = o_loaded_id.is_some() && (*got_o_events).is_none();
+    let retry_o_events = Callback::new(move |_: ()| {
+        let mut r = o_events;
+        r.restart();
+    });
+    let retry_o_cancel = Callback::new(move |_: ()| {
+        o_c_problem.set(None);
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let reload_order = Callback::new(move |_: ()| {
+        o_intent.set(None);
+        o_key.set(String::new());
+        o_reason.set(String::new());
+        o_problem.set(None);
+        o_c_problem.set(None);
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let track_order = Callback::new(move |want: String| {
+        o_lookup.set(want.clone());
+        o_intent.set(None);
+        o_key.set(String::new());
+        o_reason.set(String::new());
+        o_problem.set(None);
+        o_c_problem.set(None);
+        o_order.set(Some(want));
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
     });
     rsx! {
         div { class: "mfg-root",
@@ -1972,6 +2102,180 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             }
                         },
                         View::Ready(None) => not_found("Planning scenario not found"),
+                    }
+                }
+            }
+            section { class: "mfg-card", aria_label: "Production progress",
+                h2 { class: "mfg-h2", "Production progress" }
+                p { class: "mfg-muted", "Track a manufacturing work order from its production events. Approving a recommendation creates the order; its id appears on the approval receipt." }
+                if o_track_click.is_some() {
+                    div { class: "mfg-actions",
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                if let Some(want) = &o_track_click {
+                                    track_order.call(want.clone());
+                                }
+                            },
+                            "Track last approved order"
+                        }
+                    }
+                }
+                label { class: "mfg-label", for: "mfg-order-lookup",
+                    "Work order id"
+                    input {
+                        id: "mfg-order-lookup",
+                        class: "mfg-input",
+                        value: "{o_lookup_now}",
+                        oninput: move |event| o_lookup.set(event.value()),
+                    }
+                }
+                if let Some(message) = &o_problem_now {
+                    p { class: "mfg-error", role: "alert", "{message}" }
+                }
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn",
+                        type: "button",
+                        disabled: o_lookup_now.trim().is_empty(),
+                        onclick: move |_| {
+                            match clean_id(&o_lookup.read()) {
+                                Some(id) => {
+                                    o_intent.set(None);
+                                    o_key.set(String::new());
+                                    o_reason.set(String::new());
+                                    o_problem.set(None);
+                                    o_c_problem.set(None);
+                                    o_order.set(Some(id));
+                                    let mut r = o_cancel_done;
+                                    r.restart();
+                                    let mut e = o_events;
+                                    e.restart();
+                                }
+                                None => o_problem.set(Some(
+                                    "Give the work order id from the approved recommendation receipt.".to_owned(),
+                                )),
+                            }
+                        },
+                        "View production progress"
+                    }
+                }
+                if o_loaded_id.is_none() {
+                    p { class: "mfg-muted", "Enter a work order id to see its production progress." }
+                }
+                if o_events_waiting {
+                    p { class: "mfg-muted", "Loading..." }
+                }
+                if let Some(error) = &o_events_error {
+                    {fail_block(error, retry_o_events)}
+                }
+                if let Some(page) = &o_page {
+                    if page.items.is_empty() {
+                        p { class: "mfg-muted", "No production events were returned for this work order id. Check the id shown on the approved recommendation receipt." }
+                    }
+                    if let Some(current_event) = &o_current {
+                        dl { class: "mfg-fields",
+                            div { class: "mfg-field", dt { "Work order" } dd { "{current_event.order_id}" } }
+                            div { class: "mfg-field", dt { "Status" } dd { "{current_event.status}" } }
+                            div { class: "mfg-field", dt { "Version" } dd { "{current_event.version}" } }
+                            div { class: "mfg-field", dt { "Last action" } dd { "{current_event.action}" } }
+                        }
+                        div { class: "mfg-rows",
+                            for row in order_event_rows(page) {
+                                div {
+                                    key: "{row.id}",
+                                    class: "mfg-row",
+                                    span {
+                                        span { class: "mfg-row-title", "{row.title}" }
+                                        span { class: "mfg-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "mfg-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                        if can_cancel_order(&current_event.status) {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-cancel-reason",
+                                    "Cancellation reason"
+                                    input {
+                                        id: "mfg-order-cancel-reason",
+                                        class: "mfg-input",
+                                        value: "{o_reason_now}",
+                                        oninput: move |event| o_reason.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here. Issue, QC and scrap stay in their dedicated flows."
+                                }
+                                if let Some(message) = &o_c_problem_now {
+                                    p { class: "mfg-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &o_error {
+                                    {fail_block(error, retry_o_cancel)}
+                                }
+                                if let Some(done) = &o_receipt {
+                                    div { class: "mfg-done", role: "status",
+                                        p { class: "mfg-empty-title", "Work order cancelled" }
+                                        p { class: "mfg-muted",
+                                            "Work order is now {done.status} at version {done.version}."
+                                        }
+                                        button {
+                                            class: "mfg-btn mfg-btn-ghost",
+                                            type: "button",
+                                            onclick: move |_| reload_order.call(()),
+                                            "Reload progress"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "mfg-actions",
+                                        button {
+                                            class: "mfg-btn",
+                                            type: "button",
+                                            disabled: o_busy,
+                                            onclick: move |_| {
+                                                if o_submit_id.is_empty() || o_version_now < 1 {
+                                                    return;
+                                                }
+                                                if !reason_ok(&o_reason.read()) {
+                                                    o_c_problem.set(Some(
+                                                        "Give a cancellation reason of at least 3 characters.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                                o_c_problem.set(None);
+                                                let prior = o_intent.read().clone();
+                                                let reason = o_reason.read().trim().to_owned();
+                                                let wanted = OrderCancelIntent {
+                                                    id: o_submit_id.clone(),
+                                                    version: o_version_now,
+                                                    reason,
+                                                };
+                                                let held = prior.as_ref() == Some(&wanted) && !o_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => o_key.set(fresh),
+                                                        None => {
+                                                            o_c_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                o_intent.set(Some(wanted));
+                                                if held {
+                                                    let mut r = o_cancel_done;
+                                                    r.restart();
+                                                }
+                                            },
+                                            "Cancel work order"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !can_cancel_order(&current_event.status) && o_receipt.is_none() {
+                            p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so it cannot be cancelled here." }
+                        }
                     }
                 }
             }

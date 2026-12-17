@@ -36,6 +36,7 @@ pub struct SalePage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub id: String,
+    pub fulfillment_state: String,
     pub name: String,
     pub quantity_milli: i64,
     pub returned_milli: i64,
@@ -160,6 +161,19 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Cash payment is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn remove_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        line: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (sale, version, line);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Line removal is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -415,6 +429,7 @@ fn line_of(row: &Value) -> Option<Line> {
     let name = text_of(row, &["name"]);
     Some(Line {
         id: id.clone(),
+        fulfillment_state: text_of(row, &["fulfillment_state", "fulfillmentState"]),
         name: if name.is_empty() {
             text_of(row, &["product_id", "productId"])
         } else {
@@ -803,6 +818,34 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let amount_text = amount_minor.to_string();
             let key = command_key("pos.payment.create", &[sale, &version_text, &amount_text]);
             self.post_cmd("payment.create", &body, &key)?;
+            Ok(())
+        })
+    }
+
+    fn remove_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        line: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if line.is_empty() {
+                return Err(PosError::Invalid("sale line id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "lineId": line
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.sale.remove", &[sale, line, &version_text]);
+            self.post_cmd("sale.remove", &body, &key)?;
             Ok(())
         })
     }

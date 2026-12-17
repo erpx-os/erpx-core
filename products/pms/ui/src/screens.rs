@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Folio, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
-    StayAction, StayFilter, StayIntent, StayPage, can_cancel, can_check_in, can_checkout,
+    StayAction, StayFilter, StayIntent, StayPage, can_assign_room, can_cancel, can_check_in,
+    can_checkout, can_move_room, can_no_show,
     nights_between, page_no, parse_minor, prev_cursor,
 };
 
@@ -328,6 +329,15 @@ pub fn terms_changed(
         })
 }
 
+fn room_held(label: &str, room_id: &str, reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        format!("the original {label} to room {room_id}")
+    } else {
+        format!("the original {label} to room {room_id} with note '{reason}'")
+    }
+}
+
 fn held_line(action: &StayAction, currency: &str) -> String {
     match action {
         StayAction::CheckOut {
@@ -345,6 +355,13 @@ fn held_line(action: &StayAction, currency: &str) -> String {
         StayAction::Cancel { reason } => {
             format!("the original cancellation with reason '{}'", reason.trim())
         }
+        StayAction::NoShow { reason } => {
+            format!("the original no-show with reason '{}'", reason.trim())
+        }
+        StayAction::AssignRoom { room_id, reason } => {
+            room_held("room assignment", room_id, reason)
+        }
+        StayAction::MoveRoom { room_id, reason } => room_held("room move", room_id, reason),
         StayAction::CheckIn => "the original check-in".to_owned(),
         StayAction::PreviewCheckout => "the original checkout preview".to_owned(),
     }
@@ -538,8 +555,11 @@ fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
 #[allow(non_snake_case)]
 fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Element {
     let mut d_cancel = use_signal(String::new);
+    let mut d_noshow = use_signal(String::new);
     let mut d_late = use_signal(String::new);
     let mut d_out_reason = use_signal(String::new);
+    let mut d_room = use_signal(String::new);
+    let mut d_room_reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<StayIntent>);
     let mut validation = use_signal(|| None::<String>);
     let mut refreshed = use_signal(|| None::<String>);
@@ -552,6 +572,32 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 None => Ok(None),
             }
         }
+    });
+    let room_gate = can_assign_room(&stay.state) || can_move_room(&stay.state);
+    let third = port.clone();
+    let rooms = use_resource(move || {
+        let p = third.clone();
+        async move {
+            if !room_gate {
+                return Ok(None);
+            }
+            let mut items: Vec<Room> = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..20 {
+                let page = p.list_rooms(cursor.as_deref()).await?;
+                let done = page.next_cursor.is_none();
+                items.extend(page.items);
+                if done {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            Ok(Some(items))
+        }
+    });
+    let retry_rooms = Callback::new(move |_: ()| {
+        let mut r = rooms;
+        r.restart();
     });
     let held = intent
         .read()
@@ -583,8 +629,40 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     };
     let checkin_ok = can_check_in(&stay.state);
     let cancel_ok = can_cancel(&stay.state);
+    let noshow_ok = can_no_show(&stay.state);
     let checkout_ok = can_checkout(&stay.state);
+    let assign_ok = can_assign_room(&stay.state);
+    let move_ok = can_move_room(&stay.state);
+    let got_rooms = rooms.read();
+    let (room_opts, rooms_error, rooms_waiting): (Vec<Room>, Option<PmsError>, bool) =
+        match view((*got_rooms).as_ref()) {
+            View::Wait => (Vec::new(), None, true),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Ready(Some(list)) => (
+                list.iter()
+                    .filter(|room| {
+                        room.active
+                            && room.id != stay.room_id
+                            && (!move_ok || room.cleanliness == "inspected")
+                    })
+                    .cloned()
+                    .collect(),
+                None,
+                false,
+            ),
+            View::Ready(None) => (Vec::new(), None, false),
+        };
+    let room_now = d_room.read().clone();
+    let room_reason_now = d_room_reason.read().clone();
+    let room_btn = if submitting {
+        "Working…"
+    } else if move_ok {
+        "Move room"
+    } else {
+        "Assign room"
+    };
     let cancel_now = d_cancel.read().clone();
+    let noshow_now = d_noshow.read().clone();
     let late_now = d_late.read().clone();
     let out_reason_now = d_out_reason.read().clone();
     let validation_now = validation.read().clone();
@@ -630,6 +708,9 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         if let Some(key) = key {
             if refreshed.read().as_deref() != Some(key.as_str()) {
                 refreshed.set(Some(key));
+                d_room.set(String::new());
+                d_room_reason.set(String::new());
+                d_noshow.set(String::new());
                 done.call(());
             }
         }
@@ -673,6 +754,36 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                             }
                         },
                         if submitting { "Working…" } else { "Cancel stay" }
+                    }
+                }
+            }
+            if noshow_ok {
+                div { class: "pms-action-form",
+                    label { class: "pms-form-field", for: "pms-noshow-reason",
+                        "No-show reason"
+                        textarea {
+                            id: "pms-noshow-reason",
+                            class: "pms-input",
+                            value: "{noshow_now}",
+                            disabled: locked,
+                            oninput: move |event| d_noshow.set(event.value()),
+                        }
+                    }
+                    p { class: "pms-muted", "Use this when the guest did not arrive for {stay.arrival}. The hotel accepts a no-show only once the arrival date has arrived on the business date. No fee is charged here; if a fee applies, finance must handle it separately." }
+                    button {
+                        class: "pms-btn pms-btn-ghost",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let reason = d_noshow.read().trim().to_owned();
+                            if reason.is_empty() || reason.chars().count() > 2000 {
+                                validation.set(Some(
+                                    "Give a no-show reason (up to 2000 characters).".to_owned(),
+                                ));
+                            } else {
+                                queue.call(StayAction::NoShow { reason });
+                            }
+                        },
+                        if submitting { "Working…" } else { "Mark no-show" }
                     }
                 }
             }
@@ -738,7 +849,68 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                 }
             }
-            if !checkin_ok && !cancel_ok && !checkout_ok {
+            if assign_ok || move_ok {
+                div { class: "pms-action-form",
+                    if assign_ok {
+                        p { class: "pms-muted", "Assigning a room covers {stay.arrival} to {stay.departure}. The hotel checks room type, maintenance blocks and overlapping stays." }
+                    }
+                    if move_ok {
+                        p { class: "pms-muted", "Moving takes effect on the business date through {stay.departure}. The new room must be inspected; the room you leave is marked dirty for housekeeping." }
+                    }
+                    if rooms_waiting {
+                        p { class: "pms-muted", "Loading rooms…" }
+                    }
+                    if let Some(error) = &rooms_error {
+                        {fail_block(error, retry_rooms)}
+                    }
+                    if !rooms_waiting && rooms_error.is_none() && room_opts.is_empty() {
+                        p { class: "pms-muted", "No eligible room is available to choose right now." }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-choice",
+                        "Room"
+                        select {
+                            id: "pms-room-choice",
+                            class: "pms-input",
+                            value: "{room_now}",
+                            disabled: locked || rooms_waiting || rooms_error.is_some(),
+                            onchange: move |event| d_room.set(event.value()),
+                            option { key: "pms-room-none", value: "", "Choose a room" }
+                            for room in room_opts.clone() {
+                                option { key: "{room.id}", value: "{room.id}", "{room.number} · {room.type_id} · {room.cleanliness}" }
+                            }
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-room-reason",
+                        "Note (optional)"
+                        textarea {
+                            id: "pms-room-reason",
+                            class: "pms-input",
+                            value: "{room_reason_now}",
+                            disabled: locked,
+                            oninput: move |event| d_room_reason.set(event.value()),
+                        }
+                    }
+                    button {
+                        class: "pms-btn",
+                        disabled: submitting || rooms_waiting || rooms_error.is_some() || room_opts.is_empty(),
+                        onclick: move |_| {
+                            let room_id = d_room.read().trim().to_owned();
+                            let reason = d_room_reason.read().trim().to_owned();
+                            if room_id.is_empty() {
+                                validation.set(Some("Choose a room first.".to_owned()));
+                            } else if reason.chars().count() > 2000 {
+                                validation.set(Some("That note is too long (up to 2000 characters).".to_owned()));
+                            } else if move_ok {
+                                queue.call(StayAction::MoveRoom { room_id, reason });
+                            } else {
+                                queue.call(StayAction::AssignRoom { room_id, reason });
+                            }
+                        },
+                        "{room_btn}"
+                    }
+                }
+            }
+            if !checkin_ok && !cancel_ok && !noshow_ok && !checkout_ok && !assign_ok && !move_ok {
                 p { class: "pms-muted", "No front-desk actions are available while this stay is {stay.state}." }
             }
             if let Some(message) = &validation_now {

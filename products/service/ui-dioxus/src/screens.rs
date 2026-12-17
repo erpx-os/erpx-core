@@ -242,6 +242,38 @@ pub fn completion_open(job: &Job) -> bool {
     job.status == "in_visit"
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn resume_draft_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn resume_open(job: &Job) -> bool {
+    job.status == "exception"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisitExceptionDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn visit_exception_draft_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn visit_exception_open(job: &Job) -> bool {
+    matches!(job.status.as_str(), "dispatched" | "in_visit")
+}
+
 fn intent_key() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -840,6 +872,204 @@ fn completion_view(
     }
 }
 
+pub struct ResumeHandlers {
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resume_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: ResumeHandlers,
+) -> Element {
+    let ready_ok = resume_draft_ok(reason);
+    let exception_reason = job.exception_reason.trim().to_owned();
+    rsx! {
+        section { class: "svc-card", aria_label: "Resume visit",
+            h2 { class: "svc-h2", "Resume visit" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be resumed here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This visit has been resumed. Refresh to reload parts, history and billing." } }
+                    } else if !resume_open(job) {
+                        rsx! { p { class: "svc-muted", "Resume is available while this job is in exception." } }
+                    } else {
+                        rsx! {
+                            if !exception_reason.is_empty() {
+                                p { class: "svc-muted", "Exception: {exception_reason}" }
+                            }
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-resume-reason", "Reason" }
+                                    input {
+                                        id: "svc-resume-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is this visit being resumed?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Resume visit" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+pub struct VisitExceptionHandlers {
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_exception_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: VisitExceptionHandlers,
+) -> Element {
+    let ready_ok = visit_exception_draft_ok(reason);
+    rsx! {
+        section { class: "svc-card", aria_label: "Report visit exception",
+            h2 { class: "svc-h2", "Report visit exception" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be reported as an exception here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This visit has been reported as an exception. Refresh to reload parts, history and billing." } }
+                    } else if !visit_exception_open(job) {
+                        rsx! { p { class: "svc-muted", "Reporting an exception is available while a visit is dispatched or in progress." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-visit-exception-reason", "Reason" }
+                                    input {
+                                        id: "svc-visit-exception-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "What prevents this visit from being completed?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Report exception" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
 fn source_line(source: &Value, key: &str) -> String {
     match scalar_of(source.get(key)) {
         Some(text) if !text.is_empty() => text,
@@ -1189,6 +1419,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut complete_reason = use_signal(String::new);
     let mut complete_draft = use_signal(|| None::<CompleteDraft>);
     let mut complete_key_error = use_signal(|| None::<String>);
+    let mut resume_reason = use_signal(String::new);
+    let mut resume_draft = use_signal(|| None::<ResumeDraft>);
+    let mut resume_key_error = use_signal(|| None::<String>);
+    let mut visit_exception_reason = use_signal(String::new);
+    let mut visit_exception_draft = use_signal(|| None::<VisitExceptionDraft>);
+    let mut visit_exception_key_error = use_signal(|| None::<String>);
     let fifth = port.clone();
     let complete = use_resource(move || {
         let p = fifth.clone();
@@ -1202,6 +1438,39 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                         want.labor_minutes,
                         &want.evidence,
                         &want.customer_confirmation,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let sixth = port.clone();
+    let resume = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = resume_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .resume_visit(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let seventh = port.clone();
+    let visit_exception = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = visit_exception_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .report_visit_exception(
+                        &want.id,
+                        want.expected_version,
                         &want.reason,
                         &want.key,
                     )
@@ -1269,20 +1538,50 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_complete
+    let got_resume = resume.read();
+    let saved_resume = match view((*got_resume).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let resume_error = match view((*got_resume).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_visit_exception = visit_exception.read();
+    let saved_visit_exception = match view((*got_visit_exception).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let visit_exception_error = match view((*got_visit_exception).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_resume
         .clone()
+        .or_else(|| saved_visit_exception.clone())
+        .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
         .or_else(|| detail_job.clone());
     let saving = draft.read().is_some() && (*got_visit).is_none();
     let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
+    let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
+    let saving_visit_exception =
+        visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
+    let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
+    let show_visit_exception =
+        shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
+    let resume_key_error_now = resume_key_error.read().clone();
+    let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
     let complete_reason_now = complete_reason.read().clone();
+    let resume_reason_now = resume_reason.read().clone();
+    let visit_exception_reason_now = visit_exception_reason.read().clone();
     let (open_n, scheduled_n, dispatched_n, other_n) = {
         let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
         if let View::Ready(page) = view((*got).as_ref()) {
@@ -1358,6 +1657,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         complete_reason.set(String::new());
         complete_draft.set(None);
         complete_key_error.set(None);
+        resume_reason.set(String::new());
+        resume_draft.set(None);
+        resume_key_error.set(None);
+        visit_exception_reason.set(String::new());
+        visit_exception_draft.set(None);
+        visit_exception_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -1459,6 +1764,90 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         dismiss: Callback::new(move |_: ()| {
             complete_draft.set(None);
             complete_key_error.set(None);
+        }),
+    };
+    let retry_resume = Callback::new(move |_: ()| {
+        let mut r = resume;
+        r.restart();
+    });
+    let resume_handlers = ResumeHandlers {
+        reason: Callback::new(move |value: String| resume_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !resume_open(&job) {
+                    return;
+                }
+                let text = resume_reason.read().clone();
+                if !resume_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    resume_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                resume_key_error.set(None);
+                resume_draft.set(Some(ResumeDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_resume,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            resume_draft.set(None);
+            resume_key_error.set(None);
+        }),
+    };
+    let retry_visit_exception = Callback::new(move |_: ()| {
+        let mut r = visit_exception;
+        r.restart();
+    });
+    let visit_exception_handlers = VisitExceptionHandlers {
+        reason: Callback::new(move |value: String| visit_exception_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !visit_exception_open(&job) {
+                    return;
+                }
+                let text = visit_exception_reason.read().clone();
+                if !visit_exception_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    visit_exception_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                visit_exception_key_error.set(None);
+                visit_exception_draft.set(Some(VisitExceptionDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_visit_exception,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            visit_exception_draft.set(None);
+            visit_exception_key_error.set(None);
         }),
     };
     let clear_filters = Callback::new(move |_: ()| {
@@ -1546,6 +1935,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 complete_reason.set(String::new());
                                 complete_draft.set(None);
                                 complete_key_error.set(None);
+                                resume_reason.set(String::new());
+                                resume_draft.set(None);
+                                resume_key_error.set(None);
+                                visit_exception_reason.set(String::new());
+                                visit_exception_draft.set(None);
+                                visit_exception_key_error.set(None);
                             },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
@@ -1571,6 +1966,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 if show_completion {
                                     if let Some(shown) = &shown_job {
                                         {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                    }
+                                }
+                                if show_visit_exception {
+                                    if let Some(shown) = &shown_job {
+                                        {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
+                                    }
+                                }
+                                if show_resume {
+                                    if let Some(shown) = &shown_job {
+                                        {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
                                     }
                                 }
                             }
@@ -1609,6 +2014,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut complete_reason = use_signal(String::new);
     let mut complete_draft = use_signal(|| None::<CompleteDraft>);
     let mut complete_key_error = use_signal(|| None::<String>);
+    let mut resume_reason = use_signal(String::new);
+    let mut resume_draft = use_signal(|| None::<ResumeDraft>);
+    let mut resume_key_error = use_signal(|| None::<String>);
+    let mut visit_exception_reason = use_signal(String::new);
+    let mut visit_exception_draft = use_signal(|| None::<VisitExceptionDraft>);
+    let mut visit_exception_key_error = use_signal(|| None::<String>);
     let fifth = port.clone();
     let complete = use_resource(move || {
         let p = fifth.clone();
@@ -1622,6 +2033,39 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                         want.labor_minutes,
                         &want.evidence,
                         &want.customer_confirmation,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let sixth = port.clone();
+    let resume = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = resume_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .resume_visit(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let seventh = port.clone();
+    let visit_exception = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = visit_exception_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .report_visit_exception(
+                        &want.id,
+                        want.expected_version,
                         &want.reason,
                         &want.key,
                     )
@@ -1677,20 +2121,50 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_complete
+    let got_resume = resume.read();
+    let saved_resume = match view((*got_resume).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let resume_error = match view((*got_resume).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let got_visit_exception = visit_exception.read();
+    let saved_visit_exception = match view((*got_visit_exception).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let visit_exception_error = match view((*got_visit_exception).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_resume
         .clone()
+        .or_else(|| saved_visit_exception.clone())
+        .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
         .or_else(|| detail_job.clone());
     let saving = draft.read().is_some() && (*got_visit).is_none();
     let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
+    let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
+    let saving_visit_exception =
+        visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
+    let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
+    let show_visit_exception =
+        shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
+    let resume_key_error_now = resume_key_error.read().clone();
+    let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
     let complete_reason_now = complete_reason.read().clone();
+    let resume_reason_now = resume_reason.read().clone();
+    let visit_exception_reason_now = visit_exception_reason.read().clone();
     let tech_now = {
         let held = tech.read().clone();
         if held.trim().is_empty() {
@@ -1748,6 +2222,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         complete_reason.set(String::new());
         complete_draft.set(None);
         complete_key_error.set(None);
+        resume_reason.set(String::new());
+        resume_draft.set(None);
+        resume_key_error.set(None);
+        visit_exception_reason.set(String::new());
+        visit_exception_draft.set(None);
+        visit_exception_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -1851,6 +2331,90 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             complete_key_error.set(None);
         }),
     };
+    let retry_resume = Callback::new(move |_: ()| {
+        let mut r = resume;
+        r.restart();
+    });
+    let resume_handlers = ResumeHandlers {
+        reason: Callback::new(move |value: String| resume_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !resume_open(&job) {
+                    return;
+                }
+                let text = resume_reason.read().clone();
+                if !resume_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    resume_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                resume_key_error.set(None);
+                resume_draft.set(Some(ResumeDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_resume,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            resume_draft.set(None);
+            resume_key_error.set(None);
+        }),
+    };
+    let retry_visit_exception = Callback::new(move |_: ()| {
+        let mut r = visit_exception;
+        r.restart();
+    });
+    let visit_exception_handlers = VisitExceptionHandlers {
+        reason: Callback::new(move |value: String| visit_exception_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !visit_exception_open(&job) {
+                    return;
+                }
+                let text = visit_exception_reason.read().clone();
+                if !visit_exception_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    visit_exception_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                visit_exception_key_error.set(None);
+                visit_exception_draft.set(Some(VisitExceptionDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_visit_exception,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            visit_exception_draft.set(None);
+            visit_exception_key_error.set(None);
+        }),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -1868,6 +2432,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                             if show_completion {
                                 if let Some(shown) = &shown_job {
                                     {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                }
+                            }
+                            if show_visit_exception {
+                                if let Some(shown) = &shown_job {
+                                    {visit_exception_view(shown, view((*got_roster).as_ref()), &visit_exception_reason_now, saving_visit_exception, saved_visit_exception.as_ref(), visit_exception_error.as_ref(), visit_exception_key_error_now.as_deref(), visit_exception_handlers)}
+                                }
+                            }
+                            if show_resume {
+                                if let Some(shown) = &shown_job {
+                                    {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
                                 }
                             }
                         }
@@ -2637,6 +3211,48 @@ mod tests {
         );
         assert_eq!(labor_minutes_of("9007199254740992"), None);
         assert_eq!(labor_minutes_of("abc"), None);
+    }
+
+    #[test]
+    fn resume_open_only_in_exception() {
+        assert!(resume_open(&job("j1", "exception")));
+        assert!(!resume_open(&job("j1", "in_visit")));
+        assert!(!resume_open(&job("j1", "dispatched")));
+        assert!(!resume_open(&job("j1", "completed")));
+        assert!(!resume_open(&job("j1", "open")));
+    }
+
+    #[test]
+    fn resume_draft_ok_mirrors_wire_rules() {
+        assert!(resume_draft_ok("Access restored"));
+        assert!(resume_draft_ok("  Access restored  "));
+        assert!(!resume_draft_ok(""));
+        assert!(!resume_draft_ok("no"));
+        assert!(!resume_draft_ok("  no  "));
+        assert!(resume_draft_ok(&"x".repeat(3000)));
+        assert!(!resume_draft_ok(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn visit_exception_open_only_dispatched_or_in_visit() {
+        assert!(visit_exception_open(&job("j1", "dispatched")));
+        assert!(visit_exception_open(&job("j1", "in_visit")));
+        assert!(!visit_exception_open(&job("j1", "exception")));
+        assert!(!visit_exception_open(&job("j1", "scheduled")));
+        assert!(!visit_exception_open(&job("j1", "completed")));
+        assert!(!visit_exception_open(&job("j1", "open")));
+        assert!(!visit_exception_open(&job("j1", "cancelled")));
+    }
+
+    #[test]
+    fn visit_exception_draft_ok_mirrors_wire_rules() {
+        assert!(visit_exception_draft_ok("No access to plant room"));
+        assert!(visit_exception_draft_ok("  No access to plant room  "));
+        assert!(!visit_exception_draft_ok(""));
+        assert!(!visit_exception_draft_ok("no"));
+        assert!(!visit_exception_draft_ok("  no  "));
+        assert!(visit_exception_draft_ok(&"x".repeat(3000)));
+        assert!(!visit_exception_draft_ok(&"x".repeat(3001)));
     }
 
     #[test]

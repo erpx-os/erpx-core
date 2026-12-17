@@ -464,8 +464,14 @@ pub fn access_apply_key() -> Option<String> {
     }
 }
 
-pub fn new_role_change(
+pub fn role_editable(role: &AccessRole) -> bool {
+    !role.built_in && role.id.starts_with("custom_") && role.revision >= 0
+}
+
+fn role_change(
     snapshot: &AccessSnapshot,
+    id: Option<&str>,
+    expected_version: i64,
     name: &str,
     permissions: &[String],
     scopes: &[String],
@@ -499,18 +505,56 @@ pub fn new_role_change(
         .filter(|kind| scopes.iter().any(|scope| scope == *kind))
         .map(|kind| Value::String((*kind).to_owned()))
         .collect();
-    Some(serde_json::json!({
+    let mut change = serde_json::json!({
         "operation": "role",
-        "expectedVersion": 0,
+        "expectedVersion": expected_version,
         "name": name,
         "permissions": picked,
         "scopes": picked_scopes,
         "reason": reason,
-    }))
+    });
+    if let Some(id) = id {
+        change["id"] = Value::String(id.to_owned());
+    }
+    Some(change)
 }
 
-pub fn new_grant_change(
+pub fn new_role_change(
     snapshot: &AccessSnapshot,
+    name: &str,
+    permissions: &[String],
+    scopes: &[String],
+    reason: &str,
+) -> Option<Value> {
+    role_change(snapshot, None, 0, name, permissions, scopes, reason)
+}
+
+pub fn new_role_edit_change(
+    snapshot: &AccessSnapshot,
+    role_id: &str,
+    name: &str,
+    permissions: &[String],
+    scopes: &[String],
+    reason: &str,
+) -> Option<Value> {
+    let role = snapshot.roles.iter().find(|row| row.id == role_id)?;
+    if !role_editable(role) {
+        return None;
+    }
+    role_change(
+        snapshot,
+        Some(role_id),
+        role.revision,
+        name,
+        permissions,
+        scopes,
+        reason,
+    )
+}
+
+fn subject_access_change(
+    snapshot: &AccessSnapshot,
+    operation: &str,
     subject_id: &str,
     role_id: &str,
     scope_kind: &str,
@@ -529,7 +573,12 @@ pub fn new_grant_change(
         return None;
     }
     let subject = snapshot.subjects.iter().find(|row| row.id == subject_id)?;
-    if !subject.has_user || subject.status == "suspended" {
+    let account_ready = if operation == "invite" {
+        !subject.has_user && !subject.email.trim().is_empty()
+    } else {
+        subject.has_user
+    };
+    if !account_ready || subject.status == "suspended" {
         return None;
     }
     if subject.kind == "internal" && subject.status != "active" {
@@ -559,7 +608,7 @@ pub fn new_grant_change(
         return None;
     }
     Some(serde_json::json!({
-        "operation": "grant",
+        "operation": operation,
         "subjectId": subject_id,
         "roleId": role_id,
         "scopeKind": scope_kind,
@@ -567,6 +616,48 @@ pub fn new_grant_change(
         "validUntil": valid_until,
         "reason": reason,
     }))
+}
+
+pub fn new_grant_change(
+    snapshot: &AccessSnapshot,
+    subject_id: &str,
+    role_id: &str,
+    scope_kind: &str,
+    scope_node_id: Option<&str>,
+    valid_until: i64,
+    reason: &str,
+) -> Option<Value> {
+    subject_access_change(
+        snapshot,
+        "grant",
+        subject_id,
+        role_id,
+        scope_kind,
+        scope_node_id,
+        valid_until,
+        reason,
+    )
+}
+
+pub fn new_invite_change(
+    snapshot: &AccessSnapshot,
+    subject_id: &str,
+    role_id: &str,
+    scope_kind: &str,
+    scope_node_id: Option<&str>,
+    valid_until: i64,
+    reason: &str,
+) -> Option<Value> {
+    subject_access_change(
+        snapshot,
+        "invite",
+        subject_id,
+        role_id,
+        scope_kind,
+        scope_node_id,
+        valid_until,
+        reason,
+    )
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -901,7 +992,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     fn preview_access_change<'a>(&'a self, change: &'a Value) -> Fut<'a, AccessPreview> {
         Box::pin(async move {
             let operation = change.get("operation").and_then(Value::as_str);
-            if !change.is_object() || !matches!(operation, Some("role" | "grant")) {
+            if !change.is_object() || !matches!(operation, Some("role" | "grant" | "invite")) {
                 return Err(ItError::Invalid("reviewed change is invalid".into()));
             }
             let body = serde_json::json!({ "change": change }).to_string();
@@ -1055,6 +1146,14 @@ mod access_tests {
                     status: "active".to_owned(),
                     has_user: false,
                 },
+                AccessSubject {
+                    id: "employee:p-3".to_owned(),
+                    name: "Cyd".to_owned(),
+                    email: "cyd@example.test".to_owned(),
+                    kind: "internal".to_owned(),
+                    status: "active".to_owned(),
+                    has_user: false,
+                },
             ],
             roles: vec![AccessRole {
                 id: "custom_read".to_owned(),
@@ -1141,6 +1240,84 @@ mod access_tests {
     }
 
     #[test]
+    fn role_edit_change_is_fail_closed() {
+        let snap = snapshot();
+        let change = new_role_edit_change(
+            &snap,
+            "custom_read",
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .expect("valid role edit");
+        assert_eq!(change["operation"], "role");
+        assert_eq!(change["id"], "custom_read");
+        assert_eq!(change["expectedVersion"], 2);
+        let created = new_role_change(
+            &snap,
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .expect("valid role create");
+        assert!(created.get("id").is_none());
+        assert_eq!(created["expectedVersion"], 0);
+        assert!(new_role_edit_change(
+            &snap,
+            "missing_role",
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .is_none());
+        let mut built = snapshot();
+        built.roles[0].built_in = true;
+        assert!(new_role_edit_change(
+            &built,
+            "custom_read",
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .is_none());
+        let mut prefixed = snapshot();
+        prefixed.roles[0].id = "reader".to_owned();
+        assert!(new_role_edit_change(
+            &prefixed,
+            "reader",
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .is_none());
+        assert!(new_role_edit_change(
+            &snap,
+            "custom_read",
+            "Support reader",
+            &texts(&["company.owner"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .is_none());
+        let mut denied = snapshot();
+        denied.can_apply = false;
+        assert!(new_role_edit_change(
+            &denied,
+            "custom_read",
+            "Support reader",
+            &texts(&["module.collaboration.read"]),
+            &texts(&["holding"]),
+            "Cover team inbox",
+        )
+        .is_none());
+    }
+
+    #[test]
     fn grant_change_is_fail_closed() {
         let snap = snapshot();
         let change = new_grant_change(
@@ -1195,6 +1372,74 @@ mod access_tests {
             "Join support rota",
         )
         .is_none());
+    }
+
+    #[test]
+    fn invite_change_is_fail_closed() {
+        let snap = snapshot();
+        assert!(new_invite_change(
+            &snap,
+            "employee:p-3",
+            "custom_read",
+            "branch",
+            Some("branch-1"),
+            1_800_000_000_000,
+            "Join support rota",
+        )
+        .is_none());
+        let change = new_invite_change(
+            &snap,
+            "employee:p-3",
+            "custom_read",
+            "holding",
+            None,
+            1_800_000_000_000,
+            "Join support rota",
+        )
+        .expect("valid invite change");
+        assert_eq!(change["operation"], "invite");
+        assert_eq!(change["subjectId"], "employee:p-3");
+        assert!(new_invite_change(
+            &snap,
+            "employee:p-1",
+            "custom_read",
+            "holding",
+            None,
+            1_800_000_000_000,
+            "Join support rota",
+        )
+        .is_none());
+        assert!(new_invite_change(
+            &snap,
+            "employee:p-2",
+            "custom_read",
+            "holding",
+            None,
+            1_800_000_000_000,
+            "Join support rota",
+        )
+        .is_none());
+        assert!(new_invite_change(
+            &snap,
+            "employee:p-3",
+            "custom_read",
+            "holding",
+            None,
+            1_900_000_000_001,
+            "Join support rota",
+        )
+        .is_none());
+        assert!(new_grant_change(
+            &snap,
+            "employee:p-3",
+            "custom_read",
+            "holding",
+            None,
+            1_800_000_000_000,
+            "Join support rota",
+        )
+        .is_none());
+        let _ = change;
     }
 
     #[test]

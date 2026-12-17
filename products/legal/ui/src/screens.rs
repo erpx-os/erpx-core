@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CONTRACT_FILTERS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage, checked_reason,
-    filter_state, next_states,
+    CONTRACT_FILTERS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    assignable_state, checked_owner, checked_reason, filter_state, next_states,
 };
 
 const CSS: &str = include_str!("legal.css");
@@ -132,7 +132,35 @@ pub fn deadline_rows(pages: &[RecordPage]) -> Vec<LegalRecord> {
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.id.cmp(&right.id))
     });
+    rows.dedup_by(|left, right| left.kind == right.kind && left.id == right.id);
     rows
+}
+
+pub fn deadline_page_ok(page: &RecordPage, kind: &str, want: i64) -> bool {
+    want >= 1
+        && page.page == want
+        && page.total >= 0
+        && page.items.iter().all(|record| record.kind == kind)
+}
+
+fn board_pager(label: &str, page: &RecordPage, prev: Callback<()>, next: Callback<()>) -> Element {
+    rsx! {
+        div { class: "leg-pager", aria_label: "{label} pages",
+            button {
+                class: "leg-btn leg-btn-ghost",
+                disabled: page.page <= 1,
+                onclick: move |_| prev.call(()),
+                "Previous"
+            }
+            span { class: "leg-muted", "{label} page {page.page} · {page.total} total" }
+            button {
+                class: "leg-btn leg-btn-ghost",
+                disabled: !page.has_more,
+                onclick: move |_| next.call(()),
+                "Next"
+            }
+        }
+    }
 }
 
 fn picked_is(want: &Option<(String, String)>, kind: &str, id: &str) -> bool {
@@ -512,6 +540,292 @@ fn transition_form(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AssignRequest {
+    kind: String,
+    id: String,
+    owner: String,
+    reason: String,
+}
+
+#[component]
+fn AssignForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    assign_form(port.0, detail, on_saved)
+}
+
+fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut owner = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<AssignRequest>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p
+                    .assign_kind(&request.kind, &request.id, &request.owner, &request.reason)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let assignable = assignable_state(&record.state);
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.id == record.id && done.id == record.id && done.owner_id == request.owner =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request)) if request.id == record.id => {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let open_now = open.read().clone();
+    let owner_now = owner.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current.as_ref().is_some_and(|facts| facts.can_edit);
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some((check_kind.clone(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        owner.set(String::new());
+        reason.set(String::new());
+        want_facts.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let current_owner = record.owner_id.clone();
+    rsx! {
+        div { class: "leg-transition", aria_label: "Change record owner",
+            h3 { class: "leg-h3", "Owner" }
+            if !assignable {
+                p { class: "leg-muted", role: "status", "Reopen this record before changing its owner." }
+            }
+            if assignable && receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Currently owned by {record.owner_id}. Hand this record to another active person when its deadline needs a new owner. Your permission is checked again when it is recorded." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_facts.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut f = facts;
+                        f.restart();
+                    },
+                    "Change owner…"
+                }
+            }
+            if assignable && receipt.is_none() && open_now {
+                if let Some(error) = &facts_error {
+                    {fail_block(error, retry_facts)}
+                }
+                if facts_error.is_none() && facts_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if facts_error.is_none() && !facts_waiting && facts_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before changing its owner." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this record, but your role cannot change its owner." }
+                }
+                if editable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_submit.call(()),
+                                    "Try again"
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "New owner"
+                        input {
+                            class: "leg-input",
+                            type: "text",
+                            value: "{owner_now}",
+                            oninput: move |event| owner.set(event.value()),
+                        }
+                    }
+                    p { class: "leg-muted", "Enter the user ID of an active person in this company. They gain edit access to this record." }
+                    label { class: "leg-form-label",
+                        "Reason"
+                        textarea {
+                            class: "leg-input",
+                            rows: 3,
+                            value: "{reason_now}",
+                            oninput: move |event| reason.set(event.value()),
+                        }
+                    }
+                    p { class: "leg-muted", "A reason of at least 3 characters is recorded with the change." }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                let picked = owner.read().clone();
+                                let text = reason.read().clone();
+                                match checked_owner(&picked) {
+                                    None => validation.set(Some(
+                                        "Choose an active person to own this record.".to_owned(),
+                                    )),
+                                    Some(clean_owner)
+                                        if clean_owner == current_owner.trim() =>
+                                    {
+                                        validation.set(Some(
+                                            "This record is already owned by that person."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    Some(clean_owner) => match checked_reason(&text) {
+                                        None => validation.set(Some(
+                                            "Record a reason of at least 3 characters (at most 4000)."
+                                                .to_owned(),
+                                        )),
+                                        Some(clean_reason) => {
+                                            validation.set(None);
+                                            intent.set(Some(AssignRequest {
+                                                kind: submit_kind.clone(),
+                                                id: submit_id.clone(),
+                                                owner: clean_owner,
+                                                reason: clean_reason,
+                                            }));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    },
+                                }
+                            },
+                            if submitting { "Recording…" } else { "Record owner change" }
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Owner change recorded" }
+                    p { class: "leg-muted", "{kind_name(&record.kind)} {done.id} is now owned by {done.owner_id} (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn detail_block(detail: &LegalDetail) -> Element {
     let record = &detail.record;
     rsx! {
@@ -631,6 +945,11 @@ fn record_detail(
                     View::Ready(Some(detail)) => rsx! {
                         {detail_block(detail)}
                         TransitionForm {
+                            port: FormPort(port.clone()),
+                            detail: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        AssignForm {
                             port: FormPort(port.clone()),
                             detail: detail.clone(),
                             on_saved: refresh_record,
@@ -851,6 +1170,11 @@ fn record_list(
                                 detail: detail.clone(),
                                 on_saved: refresh_all,
                             }
+                            AssignForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
                         },
                         View::Ready(None) => not_found(&missing),
                     }
@@ -862,20 +1186,32 @@ fn record_list(
 
 #[allow(non_snake_case)]
 pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut matter_page = use_signal(|| 1i64);
+    let mut contract_page = use_signal(|| 1i64);
+    let mut request_page = use_signal(|| 1i64);
     let first = port.clone();
     let matters = use_resource(move || {
         let p = first.clone();
-        async move { p.list_kind("matter", 1).await }
+        async move {
+            let page = matter_page.read().clone();
+            p.list_kind("matter", page).await
+        }
     });
     let second = port.clone();
     let contracts = use_resource(move || {
         let p = second.clone();
-        async move { p.list_kind("contract", 1).await }
+        async move {
+            let page = contract_page.read().clone();
+            p.list_kind("contract", page).await
+        }
     });
     let third = port.clone();
     let requests = use_resource(move || {
         let p = third.clone();
-        async move { p.list_kind("request", 1).await }
+        async move {
+            let page = request_page.read().clone();
+            p.list_kind("request", page).await
+        }
     });
     let mut picked = use_signal(|| None::<(String, String)>);
     let fourth = port.clone();
@@ -889,16 +1225,30 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let matter_want = matter_page.read().clone();
+    let contract_want = contract_page.read().clone();
+    let request_want = request_page.read().clone();
     let got_matters = matters.read();
     let got_contracts = contracts.read();
     let got_requests = requests.read();
     let waiting = (*got_matters).is_none()
         || (*got_contracts).is_none()
         || (*got_requests).is_none();
-    let mut pages: Vec<RecordPage> = Vec::new();
+    let mut matter_shown: Option<RecordPage> = None;
+    let mut contract_shown: Option<RecordPage> = None;
+    let mut request_shown: Option<RecordPage> = None;
     let mut board_error: Option<LegalError> = None;
     match view((*got_matters).as_ref()) {
-        View::Ready(page) => pages.push(page.clone()),
+        View::Ready(page) if deadline_page_ok(page, "matter", matter_want) => {
+            matter_shown = Some(page.clone());
+        }
+        View::Ready(_) => {
+            if board_error.is_none() {
+                board_error = Some(LegalError::Unavailable(
+                    "A Legal list returned a different page than requested. Try again.".into(),
+                ));
+            }
+        }
         View::Fail(error) => {
             if board_error.is_none() {
                 board_error = Some(error.clone());
@@ -907,7 +1257,16 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         View::Wait => {}
     }
     match view((*got_contracts).as_ref()) {
-        View::Ready(page) => pages.push(page.clone()),
+        View::Ready(page) if deadline_page_ok(page, "contract", contract_want) => {
+            contract_shown = Some(page.clone());
+        }
+        View::Ready(_) => {
+            if board_error.is_none() {
+                board_error = Some(LegalError::Unavailable(
+                    "A Legal list returned a different page than requested. Try again.".into(),
+                ));
+            }
+        }
         View::Fail(error) => {
             if board_error.is_none() {
                 board_error = Some(error.clone());
@@ -916,7 +1275,16 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         View::Wait => {}
     }
     match view((*got_requests).as_ref()) {
-        View::Ready(page) => pages.push(page.clone()),
+        View::Ready(page) if deadline_page_ok(page, "request", request_want) => {
+            request_shown = Some(page.clone());
+        }
+        View::Ready(_) => {
+            if board_error.is_none() {
+                board_error = Some(LegalError::Unavailable(
+                    "A Legal list returned a different page than requested. Try again.".into(),
+                ));
+            }
+        }
         View::Fail(error) => {
             if board_error.is_none() {
                 board_error = Some(error.clone());
@@ -924,6 +1292,14 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         }
         View::Wait => {}
     }
+    let pages: Vec<RecordPage> = [
+        matter_shown.clone(),
+        contract_shown.clone(),
+        request_shown.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let rows = if waiting || board_error.is_some() {
         Vec::new()
     } else {
@@ -953,6 +1329,52 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         let mut d = record;
         d.restart();
     });
+    let board_ready = !waiting && board_error.is_none();
+    let matter_more = matter_shown
+        .as_ref()
+        .is_some_and(|page| page.has_more);
+    let contract_more = contract_shown
+        .as_ref()
+        .is_some_and(|page| page.has_more);
+    let request_more = request_shown
+        .as_ref()
+        .is_some_and(|page| page.has_more);
+    let matter_prev = Callback::new(move |_: ()| {
+        let now = matter_page.read().clone();
+        matter_page.set((now - 1).max(1));
+        picked.set(None);
+    });
+    let matter_next = Callback::new(move |_: ()| {
+        if matter_more {
+            let now = matter_page.read().clone();
+            matter_page.set(now.saturating_add(1).min(100_000));
+            picked.set(None);
+        }
+    });
+    let contract_prev = Callback::new(move |_: ()| {
+        let now = contract_page.read().clone();
+        contract_page.set((now - 1).max(1));
+        picked.set(None);
+    });
+    let contract_next = Callback::new(move |_: ()| {
+        if contract_more {
+            let now = contract_page.read().clone();
+            contract_page.set(now.saturating_add(1).min(100_000));
+            picked.set(None);
+        }
+    });
+    let request_prev = Callback::new(move |_: ()| {
+        let now = request_page.read().clone();
+        request_page.set((now - 1).max(1));
+        picked.set(None);
+    });
+    let request_next = Callback::new(move |_: ()| {
+        if request_more {
+            let now = request_page.read().clone();
+            request_page.set(now.saturating_add(1).min(100_000));
+            picked.set(None);
+        }
+    });
     let (detail_name, detail_id, detail_missing) = match &want {
         Some((kind, id)) => (
             kind_name(kind).to_owned(),
@@ -967,7 +1389,7 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             {head("Deadlines", &holding_slug)}
             section { class: "leg-card", aria_label: "Legal deadlines",
                 h2 { class: "leg-h2", "Deadlines" }
-                p { class: "leg-muted", "Soonest due dates across matters, contracts and requests from the first page of each list." }
+                p { class: "leg-muted", "Soonest due dates across matters, contracts and requests. Page each list separately below; the board shows a new page only when every list has loaded the page you asked for." }
                 if waiting {
                     p { class: "leg-muted", "Loading…" }
                 }
@@ -995,6 +1417,17 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
+                if board_ready {
+                    if let Some(page) = &matter_shown {
+                        {board_pager("Matters", page, matter_prev, matter_next)}
+                    }
+                    if let Some(page) = &contract_shown {
+                        {board_pager("Contracts", page, contract_prev, contract_next)}
+                    }
+                    if let Some(page) = &request_shown {
+                        {board_pager("Requests", page, request_prev, request_next)}
+                    }
+                }
             }
             if want.is_some() {
                 section { class: "leg-card", aria_label: "{detail_name} record",
@@ -1005,6 +1438,11 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         View::Ready(Some(detail)) => rsx! {
                             {detail_block(detail)}
                             TransitionForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            AssignForm {
                                 port: FormPort(port.clone()),
                                 detail: detail.clone(),
                                 on_saved: refresh_all,

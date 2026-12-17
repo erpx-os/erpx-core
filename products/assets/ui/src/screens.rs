@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Asset, AssetDetailView, AssetPage, AssetsError, AssetsPort, PlaceRequest, RetireRequest,
-    Work, WorkPage,
+    Asset, AssetDetailView, AssetPage, AssetsError, AssetsPort, ConditionRequest, FinanceOption,
+    LinkFinanceRequest, PlaceRequest, RetireRequest, Work, WorkPage,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -329,6 +329,100 @@ pub fn retire_key() -> Option<String> {
     }
 }
 
+pub fn condition_blocker(view: &AssetDetailView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to record condition in this workspace.".to_owned(),
+        );
+    }
+    if view.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if view.asset.state == "retired" {
+        return Some("A retired asset cannot receive a current condition.".to_owned());
+    }
+    None
+}
+
+pub fn condition_input_error(condition: &str, reason: &str) -> Option<&'static str> {
+    if !matches!(condition, "good" | "degraded" | "unsafe") {
+        Some("Choose a condition.")
+    } else if !(3..=2000).contains(&reason.trim().chars().count()) {
+        Some("Enter a reason between 3 and 2000 characters.")
+    } else {
+        None
+    }
+}
+
+pub fn condition_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-condition-{nonce}"))
+    } else {
+        None
+    }
+}
+
+pub fn finance_candidate<'a>(
+    view: &'a AssetDetailView,
+    finance_asset_id: &str,
+) -> Option<&'a FinanceOption> {
+    view.finance_options
+        .iter()
+        .find(|option| option.id == finance_asset_id)
+}
+
+fn finance_label(option: &FinanceOption) -> String {
+    join_bits(&[&option.asset_number, &option.name, &option.currency])
+}
+
+pub fn link_blocker(view: &AssetDetailView) -> Option<String> {
+    if !view.can_link_finance {
+        return Some(
+            "You don't have permission to link a Finance asset in this workspace.".to_owned(),
+        );
+    }
+    if view.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if !view.finance_asset_id.trim().is_empty() {
+        return Some("The recorded Finance asset cannot be replaced.".to_owned());
+    }
+    if view.finance_options.is_empty() {
+        return Some("No recognized Finance asset is available to link.".to_owned());
+    }
+    None
+}
+
+pub fn link_input_error(
+    finance_asset_id: &str,
+    finance_asset_version: i64,
+    reason: &str,
+) -> Option<&'static str> {
+    if finance_asset_id.trim().is_empty() || finance_asset_version < 1 {
+        Some("Choose a Finance asset.")
+    } else if !(3..=2000).contains(&reason.trim().chars().count()) {
+        Some("Enter a reason between 3 and 2000 characters.")
+    } else {
+        None
+    }
+}
+
+pub fn link_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-link-finance-{nonce}"))
+    } else {
+        None
+    }
+}
+
 pub fn custody_row(asset: &Asset) -> Row {
     let label = custody_label(asset);
     Row {
@@ -440,6 +534,11 @@ fn custody_detail_view(view: &AssetDetailView) -> Element {
     } else {
         "Not named on this record"
     };
+    let finance = if view.finance_asset_id.trim().is_empty() {
+        "Not linked"
+    } else {
+        view.finance_asset_id.trim()
+    };
     let placed = if asset.placement.trim().is_empty() {
         "Not placed"
     } else {
@@ -456,6 +555,7 @@ fn custody_detail_view(view: &AssetDetailView) -> Element {
                 div { class: "ast-field", dt { "Custodian" } dd { "{who}" } }
                 div { class: "ast-field", dt { "Placement" } dd { "{placed}" } }
                 div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
+                div { class: "ast-field", dt { "Finance asset" } dd { "{finance}" } }
                 div { class: "ast-field", dt { "Version" } dd { "{view.version}" } }
             }
         }
@@ -873,6 +973,384 @@ fn RetireCustody(
     }
 }
 
+#[component]
+fn ConditionCustodyPanel(
+    port: AssignPort,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    ConditionCustody(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn ConditionCustody(
+    port: Arc<dyn AssetsPort>,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let initial = if matches!(view.asset.condition.as_str(), "good" | "degraded" | "unsafe") {
+        view.asset.condition.clone()
+    } else {
+        "good".to_owned()
+    };
+    let mut condition = use_signal(move || initial.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<ConditionRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.asset.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.record_condition(&submit_id, &request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let condition_now = condition.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = condition_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Record condition",
+                h3 { class: "ast-h3", "Record condition" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Record condition",
+            h3 { class: "ast-h3", "Record condition" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Condition recorded" }
+                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}). Reload to review the updated record." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Recording condition updates this asset's condition without changing its custodian or placement. Marking an asset unsafe blocks custody assignment until its condition is resolved. Your permission is checked again when it is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-condition",
+                    "Condition"
+                    select {
+                        id: "ast-condition",
+                        class: "ast-input",
+                        value: "{condition_now}",
+                        onchange: move |event| condition.set(event.value()),
+                        option { value: "good", "Good" }
+                        option { value: "degraded", "Degraded" }
+                        option { value: "unsafe", "Unsafe" }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-condition-reason",
+                    "Reason and evidence"
+                    textarea {
+                        id: "ast-condition-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let condition_text = condition.read().clone();
+                        let reason_text = reason.read().clone();
+                        let trimmed = reason_text.trim().to_owned();
+                        match condition_input_error(&condition_text, &reason_text) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                if let Some(held) = intent.read().clone() {
+                                    if held.condition != condition_text
+                                        || held.reason.trim() != trimmed
+                                        || held.expected_version != view_for_submit.version
+                                    {
+                                        validation.set(Some(
+                                            "Retry the submitted condition change first, or refresh the record to start again.".to_owned(),
+                                        ));
+                                    } else {
+                                        validation.set(None);
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                } else {
+                                    match condition_key() {
+                                        Some(key) => {
+                                            validation.set(None);
+                                            intent.set(Some(ConditionRequest {
+                                                expected_version: view_for_submit.version,
+                                                condition: condition_text,
+                                                reason: trimmed,
+                                                idempotency_key: key,
+                                            }));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        None => validation.set(Some(
+                                            "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
+                                        )),
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "Record condition" }
+                }
+            }
+        }
+    }
+}
+
+
+#[component]
+fn LinkCustodyPanel(
+    port: AssignPort,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    LinkCustody(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn LinkCustody(
+    port: Arc<dyn AssetsPort>,
+    view: AssetDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut finance = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<LinkFinanceRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.asset.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.link_finance(&submit_id, &request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let finance_now = finance.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        finance.set(String::new());
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = link_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Link Finance asset",
+                h3 { class: "ast-h3", "Link Finance asset" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Link Finance asset",
+            h3 { class: "ast-h3", "Link Finance asset" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Finance asset linked" }
+                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}). Reload to review the updated record." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Linking records a recognized Finance asset against this physical asset. The recorded Finance asset cannot be replaced. Your permission is checked again when it is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-finance-asset",
+                    "Finance asset"
+                    select {
+                        id: "ast-finance-asset",
+                        class: "ast-input",
+                        value: "{finance_now}",
+                        onchange: move |event| finance.set(event.value()),
+                        option { value: "", "Choose a Finance asset" }
+                        for option in view.finance_options.clone() {
+                            option { key: "{option.id}", value: "{option.id}", "{finance_label(&option)}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-link-reason",
+                    "Reason and evidence"
+                    textarea {
+                        id: "ast-link-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let finance_text = finance.read().clone();
+                        let reason_text = reason.read().clone();
+                        let trimmed = reason_text.trim().to_owned();
+                        let candidate = finance_candidate(&view_for_submit, &finance_text);
+                        let candidate_id = candidate
+                            .map(|option| option.id.clone())
+                            .unwrap_or_default();
+                        let candidate_version =
+                            candidate.map(|option| option.version).unwrap_or(0);
+                        match link_input_error(&candidate_id, candidate_version, &reason_text) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                if let Some(held) = intent.read().clone() {
+                                    if held.finance_asset_id != candidate_id
+                                        || held.finance_asset_version != candidate_version
+                                        || held.reason.trim() != trimmed
+                                        || held.expected_version != view_for_submit.version
+                                    {
+                                        validation.set(Some(
+                                            "Retry the submitted Finance link first, or refresh the record to start again.".to_owned(),
+                                        ));
+                                    } else {
+                                        validation.set(None);
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                } else {
+                                    match link_key() {
+                                        Some(key) => {
+                                            validation.set(None);
+                                            intent.set(Some(LinkFinanceRequest {
+                                                expected_version: view_for_submit.version,
+                                                finance_asset_id: candidate_id,
+                                                finance_asset_version: candidate_version,
+                                                reason: trimmed,
+                                                idempotency_key: key,
+                                            }));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        None => validation.set(Some(
+                                            "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
+                                        )),
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "Link Finance asset" }
+                }
+            }
+        }
+    }
+}
+
 fn work_detail(work: &Work) -> Element {
     let asset_label = join_bits(&[&work.asset_code, &work.asset_name]);
     rsx! {
@@ -1176,6 +1654,18 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 view: detail.clone(),
                                 on_saved: refresh_record,
                             }
+                            ConditionCustodyPanel {
+                                key: "condition-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            LinkCustodyPanel {
+                                key: "link-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
                             RetireCustodyPanel {
                                 key: "retire-request-{detail.asset.id}",
                                 port: AssignPort(assign_port.clone()),
@@ -1237,6 +1727,18 @@ pub fn AssetRecord(
                         {asset_detail_view(detail)}
                         AssignCustodyPanel {
                             key: "assign-{detail.asset.id}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        ConditionCustodyPanel {
+                            key: "condition-{detail.asset.id}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        LinkCustodyPanel {
+                            key: "link-{detail.asset.id}",
                             port: AssignPort(assign_port.clone()),
                             view: detail.clone(),
                             on_saved: refresh_record,

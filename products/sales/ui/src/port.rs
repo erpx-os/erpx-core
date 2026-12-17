@@ -2,8 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
+use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +102,20 @@ pub struct ReserveReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulfillReceipt {
+    pub id: String,
+    pub fulfillment_id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoiceReceipt {
+    pub id: String,
+    pub invoice_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
     NotFound,
@@ -173,6 +187,35 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "stock reservation is not available from this source".into(),
+            ))
+        })
+    }
+    fn complete_service<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _date: &'a str,
+        _evidence_note: &'a str,
+        _lines: &'a [(String, i64)],
+        _key: &'a str,
+    ) -> Fut<'a, FulfillReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "service completion is not available from this source".into(),
+            ))
+        })
+    }
+    fn invoice_fulfillment<'a>(
+        &'a self,
+        _fulfillment_id: &'a str,
+        _expected_version: i64,
+        _date: &'a str,
+        _due_date: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, InvoiceReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "fulfillment invoicing is not available from this source".into(),
             ))
         })
     }
@@ -496,7 +539,9 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
         note: opt_text(row, "note").ok_or_else(bad)?,
         subtotal_minor: order_subtotal,
         tax_minor: order_tax,
-        discount_approval_required: row.get("discount_approval_required").and_then(Value::as_i64)
+        discount_approval_required: row
+            .get("discount_approval_required")
+            .and_then(Value::as_i64)
             == Some(1),
         lines,
     }))
@@ -510,7 +555,9 @@ fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
     }
     let rid = text_req(data, &["id"]).ok_or_else(bad)?;
     if rid != id {
-        return Err(SalesError::Unavailable("transition receipt id mismatch".into()));
+        return Err(SalesError::Unavailable(
+            "transition receipt id mismatch".into(),
+        ));
     }
     let state = text_req(data, &["state"]).ok_or_else(bad)?;
     if !matches!(
@@ -542,6 +589,38 @@ fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
         version,
         sales_id,
     })
+}
+
+pub(crate) fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = value[0..4].parse::<i32>().ok();
+    let month = value[5..7].parse::<u32>().ok();
+    let day = value[8..10].parse::<u32>().ok();
+    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= days
 }
 
 fn seg_ok(value: &str) -> bool {
@@ -581,17 +660,73 @@ fn reserve_receipt_of(
         ));
     }
     let version = num_req(data, "version").ok_or_else(bad)?;
-    let want = expected_version
-        .checked_add(1)
-        .ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
     if version != want {
         return Err(SalesError::Unavailable(
             "reservation receipt version mismatch".into(),
         ));
     }
-    Ok(ReserveReceipt {
+    Ok(ReserveReceipt { id: rid, version })
+}
+
+fn fulfill_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<FulfillReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed fulfillment receipt".into());
+    let row = data.as_object().ok_or_else(bad)?;
+    if row.len() != 4 {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id || rid.len() > 200 {
+        return Err(SalesError::Unavailable(
+            "fulfillment receipt id mismatch".into(),
+        ));
+    }
+    let fulfillment_id = text_req(data, &["fulfillmentId"]).ok_or_else(bad)?;
+    if fulfillment_id.len() > 200 {
+        return Err(bad());
+    }
+    let state = text_req(data, &["state"]).ok_or_else(bad)?;
+    if !matches!(state.as_str(), "partially_fulfilled" | "fulfilled") {
+        return Err(bad());
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version.checked_add(1).ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "fulfillment receipt version mismatch".into(),
+        ));
+    }
+    Ok(FulfillReceipt {
         id: rid,
+        fulfillment_id,
         version,
+        state,
+    })
+}
+
+fn invoice_receipt_of(data: &Value, key: &str) -> Result<InvoiceReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed invoice receipt".into());
+    let row = data.as_object().ok_or_else(bad)?;
+    if row.len() != 2 {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid.len() > 200 {
+        return Err(bad());
+    }
+    let invoice_id = text_req(data, &["invoiceId"]).ok_or_else(bad)?;
+    if invoice_id != format!("invoice-{key}") {
+        return Err(SalesError::Unavailable(
+            "invoice receipt id mismatch".into(),
+        ));
+    }
+    Ok(InvoiceReceipt {
+        id: rid,
+        invoice_id,
     })
 }
 
@@ -675,10 +810,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     }
 
     fn get_quote_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
-        Box::pin(async move {
-            self.get_detail(id, "quote", "quote id is required")
-                .await
-        })
+        Box::pin(async move { self.get_detail(id, "quote", "quote id is required").await })
     }
 
     fn get_order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Detail>> {
@@ -812,6 +944,127 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             reserve_receipt_of(&data_of(&reply.body)?, id, expected_version)
+        })
+    }
+
+    fn complete_service<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        date: &'a str,
+        evidence_note: &'a str,
+        lines: &'a [(String, i64)],
+        key: &'a str,
+    ) -> Fut<'a, FulfillReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid sales order id".into()));
+            }
+            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let date = date.trim();
+            if !valid_date(date) {
+                return Err(SalesError::Invalid(
+                    "Use a completion date (YYYY-MM-DD).".into(),
+                ));
+            }
+            let note = evidence_note.trim();
+            if !(3..=1000).contains(&note.chars().count()) {
+                return Err(SalesError::Invalid(
+                    "Describe the service completed and who confirmed it (3 to 1,000 characters)."
+                        .into(),
+                ));
+            }
+            if lines.is_empty() || lines.len() > 20 {
+                return Err(SalesError::Invalid(
+                    "complete at least one service line".into(),
+                ));
+            }
+            let mut wire_lines = Vec::with_capacity(lines.len());
+            for (line_id, quantity_milli) in lines {
+                if line_id.is_empty() || line_id.len() > 200 || *quantity_milli <= 0 {
+                    return Err(SalesError::Invalid("invalid service line quantity".into()));
+                }
+                wire_lines.push(serde_json::json!({
+                    "lineId": line_id,
+                    "quantity": qty_milli_text(*quantity_milli),
+                }));
+            }
+            let body = serde_json::json!({
+                "completionMode": "service",
+                "expectedVersion": expected_version,
+                "date": date,
+                "evidenceNote": note,
+                "lines": wire_lines,
+            });
+            let suffix = format!("/commerce/orders/{}/fulfill", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version)
+        })
+    }
+
+    fn invoice_fulfillment<'a>(
+        &'a self,
+        fulfillment_id: &'a str,
+        expected_version: i64,
+        date: &'a str,
+        due_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InvoiceReceipt> {
+        Box::pin(async move {
+            if fulfillment_id.is_empty() {
+                return Err(SalesError::Invalid("fulfillment id is required".into()));
+            }
+            if !seg_ok(fulfillment_id) {
+                return Err(SalesError::Invalid("invalid fulfillment id".into()));
+            }
+            if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let date = date.trim();
+            if !valid_date(date) {
+                return Err(SalesError::Invalid(
+                    "Use an invoice date (YYYY-MM-DD).".into(),
+                ));
+            }
+            let due_date = due_date.trim();
+            if !valid_date(due_date) || due_date < date {
+                return Err(SalesError::Invalid(
+                    "Use a due date on or after the invoice date.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "date": date,
+                "dueDate": due_date,
+            });
+            let suffix = format!("/commerce/fulfillments/{}/invoice", escape(fulfillment_id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            invoice_receipt_of(&data_of(&reply.body)?, key)
         })
     }
 }

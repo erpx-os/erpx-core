@@ -16,23 +16,23 @@
 .fin-row-title{display:block;font-weight:600}
 .fin-row-sub{display:block;font-size:13px;color:#62748a}
 .fin-row-amount{font-variant-numeric:tabular-nums;white-space:nowrap}
-.fin-btn{background:#1d5fb8;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}
-.fin-btn-danger{background:#b3261e;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px}
+.fin-btn{background:#1d5fb8;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px;min-height:44px}
+.fin-btn-danger{background:#b3261e;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font-size:14px;min-height:44px}
 .fin-btn:disabled,.fin-btn-danger:disabled{opacity:.6;cursor:wait}
 .fin-void{margin-top:16px;padding-top:16px;border-top:1px solid #e6ecf2}
 .fin-void-title{font-weight:650;margin:0 0 8px}
 .fin-void-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .fin-void-fail{margin-top:12px}
-.fin-btn-ghost{background:none;color:#1d5fb8;border:1px solid #b9cbdf}
+.fin-btn-ghost{background:none;color:#1d5fb8;border:1px solid #b9cbdf;min-height:44px}
 .fin-error{color:#b3261e;font-size:14px}
 .fin-empty,.fin-signin,.fin-load-error{padding:16px 0}
 .fin-empty-title,.fin-signin-title{font-weight:650;margin:0 0 6px}
 .fin-fields{margin:0}
 .fin-field{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid #e6ecf2;font-size:14px}
 .fin-field dt{color:#62748a}
-.fin-field dd{margin:0;font-variant-numeric:tabular-nums}
+.fin-field dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .fin-lines-wrap{overflow-x:auto;margin-top:16px}
-.fin-lines{width:100%;border-collapse:collapse;font-size:14px}
+.fin-lines{width:100%;min-width:560px;border-collapse:collapse;font-size:14px}
 .fin-lines th,.fin-lines td{padding:8px;border-top:1px solid #e6ecf2;text-align:left;vertical-align:top}
 .fin-lines thead th{color:#62748a;font-weight:600;border-top:0}
 .fin-lines tfoot th,.fin-lines tfoot td{font-weight:650}
@@ -41,16 +41,16 @@
 .fin-balance-ok{color:#146c2e;font-size:14px;font-weight:600;margin:12px 0 4px}
 .fin-balance-bad{color:#b3261e;font-size:14px;font-weight:600;margin:12px 0 4px}
 .fin-root button:focus-visible,.fin-root input:focus-visible,.fin-root select:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
-@media (max-width:640px){.fin-title{font-size:24px}.fin-lines{font-size:13px}}
+@media (max-width:640px){.fin-root{padding:16px 12px 40px}.fin-title{font-size:24px}.fin-lines{font-size:13px}.fin-row{flex-direction:column;align-items:flex-start;gap:4px;padding:12px 4px}.fin-row-amount{white-space:normal}.fin-field{flex-direction:column;gap:2px}.fin-void-actions{flex-direction:column;align-items:stretch}.fin-void-actions .fin-btn{width:100%}.fin-input,.fin-select{font-size:16px}.fin-check{width:24px;height:24px}.fin-line-head{gap:8px;flex-wrap:wrap}.fin-tile{padding:14px}}
 .fin-label{display:block;font-size:13px;color:#62748a;margin:12px 0 4px}
-.fin-input,.fin-select{display:block;width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;background:#fff;color:#17202b}
+.fin-input,.fin-select{display:block;width:100%;box-sizing:border-box;min-height:44px;padding:9px 10px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;background:#fff;color:#17202b}
 .fin-input:disabled,.fin-select:disabled{opacity:.6}
 .fin-form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .fin-line{border-top:1px solid #e6ecf2;padding:12px 0}
 .fin-line-head{display:flex;justify-content:space-between;align-items:center}
 .fin-line-title{font-weight:650;font-size:14px}
 .fin-line-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px}
-.fin-remove{background:none;border:1px solid #e3b3b0;color:#b3261e;border-radius:8px;padding:6px 10px;cursor:pointer}
+.fin-remove{background:none;border:1px solid #e3b3b0;color:#b3261e;border-radius:8px;padding:6px 10px;cursor:pointer;min-height:44px;min-width:44px}
 .fin-remove:disabled{opacity:.5;cursor:wait}
 .fin-totals{font-variant-numeric:tabular-nums;font-weight:650;font-size:14px;margin:12px 0 4px}
 @media (max-width:640px){.fin-form-row,.fin-line-grid{grid-template-columns:1fr}}

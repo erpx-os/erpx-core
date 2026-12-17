@@ -27,6 +27,7 @@ pub struct Milestone {
     pub version: i64,
     pub due_at: i64,
     pub owner: String,
+    pub owner_user_id: String,
     pub overdue: bool,
     pub depends_on: Vec<String>,
     pub blocked_by: Vec<String>,
@@ -91,6 +92,42 @@ pub struct TransitionReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateMilestone {
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub due_at: String,
+    pub owner_user_id: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviseMilestone {
+    pub project_id: String,
+    pub milestone_id: String,
+    pub title: String,
+    pub description: String,
+    pub due_at: String,
+    pub owner_user_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviseReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     NotFound,
@@ -141,6 +178,26 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "milestone transition is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn create_milestone<'a>(
+        &'a self,
+        _input: &'a CreateMilestone,
+    ) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "milestone create is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn revise_milestone<'a>(
+        &'a self,
+        _input: &'a ReviseMilestone,
+    ) -> Fut<'a, ReviseReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "milestone revise is unavailable".to_owned(),
             ))
         })
     }
@@ -395,7 +452,7 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
     if version < 1 {
         return Err(malformed("milestone"));
     }
-    req_nonempty(row, "owner_user_id", "milestone")?;
+    let owner_user_id = req_nonempty(row, "owner_user_id", "milestone")?;
     Ok(Milestone {
         id: req_nonempty(row, "id", "milestone")?,
         project_id: req_nonempty(row, "project_id", "milestone")?,
@@ -405,6 +462,7 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
         version,
         due_at,
         owner: owner_name_of(row)?,
+        owner_user_id,
         overdue: req_bool(row, "is_overdue", "milestone")?,
         depends_on: req_list(row, "depends_on_titles", "milestone")?,
         blocked_by: req_list(row, "blocked_by_titles", "milestone")?,
@@ -576,6 +634,280 @@ fn transition_receipt_of(
     Ok(TransitionReceipt { id, version, state })
 }
 
+
+fn digits_at(bytes: &[u8], start: usize, count: usize) -> Option<i64> {
+    let end = start.checked_add(count)?;
+    let slice = bytes.get(start..end)?;
+    let mut value = 0_i64;
+    for byte in slice {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(*byte - b'0'))?;
+    }
+    Some(value)
+}
+
+fn month_days(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn civil_days(year: i64, month: i64, day: i64) -> Option<i64> {
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(146_097);
+    let yoe = shifted.rem_euclid(146_097);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
+fn due_millis(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(&b'T') | Some(&b't'))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = digits_at(bytes, 0, 4)?;
+    let month = digits_at(bytes, 5, 2)?;
+    let day = digits_at(bytes, 8, 2)?;
+    let hour = digits_at(bytes, 11, 2)?;
+    let minute = digits_at(bytes, 14, 2)?;
+    let second = digits_at(bytes, 17, 2)?;
+    if !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || day > month_days(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut index = 19;
+    let mut millis = 0_i64;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        while bytes.get(index).is_some_and(|byte| byte.is_ascii_digit()) {
+            index += 1;
+        }
+        let count = index - start;
+        if count == 0 || count > 9 {
+            return None;
+        }
+        let fraction = digits_at(bytes, start, count)?;
+        millis = fraction * 10_i64.pow((9 - count) as u32) / 1_000_000;
+    }
+    let offset_minutes = match bytes.get(index) {
+        Some(b'Z' | b'z') => {
+            index += 1;
+            0_i64
+        }
+        Some(&sign) if sign == b'+' || sign == b'-' => {
+            let hours = digits_at(bytes, index + 1, 2)?;
+            if bytes.get(index + 3) != Some(&b':') {
+                return None;
+            }
+            let minutes = digits_at(bytes, index + 4, 2)?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            index += 6;
+            let value = hours * 60 + minutes;
+            if sign == b'+' { value } else { -value }
+        }
+        _ => return None,
+    };
+    if index != bytes.len() {
+        return None;
+    }
+    let days = civil_days(year, month, day)?;
+    let local = days
+        .checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000)?
+        .checked_add(minute * 60_000)?
+        .checked_add(second * 1_000)?
+        .checked_add(millis)?;
+    let utc = local.checked_sub(offset_minutes.checked_mul(60_000)?)?;
+    (0..=253_402_300_799_999).contains(&utc).then_some(utc)
+}
+
+pub fn validate_create(input: &CreateMilestone) -> Result<(), ProjectsError> {
+    if input.project_id.is_empty()
+        || input.project_id.chars().any(char::is_control)
+        || input.project_id.contains('/')
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the project and try again.".to_owned(),
+        ));
+    }
+    let title_len = js_trim(&input.title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a title of 2 to 200 characters.".to_owned(),
+        ));
+    }
+    if js_trim(&input.description).chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Review the milestone details.".to_owned(),
+        ));
+    }
+    if due_millis(&input.due_at).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Enter a valid due date.".to_owned(),
+        ));
+    }
+    if input.owner_user_id.is_empty()
+        || input.owner_user_id.encode_utf16().count() > 200
+        || input.owner_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a milestone owner from the project members.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    let key_len = input.key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestones and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn create_body(input: &CreateMilestone) -> String {
+    serde_json::json!({
+        "title": js_trim(&input.title),
+        "description": js_trim(&input.description),
+        "dueAt": input.due_at,
+        "ownerUserId": input.owner_user_id,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn create_receipt_of(
+    data: &Value,
+    input: &CreateMilestone,
+) -> Result<CreateReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "milestone create")?;
+    let version = req_num(data, "version", "milestone create")?;
+    if id != format!("milestone-{}", input.key) || version != 1 {
+        return Err(malformed("milestone create"));
+    }
+    Ok(CreateReceipt { id, version })
+}
+
+pub fn validate_revise(input: &ReviseMilestone) -> Result<(), ProjectsError> {
+    if input.project_id.is_empty()
+        || input.milestone_id.is_empty()
+        || input.project_id.chars().any(char::is_control)
+        || input.milestone_id.chars().any(char::is_control)
+        || input.project_id.contains('/')
+        || input.milestone_id.contains('/')
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    let title_len = js_trim(&input.title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a title of 2 to 200 characters.".to_owned(),
+        ));
+    }
+    if js_trim(&input.description).chars().count() > 10_000 {
+        return Err(ProjectsError::Invalid(
+            "Review the milestone details.".to_owned(),
+        ));
+    }
+    if due_millis(&input.due_at).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Enter a valid due date.".to_owned(),
+        ));
+    }
+    if input.owner_user_id.is_empty()
+        || input.owner_user_id.encode_utf16().count() > 200
+        || input.owner_user_id.chars().any(char::is_control)
+    {
+        return Err(ProjectsError::Invalid(
+            "Choose a milestone owner from the project members.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    let key_len = input.key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn revise_body(input: &ReviseMilestone) -> String {
+    serde_json::json!({
+        "title": js_trim(&input.title),
+        "description": js_trim(&input.description),
+        "dueAt": input.due_at,
+        "ownerUserId": input.owner_user_id,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn revise_receipt_of(
+    data: &Value,
+    input: &ReviseMilestone,
+) -> Result<ReviseReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "milestone revise")?;
+    let version = req_num(data, "version", "milestone revise")?;
+    let want_version = input.expected_version.checked_add(1).unwrap_or(-1);
+    if id != input.milestone_id
+        || version != want_version
+        || matches!(data.get("state"), Some(Value::String(_)))
+    {
+        return Err(malformed("milestone revise"));
+    }
+    Ok(ReviseReceipt { id, version })
+}
+
+
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
@@ -685,6 +1017,36 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.post(&suffix, &transition_body(input), &input.key)?;
             let data = data_of(&reply.body)?;
             transition_receipt_of(&data, input)
+        })
+    }
+
+    fn create_milestone<'a>(
+        &'a self,
+        input: &'a CreateMilestone,
+    ) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move {
+            validate_create(input)?;
+            let suffix = format!("/{}/milestones", escape(&input.project_id));
+            let reply = self.post(&suffix, &create_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            create_receipt_of(&data, input)
+        })
+    }
+
+    fn revise_milestone<'a>(
+        &'a self,
+        input: &'a ReviseMilestone,
+    ) -> Fut<'a, ReviseReceipt> {
+        Box::pin(async move {
+            validate_revise(input)?;
+            let suffix = format!(
+                "/{}/milestones/{}",
+                escape(&input.project_id),
+                escape(&input.milestone_id)
+            );
+            let reply = self.post(&suffix, &revise_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            revise_receipt_of(&data, input)
         })
     }
 
@@ -1107,6 +1469,270 @@ mod tests {
         assert_eq!(
             err,
             ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_create() -> CreateMilestone {
+        CreateMilestone {
+            project_id: "project-1".to_owned(),
+            title: "  Pour slab  ".to_owned(),
+            description: "  Ground floor  ".to_owned(),
+            due_at: "2026-03-01T00:00:00Z".to_owned(),
+            owner_user_id: "user-2".to_owned(),
+            reason: "  Scope confirmed  ".to_owned(),
+            key: "mile-new-0123456789abcdef0123456789abcdef".to_owned(),
+        }
+    }
+
+    #[test]
+    fn create_posts_and_reads_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":1},"context":{}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).create_milestone(&sample_create())).expect("create receipt");
+        assert_eq!(
+            receipt,
+            CreateReceipt {
+                id: "milestone-mile-new-0123456789abcdef0123456789abcdef".to_owned(),
+                version: 1,
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        let line = &seen[0];
+        assert!(
+            line.starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones | "
+            ),
+            "{line}"
+        );
+        for fragment in [
+            r#""title":"Pour slab""#,
+            r#""description":"Ground floor""#,
+            r#""dueAt":"2026-03-01T00:00:00Z""#,
+            r#""ownerUserId":"user-2""#,
+            r#""reason":"Scope confirmed""#,
+            "idempotency-key:mile-new-0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(line.contains(fragment), "{line}");
+        }
+    }
+
+    #[test]
+    fn create_denied_conflict_and_malformed_never_succeed() {
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#.to_owned(),
+        })
+        .create_milestone(&sample_create()))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Unauthorized);
+        let conflict = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"PROJECT_SOURCE_CHANGED","message":"Reload it"}}"#.to_owned(),
+        })
+        .create_milestone(&sample_create()))
+        .expect_err("conflict must fail");
+        assert_eq!(conflict, ProjectsError::Conflict("Reload it".to_owned()));
+        let missing = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 404,
+            body: r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Gone"}}"#.to_owned(),
+        })
+        .create_milestone(&sample_create()))
+        .expect_err("missing must fail");
+        assert_eq!(missing, ProjectsError::NotFound);
+        for body in [
+            r#"{"data":{"id":"milestone-other","version":1}}"#,
+            r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":2}}"#,
+            r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":0}}"#,
+            r#"{"data":{"version":1}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .create_milestone(&sample_create()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed milestone create row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_validates_before_any_request() {
+        assert_eq!(due_millis("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(due_millis("1970-01-01T01:00:00+01:00"), Some(0));
+        assert_eq!(due_millis("1970-01-01T00:00:00.500Z"), Some(500));
+        assert_eq!(due_millis("2026-02-30T00:00:00Z"), None);
+        assert_eq!(due_millis("2026-03-01T00:00:00"), None);
+        assert_eq!(due_millis("2026-03-01 00:00:00Z"), None);
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":1}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let mut bad = sample_create();
+        bad.due_at = "2026-02-30T00:00:00Z".to_owned();
+        let err = run(http(rec).create_milestone(&bad)).expect_err("bad due must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter a valid due date.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_revise() -> ReviseMilestone {
+        ReviseMilestone {
+            project_id: "project-1".to_owned(),
+            milestone_id: "milestone-1".to_owned(),
+            title: "  Pour slab  ".to_owned(),
+            description: "  Ground floor  ".to_owned(),
+            due_at: "2026-03-01T00:00:00Z".to_owned(),
+            owner_user_id: "user-2".to_owned(),
+            expected_version: 2,
+            reason: "  Scope confirmed  ".to_owned(),
+            key: "mile-revise-0123456789abcdef0123456789abcdef-v2".to_owned(),
+        }
+    }
+
+    #[test]
+    fn revise_posts_and_reads_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3},"context":{}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).revise_milestone(&sample_revise())).expect("revise receipt");
+        assert_eq!(
+            receipt,
+            ReviseReceipt {
+                id: "milestone-1".to_owned(),
+                version: 3
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        let line = &seen[0];
+        assert!(
+            line.starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones/milestone-1 | "
+            ),
+            "{line}"
+        );
+        for fragment in [
+            r#""title":"Pour slab""#,
+            r#""description":"Ground floor""#,
+            r#""dueAt":"2026-03-01T00:00:00Z""#,
+            r#""ownerUserId":"user-2""#,
+            r#""expectedVersion":2"#,
+            r#""reason":"Scope confirmed""#,
+            "idempotency-key:mile-revise-0123456789abcdef0123456789abcdef-v2",
+        ] {
+            assert!(line.contains(fragment), "{line}");
+        }
+    }
+
+    #[test]
+    fn revise_denied_conflict_and_malformed_never_succeed() {
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#.to_owned(),
+        })
+        .revise_milestone(&sample_revise()))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Unauthorized);
+        let conflict = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#.to_owned(),
+        })
+        .revise_milestone(&sample_revise()))
+        .expect_err("conflict must fail");
+        assert_eq!(
+            conflict,
+            ProjectsError::Conflict("Reload it".to_owned())
+        );
+        let missing = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 404,
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#
+                .to_owned(),
+        })
+        .revise_milestone(&sample_revise()))
+        .expect_err("missing must fail");
+        assert_eq!(missing, ProjectsError::NotFound);
+        for body in [
+            r#"{"data":{"id":"milestone-2","version":3}}"#,
+            r#"{"data":{"id":"milestone-1","version":2}}"#,
+            r#"{"data":{"id":"milestone-1","version":4}}"#,
+            r#"{"data":{"id":"milestone-1","version":0}}"#,
+            r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#,
+            r#"{"data":{"version":3}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .revise_milestone(&sample_revise()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed milestone revise row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn revise_validates_before_any_request() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut bad = sample_revise();
+        bad.expected_version = 0;
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3}}"#.to_owned(),
+        })
+        .revise_milestone(&bad))
+        .expect_err("bad version must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the milestone and try again.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+        let mut bad = sample_revise();
+        bad.key = "short".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3}}"#.to_owned(),
+        })
+        .revise_milestone(&bad))
+        .expect_err("bad key must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the milestone and try again.".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
     }

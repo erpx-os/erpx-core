@@ -9,6 +9,6 @@ pub use port::{
 };
 pub use screens::{
     ACTIVITY_TYPES, ActivityList, ActivityRecord, CrmHome, LeadList, LeadRecord, OpportunityPanel,
-    StageAction, activity_type_label, build_activity_create, build_close_change, sale_label,
-    valid_close_reference,
+    StageAction, activity_type_label, build_activity_create, build_close_change,
+    build_pms_win_change, sale_label, valid_close_reference,
 };
