@@ -97,12 +97,26 @@ use PmsWorkspaceCommand as C;
 use PmsWorkspaceCommandDisposition as D;
 use PmsWorkspaceCommandLoader as L;
 
+const fn scalar_len(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        index += 1;
+    }
+    count
+}
+
 const fn cmd(operation: &'static str, loader: L, disposition: D) -> C {
     C {
         operation,
         loader,
         disposition,
-        worker_only: operation.len() == 10 && starts_with(operation.as_bytes(), "night.step"),
+        worker_only: scalar_len(operation) == 10
+            && starts_with(operation.as_bytes(), "night.step"),
     }
 }
 

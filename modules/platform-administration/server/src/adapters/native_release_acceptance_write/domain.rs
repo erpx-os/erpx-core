@@ -55,7 +55,7 @@ pub fn valid_id(value: &str) -> bool {
 
 fn valid_identifier(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -126,7 +126,7 @@ impl EvidenceEntry {
                 return Err(input_invalid());
             }
             let sha256 = file["sha256"].as_str().ok_or_else(input_invalid)?;
-            if sha256.len() != 64
+            if sha256.chars().count() != 64
                 || !sha256.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
             {
                 return Err(input_invalid());

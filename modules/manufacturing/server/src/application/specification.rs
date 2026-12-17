@@ -81,7 +81,7 @@ async fn current<R: SpecificationCommandRepository>(
 }
 
 fn hash_valid(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn replay(

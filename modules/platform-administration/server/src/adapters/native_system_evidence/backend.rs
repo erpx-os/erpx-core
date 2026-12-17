@@ -89,7 +89,7 @@ fn optional_slug(headers: &HeaderMap, name: &str) -> Result<Option<String>, Busi
         None => Ok(None),
         Some(value)
             if !value.is_empty()
-                && value.len() <= 128
+                && value.chars().count() <= 128
                 && value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

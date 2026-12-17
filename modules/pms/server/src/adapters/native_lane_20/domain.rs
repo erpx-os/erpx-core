@@ -15,7 +15,7 @@ pub struct PropertyReadinessFacts {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -24,7 +24,7 @@ pub fn valid_slug(value: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || byte == b'-'
@@ -49,7 +49,7 @@ pub struct RoomSummaryFacts {
 
 /// Optional room-list filters are bounded but may be empty.
 pub fn valid_filter(value: &str) -> bool {
-    value.len() <= 200
+    value.chars().count() <= 200
 }
 
 /// A calendar record after the retired `decodePmsRecord` step. The owner

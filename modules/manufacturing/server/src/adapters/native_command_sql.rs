@@ -138,7 +138,7 @@ fn eng_artifact_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -267,7 +267,7 @@ fn split_eng_fragments(segment: &str) -> Option<Vec<String>> {
 /// supplied segment (its rendering depends on the compiled release
 /// artifact); every other byte is reconstructed from extracted constants.
 fn validate_eng_segment(segment: &str) -> bool {
-    if segment.is_empty() || segment.len() > 32768 || segment.contains('?') {
+    if segment.is_empty() || segment.chars().count() > 32768 || segment.contains('?') {
         return false;
     }
     let fence_count = segment.matches(ENG_FENCE).count();

@@ -70,7 +70,7 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -78,7 +78,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn bounded_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))

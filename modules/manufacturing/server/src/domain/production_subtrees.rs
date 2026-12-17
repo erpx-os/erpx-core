@@ -195,7 +195,7 @@ fn context_key(body: &Value) -> bool {
     // 64-char lowercase-hex context key.
     exact_keys(body, &["contextKey", "input"])
         && body["contextKey"].as_str().is_some_and(|key| {
-            key.len() == 64
+            key.chars().count() == 64
                 && key
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

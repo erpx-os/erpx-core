@@ -7,7 +7,9 @@ use erpx_manufacturing_server::public::planning::{
     PlanningShortage, PlanningWorkspace, PlanningWorkspaceRepository, planning_recommendation,
     planning_scenario,
 };
-use erpx_manufacturing_server::public::specification::{ReviewAction, ReviewRequest};
+use erpx_manufacturing_server::public::specification::{
+    CreateRequest, ReviewAction, ReviewRequest, SpecificationLineInput,
+};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis};
 
 const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
@@ -273,4 +275,30 @@ fn specification_reason_bound_counts_unicode_scalars() {
     assert!(review("😀".repeat(3_000)).is_ok());
     assert!(review("ok".into()).is_err());
     assert!(review("  padded reason  ".into()).is_ok());
+}
+
+#[test]
+fn specification_text_bounds_count_unicode_scalars() {
+    let create = |name: String, group: Option<String>| {
+        CreateRequest {
+            name,
+            mode: "bom".into(),
+            output_product_id: "output".into(),
+            batch_quantity: "10".into(),
+            expected_yield_bps: 9_800,
+            lines: vec![SpecificationLineInput {
+                product_id: "material-a".into(),
+                quantity: "1.5".into(),
+                substitution_group: group,
+            }],
+            operations: Vec::new(),
+        }
+        .validate()
+    };
+    assert!(create("ก".repeat(160), None).is_ok());
+    assert!(create("ก".repeat(161), None).is_err());
+    assert!(create("😀".repeat(160), None).is_ok());
+    assert!(create("Assembly".into(), Some("ก".repeat(80))).is_ok());
+    assert!(create("Assembly".into(), Some("ก".repeat(81))).is_err());
+    assert!(create("Assembly".into(), Some("😀".repeat(80))).is_ok());
 }

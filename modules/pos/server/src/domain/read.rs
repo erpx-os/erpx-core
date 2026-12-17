@@ -868,7 +868,7 @@ fn signed(value: i64) -> bool {
 
 pub(crate) fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 10
+    value.chars().count() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
@@ -878,7 +878,7 @@ pub(crate) fn valid_date(value: &str) -> bool {
 }
 
 fn currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_register(register: &PosRegisterRow, actor: &PosReadActor) -> bool {

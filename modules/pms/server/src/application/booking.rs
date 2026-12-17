@@ -1360,7 +1360,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
         return Err(public_invalid());
     }
     let quote_token = text_field(raw, "quoteToken")?;
-    if quote_token.is_empty() || quote_token.len() > 100_000 {
+    if quote_token.is_empty() || quote_token.chars().count() > 100_000 {
         return Err(public_invalid());
     }
     let guest = object.get("guest").ok_or_else(public_invalid)?;
@@ -1369,7 +1369,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
     let phone = ecma_trim(&text_field(guest, "phone")?).to_owned();
     if !(1..=200).contains(&name.chars().count())
         || email.is_empty()
-        || email.len() > 254
+        || email.chars().count() > 254
         || !email.contains('@')
         || email.chars().any(|c| c.is_whitespace() || c.is_control())
         || !(1..=80).contains(&phone.chars().count())
@@ -1396,7 +1396,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
 
 fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
-    value.len() == 36
+    value.chars().count() == 36
         && [8, 13, 18, 23].iter().all(|&i| bytes[i] == b'-')
         && bytes
             .iter()
@@ -1411,7 +1411,7 @@ fn valid_date(value: &str) -> bool {
     else {
         return false;
     };
-    if y.len() != 4 || m.len() != 2 || d.len() != 2 {
+    if y.chars().count() != 4 || m.chars().count() != 2 || d.chars().count() != 2 {
         return false;
     }
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i64>(), m.parse::<u32>(), d.parse::<u32>()) else {
@@ -1468,7 +1468,7 @@ fn b64url_decode(value: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    if value.is_empty() || value.len() % 4 == 1 || !value.is_ascii() {
+    if value.is_empty() || value.chars().count() % 4 == 1 || !value.is_ascii() {
         return None;
     }
     let bytes = value.as_bytes();
@@ -7240,7 +7240,7 @@ where
     C: PmsBookingMailCipher + ?Sized,
 {
     let number = ecma_trim(number);
-    if number.is_empty() || number.len() > 100 {
+    if number.is_empty() || number.chars().count() > 100 {
         return Err(record_invalid().into());
     }
     let email = normalize_recovery_email(email).map_err(R::Error::from)?;
@@ -7316,7 +7316,7 @@ where
     R: PmsPublicBookingRepository,
     G: PmsBookingPurchaseGuard + ?Sized,
 {
-    if document_id.is_empty() || document_id.len() > 128 {
+    if document_id.is_empty() || document_id.chars().count() > 128 {
         return Err(record_invalid().into());
     }
     let reference = authorize_booking_link(repository, guard, token, now).await?;

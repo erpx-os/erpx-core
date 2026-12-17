@@ -105,7 +105,7 @@ pub fn parse_caller_receipt(raw: &Value) -> Result<CallerReceipt, BusinessError>
         return Err(invalid());
     }
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid());
     }
     let result: Value = serde_json::from_str(&text(3, 64 * 1024)?).map_err(|_| invalid())?;

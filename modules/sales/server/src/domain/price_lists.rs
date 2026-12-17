@@ -126,7 +126,7 @@ impl PriceListInput {
         if !(NAME_MIN..=NAME_MAX).contains(&name_len) || self.name.chars().any(char::is_control) {
             return Err(request_invalid());
         }
-        if self.currency.len() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        if self.currency.chars().count() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         {
             return Err(currency_invalid());
         }
@@ -556,11 +556,11 @@ impl PriceListRow {
         };
         if self.company_id != company.as_str()
             || self.id.is_empty()
-            || self.id.len() > 200
+            || self.id.chars().count() > 200
             || cp_len(&self.name) < NAME_MIN
             || cp_len(&self.name) > NAME_MAX
             || self.name.chars().any(char::is_control)
-            || self.currency.len() != 3
+            || self.currency.chars().count() != 3
             || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
             || self
                 .customer_id
@@ -600,7 +600,7 @@ impl PriceListRow {
 impl PriceListItemRow {
     pub fn validate(&self, list_id: &str) -> Result<(), BusinessError> {
         if self.id.is_empty()
-            || self.id.len() > 200
+            || self.id.chars().count() > 200
             || self.price_list_id != list_id
             || validate_identifier(&self.product_id).is_err()
             || self.price_minor < 0
@@ -761,14 +761,14 @@ pub fn command_identity(
 }
 
 pub fn validate_hash(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.chars().count() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid());
     }
     Ok(())
 }
 
 fn parse_receipt_result(value: &str) -> Result<PriceListReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;

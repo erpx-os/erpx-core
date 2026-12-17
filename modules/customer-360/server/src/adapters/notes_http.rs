@@ -101,7 +101,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -109,13 +109,13 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
@@ -198,7 +198,7 @@ async fn read(
     let result: Result<CustomerNotesView, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
         require_origin(target, &headers, false)?;
-        if query.len() > QUERY_LIMIT {
+        if query.chars().count() > QUERY_LIMIT {
             return Err(malformed());
         }
         let mut customer_id = None;
@@ -256,7 +256,7 @@ async fn command(
         require_origin(target, &headers, true)?;
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
             .ok_or_else(key_required)?;
-        if key.len() < 8 || key.len() > KEY_LIMIT || key.chars().any(char::is_control) {
+        if key.chars().count() < 8 || key.chars().count() > KEY_LIMIT || key.chars().any(char::is_control) {
             return Err(key_required());
         }
         if unique_header(&headers, header::CONTENT_TYPE)?

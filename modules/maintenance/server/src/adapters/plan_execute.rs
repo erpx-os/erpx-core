@@ -8,6 +8,7 @@ use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 5000;
+pub const MAX_TEXT: usize = 1_048_576;
 
 pub fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -86,7 +87,12 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                     return Err(invalid());
                 }
             }
-            Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
+            Value::String(text) => {
+                if text.chars().count() > MAX_TEXT {
+                    return Err(invalid());
+                }
+                arguments.add(text.clone()).map_err(|_| invalid())?;
+            }
             Value::Array(_) | Value::Object(_) => return Err(invalid()),
         }
     }
@@ -183,6 +189,15 @@ fn cell(
     }
 }
 
+pub fn effective_sql(statement: &PlanStatement) -> String {
+    let converted = pg_sql(statement.sql);
+    if statement.class == PlanClass::Guard {
+        format!("SELECT ({converted}) AS allowed")
+    } else {
+        converted
+    }
+}
+
 pub async fn execute_plan_statement(
     connection: &mut PgConnection,
     statement: &PlanStatement,
@@ -192,7 +207,7 @@ pub async fn execute_plan_statement(
         return Err(transaction_required());
     }
     let arguments = bind_values(values)?;
-    let sql = pg_sql(statement.sql);
+    let sql = effective_sql(statement);
     if returns_rows(statement) {
         let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
             .fetch_all(&mut *connection)
@@ -354,5 +369,126 @@ mod tests {
             let statement = plan_statement(kind).unwrap();
             assert!(!returns_rows(statement), "{kind}");
         }
+    }
+
+    #[test]
+    fn bind_values_counts_text_bounds_in_unicode_scalars() {
+        assert!(bind_values(&[Value::String("é".repeat(MAX_TEXT))]).is_ok());
+        assert!(bind_values(&[Value::String("é".repeat(MAX_TEXT + 1))]).is_err());
+    }
+
+    #[test]
+    fn effective_sql_makes_every_class_executable() {
+        for statement in STATEMENTS {
+            let sql = effective_sql(statement);
+            match statement.class {
+                PlanClass::Read => assert!(
+                    sql.starts_with("SELECT ") || sql.starts_with("WITH "),
+                    "{}",
+                    statement.kind
+                ),
+                PlanClass::Guard => assert!(
+                    sql.starts_with("SELECT (EXISTS(SELECT 1 FROM "),
+                    "{}",
+                    statement.kind
+                ),
+                PlanClass::Write => {
+                    assert!(sql.starts_with("UPDATE "), "{}", statement.kind)
+                }
+                PlanClass::Lock => {
+                    assert!(sql.starts_with("LOCK TABLE "), "{}", statement.kind)
+                }
+            }
+        }
+        let guard = plan_statement("maintenance_gd_attachment_work").unwrap();
+        assert_eq!(
+            effective_sql(guard),
+            "SELECT (EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND version=$3)) AS allowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn executor_runs_guard_write_read_and_lock_against_postgres() {
+        use sqlx::Connection;
+        let Ok(url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            return;
+        };
+        let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+        let lock = plan_statement("maintenance_lk_package_sources").unwrap();
+        let error = execute_plan_statement(&mut connection, lock, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MAINTENANCE_PLAN_TRANSACTION_REQUIRED");
+        let mut tx = connection.begin().await.unwrap();
+        sqlx::query("CREATE TEMP TABLE maintenance_work_orders(id text,company_id text,version bigint,updated_at bigint)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE maintenance_work_events(id text,work_order_id text,version bigint,action text)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for table in [
+            "maintenance_preventive_plans",
+            "maintenance_preventive_events",
+            "maintenance_preventive_occurrences",
+        ] {
+            sqlx::query(&format!("CREATE TEMP TABLE {table}(id text)"))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO maintenance_work_orders(id,company_id,version,updated_at)VALUES('work-1','company-1',3,10),('work-2','company-2',1,10)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO maintenance_work_events(id,work_order_id,version,action)VALUES('event-2','work-1',2,'schedule'),('event-1','work-1',1,'create')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let guard = plan_statement("maintenance_gd_attachment_work").unwrap();
+        let allowed = execute_plan_statement(
+            &mut *tx,
+            guard,
+            &[json!("work-1"), json!("company-1"), json!(3)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(allowed, json!({"rows":[{"allowed":true}]}));
+        let foreign = execute_plan_statement(
+            &mut *tx,
+            guard,
+            &[json!("work-2"), json!("company-1"), json!(1)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign, json!({"rows":[{"allowed":false}]}));
+        let write = plan_statement("maintenance_wr_attachment_work_version").unwrap();
+        let stepped = execute_plan_statement(
+            &mut *tx,
+            write,
+            &[json!(11), json!("work-1"), json!(3)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stepped, json!({"affected":1}));
+        let stale = execute_plan_statement(
+            &mut *tx,
+            write,
+            &[json!(12), json!("work-1"), json!(3)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale, json!({"affected":0}));
+        let history = plan_statement("maintenance_rd_work_history").unwrap();
+        let rows = execute_plan_statement(&mut *tx, history, &[json!("work-1")])
+            .await
+            .unwrap();
+        let rows = rows["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["action"], json!("create"));
+        assert_eq!(rows[1]["action"], json!("schedule"));
+        assert!(execute_plan_statement(&mut *tx, lock, &[]).await.is_ok());
+        tx.rollback().await.unwrap();
     }
 }

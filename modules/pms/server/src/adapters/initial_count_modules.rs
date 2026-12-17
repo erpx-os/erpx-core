@@ -155,7 +155,7 @@ pub async fn read_initial_count_modules(
     artifact: &str,
     config: Option<&EngineeringReadConfiguration>,
 ) -> Result<CurrentInitialCountModules, Error> {
-    if mode == InitialCountModuleMode::Production && artifact.len() > 200 {
+    if mode == InitialCountModuleMode::Production && artifact.chars().count() > 200 {
         return Err(limit());
     }
     let transaction = unit(c).await?;

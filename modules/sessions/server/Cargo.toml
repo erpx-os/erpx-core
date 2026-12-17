@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "erpx-sessions-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+erpx-platform-shared-server = { path = "../../../platform/shared/server" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+tokio = { version = "=1.53.1", default-features = false, features = ["macros", "rt-multi-thread"] }

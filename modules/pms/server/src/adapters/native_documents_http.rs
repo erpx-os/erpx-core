@@ -174,7 +174,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// extractor rejection body leaks onto the wire.
 fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
     let raw = request.uri().query().ok_or_else(invalid_request)?;
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(invalid_request());
     }
     let mut found = None;

@@ -309,7 +309,7 @@ fn is_release_module(module: &str) -> bool {
 /// itself is owner machinery this mirror does not rebuild.
 fn attestation_present() -> bool {
     let run = std::env::var("ERPX_ENGINEERING_VERIFICATION_RUN").unwrap_or_default();
-    let hex12 = run.len() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex12 = run.chars().count() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
     let gateway = std::env::var("PORT").ok().as_deref() == Some("3104");
     let child = std::env::var("NODE_ENV").ok().as_deref() == Some("production")
         && std::env::var("ERPX_PRODUCT_ENVIRONMENT").ok().as_deref() == Some("development")

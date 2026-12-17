@@ -90,7 +90,7 @@ fn bounded(body: Value) -> Response {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -226,7 +226,7 @@ fn origin(target: &GuidedIntakeHttpTarget, headers: &HeaderMap) -> Result<(), Bu
 fn key(headers: &HeaderMap) -> Result<&str, BusinessError> {
     let raw = unique_header(headers, HeaderName::from_static("idempotency-key"))?
         .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."))?;
-    if raw.len() < 8 || raw.len() > 100 || !raw.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+    if raw.chars().count() < 8 || raw.chars().count() > 100 || !raw.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
         return Err(BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."));
     }
     Ok(raw)
@@ -297,7 +297,7 @@ async fn public_body(request: Request) -> Result<PrepareInput, BusinessError> {
     let normalized = json!({"message": message, "contextPath": context_path});
     if message.chars().count() > 4000
         || context_path.chars().count() > 1500
-        || normalized.to_string().len() > 16_000
+        || normalized.to_string().chars().count() > 16_000
     {
         return Err(invalid_transport());
     }

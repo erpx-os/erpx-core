@@ -67,8 +67,8 @@ impl StripeApiClient {
         secret: String,
     ) -> Result<Self, BusinessError> {
         if !secret.starts_with(prefix)
-            || secret.len() < 16
-            || secret.len() > 512
+            || secret.chars().count() < 16
+            || secret.chars().count() > 512
             || !secret
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -112,7 +112,7 @@ impl StripeApiClient {
         code: &str,
     ) -> Result<StripeOAuthExchange, BusinessError> {
         if code.is_empty()
-            || code.len() > 4096
+            || code.chars().count() > 4096
             || code.bytes().any(|b| b <= 0x20 || b >= 0x7f)
         {
             return Err(invalid());
@@ -213,7 +213,7 @@ fn path_allowed(value: &str) -> bool {
         ["customers", id] => stripe_id(id, "cus_"),
         ["invoices", id] => stripe_id(id, "in_"),
         ["country_specs", country] => {
-            country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+            country.chars().count() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
         }
         ["checkout", "sessions", id] => stripe_id(id, "cs_"),
         ["checkout", "sessions", id, "expire"] => stripe_id(id, "cs_"),
@@ -245,7 +245,7 @@ impl StripeProviderPort for StripeApiClient {
                 || request
                     .form
                     .iter()
-                    .any(|(k, v)| k.is_empty() || k.len() > 200 || v.len() > 4096)
+                    .any(|(k, v)| k.is_empty() || k.chars().count() > 200 || v.chars().count() > 4096)
                 || request
                     .account_id
                     .as_deref()
@@ -277,7 +277,7 @@ impl StripeProviderPort for StripeApiClient {
                     .as_deref()
                     .filter(|k| {
                         !k.is_empty()
-                            && k.len() <= 200
+                            && k.chars().count() <= 200
                             && k.bytes().all(|b| {
                                 b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.')
                             })
@@ -430,9 +430,9 @@ impl<'a> PgStripeWorkRepository<'a> {
         self.ready().await?;
         payload.validate()?;
         if id.is_empty()
-            || id.len() > 200
+            || id.chars().count() > 200
             || record_id.is_empty()
-            || record_id.len() > 200
+            || record_id.chars().count() > 200
             || now <= 0
         {
             return Err(invalid().into());
@@ -516,7 +516,7 @@ impl<'a> PgStripeWorkRepository<'a> {
         now: i64,
     ) -> Result<Option<LeasedStripeWork>, StripeDbError> {
         self.ready().await?;
-        if company.is_empty() || token.len() < 8 || token.len() > 200 || now <= 0 {
+        if company.is_empty() || token.chars().count() < 8 || token.chars().count() > 200 || now <= 0 {
             return Err(invalid().into());
         }
         let row=sqlx::query("UPDATE pos_jobs SET state='running',lease_until=$1,lease_token=$2,attempts=attempts+1 WHERE id=(SELECT id FROM pos_jobs WHERE company_id=$3 AND kind IN ('stripe_native_connect','stripe_native_refresh','stripe_native_checkout','stripe_native_promptpay','stripe_native_check_payment','stripe_native_cancel','stripe_native_refund','stripe_native_check_refund','stripe_native_settlement','stripe_native_balance_sync') AND ((state='pending' AND next_attempt_at<=$4) OR (state='running' AND lease_until<$4)) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,company_id,kind,record_id,payload_json,lease_until,attempts,created_at")
@@ -609,12 +609,12 @@ impl<'a> PgStripeWorkRepository<'a> {
         self.require_lease(job, now).await?;
         if !["connection", "checkout", "promptpay", "payment", "cancel", "refund", "settlement", "balance_sync"].contains(&kind)
             || source_id.is_empty()
-            || source_id.len() > 200
+            || source_id.chars().count() > 200
             || !stripe_id(account, "acct_")
             || provider_id.is_empty()
-            || provider_id.len() > 200
+            || provider_id.chars().count() > 200
             || !evidence.is_object()
-            || evidence.to_string().len() > 64 * 1024
+            || evidence.to_string().chars().count() > 64 * 1024
         {
             return Err(invalid().into());
         }
@@ -762,7 +762,7 @@ impl<'a> PgStripeWorkRepository<'a> {
     ) -> Result<(), StripeDbError> {
         self.require_lease(job, now).await?;
         if code.is_empty()
-            || code.len() > 100
+            || code.chars().count() > 100
             || !code
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
@@ -797,7 +797,7 @@ impl<'a> PgStripeWorkRepository<'a> {
         self.ready().await?;
         if [state_id, company_id, user_id]
             .iter()
-            .any(|v| v.is_empty() || v.len() > 200)
+            .any(|v| v.is_empty() || v.chars().count() > 200)
             || now <= 0
         {
             return Err(invalid().into());
@@ -825,7 +825,7 @@ impl<'a> PgStripeWorkRepository<'a> {
         now: i64,
     ) -> Result<(), StripeDbError> {
         self.ready().await?;
-        if state_id.is_empty() || state_id.len() > 200 || now <= 0 {
+        if state_id.is_empty() || state_id.chars().count() > 200 || now <= 0 {
             return Err(invalid().into());
         }
         let claimed = sqlx::query(
@@ -861,7 +861,7 @@ impl<'a> PgStripeWorkRepository<'a> {
         self.ready().await?;
         if [state_id, company_id, user_id]
             .iter()
-            .any(|v| v.is_empty() || v.len() > 200)
+            .any(|v| v.is_empty() || v.chars().count() > 200)
             || expires_at <= 0
         {
             return Err(invalid().into());
@@ -895,15 +895,15 @@ impl<'a> PgStripeWorkRepository<'a> {
         let requirements: Value = serde_json::from_str(&bind.requirements_json)
             .map_err(|_| invalid())?;
         if company_id.is_empty()
-            || company_id.len() > 200
+            || company_id.chars().count() > 200
             || !stripe_id(&bind.account_id, "acct_")
             || now <= 0
             || !requirements.is_object()
-            || bind.requirements_json.len() > 8192
+            || bind.requirements_json.chars().count() > 8192
             || bind
                 .payout_interval
                 .as_ref()
-                .is_some_and(|v| v.is_empty() || v.len() > 32)
+                .is_some_and(|v| v.is_empty() || v.chars().count() > 32)
         {
             return Err(invalid().into());
         }
@@ -1088,7 +1088,7 @@ impl PgStripeWorkRepository<'_> {
             return Err(invalid().into());
         }
         let serialized = serde_json::to_value(candidate).map_err(|_| invalid())?;
-        if serialized.to_string().len() > 64 * 1024 {
+        if serialized.to_string().chars().count() > 64 * 1024 {
             return Err(invalid().into());
         }
         sqlx::query("INSERT INTO pos_stripe_provider_requests(job_id,step,company_id,api_version,request_json,captured_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(job_id,step) DO NOTHING")
@@ -1322,7 +1322,7 @@ impl PgStripeWorkRepository<'_> {
         if payment.method != "stripe_promptpay"
             || !stripe_id(payment_intent_id, "pi_")
             || qr_code.is_empty()
-            || qr_code.len() > 4096
+            || qr_code.chars().count() > 4096
             || *expires_at <= now
         {
             return Err(invalid().into());
@@ -1936,7 +1936,7 @@ impl PgStripeWorkRepository<'_> {
         now: i64,
     ) -> Result<(), StripeDbError> {
         self.ready().await?;
-        if company.is_empty() || company.len() > 200 || now <= 0 {
+        if company.is_empty() || company.chars().count() > 200 || now <= 0 {
             return Err(invalid().into());
         }
         sqlx::query("INSERT INTO pos_stripe_events(id,account_id,livemode,company_id,event_type,payload_json,received_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")

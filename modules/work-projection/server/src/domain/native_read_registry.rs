@@ -2,8 +2,8 @@
 //!
 //! The existing `/work/owner-write` transport already reaches the Work owner
 //! crate. Plan kinds are resolved here and executed by the owner adapter on
-//! its open transaction; lock kinds also return `{sql, values, affected}` so
-//! a caller-unit consumer can batch the unchanged statement in order. No
+//! its open transaction; lock kinds execute on that transaction and reply
+//! with the affected count only. No
 //! caller-supplied SQL is admitted, except the
 //! four list-page fragment kinds: a validated server-composed inner fragment
 //! (never wire-client SQL) is spliced at the registered marker by

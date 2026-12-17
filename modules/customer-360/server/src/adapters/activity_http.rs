@@ -70,7 +70,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -86,7 +86,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -192,7 +192,7 @@ fn integer(value: &str) -> Result<i64, BusinessError> {
 }
 
 fn parse(query: &str) -> Result<ExecutiveCustomerActivityQuery, BusinessError> {
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(invalid());
     }
     let mut from = None;

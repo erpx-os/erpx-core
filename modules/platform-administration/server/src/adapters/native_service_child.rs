@@ -39,7 +39,7 @@ const MAX_DESCRIPTOR_BYTES: u64 = 16384;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

@@ -130,7 +130,7 @@ impl PlatformUsageService {
                 .ok_or_else(missing)?;
             let reader = self.targets.get(host).ok_or_else(missing)?;
             let company = unique_header(headers, COMPANY)?
-                .filter(|value| valid_company(value) && value.len() <= MAX_COMPANY)
+                .filter(|value| valid_company(value) && value.chars().count() <= MAX_COMPANY)
                 .ok_or_else(invalid)?;
             let role = unique_header(headers, ROLE)?.ok_or_else(invalid)?;
             let raw_permissions = unique_header(headers, PERMISSIONS)?.unwrap_or("");
@@ -138,7 +138,7 @@ impl PlatformUsageService {
             for item in raw_permissions.split(',') {
                 let permission = item.trim();
                 if !permission.is_empty() {
-                    if permission.len() > 120
+                    if permission.chars().count() > 120
                         || permission
                             .bytes()
                             .any(|b| matches!(b, b'\n' | b'\r' | b'\0'))

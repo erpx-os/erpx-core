@@ -24,6 +24,7 @@ pub mod native_room_charges;
 pub(crate) mod obligation_reads;
 pub(crate) mod owner_projection_fragments;
 pub(crate) mod owner_writes;
+pub mod owner_write_execute;
 pub(crate) mod owner_writes_http;
 pub(crate) mod pos_work;
 pub(crate) mod read;

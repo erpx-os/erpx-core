@@ -84,7 +84,7 @@ impl TemplateDetailHandler {
                 || scope
                     .binds
                     .iter()
-                    .any(|value| value.is_empty() || value.len() > MAX_ID_BYTES)
+                    .any(|value| value.is_empty() || value.chars().count() > MAX_ID_BYTES)
             {
                 return Err(BusinessError::invalid(
                     "OPERATIONS_ROUTINE_SCOPE_INVALID",

@@ -98,7 +98,7 @@ pub fn idempotency_conflict() -> BusinessError {
 }
 
 pub fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 180 && !value.contains('\0') && !value.contains('/')
+    !value.is_empty() && value.chars().count() <= 180 && !value.contains('\0') && !value.contains('/')
 }
 
 /// Stable request fingerprint. The canonical wire keeps camelCase field names
@@ -137,5 +137,13 @@ mod tests {
         assert!(valid_id("level-1"));
         assert!(!valid_id(""));
         assert!(!valid_id("a/b"));
+    }
+
+    #[test]
+    fn id_bound_counts_unicode_scalars_not_bytes() {
+        assert!(valid_id(&"\u{00e9}".repeat(180)));
+        assert!(!valid_id(&"\u{00e9}".repeat(181)));
+        assert!(valid_id(&"\u{1f600}".repeat(180)));
+        assert!(!valid_id(&"\u{1f600}".repeat(181)));
     }
 }

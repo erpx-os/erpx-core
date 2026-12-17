@@ -34,7 +34,7 @@ impl CustomerDirectoryQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         self.normalized_limit()?;
         if self.cursor.as_deref().is_some_and(|value| {
-            value.is_empty() || value.len() > CURSOR_LIMIT || value.chars().any(char::is_control)
+            value.is_empty() || value.chars().count() > CURSOR_LIMIT || value.chars().any(char::is_control)
         }) {
             return Err(cursor_invalid());
         }
@@ -106,7 +106,7 @@ pub(crate) fn encode_directory_cursor(
         })
         .map_err(|_| cursor_invalid())?,
     );
-    if encoded.len() > CURSOR_LIMIT {
+    if encoded.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(encoded)
@@ -124,7 +124,7 @@ pub(crate) fn decode_directory_cursor(
         name: String,
         id: String,
     }
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let bytes = base64url_decode(value).ok_or_else(cursor_invalid)?;
@@ -176,7 +176,7 @@ fn base64url_value(byte: u8) -> Option<u8> {
 }
 
 fn base64url_decode(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() % 4 == 1 {
+    if value.is_empty() || value.chars().count() % 4 == 1 {
         return None;
     }
     let bytes = value.as_bytes();

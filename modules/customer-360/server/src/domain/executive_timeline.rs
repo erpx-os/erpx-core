@@ -76,11 +76,11 @@ pub const SOURCE_TYPES: [&str; 11] = [
 ];
 
 fn valid_month(label: &str) -> bool {
-    let bytes = label.as_bytes();
-    if bytes.len() != 7
-        || !bytes[..4].iter().all(u8::is_ascii_digit)
-        || bytes[4] != b'-'
-        || !bytes[5..].iter().all(u8::is_ascii_digit)
+    let chars: Vec<char> = label.chars().collect();
+    if chars.len() != 7
+        || !chars[..4].iter().all(|value| value.is_ascii_digit())
+        || chars[4] != '-'
+        || !chars[5..].iter().all(|value| value.is_ascii_digit())
     {
         return false;
     }
@@ -89,7 +89,7 @@ fn valid_month(label: &str) -> bool {
 
 fn valid_value(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_VALUE
+        && value.chars().count() <= MAX_VALUE
         && value.bytes().all(|byte| byte.is_ascii_digit())
         && value.parse::<u64>().is_ok()
         && (value == "0" || !value.starts_with('0'))
@@ -104,7 +104,7 @@ pub(crate) fn validate_groups(
     }
     let mut seen = std::collections::BTreeSet::new();
     for group in groups {
-        if group.label.len() > MAX_LABEL
+        if group.label.chars().count() > MAX_LABEL
             || !valid_value(&group.value)
             || !seen.insert(group.label.as_str())
         {
@@ -124,4 +124,41 @@ pub(crate) fn validate_groups(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(label: &str) -> Vec<CustomerActivityMetricGroup> {
+        vec![CustomerActivityMetricGroup {
+            label: label.into(),
+            value: "1".into(),
+        }]
+    }
+
+    #[test]
+    fn month_labels_count_unicode_scalars_without_panicking() {
+        assert!(validate_groups(&group("2026-01"), CustomerActivityBreakdown::Month).is_ok());
+        for label in ["2026-13", "2026-00", "é026-01", "2026-0é", "😀2026-01", "2026-011"] {
+            assert!(
+                validate_groups(&group(label), CustomerActivityBreakdown::Month).is_err(),
+                "{label}"
+            );
+        }
+        assert!(
+            validate_groups(
+                &group("😀".repeat(64).as_str()),
+                CustomerActivityBreakdown::SourceType
+            )
+            .is_err()
+        );
+        assert!(
+            validate_groups(
+                &group("😀".repeat(65).as_str()),
+                CustomerActivityBreakdown::SourceType
+            )
+            .is_err()
+        );
+    }
 }

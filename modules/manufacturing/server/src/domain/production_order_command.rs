@@ -468,7 +468,7 @@ fn decimal_to_minor(value: &str, places: usize) -> Option<i64> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > places
+        || fraction.chars().count() > places
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return None;

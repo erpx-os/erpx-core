@@ -111,11 +111,11 @@ pub trait FollowupCommandRepository: Send {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn request_key(key: &str) -> Result<(), BusinessError> {
-    if key.is_empty() || key.len() > 200 || key.chars().any(char::is_control) {
+    if key.is_empty() || key.chars().count() > 200 || key.chars().any(char::is_control) {
         return Err(crate::domain::followups::request_invalid());
     }
     Ok(())
@@ -229,7 +229,7 @@ pub async fn change_customer_followup<R: FollowupCommandRepository>(
 ) -> Result<FollowupReceipt, R::Error> {
     request_key(key)?;
     actor_reads(actor)?;
-    if id.is_empty() || id.len() > 200 {
+    if id.is_empty() || id.chars().count() > 200 {
         return Err(not_found().into());
     }
     let input = raw.validate()?;

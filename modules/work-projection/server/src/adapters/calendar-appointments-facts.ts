@@ -23,7 +23,7 @@ function appointmentIds(value: string): string[] {
     try {
         const parsed: unknown = JSON.parse(value);
         if (Array.isArray(parsed) && parsed.length > 0 && parsed.length <= 64 &&
-            parsed.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200))
+            parsed.every(id => typeof id === 'string' && [...id].length > 0 && [...id].length <= 200))
             return parsed as string[];
     } catch { /* fall through to the named failure */ }
     throw new ApiError(422, 'LANE29_SERIES_REQUEST_INVALID', 'Use between one and 64 bounded appointments.');
@@ -34,7 +34,7 @@ function probeIds(value: string): string[] {
     try {
         const parsed: unknown = JSON.parse(value);
         if (Array.isArray(parsed) && parsed.length <= 64 &&
-            parsed.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200))
+            parsed.every(id => typeof id === 'string' && [...id].length > 0 && [...id].length <= 200))
             return parsed as string[];
     } catch { /* fall through to the named failure */ }
     throw new ApiError(422, 'LANE29_CONFLICT_REQUEST_INVALID', 'Use at most 64 bounded recipients.');

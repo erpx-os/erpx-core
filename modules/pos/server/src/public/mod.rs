@@ -31,6 +31,7 @@ pub mod native_lane_25;
 pub mod native_room_charges;
 pub mod obligation_reads;
 pub mod owner_projection_fragments;
+pub mod owner_write_execute;
 pub mod owner_writes_http;
 pub mod pos_work;
 pub mod sale_child_reads;

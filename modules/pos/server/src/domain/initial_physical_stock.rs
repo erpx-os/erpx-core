@@ -69,7 +69,7 @@ fn js_trim(value: &str) -> &str {
 /// Calendar-valid ISO date used by the retained Count schemas (`z.iso.date()`).
 pub(crate) fn valid_date(date: &str) -> bool {
     let bytes = date.as_bytes();
-    if bytes.len() != 10
+    if date.chars().count() != 10
         || bytes[4] != b'-'
         || bytes[7] != b'-'
         || !bytes
@@ -207,7 +207,7 @@ fn optional_trimmed(
 }
 
 fn valid_context_key(text: &str) -> bool {
-    text.len() == 64
+    text.chars().count() == 64
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -219,11 +219,11 @@ fn valid_decimal(text: &str, max_frac: usize) -> bool {
         Some((whole, frac)) => (whole, Some(frac)),
         None => (text, None),
     };
-    (1..=12).contains(&whole.len())
+    (1..=12).contains(&whole.chars().count())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && frac.is_none_or(|frac| {
             !frac.is_empty()
-                && frac.len() <= max_frac
+                && frac.chars().count() <= max_frac
                 && frac.bytes().all(|byte| byte.is_ascii_digit())
         })
 }

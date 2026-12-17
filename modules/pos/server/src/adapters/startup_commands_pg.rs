@@ -348,13 +348,13 @@ fn decimal_units_18(value: &str) -> Option<i128> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 18
+        || fraction.chars().count() > 18
     {
         return None;
     }
     let whole_units: i128 = whole.parse().ok()?;
     let mut padded = fraction.to_owned();
-    while padded.len() < 18 {
+    while padded.chars().count() < 18 {
         padded.push('0');
     }
     let fraction_units: i128 = if padded.is_empty() {
@@ -1520,7 +1520,7 @@ async fn require_money_scale(
     company: &str,
     currency: &str,
 ) -> Result<(), BusinessError> {
-    let valid = currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
+    let valid = currency.chars().count() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
     if !valid {
         return Err(BusinessError::invalid(
             "NATIVE_FINANCE_COMPANY_MONEY_UNAVAILABLE",
@@ -2037,12 +2037,12 @@ fn decimal_to_minor(price: &str) -> Option<i64> {
         Some((whole, fraction)) => (whole, fraction),
         None => (price, ""),
     };
-    if whole.is_empty() || fraction.len() > 2 {
+    if whole.is_empty() || fraction.chars().count() > 2 {
         return None;
     }
     let whole: i64 = whole.parse().ok()?;
     let mut padded = fraction.to_owned();
-    while padded.len() < 2 {
+    while padded.chars().count() < 2 {
         padded.push('0');
     }
     let fraction_value: i64 = if padded.is_empty() {

@@ -1,6 +1,6 @@
 use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
-    MenuPublishedSummary, MenuSubmissionInput, MenuSubmissionRecord, SupplementaryMenuPorts,
+    MenuPublishedSummary, MenuSubmissionInput, SupplementaryMenuPorts,
     decode_menu_cursor, gate_menu_publish, parse_menu_definition,
     publish_initial_menu_definition, publish_menu_definition, submit_menu_submission,
     validate_menu_definition, validate_menu_submission,
@@ -1048,7 +1048,7 @@ async fn submission(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::supplementary_menu::MenuDraftRecord;
+    use crate::application::supplementary_menu::{MenuDraftRecord, MenuSubmissionRecord};
     use crate::domain::supplementary_menu::MenuDefinitionState;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

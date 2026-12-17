@@ -460,7 +460,7 @@ fn digits_with_optional_fraction(value: &str, max_fraction: Option<usize>) -> bo
         Some(fraction) => {
             if fraction.is_empty()
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-                || max_fraction.is_some_and(|max| fraction.len() > max)
+                || max_fraction.is_some_and(|max| fraction.chars().count() > max)
             {
                 return false;
             }

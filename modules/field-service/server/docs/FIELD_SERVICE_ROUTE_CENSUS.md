@@ -50,7 +50,10 @@ are the Records TypeScript callsites in `records.ts`
 `fieldServiceMetricHistoryAccess` (now via the executive `accessOnly` read
 above). The owner-side handler `plan_field_record_purchases` resolves those
 registered kinds against the owner-fixed probes in
-`record-probe-sources.json`; dispatching the Records plan route to it (and
+`record-probe-sources.json`, and `execute_field_record_purchases` executes
+the point-probe kind by id on the caller's unit (fragment kinds return the
+partition payload without probing; bad binds and unknown kinds fail closed
+without probing); dispatching the Records plan route to it (and
 retiring the Records-crate byte copies) is the lead's composition step.
 Parity pinned by `server/tests/record_purchases.rs` plus
 domain/application/adapter unit tests. No TypeScript was deleted: the

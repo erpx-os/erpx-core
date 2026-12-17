@@ -60,7 +60,7 @@ fn require_currency(value: &str) -> Result<String, BusinessError> {
 }
 
 fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    char_len(value) == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -254,12 +254,12 @@ fn valid_rate_quote(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    (1..=20).contains(&whole.len())
+    (1..=20).contains(&char_len(whole))
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && match fraction {
             None => true,
             Some(fraction) => {
-                (1..=18).contains(&fraction.len())
+                (1..=18).contains(&char_len(fraction))
                     && fraction.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
@@ -268,7 +268,7 @@ fn valid_rate_quote(value: &str) -> bool {
 fn normalize_rate(mut input: RateInput) -> Result<Value, BusinessError> {
     // `code` schema: /^[A-Z]{3}$/ plus a known ISO currency; the ISO-known
     // check belongs to the currency-rules owner port used at persistence.
-    if input.currency.len() != 3
+    if char_len(&input.currency) != 3
         || !input
             .currency
             .bytes()
@@ -459,11 +459,11 @@ fn decimal_units(input: &str, scale: usize) -> Option<String> {
     {
         return None;
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if char_len(fraction) > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return None;
     }
     let mut padded = fraction.to_owned();
-    while padded.len() < scale {
+    while char_len(&padded) < scale {
         padded.push('0');
     }
     let units = format!("{}{}", whole.trim_start_matches('0'), &padded[..scale.min(padded.len())]);

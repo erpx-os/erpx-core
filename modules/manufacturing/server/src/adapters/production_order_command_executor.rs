@@ -140,7 +140,7 @@ pub fn to_pg_binds(sql: &str) -> String {
 /// Retained commit key shape `/^[a-zA-Z0-9:_.-]{8,180}$/` (the router guard
 /// alone is weaker: presence and length only).
 pub fn valid_command_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -306,7 +306,7 @@ pub struct ResolvedActor {
 pub fn validate_resolved(actor: &ResolvedActor) -> Result<(), ExecError> {
     let invalid = || ExecError::from(invalid_actor());
     if actor.role.is_empty()
-        || actor.role.len() > 128
+        || actor.role.chars().count() > 128
         || actor.role.chars().any(char::is_control)
         || !matches!(
             actor.scope_kind.as_str(),
@@ -1362,7 +1362,7 @@ fn unique_header_text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
 
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
@@ -1370,7 +1370,7 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })

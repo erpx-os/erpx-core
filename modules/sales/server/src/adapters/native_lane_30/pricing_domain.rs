@@ -38,7 +38,7 @@ impl PriceListQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if RecordId::new(self.company.as_str()).is_err()
             || self.company.is_empty()
-            || self.company.len() > 200
+            || self.company.chars().count() > 200
             || !self.company.bytes().all(|b| {
                 b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':'
             })

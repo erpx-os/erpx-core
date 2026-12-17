@@ -98,7 +98,7 @@ struct Attestation {
     native_service_child_sha256: Option<String>,
 }
 fn hexadecimal(value: &str, n: usize) -> bool {
-    value.len() == n
+    value.chars().count() == n
         && value
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

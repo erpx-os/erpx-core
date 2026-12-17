@@ -341,7 +341,7 @@ pub fn parse_quantity_milli(value: &str) -> Option<i64> {
     let fraction = match fraction {
         Some(fraction) => {
             if fraction.is_empty()
-                || fraction.len() > 3
+                || fraction.chars().count() > 3
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return None;

@@ -14,7 +14,7 @@ pub use application::{
     StockHistoryHandler, StockHistoryRead, StockHistoryReadFuture,
 };
 pub use domain::{
-    MAX_IDENTIFIER_BYTES, POSTING_REFERENCES_SQL, POSTING_REFERENCES_SQL_SHA256,
+    MAX_IDENTIFIER_SCALARS, POSTING_REFERENCES_SQL, POSTING_REFERENCES_SQL_SHA256,
     STOCK_HISTORY_SQL, STOCK_HISTORY_SQL_SHA256, PostingReferencesFacts, PostingRow,
     StockHistoryFacts, project, sql_oracle, validate_identifier,
 };

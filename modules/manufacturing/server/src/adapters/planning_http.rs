@@ -44,6 +44,22 @@ pub trait PlanningHttpBackend: Send + Sync {
         &'a self,
         request: PlanningHttpRequest<'a>,
     ) -> PlanningHttpFuture<'a, PlanningHttpResponse>;
+
+    fn read_scenario<'a>(
+        &'a self,
+        _request: PlanningHttpRequest<'a>,
+        _scenario_id: &'a str,
+    ) -> PlanningHttpFuture<'a, Option<PlanningHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn read_recommendation<'a>(
+        &'a self,
+        _request: PlanningHttpRequest<'a>,
+        _recommendation_id: &'a str,
+    ) -> PlanningHttpFuture<'a, Option<PlanningHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct PlanningHttpTarget {
@@ -99,7 +115,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -108,7 +124,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -270,6 +286,41 @@ impl PlanningHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
+        let detail = match (scenario_id.as_deref(), recommendation_id.as_deref()) {
+            (Some(id), None) => target
+                .backend
+                .read_scenario(
+                    PlanningHttpRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers,
+                        scenario_id: Some(id),
+                        recommendation_id: None,
+                    },
+                    id,
+                )
+                .await?,
+            (None, Some(id)) => target
+                .backend
+                .read_recommendation(
+                    PlanningHttpRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers,
+                        scenario_id: None,
+                        recommendation_id: Some(id),
+                    },
+                    id,
+                )
+                .await?,
+            _ => None,
+        };
+        if let Some(response) = detail {
+            if !valid_data(&response.data) || !response.context.is_object() {
+                return Err(source_invalid());
+            }
+            return Ok(response.value());
+        }
         let mut response = target
             .backend
             .read(PlanningHttpRequest {
@@ -865,5 +916,148 @@ mod tests {
             extract_recommendation(&data, "rec-9").unwrap_err().code,
             "NOT_FOUND"
         );
+    }
+
+    struct DetailProbe {
+        list_calls: std::sync::Mutex<usize>,
+        scenario_seen: std::sync::Mutex<Vec<String>>,
+        recommendation_seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl PlanningHttpBackend for DetailProbe {
+        fn read<'a>(
+            &'a self,
+            _request: PlanningHttpRequest<'a>,
+        ) -> PlanningHttpFuture<'a, PlanningHttpResponse> {
+            *self.list_calls.lock().unwrap() += 1;
+            Box::pin(async {
+                Ok(PlanningHttpResponse {
+                    data: valid_data_value(),
+                    context: serde_json::json!({"userId": "planner"}),
+                })
+            })
+        }
+
+        fn read_scenario<'a>(
+            &'a self,
+            _request: PlanningHttpRequest<'a>,
+            scenario_id: &'a str,
+        ) -> PlanningHttpFuture<'a, Option<PlanningHttpResponse>> {
+            self.scenario_seen
+                .lock()
+                .unwrap()
+                .push(scenario_id.to_owned());
+            let scenario_id = scenario_id.to_owned();
+            Box::pin(async move {
+                match scenario_id.as_str() {
+                    "scenario-9" => Ok(Some(PlanningHttpResponse {
+                        data: serde_json::json!({
+                            "scenarios": [{"id": "scenario-9", "shortages": [{"product_id": "p", "shortage_milli": 7}]}],
+                            "recommendations": [],
+                            "resources": [],
+                            "calendar": [],
+                            "allocations": []
+                        }),
+                        context: serde_json::json!({"userId": "planner"}),
+                    })),
+                    "denied" => Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLANNING_PERMISSION_REQUIRED",
+                        "Denied.",
+                    )),
+                    _ => Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "PLANNING_SCENARIO_NOT_FOUND",
+                        "Not found.",
+                    )),
+                }
+            })
+        }
+
+        fn read_recommendation<'a>(
+            &'a self,
+            _request: PlanningHttpRequest<'a>,
+            recommendation_id: &'a str,
+        ) -> PlanningHttpFuture<'a, Option<PlanningHttpResponse>> {
+            self.recommendation_seen
+                .lock()
+                .unwrap()
+                .push(recommendation_id.to_owned());
+            let recommendation_id = recommendation_id.to_owned();
+            Box::pin(async move {
+                match recommendation_id.as_str() {
+                    "rec-9" => Ok(Some(PlanningHttpResponse {
+                        data: serde_json::json!({
+                            "scenarios": [{"id": "scenario-9"}],
+                            "recommendations": [{"id": "rec-9", "scenario_id": "scenario-9"}],
+                            "resources": [],
+                            "calendar": [],
+                            "allocations": []
+                        }),
+                        context: serde_json::json!({"userId": "planner"}),
+                    })),
+                    _ => Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "PLANNING_RECOMMENDATION_NOT_FOUND",
+                        "Not found.",
+                    )),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_detail_fetches_by_id_and_preserves_denial_and_not_found() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let probe = Arc::new(DetailProbe {
+            list_calls: std::sync::Mutex::new(0),
+            scenario_seen: std::sync::Mutex::new(Vec::new()),
+            recommendation_seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let router = planning_router(vec![PlanningHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe.clone() as Arc<dyn PlanningHttpBackend>,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let get = |path: &str| {
+            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n")
+        };
+        let path = "/api/v1/holdings/acme/planning/workspace";
+
+        let response = raw_http(addr, &get(&format!("{path}?scenario=scenario-9"))).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(body_of(&response).contains("scenario-9"), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+        assert_eq!(
+            probe.scenario_seen.lock().unwrap().as_slice(),
+            ["scenario-9".to_owned()]
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?recommendation=rec-9"))).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(body_of(&response).contains("rec-9"), "{response}");
+        assert_eq!(
+            probe.recommendation_seen.lock().unwrap().as_slice(),
+            ["rec-9".to_owned()]
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?scenario=missing"))).await;
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+        assert!(
+            body_of(&response).contains("PLANNING_SCENARIO_NOT_FOUND"),
+            "{response}"
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?scenario=denied"))).await;
+        assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+        server.abort();
     }
 }

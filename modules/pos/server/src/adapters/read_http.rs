@@ -190,7 +190,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -199,7 +199,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -254,7 +254,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok(parsed);
     };
-    if query.len() > MAX_QUERY_BYTES {
+    if query.chars().count() > MAX_QUERY_BYTES {
         return Err(request_invalid());
     }
     let mut seen = [false; 7];
@@ -600,7 +600,7 @@ impl PosWorkspaceHttpState {
             return Err(origin_forbidden());
         }
         let query = query
-            .filter(|q| q.len() <= MAX_QUERY_BYTES)
+            .filter(|q| q.chars().count() <= MAX_QUERY_BYTES)
             .ok_or_else(request_invalid)?;
         let mut branch = None;
         let mut date = None;
@@ -897,7 +897,7 @@ async fn read_catalogue_settings(
 
 fn valid_report_date(value: &str) -> bool {
     let b = value.as_bytes();
-    if b.len() != 10
+    if value.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b
@@ -960,7 +960,7 @@ fn parse_backoffice_query(
     raw: Option<&str>,
 ) -> Result<(PosWorkspaceQuery, bool, Option<String>), BusinessError> {
     let raw = raw
-        .filter(|q| q.len() <= MAX_QUERY_BYTES)
+        .filter(|q| q.chars().count() <= MAX_QUERY_BYTES)
         .ok_or_else(request_invalid)?;
     let mut finance = None;
     let mut cursor_seen = false;
@@ -985,7 +985,7 @@ fn parse_backoffice_query(
                 }
                 cursor_seen = true;
                 let value = decode(value)?;
-                if value.len() > MAX_QUERY_BYTES || value.chars().any(char::is_control) {
+                if value.chars().count() > MAX_QUERY_BYTES || value.chars().any(char::is_control) {
                     return Err(request_invalid());
                 }
             }

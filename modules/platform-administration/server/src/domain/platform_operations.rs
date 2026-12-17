@@ -372,7 +372,7 @@ pub fn validate_command_key(key: &str) -> Result<(), erpx_platform_shared_server
 }
 
 pub fn validate_holding_id(value: &str) -> Result<(), erpx_platform_shared_server::public::BusinessError> {
-    if !(3..=HOLDING_ID_MAX).contains(&value.len())
+    if !(3..=HOLDING_ID_MAX).contains(&value.chars().count())
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
@@ -387,7 +387,7 @@ pub fn validate_holding_id(value: &str) -> Result<(), erpx_platform_shared_serve
 
 pub fn validate_slug(value: &str) -> Result<(), erpx_platform_shared_server::public::BusinessError> {
     let bytes = value.as_bytes();
-    if !(3..=SLUG_MAX).contains(&bytes.len())
+    if !(3..=SLUG_MAX).contains(&value.chars().count())
         || !bytes[0].is_ascii_lowercase()
         || !bytes
             .iter()
@@ -481,7 +481,7 @@ pub fn validate_recovery(
 ) -> Result<RecoverDeadLetterInput, erpx_platform_shared_server::public::BusinessError> {
     require_platform_admin(actor)?;
     validate_holding_id(holding_id)?;
-    if !(2..=EVENT_ID_MAX).contains(&input.event_id.len())
+    if !(2..=EVENT_ID_MAX).contains(&input.event_id.chars().count())
         || !input
             .event_id
             .bytes()

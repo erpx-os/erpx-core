@@ -5,9 +5,10 @@ use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
 use erpx_pos_server::public::read::{
-    POS_PERMISSION_NAMES, PosCashMovementRow, PosCashSummary, PosReadActor, PosReadFuture,
-    PosRegisterRow, PosSettingsRow, PosShiftRow, PosWorkspaceEntitlements, PosWorkspaceQuery,
-    PosWorkspaceRepository, PosWorkspaceSource, PosWorkspaceTab, pos_workspace,
+    POS_PERMISSION_NAMES, PosCashMovementRow, PosCashSummary, PosLineRow, PosPaymentRow,
+    PosReadActor, PosReadFuture, PosRegisterRow, PosSaleRow, PosSettingsRow, PosShiftRow,
+    PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceRepository, PosWorkspaceSource,
+    PosWorkspaceTab, pos_workspace,
 };
 use erpx_pos_server::public::read_http::{
     PosWorkspaceHttpBackend, PosWorkspaceHttpFuture, PosWorkspaceHttpRequest,
@@ -294,9 +295,10 @@ impl PosWorkspaceHttpBackend for HttpProbe {
     ) -> PosWorkspaceHttpFuture<'a, PosWorkspaceHttpResponse> {
         Box::pin(async move {
             self.seen.lock().unwrap().push(format!(
-                "{}|{}",
+                "{}|{}|{}",
                 request.query.tab.map_or("-", |tab| tab.as_str()),
-                request.query.shift_id.as_deref().unwrap_or("-")
+                request.query.shift_id.as_deref().unwrap_or("-"),
+                request.query.sale_id.as_deref().unwrap_or("-")
             ));
             Ok(PosWorkspaceHttpResponse {
                 data: serde_json::json!({
@@ -354,12 +356,12 @@ async fn workspace_shift_param_forwards_the_by_id_query() {
         .read(&http_headers(), "acme", Some("tab=shifts&shift=shift-1"))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(probe.seen.lock().unwrap().last().unwrap(), "shifts|shift-1");
+    assert_eq!(probe.seen.lock().unwrap().last().unwrap(), "shifts|shift-1|-");
     let response = state
         .read(&http_headers(), "acme", Some("tab=shifts"))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(probe.seen.lock().unwrap().last().unwrap(), "shifts|-");
+    assert_eq!(probe.seen.lock().unwrap().last().unwrap(), "shifts|-|-");
 }
 
 #[tokio::test]
@@ -373,4 +375,177 @@ async fn workspace_shift_param_rejects_duplicates() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+fn sale() -> PosSaleRow {
+    PosSaleRow {
+        id: "sale-1".into(),
+        company_id: "company".into(),
+        branch_id: "branch".into(),
+        register_id: "register".into(),
+        shift_id: "shift".into(),
+        number: "R-1001".into(),
+        business_date: BUSINESS_DATE.into(),
+        state: "completed".into(),
+        currency: "THB".into(),
+        party_id: None,
+        subtotal_minor: 10_000,
+        tax_minor: 700,
+        discount_minor: 0,
+        total_minor: 10_700,
+        created_by: "cashier".into(),
+        created_at: 1_700_000_100_000,
+        version: 2,
+    }
+}
+
+fn line() -> PosLineRow {
+    PosLineRow {
+        id: "line-1".into(),
+        sale_id: "sale-1".into(),
+        fulfillment_id: "fulfillment-1".into(),
+        fulfillment_state: "delivered".into(),
+        product_id: "product-1".into(),
+        name: "Noodles".into(),
+        quantity_milli: 1000,
+        price_minor: 10_000,
+        discount_minor: 0,
+        subtotal_minor: 10_000,
+        tax_minor: 700,
+        returned_milli: 0,
+        refunded_minor: 0,
+    }
+}
+
+fn payment() -> PosPaymentRow {
+    PosPaymentRow {
+        id: "payment-1".into(),
+        sale_id: "sale-1".into(),
+        method: "cash".into(),
+        state: "succeeded".into(),
+        amount_minor: 10_700,
+        tendered_minor: 11_000,
+        reference: String::new(),
+        created_by: "cashier".into(),
+        created_at: 1_700_000_200_000,
+        version: 1,
+        provider_confirmed: false,
+    }
+}
+
+fn sale_source() -> PosWorkspaceSource {
+    PosWorkspaceSource {
+        sale: Some(sale()),
+        lines: vec![line()],
+        payments: vec![payment()],
+        ..source()
+    }
+}
+
+fn sale_query() -> PosWorkspaceQuery {
+    PosWorkspaceQuery {
+        sale_id: Some("sale-1".into()),
+        ..PosWorkspaceQuery::default()
+    }
+}
+
+#[tokio::test]
+async fn sale_by_id_returns_sale_lines_and_payments() {
+    let mut probe = Probe {
+        result: sale_source(),
+        calls: 0,
+    };
+    let workspace = pos_workspace(
+        &actor(),
+        &sale_query(),
+        &PosWorkspaceEntitlements::default(),
+        &mut probe,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe.calls, 1);
+    let found = workspace.sale.as_ref().unwrap();
+    assert_eq!(found.id, "sale-1");
+    assert_eq!(found.number, "R-1001");
+    assert_eq!(found.total_minor, 10_700);
+    assert_eq!(found.version, 2);
+    assert_eq!(workspace.lines.len(), 1);
+    assert_eq!(workspace.lines[0].id, "line-1");
+    assert_eq!(workspace.payments.len(), 1);
+    assert_eq!(workspace.payments[0].id, "payment-1");
+}
+
+#[tokio::test]
+async fn sale_by_id_missing_is_not_found() {
+    let mut result = sale_source();
+    result.sale = None;
+    result.lines = Vec::new();
+    result.payments = Vec::new();
+    let mut probe = Probe { result, calls: 0 };
+    let error = pos_workspace(
+        &actor(),
+        &sale_query(),
+        &PosWorkspaceEntitlements::default(),
+        &mut probe,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, FailureKind::NotFound);
+    assert_eq!(error.code, "POS_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn sale_by_id_out_of_scope_is_not_found() {
+    let mut result = sale_source();
+    result.sale.as_mut().unwrap().branch_id = "other-branch".into();
+    let mut probe = Probe { result, calls: 0 };
+    let error = pos_workspace(
+        &actor(),
+        &sale_query(),
+        &PosWorkspaceEntitlements::default(),
+        &mut probe,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, FailureKind::NotFound);
+    assert_eq!(error.code, "POS_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn sale_by_id_denied_never_reads() {
+    let mut denied = actor();
+    denied.permissions = Vec::new();
+    let mut probe = Probe {
+        result: sale_source(),
+        calls: 0,
+    };
+    assert!(
+        pos_workspace(
+            &denied,
+            &sale_query(),
+            &PosWorkspaceEntitlements::default(),
+            &mut probe,
+            NOW,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(probe.calls, 0);
+}
+
+#[tokio::test]
+async fn workspace_sale_param_forwards_the_by_id_query() {
+    let probe = Arc::new(HttpProbe::default());
+    let state = http_state(probe.clone());
+    let response = state.read(&http_headers(), "acme", Some("sale=sale-1")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(probe.seen.lock().unwrap().last().unwrap(), "-|-|sale-1");
+    let response = state
+        .read(&http_headers(), "acme", Some("sale=sale-1&sale=sale-2"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(probe.seen.lock().unwrap().len(), 1);
 }

@@ -156,3 +156,7 @@ path = "../../../tests/integration/pos/rust-pos-images-pg.test.rs"
 [[test]]
 name = "pos_record_reads"
 path = "tests/record_reads.rs"
+
+[[test]]
+name = "pos_owner_write_execute_http"
+path = "tests/owner_write_execute_http.rs"

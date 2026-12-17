@@ -11,6 +11,11 @@
 //! artifact literal (or the `FALSE` unbuilt arm) exactly as the retired
 //! generator did. Unknown kinds fail closed and no caller-supplied SQL is
 //! accepted.
+use crate::adapters::native_lock_plan::{bind_placeholder_count, bind_values, positional_sql};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
+use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Row};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -63,6 +68,108 @@ pub fn release_guard_plan_sql(kind: &str) -> Option<&'static str> {
 /// Every registry kind in stable sorted order.
 pub fn release_guard_plan_kinds() -> impl Iterator<Item = &'static str> {
     guards().keys().map(String::as_str)
+}
+
+pub fn release_guard_plan_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PLATFORM_RELEASE_GUARD_PLAN_INVALID",
+        "Use one allow-listed Platform release guard with its exact binds.",
+    )
+}
+
+pub fn release_guard_plan_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PLATFORM_RELEASE_GUARD_PLAN_UNAVAILABLE",
+        "The native Platform release guard could not be executed.",
+    )
+}
+
+fn is_reviewers_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        PL_GUARD_PMS_FEATURE_REVIEWERS | PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS
+    )
+}
+
+pub fn filled_guard_sql(kind: &str, artifact_version: &str) -> Result<String, BusinessError> {
+    let condition = release_guard_plan_sql(kind).ok_or_else(release_guard_plan_invalid)?;
+    if !is_reviewers_kind(kind) {
+        return Ok(condition.to_owned());
+    }
+    if artifact_version == "unbuilt" {
+        return Ok("FALSE".to_owned());
+    }
+    if !condition.contains(SOFTWARE_VERSION_TOKEN) {
+        return Err(release_guard_plan_invalid());
+    }
+    let literal = format!("'{}'", artifact_version.replace('\'', "''"));
+    Ok(condition.replace(SOFTWARE_VERSION_TOKEN, &literal))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuardPlanPayload {
+    pub kind: String,
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+
+pub fn guard_plan_payload(
+    kind: &str,
+    values: &[Value],
+    artifact_version: &str,
+) -> Result<GuardPlanPayload, BusinessError> {
+    let template = release_guard_plan_sql(kind).ok_or_else(release_guard_plan_invalid)?;
+    if bind_placeholder_count(template) != values.len() {
+        return Err(release_guard_plan_invalid());
+    }
+    let sql = filled_guard_sql(kind, artifact_version)?;
+    if sql != "FALSE" && bind_placeholder_count(&sql) != values.len() {
+        return Err(release_guard_plan_invalid());
+    }
+    Ok(GuardPlanPayload {
+        kind: kind.to_owned(),
+        sql,
+        values: values.to_vec(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReleaseGuardExecution {
+    pub kind: String,
+    pub sql: String,
+    pub values: Vec<Value>,
+    pub holds: bool,
+}
+
+pub async fn execute_release_guard(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+    artifact_version: &str,
+) -> Result<ReleaseGuardExecution, BusinessError> {
+    let payload = guard_plan_payload(kind, values, artifact_version)?;
+    let sql = format!("SELECT ({})", positional_sql(&payload.sql));
+    let arguments = if payload.sql == "FALSE" {
+        bind_values(&[])
+    } else {
+        bind_values(&payload.values)
+    }
+    .map_err(|_| release_guard_plan_invalid())?;
+    let row = sqlx::query_with(AssertSqlSafe(sql), arguments)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| release_guard_plan_unavailable())?;
+    let holds: bool = row
+        .try_get(0)
+        .map_err(|_| release_guard_plan_unavailable())?;
+    Ok(ReleaseGuardExecution {
+        kind: payload.kind,
+        sql: payload.sql,
+        values: payload.values,
+        holds,
+    })
 }
 
 #[cfg(test)]
@@ -141,6 +248,81 @@ mod tests {
                 assert_eq!(filled, accepted_release_predicate_with_artifact("?", scope, artifact), "{kind} {artifact}");
             }
         }
+    }
+
+    #[test]
+    fn filled_sql_matches_the_bridge_arms() {
+        assert_eq!(
+            filled_guard_sql(PL_GUARD_PMS_FEATURE_REVIEWERS, "unbuilt").unwrap(),
+            "FALSE"
+        );
+        assert_eq!(
+            filled_guard_sql(PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS, "unbuilt").unwrap(),
+            "FALSE"
+        );
+        let filled = filled_guard_sql(PL_GUARD_PMS_FEATURE_REVIEWERS, "o'brien").unwrap();
+        assert!(filled.contains("'o''brien'"), "{filled}");
+        assert!(!filled.contains(SOFTWARE_VERSION_TOKEN), "{filled}");
+        assert_eq!(
+            filled_guard_sql(PL_GUARD_RELEASE_VERSION, "unbuilt").unwrap(),
+            sql(PL_GUARD_RELEASE_VERSION)
+        );
+        assert!(filled_guard_sql("pl_guard_unknown", "release-x").is_err());
+    }
+
+    #[test]
+    fn payload_fails_closed_on_unknown_kind_and_arity() {
+        let payload = guard_plan_payload(
+            PL_GUARD_RELEASE_VERSION,
+            &[
+                serde_json::json!("company-1"),
+                serde_json::json!("release-1"),
+                serde_json::json!(2),
+            ],
+            "unbuilt",
+        )
+        .unwrap();
+        assert_eq!(payload.kind, PL_GUARD_RELEASE_VERSION);
+        assert_eq!(payload.sql, sql(PL_GUARD_RELEASE_VERSION));
+        assert_eq!(payload.values.len(), 3);
+        assert!(
+            guard_plan_payload(PL_GUARD_RELEASE_VERSION, &[serde_json::json!(1)], "unbuilt")
+                .is_err()
+        );
+        assert!(guard_plan_payload("pl_guard_unknown", &[], "unbuilt").is_err());
+        let reviewers = guard_plan_payload(
+            PL_GUARD_PMS_FEATURE_REVIEWERS,
+            &[serde_json::json!("company-1")],
+            "unbuilt",
+        )
+        .unwrap();
+        assert_eq!(reviewers.sql, "FALSE");
+        assert_eq!(reviewers.values, vec![serde_json::json!("company-1")]);
+        assert!(
+            guard_plan_payload(PL_GUARD_PMS_FEATURE_REVIEWERS, &[], "unbuilt").is_err()
+        );
+        assert!(
+            guard_plan_payload(
+                PL_GUARD_PMS_FEATURE_REVIEWERS,
+                &[serde_json::json!("company-1"), serde_json::json!("extra")],
+                "unbuilt",
+            )
+            .is_err()
+        );
+        let built = guard_plan_payload(
+            PL_GUARD_PMS_FEATURE_REVIEWERS,
+            &[serde_json::json!("company-1")],
+            "release-x",
+        )
+        .unwrap();
+        assert_eq!(
+            built.sql,
+            accepted_release_predicate_with_artifact(
+                "?",
+                ReleaseScopeVersion::Production,
+                "release-x",
+            )
+        );
     }
 
     #[test]

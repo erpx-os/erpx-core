@@ -232,25 +232,17 @@ pub(crate) fn js_trim(value: &str) -> &str {
 }
 
 pub(crate) fn text_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
-    // TS `trimmed(min, max)`: `[...value].length >= minimum` (code points)
-    // and `TextEncoder` byte length `<= maximum`, plus trim edges.
     let chars = value.chars().count();
-    let bytes = value.len();
-    // `char::is_control` is intentionally the full superset (including C1
-    // controls) that the TypeScript transport permits; this native read
-    // fails closed there instead of accepting it.
     chars >= minimum
-        && bytes <= maximum
+        && chars <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
 
 pub(crate) fn text_bare(value: &str, minimum: usize, maximum: usize) -> bool {
-    // TS bare `text(max)`: `TextEncoder` byte length in `[minimum, maximum]`,
-    // plus trim edges (no char-min).
-    let bytes = value.len();
-    bytes >= minimum
-        && bytes <= maximum
+    let chars = value.chars().count();
+    chars >= minimum
+        && chars <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }

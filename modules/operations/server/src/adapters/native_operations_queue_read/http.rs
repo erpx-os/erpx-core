@@ -79,7 +79,7 @@ fn bounded(body: serde_json::Value) -> Response {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -111,7 +111,7 @@ struct EventsBody {
 
 fn bounded_identity(value: &str) -> Result<String, BusinessError> {
     let identity = value.trim();
-    if identity.is_empty() || identity.len() > MAX_ID_BYTES {
+    if identity.is_empty() || identity.chars().count() > MAX_ID_BYTES {
         return Err(invalid());
     }
     Ok(identity.to_owned())

@@ -161,7 +161,7 @@ fn texts(value: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|item| {
             let text = item.as_str()?;
-            if text.len() > 256 {
+            if text.chars().count() > 256 {
                 return None;
             }
             Some(text.to_owned())

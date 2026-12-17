@@ -120,9 +120,6 @@ fn too_large() -> BusinessError {
     )
 }
 
-/// Bounded transport limit for the document search query. This is a byte
-/// length bound on the query string (a DoS/transport bound), not a Zod
-/// `salesQuerySchema.q` is `z.string().max(200)` (Zod counts code points).
 pub fn validate_search(value: &str) -> Result<(), BusinessError> {
     if value.chars().count() > SEARCH_LIMIT || value.chars().any(char::is_control) {
         return Err(request_invalid());
@@ -159,15 +156,12 @@ fn valid_identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
-/// Byte-length source sanity bound for persisted document text (number and
-/// party name). These are native row-validation bounds over the stored
-/// Commerce/Finance source text, not Zod length schemas, so bytes are kept.
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_date(value: &str) -> bool {
@@ -328,7 +322,7 @@ pub(crate) fn encode_cursor(
         id: cursor.id.clone(),
     };
     let value = serde_json::to_string(&wire).map_err(|_| cursor_invalid())?;
-    if value.len() > CURSOR_LIMIT {
+    if value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(value)
@@ -338,7 +332,7 @@ pub(crate) fn decode_cursor(
     value: &str,
     scope: &str,
 ) -> Result<SalesDocumentCursor, BusinessError> {
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let wire: CursorWire = serde_json::from_str(value).map_err(|_| cursor_invalid())?;
@@ -415,4 +409,25 @@ pub(crate) fn validate_page(
         next_cursor,
         has_more,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_bound_counts_unicode_scalars() {
+        let cursor = SalesDocumentCursor {
+            created_at: 1,
+            id: "order-1".into(),
+        };
+        let wide_scope = "é".repeat(4_000);
+        let encoded = encode_cursor(&wide_scope, &cursor).unwrap();
+        assert!(encoded.len() > CURSOR_LIMIT);
+        assert!(encoded.chars().count() <= CURSOR_LIMIT);
+        let decoded = decode_cursor(&encoded, &wide_scope).unwrap();
+        assert_eq!(decoded, cursor);
+        let over_scope = "é".repeat(4_100);
+        assert!(encode_cursor(&over_scope, &cursor).is_err());
+    }
 }

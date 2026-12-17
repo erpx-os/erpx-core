@@ -286,8 +286,8 @@ fn planned_read(kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
 
 /// Browser-facing caller-unit read plan. The kind is resolved against the Agent
 /// native read registry; the exact SQL is returned for the caller to prepare
-/// and run on its own already-open unit. No SQL is accepted from the wire, no
-/// write ledger is touched and nothing is executed here.
+/// and run on its own already-open unit. No SQL is accepted from the wire and
+/// no write ledger is touched.
 async fn read_plan(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -300,9 +300,7 @@ async fn read_plan(
         let statement =
             crate::adapters::native_read_sql::read_statement(&command.kind).ok_or_else(invalid)?;
         let mut data = planned_read(&command.kind, &command.values)?;
-        if let Some(executor) = &state.plan_executor
-            && crate::adapters::plan_execute::returns_rows(statement.sql)
-        {
+        if let Some(executor) = &state.plan_executor {
             let rows = executor
                 .execute_plan(AgentPlanExecuteRequest {
                     host: &target.host,
@@ -724,7 +722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_execution_never_precedes_target_kind_arity_or_guard_checks() {
+    async fn plan_execution_never_precedes_target_kind_or_arity_checks() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let router = owner_write_router_with_plan_executor(
             vec![plan_target(Arc::new(Noop))],
@@ -796,12 +794,15 @@ mod tests {
         .await;
         assert_eq!(guard.0, 200);
         assert_eq!(guard.1["data"]["kind"], "ag_guard_private_session");
-        assert!(
-            !guard.1["data"]
-                .as_object()
-                .is_some_and(|map| map.contains_key("rows"))
+        assert_eq!(guard.1["data"]["rows"], serde_json::json!([{"id": "conn-1"}]));
+        assert_eq!(
+            guard.1["data"]["statements"][0]["sql"],
+            "EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status='active' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
         );
-        assert!(seen.lock().unwrap().is_empty());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("acme|ag_guard_private_session|EXISTS("));
+        drop(seen);
         server.abort();
     }
 

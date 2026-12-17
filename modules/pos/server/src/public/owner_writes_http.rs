@@ -8,6 +8,6 @@ pub use crate::adapters::owner_writes::{
 };
 pub use crate::adapters::owner_writes_http::{
     pos_owner_write_company_router, pos_owner_write_company_router_with_default,
-    pos_owner_write_router, PosOwnerWriteBackend, PosOwnerWriteCommand, PosOwnerWriteFuture,
-    PosOwnerWriteRequest, PosOwnerWriteTarget,
+    pos_owner_write_router, PosOwnerWriteBackend, PosOwnerWriteCommand,
+    PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest, PosOwnerWriteTarget,
 };

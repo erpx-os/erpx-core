@@ -364,23 +364,23 @@ fn required_missing() -> BusinessError {
 }
 
 fn valid_date(value: &str) -> bool {
-    if !value.is_ascii() {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != 10 || chars[4] != '-' || chars[7] != '-' {
         return false;
     }
-    let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    if !bytes
+    if !chars
         .iter()
         .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+        .all(|(index, character)| index == 4 || index == 7 || character.is_ascii_digit())
     {
         return false;
     }
-    let year: i64 = value[..4].parse().unwrap_or(0);
-    let month: u32 = value[5..7].parse().unwrap_or(0);
-    let day: u32 = value[8..10].parse().unwrap_or(0);
+    let year_text: String = chars[..4].iter().collect();
+    let month_text: String = chars[5..7].iter().collect();
+    let day_text: String = chars[8..].iter().collect();
+    let year: i64 = year_text.parse().unwrap_or(0);
+    let month: u32 = month_text.parse().unwrap_or(0);
+    let day: u32 = day_text.parse().unwrap_or(0);
     if year < 1 || !(1..=12).contains(&month) || day < 1 {
         return false;
     }

@@ -61,7 +61,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -69,7 +69,6 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_token(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
         && value.chars().count() <= max
         && !value.chars().any(char::is_control)
 }
@@ -164,7 +163,7 @@ fn query_property(request: &Request) -> Result<String, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(request_invalid());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(request_invalid());
     }
     let mut property = None;

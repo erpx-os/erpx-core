@@ -300,7 +300,7 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10 && parse_date(value).is_some()
+    value.chars().count() == 10 && parse_date(value).is_some()
 }
 
 /// Retained `z.email()` boundary, matching the reservation planner: one

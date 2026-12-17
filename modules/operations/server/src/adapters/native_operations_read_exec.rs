@@ -236,7 +236,7 @@ where
 /// Map one row to a JSON object by column type, in column order. Unknown
 /// types decode as text; a decode failure fails the whole read closed
 /// instead of silently nulling the cell.
-fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+pub(crate) fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
     let mut object = Map::new();
     for (index, column) in row.columns().iter().enumerate() {
         let value = match column.type_info().name() {

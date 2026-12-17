@@ -30,7 +30,7 @@ function nativeCrmWorkConfiguration(): NativeCrmWorkConfiguration {
     return value;
 }
 const crmWorkRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-const crmWorkText = (value: unknown, max = 4096): value is string => typeof value === "string" && new TextEncoder().encode(value).length <= max;
+const crmWorkText = (value: unknown, max = 4096): value is string => typeof value === "string" && [...value].length <= max;
 const crmWorkIdentifier = (value: unknown): value is string => crmWorkText(value, 200) && value.length > 0;
 const crmWorkInteger = (value: unknown, min = 0): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 const CRM_WORK_KEYS = ["id", "type", "title", "detail", "href", "status", "updatedAt", "queue", "responsibleQueue", "nextAction", "dueAt", "blocker", "relationships"] as const;

@@ -1,0 +1,488 @@
+use crate::adapters::owner_writes::{PosOwnerStatement, owner_write_statement};
+use crate::adapters::owner_writes_http::{
+    PosOwnerWriteBackend, PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
+};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use serde_json::Value;
+use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Column, Connection, Row, TypeInfo};
+
+pub const MAX_ROWS: usize = 5000;
+
+pub fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "POS_OWNER_WRITE_EXECUTE_INVALID",
+        "Use one allow-listed POS owner statement.",
+    )
+}
+
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_OWNER_WRITE_EXECUTE_UNAVAILABLE",
+        "The POS owner statement execution is unavailable.",
+    )
+}
+
+pub fn transaction_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_OWNER_WRITE_TRANSACTION_REQUIRED",
+        "The POS owner statement lock requires the caller's transaction.",
+    )
+}
+
+fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub fn returns_rows(sql: &str) -> bool {
+    let head = sql.trim_start();
+    head.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
+        || head
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
+}
+
+pub fn requires_tx(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    upper.contains("FOR UPDATE")
+        || upper.contains("FOR SHARE")
+        || upper.contains("PG_ADVISORY")
+        || upper.trim_start().starts_with("LOCK TABLE")
+}
+
+pub fn pg_sql(sql: &str, binds: usize) -> Result<String, BusinessError> {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut bind = 0_usize;
+    let mut seen = 0_usize;
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                out.push(character);
+                while let Some(next) = chars.next() {
+                    out.push(next);
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            out.push(chars.next().unwrap());
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            '?' => {
+                bind += 1;
+                seen += 1;
+                out.push('$');
+                out.push_str(&bind.to_string());
+            }
+            _ => out.push(character),
+        }
+    }
+    if seen != binds {
+        return Err(invalid());
+    }
+    Ok(out)
+}
+
+type BoundQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
+
+fn bind<'q>(query: BoundQuery<'q>, value: &'q Value) -> Result<BoundQuery<'q>, BusinessError> {
+    Ok(match value {
+        Value::Null => query.bind(None::<&str>),
+        Value::Bool(flag) => query.bind(*flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) => query.bind(integer),
+            None => query.bind(number.as_f64().ok_or_else(invalid)?),
+        },
+        Value::String(text) => query.bind(text.as_str()),
+        Value::Array(items) => {
+            if !items.is_empty() && items.iter().all(|item| item.is_string()) {
+                query.bind(
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>(),
+                )
+            } else if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.is_number() && item.as_i64().is_some())
+            {
+                query.bind(
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_i64())
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                return Err(invalid());
+            }
+        }
+        Value::Object(_) => query.bind(value.to_string()),
+    })
+}
+
+pub fn bind_batch<'q>(
+    mut query: BoundQuery<'q>,
+    values: &'q [Value],
+) -> Result<BoundQuery<'q>, BusinessError> {
+    for value in values {
+        query = bind(query, value)?;
+    }
+    Ok(query)
+}
+
+fn cell(row: &sqlx::postgres::PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, BusinessError> {
+    let name = column.name();
+    match column.type_info().name() {
+        "VOID" => Ok(Value::Null),
+        "BOOL" => Ok(row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT8" => Ok(row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            match raw {
+                None => Ok(Value::Null),
+                Some(value) => serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+            }
+        }
+        "NUMERIC" => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            match row.try_get::<Option<f64>, _>(name) {
+                Ok(Some(value)) => serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+                Ok(None) => Ok(Value::Null),
+                Err(_) => Err(unavailable()),
+            }
+        }
+        "DATE" => match row.try_get::<Option<sqlx::types::time::Date>, _>(name) {
+            Ok(Some(value)) => Ok(Value::String(value.to_string())),
+            Ok(None) => Ok(Value::Null),
+            Err(_) => Err(unavailable()),
+        },
+        "TIMESTAMP" => match row.try_get::<Option<sqlx::types::time::PrimitiveDateTime>, _>(name) {
+            Ok(Some(value)) => Ok(Value::String(value.to_string())),
+            Ok(None) => Ok(Value::Null),
+            Err(_) => Err(unavailable()),
+        },
+        "TIMESTAMPTZ" => match row.try_get::<Option<sqlx::types::time::OffsetDateTime>, _>(name) {
+            Ok(Some(value)) => Ok(Value::String(value.to_string())),
+            Ok(None) => Ok(Value::Null),
+            Err(_) => Err(unavailable()),
+        },
+        "UUID" => match row.try_get::<Option<sqlx::types::Uuid>, _>(name) {
+            Ok(Some(value)) => Ok(Value::String(value.to_string())),
+            Ok(None) => Ok(Value::Null),
+            Err(_) => Err(unavailable()),
+        },
+        "JSON" | "JSONB" => Ok(row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(Value::Null)),
+        _ => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(integer)) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::from(integer));
+            }
+            if let Ok(None::<i64>) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(float)) = row.try_get::<Option<f64>, _>(name) {
+                return serde_json::Number::from_f64(float)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable);
+            }
+            if let Ok(None::<f64>) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(flag)) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::from(flag));
+            }
+            if let Ok(None::<bool>) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(items)) = row.try_get::<Option<Vec<String>>, _>(name) {
+                return Ok(Value::Array(
+                    items.into_iter().map(Value::String).collect(),
+                ));
+            }
+            if let Ok(None::<Vec<String>>) = row.try_get::<Option<Vec<String>>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(value) = row.try_get::<Option<Value>, _>(name) {
+                return Ok(value.unwrap_or(Value::Null));
+            }
+            Err(unavailable())
+        }
+    }
+}
+
+pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for column in row.columns() {
+        let name = column.name();
+        let value = cell(row, column)?;
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+pub async fn execute_owner_statement(
+    connection: &mut PgConnection,
+    kind: &str,
+    statement: &PosOwnerStatement,
+) -> Result<Value, BusinessError> {
+    let _ = kind;
+    if requires_tx(&statement.sql) && !connection.is_in_transaction() {
+        return Err(transaction_required());
+    }
+    let sql = pg_sql(&statement.sql, statement.values.len())?;
+    let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), &statement.values)?;
+    if returns_rows(&statement.sql) {
+        let rows = query
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        if rows.len() > MAX_ROWS {
+            return Err(unavailable());
+        }
+        let rows = rows
+            .iter()
+            .map(row_to_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(serde_json::json!({"rows": rows}))
+    } else {
+        let result = query
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(serde_json::json!({"affected": result.rows_affected()}))
+    }
+}
+
+pub struct PgPosOwnerWriteExecutor {
+    pool: DatabasePool,
+}
+
+impl PgPosOwnerWriteExecutor {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn execute(
+        &self,
+        company: &CompanyId,
+        kind: &str,
+        values: Vec<Value>,
+    ) -> Result<Value, BusinessError> {
+        let company = company.clone();
+        let kind = kind.to_owned();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let kind = kind.clone();
+                let values = values.clone();
+                Box::pin(async move {
+                    let statement =
+                        owner_write_statement(connection, &company, &kind, values).await?;
+                    execute_owner_statement(connection, &kind, &statement)
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(persistence)
+    }
+}
+
+fn company_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "POS_OWNER_WRITE_INVALID",
+        "Review the POS owner write request.",
+    )
+}
+
+fn resolve_company(headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
+    let mut values = headers.get_all("x-erpx-context-company").iter();
+    let first = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(company_invalid)?;
+    if values.next().is_some() || first.is_empty() || first.chars().count() > 200 {
+        return Err(company_invalid());
+    }
+    CompanyId::new(first).map_err(|_| company_invalid())
+}
+
+pub struct PgPosOwnerWriteBackend {
+    pool: DatabasePool,
+}
+
+impl PgPosOwnerWriteBackend {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl PosOwnerWriteBackend for PgPosOwnerWriteBackend {
+    fn statement<'a>(&'a self, request: PosOwnerWriteRequest<'a>) -> PosOwnerWriteFuture<'a> {
+        Box::pin(async move {
+            let company = resolve_company(request.headers)?;
+            let kind = request.kind.to_owned();
+            let values = request.values.to_vec();
+            PgUnitOfWork::new(self.pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company = company.clone();
+                    let kind = kind.clone();
+                    let values = values.clone();
+                    Box::pin(async move {
+                        owner_write_statement(connection, &company, &kind, values).await
+                    })
+                })
+                .await
+                .map_err(persistence)
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        request: PosOwnerWriteRequest<'a>,
+    ) -> PosOwnerWriteExecuteFuture<'a> {
+        Box::pin(async move {
+            let company = resolve_company(request.headers)?;
+            let value = PgPosOwnerWriteExecutor::new(self.pool.clone())
+                .execute(&company, request.kind, request.values.to_vec())
+                .await?;
+            Ok(Some(value))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pg_sql_numbers_binds_outside_quotes_only() {
+        assert_eq!(
+            pg_sql("SELECT * FROM t WHERE a=? AND b='x?y' AND c=?", 2).unwrap(),
+            "SELECT * FROM t WHERE a=$1 AND b='x?y' AND c=$2"
+        );
+        assert_eq!(
+            pg_sql(r#"SELECT "weird?col" FROM t WHERE a=?"#, 1).unwrap(),
+            r#"SELECT "weird?col" FROM t WHERE a=$1"#
+        );
+        assert!(pg_sql("SELECT * FROM t WHERE a=?", 2).is_err());
+        assert!(pg_sql("LOCK TABLE t IN SHARE MODE", 0).is_ok());
+        assert!(pg_sql("LOCK TABLE t IN SHARE MODE", 1).is_err());
+    }
+
+    #[test]
+    fn statement_classification_separates_rows_locks_and_writes() {
+        assert!(returns_rows("SELECT id FROM pos_sales WHERE id=?"));
+        assert!(returns_rows("  select id FROM pos_sales"));
+        assert!(returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
+        assert!(returns_rows("SELECT pg_advisory_xact_lock(hashtext(?))"));
+        assert!(!returns_rows("INSERT INTO pos_sales VALUES(?)"));
+        assert!(!returns_rows("UPDATE pos_sales SET state=?"));
+        assert!(!returns_rows("LOCK TABLE pos_sales IN SHARE MODE"));
+        assert!(requires_tx("SELECT * FROM pos_sales WHERE id=? FOR UPDATE"));
+        assert!(requires_tx("SELECT * FROM pos_sales WHERE id=? FOR SHARE"));
+        assert!(requires_tx("SELECT pg_advisory_xact_lock(hashtextextended(?,0))"));
+        assert!(requires_tx("LOCK TABLE pos_sales IN SHARE MODE"));
+        assert!(requires_tx("  LOCK TABLE pos_sales IN SHARE MODE"));
+        assert!(!requires_tx("SELECT id FROM pos_sales WHERE id=?"));
+        assert!(!requires_tx("UPDATE pos_sales SET state=? WHERE id=?"));
+    }
+
+    #[test]
+    fn bind_batch_accepts_scalars_and_text_arrays_only() {
+        let query = sqlx::query(AssertSqlSafe("SELECT $1,$2,$3,$4,$5,$6"));
+        assert!(bind_batch(
+            query,
+            &[
+                Value::Null,
+                Value::Bool(true),
+                json!(42),
+                json!(1.5),
+                json!("sale-1"),
+                json!(["a", "b"])
+            ]
+        )
+        .is_ok());
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        assert!(bind_batch(query, &[json!(["a", 1])]).is_err());
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        assert!(bind_batch(query, &[json!([])]).is_err());
+    }
+
+    #[test]
+    fn resolve_company_requires_one_bounded_context_header() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        headers.insert("x-erpx-context-company", "acme-co".parse().unwrap());
+        assert!(resolve_company(&headers).is_ok());
+        headers.append("x-erpx-context-company", "other-co".parse().unwrap());
+        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-erpx-context-company", "a".repeat(200).parse().unwrap());
+        assert!(resolve_company(&headers).is_ok());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-erpx-context-company", "a".repeat(201).parse().unwrap());
+        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-erpx-context-company", "é".repeat(200).parse().unwrap());
+        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company",
+            erpx_platform_runtime_server::public::http_support::header::HeaderValue::from_static(""),
+        );
+        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+    }
+}

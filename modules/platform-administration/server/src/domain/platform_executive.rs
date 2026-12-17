@@ -257,14 +257,14 @@ fn format_date(year: i64, month: u32, day: u32) -> String {
 
 /// Parse one exact ISO calendar date at UTC midnight.
 pub fn parse_utc_date(value: &str) -> Result<i64, erpx_platform_shared_server::public::BusinessError> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != 10
+        || chars[4] != '-'
+        || chars[7] != '-'
+        || !chars
             .iter()
             .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+            .all(|(index, character)| matches!(index, 4 | 7) || character.is_ascii_digit())
     {
         return Err(invalid(
             "PLATFORM_EXECUTIVE_FILTER_INVALID",

@@ -141,7 +141,7 @@ fn receipt_id(result_json: &str) -> Result<String, BusinessError> {
     value
         .get("id")
         .and_then(|id| id.as_str())
-        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .filter(|id| !id.is_empty() && id.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             business(

@@ -37,6 +37,14 @@ impl BomHttpResponse {
 /// The router never mints a session, actor, Company scope or purchase.
 pub trait BomHttpBackend: Send + Sync {
     fn read<'a>(&'a self, request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse>;
+
+    fn read_specification<'a>(
+        &'a self,
+        _request: BomHttpRequest<'a>,
+        _specification_id: &'a str,
+    ) -> BomHttpFuture<'a, Option<BomHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct BomHttpTarget {
@@ -85,7 +93,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -204,6 +212,23 @@ async fn read_register(
     let result = async move {
         let specification_id = parse_specification_selector(request.uri().query())?;
         let target = target(&state, request.headers(), &slug)?;
+        if let Some(id) = specification_id.as_deref() {
+            let reply = target
+                .backend
+                .read_specification(
+                    BomHttpRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: request.headers(),
+                        specification_id: Some(id),
+                    },
+                    id,
+                )
+                .await?;
+            if let Some(reply) = reply {
+                return Ok(reply);
+            }
+        }
         let mut reply = target
             .backend
             .read(BomHttpRequest {
@@ -582,5 +607,99 @@ mod tests {
         let error = extract_specification(&data, "spec-9").unwrap_err();
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    struct DetailProbe {
+        list_calls: std::sync::Mutex<usize>,
+        detail_seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl BomHttpBackend for DetailProbe {
+        fn read<'a>(&'a self, _request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse> {
+            *self.list_calls.lock().unwrap() += 1;
+            Box::pin(async {
+                Ok(BomHttpResponse {
+                    data: serde_json::json!({"specifications": [{"id": "spec-1", "name": "Bounded"}]}),
+                    context: serde_json::json!({"userId": "user"}),
+                })
+            })
+        }
+
+        fn read_specification<'a>(
+            &'a self,
+            _request: BomHttpRequest<'a>,
+            specification_id: &'a str,
+        ) -> BomHttpFuture<'a, Option<BomHttpResponse>> {
+            self.detail_seen
+                .lock()
+                .unwrap()
+                .push(specification_id.to_owned());
+            let specification_id = specification_id.to_owned();
+            Box::pin(async move {
+                match specification_id.as_str() {
+                    "spec-9" => Ok(Some(BomHttpResponse {
+                        data: serde_json::json!({"specifications": [{"id": "spec-9", "name": "BeyondBound", "lines": [{"id": "line-9"}]}]}),
+                        context: serde_json::json!({"userId": "user"}),
+                    })),
+                    "denied" => Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "MANUFACTURING_BOM_PERMISSION_REQUIRED",
+                        "Denied.",
+                    )),
+                    _ => Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "SPECIFICATION_NOT_FOUND",
+                        "Not found.",
+                    )),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn specification_detail_fetches_by_id_and_preserves_denial_and_not_found() {
+        let probe = Arc::new(DetailProbe {
+            list_calls: std::sync::Mutex::new(0),
+            detail_seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let router = bom_router(vec![BomHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe.clone() as Arc<dyn BomHttpBackend>,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let get = |path: &str| {
+            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n")
+        };
+        let path = "/api/v1/holdings/acme/manufacturing/specifications";
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=spec-9"))).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(body_of(&response).contains("BeyondBound"), "{response}");
+        assert!(body_of(&response).contains("line-9"), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+        assert_eq!(
+            probe.detail_seen.lock().unwrap().as_slice(),
+            ["spec-9".to_owned()]
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=missing"))).await;
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+        assert!(body_of(&response).contains("SPECIFICATION_NOT_FOUND"), "{response}");
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=denied"))).await;
+        assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+
+        let response = raw_http(addr, &get(path)).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 1);
+        server.abort();
     }
 }

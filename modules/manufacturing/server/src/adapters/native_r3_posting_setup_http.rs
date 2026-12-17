@@ -106,7 +106,7 @@ fn valid_origin(origin: &str) -> bool {
         !host.is_empty()
             && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -127,7 +127,7 @@ fn require_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, "idempotency-key")?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
-    if key.len() > MAX_KEY {
+    if key.chars().count() > MAX_KEY {
         return Err(request_invalid());
     }
     Ok(key.to_owned())

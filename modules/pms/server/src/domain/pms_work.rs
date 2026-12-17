@@ -127,7 +127,7 @@ pub struct PmsWorkRow {
 }
 
 fn bounded_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200
+    !value.is_empty() && value.chars().count() <= 200
 }
 
 fn js_string(value: &serde_json::Value) -> String {
@@ -355,7 +355,7 @@ impl PmsWorkRow {
             && label_action(&self.label).is_some()
             && self.version >= 1
             && self.updated_at >= 0
-            && self.business_date.len() == 10
+            && self.business_date.chars().count() == 10
             && self.decoded_data().is_object();
         if valid {
             Ok(())

@@ -80,7 +80,7 @@ fn unavailable() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -89,7 +89,7 @@ fn valid_slug(slug: &str) -> bool {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -147,7 +147,7 @@ fn parse_property(query: Option<&str>) -> Result<Option<String>, BusinessError> 
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if query.len() > MAX_QUERY_BYTES {
+    if query.chars().count() > MAX_QUERY_BYTES {
         return Err(invalid());
     }
     for pair in query.split('&') {
@@ -176,7 +176,7 @@ fn decision<T: for<'de> Deserialize<'de>>(
     let raw = unique_header(headers, name)?
         .filter(|value| !value.is_empty())
         .ok_or_else(invalid)?;
-    if raw.len() > MAX_DECISION_BYTES {
+    if raw.chars().count() > MAX_DECISION_BYTES {
         return Err(invalid());
     }
     serde_json::from_str(raw).map_err(|_| invalid())

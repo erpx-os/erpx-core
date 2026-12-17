@@ -94,7 +94,7 @@ impl ReleaseCommand {
             return Err(invalid());
         }
         let request_hash = required_string(raw, "requestHash", 64)?;
-        if request_hash.len() != 64
+        if request_hash.chars().count() != 64
             || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(invalid());
@@ -123,7 +123,7 @@ impl ReleaseCommand {
 
 fn kind_value(kind: &str) -> Result<(), BusinessError> {
     if kind.is_empty()
-        || kind.len() > MAX_KIND
+        || kind.chars().count() > MAX_KIND
         || !kind
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
@@ -157,9 +157,9 @@ fn required_string(raw: &Value, field: &str, max: usize) -> Result<String, Busin
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -246,6 +246,18 @@ mod tests {
         raw = sample();
         raw["statements"] = json!([{"kind":"bad kind","values":[1]}]);
         assert!(ReleaseCommand::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn serialized_value_bounds_count_unicode_scalars() {
+        let mut raw = sample();
+        raw["values"] = json!(["é".repeat(MAX_VALUE_BYTES - 2)]);
+        assert!(ReleaseCommand::parse(&raw).is_ok());
+        raw["values"] = json!(["😀".repeat(MAX_VALUE_BYTES - 1)]);
+        assert!(ReleaseCommand::parse(&raw).is_err());
+        raw = sample();
+        raw["result"] = json!({"id": "é".repeat(64 * 1024 - 16)});
+        assert!(ReleaseCommand::parse(&raw).is_ok());
     }
 
     #[test]

@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(view.products[0].price_minor, 1250);
         assert_eq!(view.registers.len(), 1);
         let key = view.context_key.as_deref().unwrap();
-        assert_eq!(key.len(), 64);
+        assert_eq!(key.chars().count(), 64);
         assert!(!fake.log.iter().any(|entry| entry.starts_with("finance:")));
         assert!(!fake.log.iter().any(|entry| entry.starts_with("bootstrap:")));
         assert_eq!(fake.log.last().map(String::as_str), Some("check"));

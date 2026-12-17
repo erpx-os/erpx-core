@@ -960,7 +960,7 @@ impl PgPosWorkspaceRead<'_> {
             if let Some(value) = map.get(key) {
                 let value = value
                     .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 200)
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                     .ok_or_else(crate::domain::read::source_invalid)?;
                 result.insert(key.into(), value.into());
             }

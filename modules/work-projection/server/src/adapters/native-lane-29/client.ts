@@ -150,7 +150,7 @@ const AVAILABILITY_KEYS = [
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 8192): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string =>
   text(value, 200) && !/[\u0000-\u001f\u007f/\\]/.test(value);
 const occurrenceKey = (value: unknown): value is string =>
@@ -356,7 +356,7 @@ export function validateNativeLane29Input(input: NativeLane29Input): void {
       if (typeof raw !== 'string') return fail(422, 'LANE29_CANDIDATES_REQUEST_INVALID', 'Use a bounded scope list.');
       let parsed: unknown;
       try { parsed = JSON.parse(raw); } catch { return fail(422, 'LANE29_CANDIDATES_REQUEST_INVALID', 'Use a bounded scope list.'); }
-      if (!Array.isArray(parsed) || parsed.length > 64 || !parsed.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200))
+      if (!Array.isArray(parsed) || parsed.length > 64 || !parsed.every(id => typeof id === 'string' && [...id].length > 0 && [...id].length <= 200))
         return fail(422, 'LANE29_CANDIDATES_REQUEST_INVALID', 'Use a bounded scope list.');
     }
   }

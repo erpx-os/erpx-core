@@ -2053,7 +2053,7 @@ where
     }
     let identity = command.receipt_identity(actor);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid().into());
     }
     if let Some(receipt) = repository.receipt(command.key.as_str()).await? {
@@ -4047,7 +4047,7 @@ fn payload_attempt_emails(
                     .as_object()
                     .and_then(|object| object.get("email"))
                     .and_then(serde_json::Value::as_str)
-                    .filter(|email| !email.is_empty() && email.len() <= 254)
+                    .filter(|email| !email.is_empty() && email.chars().count() <= 254)
                     .map(str::to_owned)
                     .ok_or_else(source_invalid)
             })
@@ -4113,7 +4113,7 @@ fn exception_payment_id(actor: &PosActor, job: &PosExceptionJob) -> Result<Strin
     payment
         .get("paymentId")
         .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .filter(|id| !id.is_empty() && id.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             request_invalid(
@@ -6375,7 +6375,7 @@ fn ingredients(
         let id = part
             .get("productId")
             .and_then(serde_json::Value::as_str)
-            .filter(|v| !v.is_empty() && v.len() <= 128)
+            .filter(|v| !v.is_empty() && v.chars().count() <= 128)
             .ok_or_else(invalid)?;
         let base = part
             .get("quantityMilli")
@@ -6597,7 +6597,7 @@ where
         ));
     }
     if operation == PosOperation::KitchenCancel {
-        if input.reason.as_ref().is_none_or(|v| v.trim().len() < 3) {
+        if input.reason.as_ref().is_none_or(|v| v.trim().chars().count() < 3) {
             return Err(
                 request_invalid("POS_REASON_REQUIRED", "Enter the cancellation reason.").into(),
             );
@@ -7720,7 +7720,7 @@ fn refund_parts(lines_json: &str) -> Result<Vec<RefundPart>, BusinessError> {
             let line_id = part
                 .get("lineId")
                 .and_then(|value| value.as_str())
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(invalid)?
                 .to_owned();
             let quantity_milli = part

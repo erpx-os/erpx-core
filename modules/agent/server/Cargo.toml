@@ -82,8 +82,16 @@ name = "assistant_ask_http"
 path = "tests/assistant-ask-http.test.rs"
 
 [[test]]
+name = "agent_plan_execute_postgres"
+path = "tests/plan-execute-postgres.test.rs"
+
+[[test]]
 name = "agent_guided_intake_ports"
 path = "../../../tests/unit/agent/rust-guided-intake-ports.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "agent_menu_conformance"
+path = "../../../tests/integration/agent/rust-agent-menu-conformance.test.rs"

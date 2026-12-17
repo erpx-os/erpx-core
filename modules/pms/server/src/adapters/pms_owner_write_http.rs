@@ -92,7 +92,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -140,7 +140,7 @@ fn selector(headers: &HeaderMap, name: &'static str, max: usize) -> Result<Strin
     let value = unique_header(headers, HeaderName::from_static(name))?
         .ok_or_else(invalid)?
         .to_owned();
-    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(invalid());
     }
     Ok(value)

@@ -7,9 +7,10 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
-use sqlx::{Arguments, Column, PgPool, Row, TypeInfo};
+use sqlx::{Arguments, Column, Connection, PgPool, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 500;
+pub const MAX_TEXT: usize = 1_048_576;
 
 pub fn invalid() -> BusinessError {
     BusinessError::new(
@@ -24,6 +25,14 @@ pub fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "AGENT_PLAN_EXECUTE_UNAVAILABLE",
         "The Agent plan execution is unavailable.",
+    )
+}
+
+pub fn transaction_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "AGENT_PLAN_EXECUTE_TRANSACTION_REQUIRED",
+        "The Agent plan lock requires the caller's transaction.",
     )
 }
 
@@ -44,6 +53,22 @@ pub fn is_lock(sql: &str) -> bool {
     head(sql)
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lock"))
+}
+
+pub fn is_guard(sql: &str) -> bool {
+    !returns_rows(sql) && !is_lock(sql)
+}
+
+pub fn is_lock_sql(sql: &str) -> bool {
+    if is_lock(sql) {
+        return true;
+    }
+    let lowered = sql.to_ascii_lowercase();
+    lowered.contains("for share") || lowered.contains("pg_advisory_xact_lock")
+}
+
+pub fn guard_sql(sql: &str) -> String {
+    format!("SELECT ({sql}) AS \"value\"")
 }
 
 pub fn pg_sql(sql: &str) -> String {
@@ -95,7 +120,12 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                         .map_err(|_| invalid())?;
                 }
             }
-            Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
+            Value::String(text) => {
+                if text.chars().count() > MAX_TEXT {
+                    return Err(invalid());
+                }
+                arguments.add(text.clone()).map_err(|_| invalid())?
+            }
             other => arguments.add(other.to_string()).map_err(|_| invalid())?,
         }
     }
@@ -107,6 +137,9 @@ fn cell(
     column: &sqlx::postgres::PgColumn,
 ) -> Result<Value, BusinessError> {
     let name = column.name();
+    if column.type_info().name().eq_ignore_ascii_case("void") {
+        return Ok(Value::Null);
+    }
     match column.type_info().name() {
         "BOOL" => Ok(row
             .try_get::<Option<bool>, _>(name)
@@ -193,11 +226,18 @@ pub async fn execute_plan_statement(
     sql: &str,
     values: &[Value],
 ) -> Result<Value, BusinessError> {
-    if !returns_rows(sql) && !is_lock(sql) {
+    if !returns_rows(sql) && !is_lock(sql) && !is_guard(sql) {
         return Err(invalid());
     }
+    if is_lock_sql(sql) && !connection.is_in_transaction() {
+        return Err(transaction_required());
+    }
     let arguments = bind_values(values)?;
-    let sql = pg_sql(sql);
+    let sql = if is_guard(sql) {
+        pg_sql(&guard_sql(sql))
+    } else {
+        pg_sql(sql)
+    };
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
         .fetch_all(&mut *connection)
         .await
@@ -303,6 +343,35 @@ mod tests {
         assert!(is_lock("LOCK TABLE ai_company_settings"));
         assert!(!is_lock("SELECT pg_advisory_xact_lock(hashtext(?))"));
         assert!(returns_rows("SELECT pg_advisory_xact_lock(hashtext(?))"));
+        assert!(is_guard("EXISTS(SELECT 1 FROM t)"));
+        assert!(is_guard("NOT EXISTS(SELECT 1 FROM t)"));
+        assert!(is_guard("(SELECT count(*) FROM t)<20"));
+        assert!(is_guard("COALESCE((SELECT version FROM t),0)=?"));
+        assert!(!is_guard("SELECT * FROM ai_connections"));
+        assert!(!is_guard("LOCK TABLE ai_company_settings"));
+        assert_eq!(
+            pg_sql(&guard_sql("EXISTS(SELECT 1 FROM t WHERE id=?)")),
+            "SELECT (EXISTS(SELECT 1 FROM t WHERE id=$1)) AS \"value\""
+        );
+        assert_eq!(
+            pg_sql(&guard_sql("(SELECT count(*) FROM t WHERE company_id=?)<20")),
+            "SELECT ((SELECT count(*) FROM t WHERE company_id=$1)<20) AS \"value\""
+        );
+        assert!(is_lock_sql("LOCK TABLE ai_company_settings"));
+        assert!(is_lock_sql(
+            "SELECT session_id FROM ai_private_session_controls WHERE session_id=? FOR SHARE"
+        ));
+        assert!(is_lock_sql(
+            "SELECT x.id FROM agent_assignments x WHERE x.id=? FOR SHARE OF x,v,c"
+        ));
+        assert!(is_lock_sql("SELECT pg_advisory_xact_lock(hashtext(?))"));
+        assert!(is_lock_sql("SELECT pg_advisory_xact_lock(hashtextextended(?,0))"));
+        assert!(!is_lock_sql("SELECT * FROM ai_connections"));
+        assert!(!is_lock_sql("EXISTS(SELECT 1 FROM t)"));
+        assert_eq!(
+            transaction_required().code,
+            "AGENT_PLAN_EXECUTE_TRANSACTION_REQUIRED"
+        );
     }
 
     #[test]
@@ -320,35 +389,90 @@ mod tests {
         );
         let arguments = bind_values(&[json!({"a": 1})]).unwrap();
         assert_eq!(arguments.len(), 1);
+        assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT))]).is_ok());
+        assert!(bind_values(&[json!("\u{00e9}".repeat(MAX_TEXT + 1))]).is_err());
     }
 
     #[test]
     fn registry_statements_convert_with_exact_arity() {
+        use crate::adapters::native_read_sql::*;
         let mut reads = 0usize;
         let mut guards = 0usize;
         for kind in [
-            crate::adapters::native_read_sql::AG_RD_AI_CONNECTION,
-            crate::adapters::native_read_sql::AG_RD_POLICY_CANDIDATES,
-            crate::adapters::native_read_sql::AG_GUARD_DEFAULT_POLICY,
-            crate::adapters::native_read_sql::AG_RD_EXECUTIVE_INVOCATION_ROWS_QUERY_CURSOR,
-            crate::adapters::native_read_sql::AG_RD_HOSPITALITY_WORKSPACE_TURNS,
+            AG_RD_POLICY_CANDIDATES,
+            AG_RD_ACTIVE_PRIVATE_SESSION,
+            AG_GUARD_PRIVATE_SESSION,
+            AG_GUARD_DEFAULT_POLICY,
+            AG_GUARD_APPROVED_POLICY,
+            AG_RD_LATEST_PRIVATE_SESSION,
+            AG_RD_AI_CONNECTION,
+            AG_RD_AI_CONNECTION_REVISION,
+            AG_RD_AI_COMPANY_SETTINGS,
+            AG_RD_HOME_AI_NAME,
+            AG_RD_HOME_NAME_HISTORY_EXISTS,
+            AG_RD_AI_CONNECTIONS,
+            AG_RD_AI_PROVIDER_USAGE,
+            AG_RD_AI_GATEWAY_POLICY,
+            AG_RD_COMMERCIAL_AI_USAGE,
+            AG_RD_COMMERCIAL_EARLIEST_AI_USAGE,
+            AG_GUARD_AI_SNAPSHOT_SETTINGS,
+            AG_GUARD_AI_SNAPSHOT_DEPLOYMENT,
+            AG_GUARD_AI_SNAPSHOT_BYOK,
+            AG_RD_WORKSPACE_CONVERSATION_TURNS,
+            AG_RD_WORKSPACE_TURN,
+            AG_RD_WORKSPACE_TURN_STATE,
+            AG_GUARD_ASSISTANT_RATE,
+            AG_RD_GUIDED_INTAKE_PREVIOUS,
+            AG_RD_EXECUTIVE_APPROVED_VERSION_ROWS,
+            AG_RD_EXECUTIVE_APPROVED_VERSION_ROWS_QUERY,
+            AG_RD_EXECUTIVE_APPROVED_VERSION_ROWS_CURSOR,
+            AG_RD_EXECUTIVE_APPROVED_VERSION_ROWS_QUERY_CURSOR,
+            AG_RD_EXECUTIVE_INVOCATION_ROWS,
+            AG_RD_EXECUTIVE_INVOCATION_ROWS_QUERY,
+            AG_RD_EXECUTIVE_INVOCATION_ROWS_CURSOR,
+            AG_RD_EXECUTIVE_INVOCATION_ROWS_QUERY_CURSOR,
+            AG_RD_EXECUTIVE_APPROVED_VERSION,
+            AG_RD_EXECUTIVE_INVOCATION,
+            AG_RD_PROVIDER_SOURCE_WITNESS,
+            AG_RD_RECORDS_AI_QUOTA,
+            AG_RD_COLLABORATION_AGENT_QUOTA,
+            AG_GUARD_RECORDS_AI_QUOTA,
+            AG_GUARD_COLLABORATION_AGENT_QUOTA,
+            AG_GUARD_COLLABORATION_AI_QUOTA,
+            AG_GUARD_EXECUTIVE_GENERATION_QUOTA,
+            AG_GUARD_GUIDED_INTAKE_QUOTA,
+            AG_GUARD_WORKSPACE_ASSISTANT_QUOTA,
+            AG_GUARD_WORKSPACE_TRANSLATION_QUOTA,
+            AG_RD_EXEC_METRIC_APPROVED_VERSIONS,
+            AG_RD_EXEC_METRIC_INVOCATION_STATUS,
+            AG_RD_EXEC_METRIC_INVOCATION_MONTH,
+            AG_RD_GATEWAY_RESERVATION_FACTS,
+            AG_RD_OWNER_WRITE_NOOP,
+            AG_RD_HOSPITALITY_WORKSPACE_TURNS,
         ] {
             let statement = crate::adapters::native_read_sql::read_statement(kind).unwrap();
-            let converted = pg_sql(statement.sql);
-            let binds = converted.matches('$').count();
-            assert_eq!(binds, statement.bind_count, "{kind}");
+            let executable = if is_guard(statement.sql) {
+                pg_sql(&guard_sql(statement.sql))
+            } else {
+                pg_sql(statement.sql)
+            };
+            assert_eq!(executable.matches('$').count(), statement.bind_count, "{kind}");
+            assert!(returns_rows(statement.sql) ^ is_guard(statement.sql), "{kind}");
             if returns_rows(statement.sql) {
                 reads += 1;
             } else {
                 guards += 1;
             }
         }
-        assert_eq!(reads, 4);
-        assert_eq!(guards, 1);
+        assert_eq!(reads, 36);
+        assert_eq!(guards, 14);
         for kind in [
             crate::adapters::native_lock_sql::AG_LOCK_PRIVATE_SESSION,
-            crate::adapters::native_lock_sql::AG_LOCK_PROVIDER_SOURCES,
+            crate::adapters::native_lock_sql::AG_LOCK_APPROVED_ASSIGNMENT,
+            crate::adapters::native_lock_sql::AG_LOCK_ASSIGNED_POOL,
             crate::adapters::native_lock_sql::AG_LOCK_GATEWAY_HOLDING,
+            crate::adapters::native_lock_sql::AG_LOCK_REQUEST_BUDGET,
+            crate::adapters::native_lock_sql::AG_LOCK_PROVIDER_SOURCES,
         ] {
             let lock = crate::adapters::native_lock_sql::lock_statement(kind).unwrap();
             assert_eq!(
@@ -356,6 +480,7 @@ mod tests {
                 lock.bind_count,
                 "{kind}"
             );
+            assert!(returns_rows(lock.sql) || is_lock(lock.sql), "{kind}");
         }
     }
 }

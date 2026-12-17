@@ -173,7 +173,7 @@ fn valid_text(value: &str, min: usize, max: usize) -> bool {
 /// U+0000..U+001F, U+007F, `/`, `\`, `?`, `#`. Surrounding spaces are allowed.
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(|candidate| {
             matches!(
                 candidate,

@@ -31,7 +31,7 @@ pub struct PlannedEnrollment {
 }
 
 fn hex(value: &str, len: usize) -> bool {
-    value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl EngineeringEnrollmentInput {

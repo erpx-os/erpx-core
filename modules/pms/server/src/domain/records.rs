@@ -587,7 +587,7 @@ pub fn plan_records(
             .branch_id
             .as_ref()
             .is_some_and(|branch| branch != &facts.property.branch_id)
-        || facts.property.business_date.len() != 10
+        || facts.property.business_date.chars().count() != 10
         || parse_date(&facts.property.business_date).is_none()
         || facts.property.version < 1
     {

@@ -271,8 +271,8 @@ fn stay_facts(record: &PmsRecord) -> Result<StayFacts, BusinessError> {
         state.as_str(),
         "reserved" | "in_house" | "checked_out" | "cancelled" | "no_show"
     ) || type_id.is_empty()
-        || arrival.len() != 10
-        || departure.len() != 10
+        || arrival.chars().count() != 10
+        || departure.chars().count() != 10
         || parse_date(&arrival).is_none()
         || parse_date(&departure).is_none()
     {
@@ -297,7 +297,10 @@ fn stay_facts(record: &PmsRecord) -> Result<StayFacts, BusinessError> {
                     .get("to")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(record_invalid)?;
-                if room.is_empty() || from.len() != 10 || to.len() != 10 {
+                if room.is_empty()
+                    || from.chars().count() != 10
+                    || to.chars().count() != 10
+                {
                     return Err(record_invalid());
                 }
                 if parse_date(from).is_none() || parse_date(to).is_none() || from > to {
@@ -352,7 +355,7 @@ fn block_room(value: &serde_json::Value) -> Result<(String, String, String), Bus
     let state = text(value, "state")?;
     let room_id = text(value, "roomId")?;
     let from = text(value, "from")?;
-    if from.len() != 10 || parse_date(&from).is_none() {
+    if from.chars().count() != 10 || parse_date(&from).is_none() {
         return Err(record_invalid());
     }
     Ok((kind, state, room_id))
@@ -379,7 +382,7 @@ pub fn plan_stay_room(
     {
         return Err(not_found());
     }
-    if facts.property.business_date.len() != 10
+    if facts.property.business_date.chars().count() != 10
         || parse_date(&facts.property.business_date).is_none()
         || facts.property.version < 1
     {

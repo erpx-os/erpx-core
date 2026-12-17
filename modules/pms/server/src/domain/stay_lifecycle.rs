@@ -595,8 +595,8 @@ fn stay_bits(record: &PmsRecord) -> Result<StayBits, BusinessError> {
     if !matches!(
         state.as_str(),
         "reserved" | "in_house" | "checked_out" | "cancelled" | "no_show"
-    ) || arrival.len() != 10
-        || departure.len() != 10
+    ) || arrival.chars().count() != 10
+        || departure.chars().count() != 10
         || parse_date(&arrival).is_none()
         || parse_date(&departure).is_none()
     {
@@ -615,8 +615,8 @@ fn stay_bits(record: &PmsRecord) -> Result<StayBits, BusinessError> {
                     to: text(value, "to")?,
                 };
                 if segment.room_id.is_empty()
-                    || segment.from.len() != 10
-                    || segment.to.len() != 10
+                    || segment.from.chars().count() != 10
+                    || segment.to.chars().count() != 10
                     || parse_date(&segment.from).is_none()
                     || parse_date(&segment.to).is_none()
                     || segment.from > segment.to
@@ -656,7 +656,7 @@ fn stay_prices(record: &PmsRecord) -> Result<Vec<Price>, BusinessError> {
                     tax: integer(value, "tax")?,
                     total: integer(value, "total")?,
                 };
-                if price.date.len() != 10
+                if price.date.chars().count() != 10
                     || parse_date(&price.date).is_none()
                     || !valid_money(price.net)
                     || !valid_money(price.service)
@@ -1133,7 +1133,7 @@ pub fn plan_stay_lifecycle(
             .branch_id
             .as_ref()
             .is_some_and(|branch| branch != &property.branch_id)
-        || property.business_date.len() != 10
+        || property.business_date.chars().count() != 10
         || parse_date(&property.business_date).is_none()
         || property.version < 1
     {
@@ -1430,7 +1430,7 @@ fn check_room(
         let state = text(&block.data, "state")?;
         let block_room = opt_text(&block.data, "roomId");
         let block_from = text(&block.data, "from")?;
-        if block_from.len() != 10 || parse_date(&block_from).is_none() {
+        if block_from.chars().count() != 10 || parse_date(&block_from).is_none() {
             return Err(record_invalid());
         }
         if kind == "maintenance"

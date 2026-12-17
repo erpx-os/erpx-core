@@ -448,10 +448,10 @@ pub(crate) async fn load_references(
 }
 
 fn date10(value: &str) -> Result<String, BusinessError> {
-    if value.len() < 10 {
+    if value.chars().count() < 10 {
         return Err(unavailable());
     }
-    Ok(value[..10].to_owned())
+    Ok(value.chars().take(10).collect())
 }
 
 fn rate_quote_view(raw: &str) -> String {

@@ -37,7 +37,7 @@ fn invalid() -> BusinessError {
 /// kind with its sole placeholder rebound as `$1`. Fails closed on an empty
 /// Company or any registry drift (bind count, placeholder count).
 fn obligations_query(company_id: &str) -> Result<String, BusinessError> {
-    if company_id.is_empty() || company_id.len() > 200 {
+    if company_id.is_empty() || company_id.chars().count() > 200 {
         return Err(invalid());
     }
     let plan = plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)?;
@@ -100,6 +100,8 @@ mod tests {
         );
         assert!(obligations_query(&"x".repeat(201)).is_err());
         assert!(obligations_query("company").is_ok());
+        assert!(obligations_query(&"é".repeat(200)).is_ok());
+        assert!(obligations_query(&"é".repeat(201)).is_err());
     }
 
     #[test]

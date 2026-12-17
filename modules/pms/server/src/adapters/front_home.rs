@@ -435,7 +435,7 @@ fn b64url_decode(text: &str) -> Option<Vec<u8>> {
         table[*byte as usize] = index as u8;
     }
     let body = text.trim_end_matches('=');
-    if body.len() % 4 == 1 {
+    if body.chars().count() % 4 == 1 {
         return None;
     }
     let mut out = Vec::with_capacity(body.len() * 3 / 4);

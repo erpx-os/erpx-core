@@ -204,6 +204,10 @@ fn lock_plan(kind: &str) -> bool {
     kind.starts_with("wp_lock_")
 }
 
+fn lock_result(affected: u64) -> Value {
+    json!({"affected": affected})
+}
+
 fn executed_read_sql(plan_sql: &str) -> String {
     format!(
         "SELECT to_jsonb(_r) AS j FROM ({}) _r",
@@ -520,7 +524,7 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
                     bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &plan.values)
                         .execute(&mut *self.connection)
                         .await?;
-                return Ok(json!({"sql": plan.sql, "values": plan.values, "affected": outcome.rows_affected()}));
+                return Ok(lock_result(outcome.rows_affected()));
             }
             let sql = executed_read_sql(&plan.sql);
             let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &plan.values)
@@ -716,7 +720,15 @@ mod tests {
     }
 
     #[test]
-    fn only_lock_kinds_stay_caller_unit_plans() {
+    fn lock_reply_carries_only_the_affected_count() {
+        let reply = lock_result(3);
+        assert_eq!(reply, json!({"affected": 3}));
+        assert!(reply.get("sql").is_none());
+        assert!(reply.get("values").is_none());
+    }
+
+    #[test]
+    fn only_lock_kinds_execute_as_locks() {
         assert!(lock_plan("wp_lock_calendar_manual_sources"));
         assert!(lock_plan("wp_lock_page_layout"));
         assert!(!lock_plan("wp_rd_calendar_appointment_version"));

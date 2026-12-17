@@ -139,6 +139,45 @@ async fn unicode_search_bound_counts_scalars_like_the_port_filter() {
     assert_eq!(probe.calls, 1);
     assert_eq!(probe.search.lock().unwrap().as_str(), emoji);
 
+    let wide_name = "é".repeat(300);
+    let mut wide_row = sales_row();
+    wide_row.party_name = wide_name.clone();
+    let mut probe = Probe {
+        rows: vec![wide_row],
+        ..Probe::default()
+    };
+    sales_documents(
+        &actor(),
+        &mut probe,
+        SalesDocumentKind::Sales,
+        "",
+        None,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe.calls, 1);
+
+    let mut over_row = sales_row();
+    over_row.party_name = "é".repeat(301);
+    let mut probe = Probe {
+        rows: vec![over_row],
+        ..Probe::default()
+    };
+    let error = sales_documents(
+        &actor(),
+        &mut probe,
+        SalesDocumentKind::Sales,
+        "",
+        None,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "SALES_DOCUMENTS_SOURCE_INVALID");
+
     let over = "ก".repeat(201);
     let mut probe = Probe::default();
     let error = sales_documents(

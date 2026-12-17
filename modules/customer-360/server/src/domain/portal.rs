@@ -56,7 +56,7 @@ impl PortalCustomerActor {
         let local = parts.next().unwrap_or_default();
         let domain = parts.next().unwrap_or_default();
         if user_id.is_empty()
-            || user_id.len() > MAX_BINDING_ID
+            || user_id.chars().count() > MAX_BINDING_ID
             || user_id.chars().any(char::is_control)
             || !valid_email(local, domain, parts.next())
         {
@@ -94,7 +94,7 @@ fn valid_email(local: &str, domain: &str, extra: Option<&str>) -> bool {
         && !domain.is_empty()
         && extra.is_none()
         && domain.contains('.')
-        && local.len() + domain.len() < MAX_EMAIL
+        && local.chars().count() + domain.chars().count() < MAX_EMAIL
         && !local
             .chars()
             .chain(domain.chars())
@@ -762,7 +762,7 @@ pub fn source_invalid() -> BusinessError {
 
 /// `Idempotency-Key` grammar shared by the HTTP ingress and the use case.
 pub fn valid_key(value: &str) -> bool {
-    (MIN_KEY..=MAX_KEY).contains(&value.len())
+    (MIN_KEY..=MAX_KEY).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -781,7 +781,7 @@ pub fn valid_read_id(value: &str) -> bool {
 }
 
 pub fn valid_request_hash(value: &str) -> bool {
-    (16..=128).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    (16..=128).contains(&value.chars().count()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]

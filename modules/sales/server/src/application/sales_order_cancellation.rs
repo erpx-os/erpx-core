@@ -118,7 +118,7 @@ pub trait SalesCancellationRepository: Send {
 }
 
 fn validate_hash(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.chars().count() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid());
     }
     Ok(())

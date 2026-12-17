@@ -114,7 +114,7 @@ pub trait ProviderObservationPort: Send + Sync {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn replay_result(snapshot: &ReconcileReceiptSnapshot) -> Result<ReconcileReceipt, BusinessError> {
@@ -173,7 +173,7 @@ pub async fn reconcile_customer_notification<R: NotificationReconciliationReposi
     now: i64,
 ) -> Result<ReconcileReceipt, R::Error> {
     actor.require_approve()?;
-    if key.is_empty() || key.len() > 200 || key.chars().any(char::is_control) {
+    if key.is_empty() || key.chars().count() > 200 || key.chars().any(char::is_control) {
         return Err(request_invalid().into());
     }
     let input = raw_input.validate()?;

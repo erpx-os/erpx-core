@@ -6,6 +6,7 @@ pub mod finance_record_sources;
 pub mod lots;
 pub mod manufacturing_work;
 pub mod native_command_http;
+pub mod native_plan_execute;
 pub mod native_command_sql;
 pub mod native_lane_28;
 pub mod native_r3_posting_prereq_http;

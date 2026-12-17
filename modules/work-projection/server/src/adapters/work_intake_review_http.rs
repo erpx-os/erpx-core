@@ -783,7 +783,7 @@ mod tests {
         assert!(
             value["data"]["workContext"]
                 .as_str()
-                .is_some_and(|text| text.len() == 64)
+                .is_some_and(|text| text.chars().count() == 64)
         );
 
         let (status, value) = body_json(
