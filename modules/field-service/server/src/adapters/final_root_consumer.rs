@@ -36,7 +36,7 @@ impl FinalRootConsumerScope {
     ) -> Option<Self> {
         let bounded = |value: &Option<String>| match value {
             None => true,
-            Some(s) => !s.is_empty() && s.len() <= 200 && !s.chars().any(|c| c.is_control()),
+            Some(s) => !s.is_empty() && s.chars().count() <= 200 && !s.chars().any(|c| c.is_control()),
         };
         if !bounded(&branch_id) || !bounded(&department_id) {
             return None;
@@ -85,4 +85,27 @@ pub fn final_root_event_sql(
         witness.sql(FinalRootProjectionSource::AgreementEvents),
         witness.sql(FinalRootProjectionSource::OrderEvents),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_bounds_count_unicode_scalars() {
+        let company = CompanyId::new("company-1").unwrap();
+        assert!(FinalRootConsumerScope::new(
+            company.clone(),
+            Some("ก".repeat(200)),
+            Some("😀".repeat(200)),
+        )
+        .is_some());
+        assert!(FinalRootConsumerScope::new(
+            company.clone(),
+            Some("ก".repeat(201)),
+            None,
+        )
+        .is_none());
+        assert!(FinalRootConsumerScope::new(company, None, Some("ก".repeat(201))).is_none());
+    }
 }

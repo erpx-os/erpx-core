@@ -31,7 +31,7 @@ pub struct FieldPartReservation {
 }
 
 fn bounded_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 1024
+    !value.is_empty() && value.chars().count() <= 1024
 }
 
 impl FieldPartReservation {
@@ -74,6 +74,16 @@ mod tests {
     fn exact_reservation_is_admitted() {
         assert!(valid().is_valid());
         assert_eq!(RESERVATION_KEYS.len(), 8);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut row = valid();
+        row.id = "ก".repeat(1024);
+        row.product_id = "😀".repeat(1024);
+        assert!(row.is_valid());
+        row.id = "ก".repeat(1025);
+        assert!(!row.is_valid());
     }
 
     #[test]

@@ -110,7 +110,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -150,7 +150,7 @@ pub fn field_part_reservation_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || target.holding_id.is_empty()
-            || target.holding_id.len() > 200
+            || target.holding_id.chars().count() > 200
             || !valid_origin(&target.origin)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
@@ -179,7 +179,7 @@ async fn read_reservation(
         }
         let headers = request.headers().clone();
         let company = unique_header(&headers, HeaderName::from_static("x-erpx-context-company"))?
-            .filter(|value| !value.is_empty() && value.len() <= 1024)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 1024)
             .ok_or_else(malformed)?
             .to_owned();
         let _ = to_bytes(request.into_body(), 0)

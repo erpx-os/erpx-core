@@ -135,7 +135,7 @@ pub fn cursor(v: Option<&str>) -> Result<Option<(i64, String)>, BusinessError> {
             "The source record cursor is invalid. Refresh the evidence list.",
         )
     };
-    if v.encode_utf16().count() > 2000 {
+    if v.chars().count() > 2000 {
         return Err(invalid());
     }
     let mut encoded = v
@@ -167,7 +167,7 @@ pub fn cursor(v: Option<&str>) -> Result<Option<(i64, String)>, BusinessError> {
         .ok_or_else(fail)? as i64;
     let id = value["id"]
         .as_str()
-        .filter(|v| !v.is_empty() && v.encode_utf16().count() <= 200)
+        .filter(|v| !v.is_empty() && v.chars().count() <= 200)
         .ok_or_else(fail)?;
     Ok(Some((at, id.into())))
 }
@@ -209,4 +209,38 @@ pub struct OpenHash<'a> {
     pub metric: &'a str,
     pub filters: &'a EvidenceFilters,
     pub record_id: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn encoded_cursor(id: &str) -> String {
+        let raw = serde_json::json!({"scheduledAt": 1, "id": id}).to_string();
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes())
+    }
+
+    #[test]
+    fn cursor_bounds_count_unicode_scalars() {
+        assert_eq!(
+            cursor(Some(&"😀".repeat(2000))).unwrap_err().code,
+            "EVIDENCE_CURSOR_INVALID"
+        );
+        assert_eq!(
+            cursor(Some(&"😀".repeat(2001))).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        let id = "😀".repeat(200);
+        assert_eq!(
+            cursor(Some(&encoded_cursor(&id))).unwrap(),
+            Some((1, id.clone()))
+        );
+        assert_eq!(
+            cursor(Some(&encoded_cursor(&"😀".repeat(201))))
+                .unwrap_err()
+                .code,
+            "EVIDENCE_CURSOR_INVALID"
+        );
+    }
 }

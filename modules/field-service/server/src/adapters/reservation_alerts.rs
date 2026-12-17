@@ -90,7 +90,7 @@ async fn capture(
                     &facts.order_id,
                 ]
                 .iter()
-                .any(|s| s.is_empty() || s.len() > 1024)
+                .any(|s| s.is_empty() || s.chars().count() > 1024)
             {
                 return Err(changed());
             }
