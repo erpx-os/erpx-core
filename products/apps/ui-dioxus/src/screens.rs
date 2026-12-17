@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::calendar::CalendarView;
+use crate::compose::{PostCompose, shared_feed_revision};
 use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice, NoticePage, Post,
     PostComment, PostPage, PublishedMenu,
@@ -42,6 +44,7 @@ pub fn error_line(error: &AppsError) -> String {
         AppsError::Unavailable(message) => message.clone(),
         AppsError::Invalid(message) => message.clone(),
         AppsError::Conflict(message) => message.clone(),
+        AppsError::Forbidden(message) => message.clone(),
     }
 }
 
@@ -601,7 +604,7 @@ fn head(title: &str, slug: &str) -> Element {
     }
 }
 
-fn fail_block(error: &AppsError, retry: Callback<()>) -> Element {
+pub(crate) fn fail_block(error: &AppsError, retry: Callback<()>) -> Element {
     if *error == AppsError::Unauthorized {
         rsx! {
             div { class: "app-signin", role: "alert",
@@ -699,9 +702,47 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_notices().await }
     });
+    let cal_slug = holding_slug.clone();
+    let cal_port = port.clone();
+    let cal_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let cal_stamp_key = cal_stamp.clone();
+    let cal_first = port.clone();
+    let calendar_page: Resource<(String, Result<crate::calendar::CalendarPage, AppsError>)> =
+        use_resource(move || {
+            let p = cal_first.clone();
+            let stamp = cal_stamp_key.clone();
+            async move {
+                match p.list_milestones(None).await {
+                    Ok(page) => (stamp, Ok(page)),
+                    Err(error) => (stamp, Err(error)),
+                }
+            }
+        });
+    let mut seen_cal = use_signal(move || cal_stamp.clone());
     let mut query = use_signal(|| String::new());
     let mut scope = use_signal(|| Scope::All);
     let mut opened = use_signal(|| None::<Launch>);
+    let feed_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut seen_feed = use_signal(move || shared_feed_revision(&feed_stamp));
+    let feed_stamp_key = menu_stamp(&holding_slug, &port.scope_stamp());
+    use_effect(move || {
+        let current = shared_feed_revision(&feed_stamp_key);
+        if *seen_feed.read() == current {
+            return;
+        }
+        seen_feed.set(current);
+        let mut next = posts;
+        next.restart();
+    });
+    use_effect(move || {
+        let current = menu_stamp(&cal_slug, &cal_port.scope_stamp());
+        if *seen_cal.read() == current {
+            return;
+        }
+        seen_cal.set(current);
+        let mut next = calendar_page;
+        next.restart();
+    });
     use_effect(move || {
         let got_posts = posts.read();
         let got_notices = notices.read();
@@ -813,6 +854,16 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let mut r = notices;
         r.restart();
     });
+    let retry_calendar = Callback::new(move |_: ()| {
+        let mut r = calendar_page;
+        r.restart();
+    });
+    let cal_stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let got_calendar = calendar_page.read();
+    let calendar_now = match (*got_calendar).as_ref() {
+        Some((stamp, result)) if *stamp == cal_stamp_now => Some(result.clone()),
+        _ => None,
+    };
     let retry_post_record = Callback::new(move |_: ()| {
         let mut r = post_record;
         r.restart();
@@ -908,6 +959,22 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     span { class: "app-tile-label", "Notices" }
                     span { class: "app-tile-value", "{notice_value}" }
                     span { class: "app-tile-caption", "{notice_caption}" }
+                }
+            }
+            if shown_posts_now.is_some() {
+                { PostCompose(port.clone(), holding_slug.clone(), "home") }
+            }
+            if shown_posts_now.is_some() {
+                if let Some(Ok(page)) = &calendar_now {
+                    { CalendarView(page.milestones.clone()) }
+                }
+                if let Some(Err(error)) = &calendar_now {
+                    { fail_block(error, retry_calendar) }
+                }
+                if calendar_now.is_none() {
+                    section { class: "app-card", aria_label: "Calendar",
+                        p { class: "app-muted", role: "status", "Loading calendar…" }
+                    }
                 }
             }
             section { class: "app-card", aria_label: "Find and open",
@@ -1048,6 +1115,18 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(|| String::new());
+    let feed_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut seen_feed = use_signal(move || shared_feed_revision(&feed_stamp));
+    let feed_stamp_key = menu_stamp(&holding_slug, &port.scope_stamp());
+    use_effect(move || {
+        let current = shared_feed_revision(&feed_stamp_key);
+        if *seen_feed.read() == current {
+            return;
+        }
+        seen_feed.set(current);
+        let mut next = list;
+        next.restart();
+    });
     use_effect(move || {
         let got = list.read();
         let error = match (*got).as_ref() {
@@ -1160,6 +1239,9 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             },
             style { "{CSS}" }
             {head("Posts", &holding_slug)}
+            if shown_now.is_some() {
+                { PostCompose(port.clone(), holding_slug.clone(), "list") }
+            }
             section { class: "app-card", aria_label: "Posts",
                 h2 { class: "app-h2", "Posts" }
                 if shown_now.is_some() {
@@ -2116,7 +2198,7 @@ pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> 
     }
     match error {
         Some(AppsError::Unavailable(_)) => true,
-        Some(AppsError::Invalid(_) | AppsError::Conflict(_) | AppsError::NotFound) => false,
+        Some(AppsError::Invalid(_) | AppsError::Conflict(_) | AppsError::Forbidden(_) | AppsError::NotFound) => false,
         _ => previous,
     }
 }

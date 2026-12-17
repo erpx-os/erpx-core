@@ -47,3 +47,5 @@
 .app-area{width:100%;box-sizing:border-box;min-height:72px;resize:vertical}
 .app-comment-row{cursor:default}
 .app-comments{margin-top:16px}
+.app-scope-row .app-btn:disabled{opacity:.5;cursor:not-allowed}
+.app-compose-hint{margin-top:8px}

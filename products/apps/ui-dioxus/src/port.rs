@@ -63,6 +63,28 @@ pub struct PostedComment {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostAudience {
+    Holding,
+    Branch,
+}
+
+impl PostAudience {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Holding => "holding",
+            Self::Branch => "branch",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedPost {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuFieldKind {
     Text,
     Number,
@@ -148,6 +170,7 @@ pub enum AppsError {
     Unavailable(String),
     Invalid(String),
     Conflict(String),
+    Forbidden(String),
 }
 
 impl fmt::Display for AppsError {
@@ -158,6 +181,7 @@ impl fmt::Display for AppsError {
             AppsError::Unavailable(message) => write!(f, "unavailable: {message}"),
             AppsError::Invalid(message) => write!(f, "invalid request: {message}"),
             AppsError::Conflict(message) => write!(f, "conflict: {message}"),
+            AppsError::Forbidden(message) => write!(f, "forbidden: {message}"),
         }
     }
 }
@@ -217,6 +241,32 @@ pub trait AppsPort: Send + Sync {
                 "post comment posting is unavailable".into(),
             ))
         })
+    }
+
+    fn publish_post<'a>(
+        &'a self,
+        _body: &'a str,
+        _audience: PostAudience,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostedPost> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "feed post posting is unavailable".into(),
+            ))
+        })
+    }
+
+    fn list_milestones<'a>(
+        &'a self,
+        _tag: Option<&'a str>,
+    ) -> Fut<'a, crate::calendar::CalendarPage> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable("calendar is unavailable".into()))
+        })
+    }
+
+    fn branch_scoped(&self) -> bool {
+        false
     }
 
     fn scope_stamp(&self) -> String {
@@ -416,9 +466,15 @@ impl FetchError {
             FetchError::Transport(message) => AppsError::Unavailable(message),
             FetchError::Invalid(message) => AppsError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status,
+                code,
+                message,
             } => match status {
-                401 | 403 => AppsError::Unauthorized,
+                401 => AppsError::Unauthorized,
+                403 if code.as_deref() == Some("AUDIENCE_FORBIDDEN") => {
+                    AppsError::Forbidden(message)
+                }
+                403 => AppsError::Unauthorized,
                 404 => AppsError::NotFound,
                 409 => AppsError::Conflict(message),
                 400 | 422 => AppsError::Invalid(message),
@@ -784,6 +840,23 @@ fn posted_comment_of(row: &Value) -> Option<PostedComment> {
     })
 }
 
+fn posted_post_of(row: &Value) -> Option<PostedPost> {
+    let id = row.get("id")?.as_str()?;
+    if !bounded_text(id, 180) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    let status = row.get("status")?.as_str()?;
+    if version < 1 || status != "published" {
+        return None;
+    }
+    Some(PostedPost {
+        id: id.to_owned(),
+        version,
+        status: status.to_owned(),
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, AppsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AppsError::Unavailable(error.to_string()))?;
@@ -963,6 +1036,56 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             posted_comment_of(&data)
                 .ok_or_else(|| AppsError::Unavailable("malformed comment receipt".into()))
         })
+    }
+
+    fn publish_post<'a>(
+        &'a self,
+        body: &'a str,
+        audience: PostAudience,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedPost> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let text = body.trim();
+            if text.is_empty() || text.encode_utf16().count() > 3000 {
+                return Err(AppsError::Invalid("post text is required".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid(
+                    "a valid posting key is required".into(),
+                ));
+            }
+            let sent =
+                serde_json::json!({ "body": text, "audience": audience.as_str() }).to_string();
+            let reply = self.post_inner("/feed", &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            posted_post_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed post receipt".into()))
+        })
+    }
+
+    fn list_milestones<'a>(
+        &'a self,
+        tag: Option<&'a str>,
+    ) -> Fut<'a, crate::calendar::CalendarPage> {
+        Box::pin(async move {
+            crate::calendar::fetch_milestones(
+                &self.transport,
+                &self.base,
+                &self.slug,
+                &self.headers,
+                self.context.as_ref(),
+                tag,
+            )
+        })
+    }
+
+    fn branch_scoped(&self) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|context| context.branch().is_some())
     }
 
     fn get_published_menu<'a>(&'a self, menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
@@ -1339,6 +1462,188 @@ mod menu_tests {
     }
 
     #[test]
+    fn publish_post_posts_feed_body_audience_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let done = run(port.publish_post(
+            "  Hello holding  ",
+            PostAudience::Holding,
+            "key-00000001",
+        ))
+        .expect("posted post");
+        assert_eq!(done.id, "post-1");
+        assert_eq!(done.version, 1);
+        assert_eq!(done.status, "published");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/feed"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["body"], "Hello holding");
+        assert_eq!(body["audience"], "holding");
+    }
+
+    fn publish_post_rejects_blank_and_overlong_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_post("   ", PostAudience::Branch, "key-00000001")),
+            Err(AppsError::Invalid("post text is required".into()))
+        );
+        let long = "x".repeat(3001);
+        assert_eq!(
+            run(port.publish_post(&long, PostAudience::Branch, "key-00000001")),
+            Err(AppsError::Invalid("post text is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    fn publish_post_maps_audience_forbidden_without_success() {
+        let stub = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your current role cannot share with the whole company."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_post("Hello", PostAudience::Holding, "key-00000001")),
+            Err(AppsError::Forbidden(
+                "Your current role cannot share with the whole company.".into()
+            ))
+        );
+    }
+
+    fn publish_post_rejects_draft_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"post-1","version":1,"status":"draft"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_post("Hello", PostAudience::Branch, "key-00000001")),
+            Err(AppsError::Unavailable("malformed post receipt".into()))
+        );
+    }
+
+    #[test]
+    fn list_milestones_reads_page_with_actual_context_headers() {
+        let body = r#"{"data":{"milestones":[{"id":"m1","kind":"system","author_name":"Ada","body":"Ship it","audienceLabel":"Everyone in the company","commentCount":2,"created_at":1704153600000}],"sourceOnly":false}}"#;
+        let stub = Stub::new(vec![reply(200, body), reply(200, body)]);
+        let calls = stub.calls.clone();
+        let ctx = Context::new(
+            "company",
+            "assign",
+            3,
+            1,
+            Some("branch-1".to_owned()),
+            None,
+        )
+        .expect("valid context");
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ],
+            stub,
+        )
+        .with_context(ctx);
+        let page = run(port.list_milestones(None)).expect("milestone page");
+        assert_eq!(page.milestones.len(), 1);
+        assert_eq!(page.milestones[0].id, "m1");
+        assert_eq!(page.milestones[0].body, "Ship it");
+        assert_eq!(page.milestones[0].comment_count, 2);
+        assert_eq!(page.milestones[0].created_at, 1704153600000);
+        assert!(!page.source_only);
+        let tagged = run(port.list_milestones(Some("ops"))).expect("tagged page");
+        assert_eq!(tagged.milestones.len(), 1);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 2);
+        assert_eq!(logged[0].0, "GET");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/page?skipDay=1"
+        );
+        assert_eq!(
+            logged[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/page?skipDay=1&tag=ops"
+        );
+        let companies: Vec<&str> = logged[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name == "x-erpx-context-company")
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(companies, vec!["company"]);
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "cookie" && value == "session=abc")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| {
+                    name == "x-erpx-workspace-branch" && value == "branch-1"
+                })
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn list_milestones_maps_unauthorized_without_success() {
+        let stub = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"no"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_milestones(None)),
+            Err(AppsError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn list_milestones_rejects_empty_slug_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "", vec![], stub);
+        assert_eq!(
+            run(port.list_milestones(None)),
+            Err(AppsError::Invalid("holding slug is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
     fn publish_comment_rejects_empty_text_without_a_call() {
         let stub = Stub::new(vec![]);
         let calls = stub.calls.clone();

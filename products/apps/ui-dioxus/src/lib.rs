@@ -1,9 +1,20 @@
+pub mod calendar;
+pub mod compose;
 pub mod port;
 pub mod screens;
 
+pub use calendar::{
+    CalFut, Calendar, CalendarPage, CalendarView, CalendarViewAt, HttpMilestoneSource, Milestone,
+    MilestoneSource, fetch_milestones, parse_page,
+};
+pub use compose::{
+    POST_UNCERTAIN_LINE, PostCompose, PostIntent, audience_label, bump_feed_revision,
+    default_audience, feed_revision_of, post_draft, post_locked, same_post_intent,
+};
 pub use port::{
     AppsError, AppsPort, CommentPage, HttpAppsPort, MenuFieldDef, MenuFieldKind, Notice,
-    NoticePage, Post, PostComment, PostPage, PostedComment, PublishedMenu, SubmittedMenu,
+    NoticePage, Post, PostAudience, PostComment, PostPage, PostedComment, PostedPost,
+    PublishedMenu, SubmittedMenu,
 };
 pub use screens::{
     AppsHome, COMMENT_UNCERTAIN_LINE, CommentIntent, CommentKey, FIELD_BLOCKED, Hit, Launch, MenuEntry,
