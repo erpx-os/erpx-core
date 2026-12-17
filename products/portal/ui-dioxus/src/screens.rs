@@ -5,8 +5,8 @@ use dioxus::prelude::*;
 use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread,
-    TicketItem, TicketProjection,
+    BindingScope, EvidenceSet, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt,
+    Thread, TicketItem, TicketProjection,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -19,6 +19,7 @@ pub struct Row {
     pub title: String,
     pub sub: String,
     pub amount: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,14 @@ pub struct RecordAttempt {
     pub version: i64,
     pub action: String,
     pub note: String,
+    pub attachments: Vec<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawAttempt {
+    pub link_id: String,
+    pub reason: String,
     pub key: String,
 }
 
@@ -94,6 +103,7 @@ pub fn record_row(record: &PortalRecord) -> Row {
             record.kind, record.state, record.due_date
         ),
         amount: record.currency.clone(),
+        version: record.binding_version,
     }
 }
 
@@ -107,6 +117,7 @@ pub fn ticket_row(item: &TicketItem) -> Row {
         title: item.subject.clone(),
         sub: format!("{} · {}", item.customer_name, item.ticket_id),
         amount: item.version.to_string(),
+        version: item.version,
     }
 }
 
@@ -145,6 +156,7 @@ pub fn thread_row(thread: &Thread) -> Row {
             None => "Awaiting a response".to_owned(),
         },
         amount: thread.requested_at.to_string(),
+        version: thread.requested_at,
     }
 }
 
@@ -155,6 +167,26 @@ pub fn thread_rows(threads: &[Thread]) -> Vec<Row> {
 pub fn note_ok(note: &str) -> bool {
     let note = note.trim();
     note.encode_utf16().count() <= 500 && !note.chars().any(char::is_control)
+}
+
+pub fn withdraw_ok(reason: &str) -> bool {
+    let reason = reason.trim();
+    (3..=1000).contains(&reason.chars().count()) && !reason.chars().any(char::is_control)
+}
+
+fn support_set(set: &EvidenceSet) -> bool {
+    set.state == "draft" && set.component_ref.as_deref() == Some("request_support")
+}
+
+pub fn evidence_attach(sets: &[EvidenceSet]) -> Vec<String> {
+    sets.iter()
+        .filter(|set| support_set(set) && set.bindable() && set.ready_count() > 0)
+        .map(|set| set.id.clone())
+        .collect()
+}
+
+pub fn evidence_pending(sets: &[EvidenceSet]) -> bool {
+    sets.iter().filter(|set| support_set(set)).any(|set| set.pending())
 }
 
 pub fn name_ok(name: &str) -> bool {
@@ -198,10 +230,23 @@ pub fn ticket_file_href(slug: &str, item_id: &str, link_id: &str) -> String {
     )
 }
 
-pub fn record_action_key(binding_id: &str, version: i64, action: &str, note: &str) -> String {
+pub fn record_action_key(
+    binding_id: &str,
+    version: i64,
+    action: &str,
+    note: &str,
+    attachments: &[String],
+) -> String {
+    let version = version.to_string();
+    let mut parts = vec![binding_id, version.as_str(), action, note.trim()];
+    parts.extend(attachments.iter().map(String::as_str));
+    command_key("customer-portal-action", &parts)
+}
+
+pub fn withdraw_key(link_id: &str, reason: &str) -> String {
     command_key(
-        "customer-portal-action",
-        &[binding_id, &version.to_string(), action, note.trim()],
+        "customer-portal-evidence-withdraw",
+        &[link_id, reason.trim()],
     )
 }
 
@@ -286,6 +331,13 @@ pub fn RecordDetail(
     threads: Vec<Thread>,
     threads_loading: bool,
     threads_error: Option<PortalError>,
+    evidence: Vec<EvidenceSet>,
+    evidence_loading: bool,
+    evidence_error: Option<PortalError>,
+    mut withdraw_reason: Signal<String>,
+    withdraw_attempt: Option<WithdrawAttempt>,
+    withdraw_failed: Option<PortalError>,
+    withdraw_notice: Option<String>,
     mut note: Signal<String>,
     attempt: Option<RecordAttempt>,
     failed: Option<PortalError>,
@@ -294,6 +346,8 @@ pub fn RecordDetail(
     on_support: Callback<()>,
     on_retry: Callback<()>,
     on_retry_threads: Callback<()>,
+    on_retry_evidence: Callback<()>,
+    on_withdraw: Callback<String>,
 ) -> Element {
     let thread_rows = thread_rows(&threads);
     let scope_line = match &scope {
@@ -312,6 +366,25 @@ pub fn RecordDetail(
         .shared_files
         .iter()
         .map(|file| (file.link_id.clone(), file.label.clone()))
+        .collect();
+    let pending_evidence = evidence_pending(&evidence);
+    let withdraw_value = withdraw_reason.read().clone();
+    let withdraw_valid = withdraw_ok(&withdraw_value);
+    let withdraw_busy = withdraw_attempt.is_some();
+    let withdraw_held = withdraw_busy && withdraw_failed.as_ref().is_some_and(retryable);
+    let can_withdraw = allowed && open && !support_requested;
+    let evidence_links: Vec<(String, String, String, bool)> = evidence
+        .iter()
+        .flat_map(|set| set.links.iter())
+        .filter(|link| link.active())
+        .map(|link| {
+            (
+                link.id.clone(),
+                link.filename.clone(),
+                link.media_type.clone(),
+                link.ready(),
+            )
+        })
         .collect();
     rsx! {
         section { class: "ptl-card", aria_label: "Document {record.number}",
@@ -352,6 +425,76 @@ pub fn RecordDetail(
                     }
                 }
             }
+            h3 { class: "ptl-h3", "Support request evidence" }
+            if evidence_loading {
+                p { class: "ptl-muted", "Loading evidence files…" }
+            } else if let Some(error) = &evidence_error {
+                div { role: "alert",
+                    p { class: "ptl-error", "{error_line(error)}" }
+                    button {
+                        class: "ptl-btn ptl-btn-ghost",
+                        onclick: move |_| on_retry_evidence.call(()),
+                        "Try again"
+                    }
+                }
+            } else if evidence_links.is_empty() {
+                p { class: "ptl-muted", "No evidence files yet. Ready files will be attached to your support request." }
+            } else {
+                ul {
+                    for (link_id, filename, media_type, ready) in &evidence_links {
+                        {
+                            let held_mine = withdraw_held
+                                && withdraw_attempt
+                                    .as_ref()
+                                    .is_some_and(|held_attempt| &held_attempt.link_id == link_id);
+                            let withdraw_disabled = (withdraw_busy && !held_mine)
+                                || (!held_mine && !withdraw_valid);
+                            let withdraw_id = link_id.clone();
+                            let state_text = if *ready { "Ready to send" } else { "Waiting for security scan" };
+                            rsx! {
+                                li { key: "{link_id}",
+                                    span { "{filename} · {media_type} · {state_text}" }
+                                    if can_withdraw {
+                                        button {
+                                            class: "ptl-btn ptl-btn-ghost",
+                                            type: "button",
+                                            disabled: withdraw_disabled,
+                                            onclick: move |_| on_withdraw.call(withdraw_id.clone()),
+                                            if held_mine { "Retry withdrawal" } else { "Withdraw file" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if pending_evidence && !evidence_links.is_empty() {
+                p { class: "ptl-muted", role: "status", "Wait for every selected file to pass its security scan, or withdraw it before sending." }
+            }
+            if can_withdraw && !evidence_links.is_empty() {
+                label { class: "ptl-label", r#for: "ptl-withdraw-reason", "Reason for withdrawing a file" }
+                input {
+                    id: "ptl-withdraw-reason",
+                    class: "ptl-input",
+                    maxlength: "1000",
+                    value: "{withdraw_value}",
+                    disabled: withdraw_busy,
+                    oninput: move |event| withdraw_reason.set(event.value()),
+                }
+                if !withdraw_value.trim().is_empty() && !withdraw_valid {
+                    p { class: "ptl-error", role: "alert", "Add a withdrawal reason of at least 3 characters." }
+                }
+            }
+            if let Some(message) = &withdraw_notice {
+                p { class: "ptl-notice", role: "status", "{message}" }
+            }
+            if let Some(error) = &withdraw_failed {
+                p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                if withdraw_held {
+                    p { class: "ptl-muted", "The original withdrawal has no confirmed result. Retry it exactly as submitted." }
+                }
+            }
             h3 { class: "ptl-h3", "Next action" }
             form {
                 onsubmit: move |event| event.prevent_default(),
@@ -373,9 +516,9 @@ pub fn RecordDetail(
                     button {
                         class: "ptl-btn",
                         type: "button",
-                        disabled: busy || support_requested || !open || !allowed || !note_valid,
+                        disabled: busy || support_requested || !open || !allowed || !note_valid || pending_evidence,
                         onclick: move |_| on_support.call(()),
-                        if support_requested { "Support requested" } else if busy { "Sending…" } else { "Send support request" }
+                        if support_requested { "Support requested" } else if busy { "Sending…" } else if pending_evidence { "Wait for file scan" } else { "Send support request" }
                     }
                     button {
                         class: "ptl-btn ptl-btn-ghost",
@@ -436,13 +579,21 @@ fn arm_record(
     record: &PortalRecord,
     action: &str,
     note: String,
+    attachments: Vec<String>,
 ) {
     attempt.set(Some(RecordAttempt {
         binding_id: record.binding_id.clone(),
         version: record.binding_version,
         action: action.to_owned(),
-        key: record_action_key(&record.binding_id, record.binding_version, action, &note),
+        key: record_action_key(
+            &record.binding_id,
+            record.binding_version,
+            action,
+            &note,
+            &attachments,
+        ),
         note,
+        attachments,
     }));
     failed.set(None);
     notice.set(None);
@@ -457,6 +608,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         async move { p.list_records().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut picked_ver = use_signal(|| None::<i64>);
     let second = port.clone();
     let scope = use_resource(move || {
         let p = second.clone();
@@ -477,6 +629,19 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let ev_port = port.clone();
+    let evidence = use_resource(move || {
+        let p = ev_port.clone();
+        async move {
+            match (picked.read().clone(), picked_ver.read().clone()) {
+                (Some(id), Some(version)) => Some(p.list_evidence_sets(&id, version).await),
+                (Some(_), None) => Some(Err(PortalError::Invalid(
+                    "Reload the document before viewing its evidence files.".into(),
+                ))),
+                (None, _) => None,
+            }
+        }
+    });
     let fourth = port.clone();
     let quick = use_resource(move || {
         let p = fourth.clone();
@@ -486,6 +651,10 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let attempt = use_signal(|| None::<RecordAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let notice = use_signal(|| None::<String>);
+    let withdraw_reason = use_signal(String::new);
+    let withdraw_attempt = use_signal(|| None::<WithdrawAttempt>);
+    let withdraw_failed = use_signal(|| None::<PortalError>);
+    let withdraw_notice = use_signal(|| None::<String>);
     let quick_attempt = use_signal(|| None::<QuickAttempt>);
     let quick_failed = use_signal(|| None::<PortalError>);
     let quick_notice = use_signal(|| None::<String>);
@@ -506,6 +675,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         m.set(None);
         let mut n = note;
         n.set(String::new());
+        let mut wa = withdraw_attempt;
+        wa.set(None);
+        let mut wf = withdraw_failed;
+        wf.set(None);
+        let mut wn = withdraw_notice;
+        wn.set(None);
+        let mut wr = withdraw_reason;
+        wr.set(String::new());
     });
     use_effect(move || {
         if pins.read().is_some() {
@@ -532,8 +709,15 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             match attempt.read().clone() {
                 Some(a) => Some((
                     a.key.clone(),
-                    p.submit_record_action(&a.binding_id, a.version, &a.action, &a.note, &[], &a.key)
-                        .await,
+                    p.submit_record_action(
+                        &a.binding_id,
+                        a.version,
+                        &a.action,
+                        &a.note,
+                        &a.attachments,
+                        &a.key,
+                    )
+                    .await,
                 )),
                 None => None,
             }
@@ -574,6 +758,8 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                 sc.restart();
                 let mut th = threads;
                 th.restart();
+                let mut ev = evidence;
+                ev.restart();
             }
             Err(error) => {
                 if !retryable(&error) {
@@ -630,6 +816,54 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let w_port = port.clone();
+    let withdraw_run = use_resource(move || {
+        let p = w_port.clone();
+        async move {
+            match withdraw_attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.withdraw_evidence(&a.link_id, &a.reason, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = withdraw_attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*withdraw_run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                let mut a = withdraw_attempt;
+                a.set(None);
+                let mut f = withdraw_failed;
+                f.set(None);
+                let mut m = withdraw_notice;
+                m.set(Some("Evidence file withdrawn.".to_owned()));
+                if withdraw_reason.read().trim() == current.reason {
+                    let mut r = withdraw_reason;
+                    r.set(String::new());
+                }
+                let mut ev = evidence;
+                ev.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = withdraw_attempt;
+                    a.set(None);
+                }
+                let mut f = withdraw_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let page_value = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -642,6 +876,10 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let retry_threads = Callback::new(move |_: ()| {
         let mut t = threads;
         t.restart();
+    });
+    let retry_evidence = Callback::new(move |_: ()| {
+        let mut e = evidence;
+        e.restart();
     });
     let retry_quick = Callback::new(move |_: ()| {
         let mut q = quick;
@@ -669,21 +907,56 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                     let quick_held = quick_busy && quick_failed.read().as_ref().is_some_and(retryable);
                     let detail = match (&picked_record, picked_id.is_some()) {
                         (Some(record), _) => {
+                            let evidence_value = (*evidence.read()).clone().flatten();
+                            let (evidence_sets, evidence_loading, evidence_error) =
+                                match view(evidence_value.as_ref()) {
+                                    View::Wait => (Vec::new(), true, None),
+                                    View::Fail(error) => (Vec::new(), false, Some(error.clone())),
+                                    View::Ready(sets) => (sets.clone(), false, None),
+                                };
                             let record_ack = record.clone();
                             let mut att_ack = attempt;
                             let mut fail_ack = failed;
                             let mut notice_ack = notice;
                             let on_ack = Callback::new(move |_: ()| {
-                                arm_record(&mut att_ack, &mut fail_ack, &mut notice_ack, &record_ack, "acknowledge_delivery", String::new());
+                                arm_record(&mut att_ack, &mut fail_ack, &mut notice_ack, &record_ack, "acknowledge_delivery", String::new(), Vec::new());
                             });
                             let record_note = record.clone();
                             let mut att_sup = attempt;
                             let mut fail_sup = failed;
                             let mut notice_sup = notice;
                             let note_now = note.read().clone();
+                            let attach_now = evidence_attach(&evidence_sets);
+                            let pending_now = evidence_pending(&evidence_sets);
                             let on_support = Callback::new(move |_: ()| {
-                                if note_ok(&note_now) {
-                                    arm_record(&mut att_sup, &mut fail_sup, &mut notice_sup, &record_note, "request_support", note_now.trim().to_owned());
+                                if note_ok(&note_now) && !pending_now {
+                                    arm_record(&mut att_sup, &mut fail_sup, &mut notice_sup, &record_note, "request_support", note_now.trim().to_owned(), attach_now.clone());
+                                }
+                            });
+                            let held_withdraw = withdraw_attempt;
+                            let fail_withdraw = withdraw_failed;
+                            let notice_withdraw = withdraw_notice;
+                            let reason_now = withdraw_reason;
+                            let on_withdraw = Callback::new(move |link_id: String| {
+                                if held_withdraw
+                                    .read()
+                                    .as_ref()
+                                    .is_some_and(|held| held.link_id == link_id)
+                                {
+                                    let mut r = withdraw_run;
+                                    r.restart();
+                                } else if withdraw_ok(&reason_now.read()) {
+                                    let reason = reason_now.read().trim().to_owned();
+                                    let mut a = held_withdraw;
+                                    a.set(Some(WithdrawAttempt {
+                                        key: withdraw_key(&link_id, &reason),
+                                        link_id,
+                                        reason,
+                                    }));
+                                    let mut f = fail_withdraw;
+                                    f.set(None);
+                                    let mut m = notice_withdraw;
+                                    m.set(None);
                                 }
                             });
                             let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value.as_ref()) {
@@ -706,6 +979,13 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         threads: thread_list,
                                         threads_loading,
                                         threads_error,
+                                        evidence: evidence_sets,
+                                        evidence_loading,
+                                        evidence_error,
+                                        withdraw_reason,
+                                        withdraw_attempt: withdraw_attempt.read().clone(),
+                                        withdraw_failed: withdraw_failed.read().clone(),
+                                        withdraw_notice: withdraw_notice.read().clone(),
                                         note,
                                         attempt: attempt.read().clone(),
                                         failed: failed.read().clone(),
@@ -714,6 +994,8 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         on_support,
                                         on_retry: Callback::new(move |_: ()| { let mut r = run; r.restart(); }),
                                         on_retry_threads: retry_threads,
+                                        on_retry_evidence: retry_evidence,
+                                        on_withdraw,
                                     }
                                 }
                             }
@@ -813,7 +1095,10 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                             button {
                                                 class: if picked_id.as_deref() == Some(row.id.as_str()) { "ptl-row ptl-row-active" } else { "ptl-row" },
                                                 aria_current: if picked_id.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
-                                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                                onclick: move |_| {
+                                                    picked.set(Some(row.id.clone()));
+                                                    picked_ver.set(Some(row.version));
+                                                },
                                                 span {
                                                     span { class: "ptl-row-title", "{row.title}" }
                                                     span { class: "ptl-row-sub", "{row.sub}" }

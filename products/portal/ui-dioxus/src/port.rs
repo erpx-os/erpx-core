@@ -161,6 +161,72 @@ pub struct TicketProjection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceLink {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+impl EvidenceLink {
+    pub fn active(&self) -> bool {
+        !matches!(self.link_state.as_str(), "withdrawn" | "expired")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.active() && self.source_state.as_deref() == Some("available")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSet {
+    pub id: String,
+    pub component_ref: Option<String>,
+    pub state: String,
+    pub required_count: i64,
+    pub expected_target_version: i64,
+    pub links: Vec<EvidenceLink>,
+}
+
+impl EvidenceSet {
+    pub fn ready_count(&self) -> usize {
+        self.links.iter().filter(|link| link.ready()).count()
+    }
+
+    pub fn bindable(&self) -> bool {
+        let active = self.links.iter().filter(|link| link.active());
+        active.clone().all(|link| link.ready())
+            && self.required_count >= 0
+            && self.ready_count() as i64 >= self.required_count
+    }
+
+    pub fn pending(&self) -> bool {
+        self.links.iter().any(|link| link.active()) && !self.bindable()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkStatus {
+    pub link_id: String,
+    pub set_id: String,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub scan_attempts: i64,
+    pub scan_last_result: Option<String>,
+    pub preview_available: bool,
+    pub bindable: bool,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+    pub withdrawn_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortalError {
     Unauthorized,
     NotFound,
@@ -264,6 +330,38 @@ pub trait PortalPort: Send + Sync {
         })
     }
 
+    fn list_evidence_sets<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, Vec<EvidenceSet>> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_evidence_status<'a>(&'a self, _link_id: &'a str) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn withdraw_evidence<'a>(
+        &'a self,
+        _link_id: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 pub struct HttpPortalPort<T: Transport> {
@@ -401,6 +499,10 @@ impl<T: Transport> HttpPortalPort<T> {
             escape(binding_id),
             suffix
         )
+    }
+
+    fn evidence_url(&self, suffix: &str) -> String {
+        self.portal_url(&format!("/attachments{suffix}"))
     }
 
     fn threads_url(&self, binding_id: &str) -> String {
@@ -798,6 +900,136 @@ fn ticket_projection_of(data: &Value) -> Result<TicketProjection, PortalError> {
     })
 }
 
+fn opt_bounded(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if bounded(text, max) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn safe_opt(row: &Value, key: &str) -> Option<Option<i64>> {
+    match opt_int(row, key)? {
+        None => Some(None),
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(Some(value)),
+        _ => None,
+    }
+}
+
+fn evidence_link_of(row: &Value) -> Option<EvidenceLink> {
+    let id = req_text(row, "id")?;
+    let filename = req_text(row, "filename")?;
+    let media_type = req_text(row, "mediaType")?;
+    let link_state = req_text(row, "linkState")?;
+    if !valid_id(&id)
+        || !bounded(&filename, 255)
+        || !bounded(&media_type, 100)
+        || !bounded(&link_state, 64)
+    {
+        return None;
+    }
+    Some(EvidenceLink {
+        id,
+        filename,
+        media_type,
+        bytes: safe_opt(row, "bytes")?,
+        source_state: opt_bounded(row, "sourceState", 64)?,
+        link_state,
+        preview_available: req_bool(row, "previewAvailable")?,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        expires_at: req_int(row, "expiresAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        bound_at: safe_opt(row, "boundAt")?,
+    })
+}
+
+fn evidence_set_of(row: &Value, binding_id: &str) -> Option<EvidenceSet> {
+    let id = req_text(row, "id")?;
+    let state = req_text(row, "state")?;
+    if !valid_id(&id)
+        || !bounded(&state, 32)
+        || req_text(row, "targetType").as_deref() != Some("customer_access_binding")
+        || req_text(row, "targetId").as_deref() != Some(binding_id)
+        || req_text(row, "componentKind").as_deref() != Some("action")
+        || req_text(row, "purposeKey").as_deref() != Some("customer_support_evidence")
+    {
+        return None;
+    }
+    let links = match row.get("links") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            rows.iter().map(evidence_link_of).collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    Some(EvidenceSet {
+        id,
+        component_ref: opt_bounded(row, "componentRef", 180)?,
+        state,
+        required_count: req_int(row, "requiredCount")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+        expected_target_version: req_int(row, "expectedTargetVersion")
+            .filter(|value| (1..=MAX_SAFE).contains(value))?,
+        links,
+    })
+}
+
+fn evidence_sets_of(data: &Value, binding_id: &str) -> Result<Vec<EvidenceSet>, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    if rows.len() > 20 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut sets = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set = evidence_set_of(row, binding_id).ok_or_else(malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(malformed());
+        }
+        sets.push(set);
+    }
+    Ok(sets)
+}
+
+fn link_status_of(data: &Value, link_id: &str) -> Result<LinkStatus, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence status".into());
+    let scan = data.get("scan").ok_or_else(malformed)?;
+    let status = LinkStatus {
+        link_id: req_text(data, "linkId").ok_or_else(malformed)?,
+        set_id: req_text(data, "setId").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        source_state: opt_bounded(data, "sourceState", 64).ok_or_else(malformed)?,
+        link_state: req_text(data, "linkState")
+            .filter(|value| bounded(value, 64))
+            .ok_or_else(malformed)?,
+        scan_attempts: req_int(scan, "attempts").filter(|value| (0..=12).contains(value)).ok_or_else(malformed)?,
+        scan_last_result: opt_bounded(scan, "lastResult", 64).ok_or_else(malformed)?,
+        preview_available: req_bool(data, "previewAvailable").ok_or_else(malformed)?,
+        bindable: req_bool(data, "bindable").ok_or_else(malformed)?,
+        expires_at: req_int(data, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+        bound_at: safe_opt(data, "boundAt").ok_or_else(malformed)?,
+        withdrawn_at: safe_opt(data, "withdrawnAt").ok_or_else(malformed)?,
+    };
+    if status.link_id != link_id {
+        return Err(malformed());
+    }
+    Ok(status)
+}
+
+fn withdraw_reason(reason: &str) -> Result<String, PortalError> {
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(PortalError::Invalid(
+            "Add a withdrawal reason of at least 3 characters.".into(),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
 fn version_ok(value: i64, min: i64) -> bool {
     (min..=MAX_SAFE).contains(&value)
 }
@@ -1136,6 +1368,66 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 .filter(|value| value.starts_with('/') || value.starts_with("https://"))
                 .ok_or_else(|| PortalError::Unavailable("malformed enrollment reply".into()))?;
             Ok(url)
+        })
+    }
+
+    fn list_evidence_sets<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, Vec<EvidenceSet>> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before viewing its evidence files.".into(),
+                ));
+            }
+            let url = format!(
+                "?targetType=customer_access_binding&purposeKey=customer_support_evidence&componentKind=action&targetId={}&expectedTargetVersion={expected_version}",
+                escape(binding_id),
+            );
+            let reply = self.get(&self.evidence_url(&format!("/attachment-sets{url}")))?;
+            evidence_sets_of(&data_of(&reply.body)?, binding_id)
+        })
+    }
+
+    fn get_evidence_status<'a>(&'a self, link_id: &'a str) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(link_id) {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            let reply =
+                self.get(&self.evidence_url(&format!("/attachment-links/{}/status", escape(link_id))))?;
+            link_status_of(&data_of(&reply.body)?, link_id)
+        })
+    }
+
+    fn withdraw_evidence<'a>(
+        &'a self,
+        link_id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(link_id) {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            key_ok(key)?;
+            let reason = withdraw_reason(reason)?;
+            let body = serde_json::json!({"reason": reason});
+            let url = self.evidence_url(&format!("/attachment-links/{}/withdraw", escape(link_id)));
+            let reply = self.post(&url, &body.to_string(), &command_headers(key))?;
+            let status = link_status_of(&data_of(&reply.body)?, link_id)?;
+            if status.link_state != "withdrawn" || status.withdrawn_at.is_none() {
+                return Err(PortalError::Unavailable(
+                    "malformed support evidence status".into(),
+                ));
+            }
+            Ok(status)
         })
     }
 }

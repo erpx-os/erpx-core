@@ -4,13 +4,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
-    HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls,
-    QuickAccess, TicketItem, TicketProjection, TicketResponse,
+    EvidenceLink, EvidenceSet, HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord,
+    PurchaseControls, QuickAccess, TicketItem, TicketProjection, TicketResponse,
 };
 use erpx_portal_product_ui::screens::{
-    action_done, error_line, find_ticket, name_ok, note_ok, password_ok, quick_access_key,
-    record_action_key, record_open, record_rows, retryable, signup_ok, thread_rows,
-    ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows, verification_delivery_failed,
+    action_done, error_line, evidence_attach, evidence_pending, find_ticket, name_ok, note_ok,
+    password_ok, quick_access_key, record_action_key, record_open, record_rows, retryable,
+    signup_ok, thread_rows, ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows,
+    verification_delivery_failed, withdraw_key, withdraw_ok,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -149,6 +150,12 @@ const THREADS_BODY: &str = r#"{"data":[{"requestId":"req-1","requestedAt":100,"n
 const QUICK_BODY: &str = r#"{"data":{"pinnedIds":["order:binding-1"],"version":2},"context":{}}"#;
 
 const TICKETS_BODY: &str = r#"{"data":{"schemaAvailable":true,"contextKey":"ctx1","items":[{"id":"tb1","ticketId":"t1","subject":"Help","summary":"Need help","customerName":"Ann","version":2,"expiresAt":999,"response":{"id":"resp-1","version":1,"message":"on it","publishedAt":110},"acknowledgedAt":null,"sharedFiles":[{"linkId":"link-1","label":"Photo","previewAvailable":true}]}]},"context":{}}"#;
+
+const SETS_BODY: &str = r#"{"data":[{"id":"set-ready","targetType":"customer_access_binding","targetId":"binding-1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"private","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":10,"updatedAt":11,"links":[{"id":"link-ready","sourceId":"att-1","filename":"photo.jpg","mediaType":"image/jpeg","bytes":1200,"sourceState":"available","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":10,"expiresAt":999,"boundAt":null}]},{"id":"set-waiting","targetType":"customer_access_binding","targetId":"binding-1","componentKind":"action","componentRef":"request_support","purposeKey":"customer_support_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"private","requiredCount":0,"maxFiles":10,"state":"draft","createdAt":10,"updatedAt":11,"links":[{"id":"link-waiting","sourceId":null,"filename":"scan.pdf","mediaType":"application/pdf","bytes":null,"sourceState":"scanning","linkState":"draft","caption":null,"previewAvailable":false,"createdAt":10,"expiresAt":999,"boundAt":null}]}],"context":{}}"#;
+
+const STATUS_BODY: &str = r#"{"data":{"linkId":"link-ready","setId":"set-ready","sourceId":"att-1","sourceState":"available","linkState":"draft","scan":{"attempts":1,"lastResult":"clean","lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":12},"previewAvailable":true,"bindable":true,"expiresAt":999,"boundAt":null,"withdrawnAt":null},"context":{}}"#;
+
+const WITHDRAWN_BODY: &str = r#"{"data":{"linkId":"link-ready","setId":"set-ready","sourceId":"att-1","sourceState":"available","linkState":"withdrawn","scan":{"attempts":1,"lastResult":"clean","lastError":null,"signature":null,"definitionUpdatedAt":null,"scannedAt":12},"previewAvailable":true,"bindable":false,"expiresAt":999,"boundAt":null,"withdrawnAt":130},"context":{}}"#;
 
 fn sample_page() -> PortalPage {
     PortalPage {
@@ -743,9 +750,17 @@ fn validators_keys_and_purchase_gates() {
     assert!(!password_ok("short"));
     assert!(signup_ok("tok", "Ada", "correct-horse-12"));
     assert!(!signup_ok("", "Ada", "correct-horse-12"));
-    let first = record_action_key("binding-1", 3, "request_support", "help");
-    assert_eq!(first, record_action_key("binding-1", 3, "request_support", " help "));
-    assert_ne!(first, record_action_key("binding-1", 3, "request_support", "other"));
+    let first = record_action_key("binding-1", 3, "request_support", "help", &[]);
+    assert_eq!(first, record_action_key("binding-1", 3, "request_support", " help ", &[]));
+    assert_ne!(first, record_action_key("binding-1", 3, "request_support", "other", &[]));
+    assert_ne!(
+        first,
+        record_action_key("binding-1", 3, "request_support", "help", &["set-ready".to_owned()])
+    );
+    assert_eq!(
+        record_action_key("binding-1", 3, "request_support", "help", &["set-ready".to_owned()]),
+        record_action_key("binding-1", 3, "request_support", "help", &["set-ready".to_owned()])
+    );
     assert!(erpx_client::wire::valid_command_key(&first));
     assert!(erpx_client::wire::valid_command_key(&ticket_ack_key("tb1", "resp-1", 1, "")));
     assert!(erpx_client::wire::valid_command_key(&quick_access_key(Some(&["order:a".to_owned()]), 0)));
@@ -893,4 +908,230 @@ fn portal_css_covers_link_focus_and_reduced_motion() {
     assert!(css.contains("--ui-focus-ring-color"), "{css}");
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"), "{css}");
     assert!(css.contains("transition:none"), "{css}");
+}
+
+fn sample_link(id: &str, source_state: Option<&str>, link_state: &str) -> EvidenceLink {
+    EvidenceLink {
+        id: id.to_owned(),
+        filename: "photo.jpg".to_owned(),
+        media_type: "image/jpeg".to_owned(),
+        bytes: Some(1200),
+        source_state: source_state.map(str::to_owned),
+        link_state: link_state.to_owned(),
+        preview_available: true,
+        created_at: 10,
+        expires_at: 999,
+        bound_at: None,
+    }
+}
+
+fn sample_set(state: &str, component_ref: Option<&str>, required: i64, links: Vec<EvidenceLink>) -> EvidenceSet {
+    EvidenceSet {
+        id: "set-1".to_owned(),
+        component_ref: component_ref.map(str::to_owned),
+        state: state.to_owned(),
+        required_count: required,
+        expected_target_version: 3,
+        links,
+    }
+}
+
+#[test]
+fn evidence_gates_attach_only_bindable_draft_support_sets() {
+    let ready = sample_set("draft", Some("request_support"), 1, vec![sample_link("l1", Some("available"), "draft")]);
+    assert!(ready.bindable());
+    assert!(!ready.pending());
+    assert_eq!(ready.ready_count(), 1);
+    assert_eq!(evidence_attach(&[ready.clone()]), vec!["set-1".to_owned()]);
+    assert!(!evidence_pending(&[ready]));
+
+    let waiting = sample_set("draft", Some("request_support"), 0, vec![sample_link("l2", Some("scanning"), "draft")]);
+    assert!(!waiting.bindable());
+    assert!(waiting.pending());
+    assert!(evidence_attach(&[waiting.clone()]).is_empty());
+    assert!(evidence_pending(&[waiting]));
+
+    let bound = sample_set("bound", Some("request_support"), 1, vec![sample_link("l3", Some("available"), "bound")]);
+    assert!(evidence_attach(&[bound.clone()]).is_empty());
+    assert!(!evidence_pending(&[bound]));
+
+    let other_ref = sample_set("draft", None, 1, vec![sample_link("l4", Some("available"), "draft")]);
+    assert!(evidence_attach(&[other_ref.clone()]).is_empty());
+    assert!(!evidence_pending(&[other_ref]));
+
+    let short = sample_set("draft", Some("request_support"), 2, vec![sample_link("l5", Some("available"), "draft")]);
+    assert!(!short.bindable());
+    assert!(evidence_attach(&[short.clone()]).is_empty());
+    assert!(evidence_pending(&[short]));
+
+    let withdrawn = sample_set("draft", Some("request_support"), 0, vec![sample_link("l6", Some("available"), "withdrawn")]);
+    assert_eq!(withdrawn.ready_count(), 0);
+    assert!(!withdrawn.pending());
+    assert!(evidence_attach(&[withdrawn]).is_empty());
+    assert!(evidence_attach(&[]).is_empty());
+    assert!(!evidence_pending(&[]));
+}
+
+#[test]
+fn withdraw_reason_and_key_gates() {
+    assert!(withdraw_ok("wrong file"));
+    assert!(withdraw_ok("  abc  "));
+    assert!(withdraw_ok(&"x".repeat(1000)));
+    assert!(!withdraw_ok(" ab "));
+    assert!(!withdraw_ok("   "));
+    assert!(!withdraw_ok(&"x".repeat(1001)));
+    assert!(!withdraw_ok("a\u{0007}bc"));
+    let first = withdraw_key("link-ready", "wrong file");
+    assert_eq!(first, withdraw_key("link-ready", " wrong file "));
+    assert_ne!(first, withdraw_key("link-ready", "duplicate"));
+    assert_ne!(first, withdraw_key("link-other", "wrong file"));
+    assert!(erpx_client::wire::valid_command_key(&first));
+}
+
+#[test]
+fn http_list_evidence_sets_parse_url_and_gates() {
+    let rec = Rec::new(200, SETS_BODY);
+    let port = http(rec.clone());
+    let sets = run(port.list_evidence_sets("binding-1", 3)).expect("sets");
+    assert_eq!(sets.len(), 2);
+    let ready = &sets[0];
+    assert_eq!(ready.id, "set-ready");
+    assert_eq!(ready.component_ref.as_deref(), Some("request_support"));
+    assert_eq!(ready.state, "draft");
+    assert_eq!(ready.required_count, 1);
+    assert_eq!(ready.expected_target_version, 3);
+    assert_eq!(ready.links.len(), 1);
+    let link = &ready.links[0];
+    assert_eq!(link.id, "link-ready");
+    assert_eq!(link.filename, "photo.jpg");
+    assert_eq!(link.media_type, "image/jpeg");
+    assert_eq!(link.bytes, Some(1200));
+    assert_eq!(link.source_state.as_deref(), Some("available"));
+    assert_eq!(link.link_state, "draft");
+    assert!(link.ready());
+    assert_eq!(sets[1].links[0].source_state.as_deref(), Some("scanning"));
+    assert!(!sets[1].links[0].ready());
+    assert_eq!(evidence_attach(&sets), vec!["set-ready".to_owned()]);
+    assert!(evidence_pending(&sets));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-sets?targetType=customer_access_binding&purposeKey=customer_support_evidence&componentKind=action&targetId=binding-1&expectedTargetVersion=3"
+    );
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_evidence_sets_reject_other_binding_purpose_and_version_without_call() {
+    let wrong_target = SETS_BODY.replace("binding-1", "binding-2");
+    let port = http(Rec::new(200, &wrong_target));
+    let err = run(port.list_evidence_sets("binding-1", 3)).expect_err("other binding");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let wrong_purpose = SETS_BODY.replace("customer_support_evidence", "other_purpose");
+    let port = http(Rec::new(200, &wrong_purpose));
+    let err = run(port.list_evidence_sets("binding-1", 3)).expect_err("other purpose");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let rec = Rec::new(200, SETS_BODY);
+    let port = http(rec.clone());
+    let err = run(port.list_evidence_sets("binding-1", 0)).expect_err("bad version");
+    assert!(matches!(err, PortalError::Invalid(_)), "{err:?}");
+    let err = run(port.list_evidence_sets("", 3)).expect_err("empty binding");
+    assert!(matches!(err, PortalError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_evidence_status_parse_url_and_mismatch() {
+    let rec = Rec::new(200, STATUS_BODY);
+    let port = http(rec.clone());
+    let status = run(port.get_evidence_status("link-ready")).expect("status");
+    assert_eq!(status.link_id, "link-ready");
+    assert_eq!(status.set_id, "set-ready");
+    assert_eq!(status.source_state.as_deref(), Some("available"));
+    assert_eq!(status.link_state, "draft");
+    assert_eq!(status.scan_attempts, 1);
+    assert_eq!(status.scan_last_result.as_deref(), Some("clean"));
+    assert!(status.preview_available);
+    assert!(status.bindable);
+    assert_eq!(status.expires_at, 999);
+    assert_eq!(status.bound_at, None);
+    assert_eq!(status.withdrawn_at, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-links/link-ready/status"
+    );
+    let port = http(Rec::new(200, STATUS_BODY));
+    let err = run(port.get_evidence_status("link-other")).expect_err("mismatch");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let rec = Rec::new(200, STATUS_BODY);
+    let port = http(rec.clone());
+    let err = run(port.get_evidence_status("")).expect_err("empty link");
+    assert!(matches!(err, PortalError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_withdraw_evidence_posts_reason_and_verifies_withdrawn() {
+    let rec = Rec::posting(200, WITHDRAWN_BODY);
+    let port = http(rec.clone());
+    let status = run(port.withdraw_evidence("link-ready", "  wrong file  ", "withdraw-key-0001")).expect("withdrawn");
+    assert_eq!(status.link_id, "link-ready");
+    assert_eq!(status.set_id, "set-ready");
+    assert_eq!(status.link_state, "withdrawn");
+    assert_eq!(status.withdrawn_at, Some(130));
+    assert!(!status.bindable);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/attachments/attachment-links/link-ready/withdraw"
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("withdraw-key-0001"));
+    assert!(calls[0].3.contains(r#""reason":"wrong file""#), "{}", calls[0].3);
+
+    let port = http(Rec::posting(200, STATUS_BODY));
+    let err = run(port.withdraw_evidence("link-ready", "wrong file", "withdraw-key-0001")).expect_err("still draft");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+
+    let rec = Rec::posting(200, WITHDRAWN_BODY);
+    let port = http(rec.clone());
+    for result in [
+        run(port.withdraw_evidence("link-ready", "ab", "withdraw-key-0001")),
+        run(port.withdraw_evidence("link-ready", "wrong file", "short")),
+        run(port.withdraw_evidence("", "wrong file", "withdraw-key-0001")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_submit_record_action_attaches_evidence_set_ids() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"customer-portal-action-1","bindingId":"binding-1","orderId":"order-1","action":"request_support","status":"recorded","createdAt":42}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.submit_record_action(
+        "binding-1",
+        3,
+        "request_support",
+        "help please",
+        &["set-ready".to_owned()],
+        "portal-key-0001",
+    ))
+    .expect("receipt");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].3.contains(r#""attachmentSetIds":["set-ready"]"#),
+        "{}",
+        calls[0].3
+    );
 }

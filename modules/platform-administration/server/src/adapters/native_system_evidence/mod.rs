@@ -22,9 +22,9 @@ pub use application::{
 };
 pub use backend::{
     AuthorizedEvidenceExecutor, EvidenceExecuteFuture, EvidenceExecuteRequest, EvidenceExecutor,
-    FreshMfaProbe, PgSystemEvidenceBackend, UnavailableFreshMfaProbe, actor_from_context,
-    evidence_access, evidence_workspace, mint_actor, resolve_actor_freshness,
-    work_facts_from_context,
+    FreshMfaProbe, PgFreshMfaProbe, PgSystemEvidenceBackend, UnavailableFreshMfaProbe,
+    actor_from_context, evidence_access, evidence_workspace, fresh_mfa_values, iso_now, mint_actor,
+    resolve_actor_freshness, work_facts_from_context,
 };
 pub use domain::{
     ADVANCE_IAM_MIGRATION_SQL, ADVANCE_IAM_REVIEW_SQL, ADVANCE_PEOPLE_PROVISION_OPERATION_SQL,
