@@ -192198,6 +192198,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "apps.rust-apps-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "apps",
+      "modules": [
+        "collaboration"
+      ],
+      "files": [
+        "tests/integration/apps/rust-apps-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "APPS EXIT step-4 live read proof: feed page and direct post detail reads return seeded rows for scoped actors, deny ghost-company and missing-assignment contexts with MEMBERSHIP_REQUIRED and deny-policy with POST_NOT_FOUND, report missing/foreign/other-branch posts as POST_NOT_FOUND and missing/other-sender notices as honest None, and notices list/detail agree on sender-owned rows; all four kinds re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "apps_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "apps"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/collaboration-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
