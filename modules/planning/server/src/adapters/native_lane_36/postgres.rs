@@ -19,7 +19,7 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, to_value};
 use sqlx::postgres::{PgArguments, PgRow};
-use sqlx::{Arguments, Column, Row, TypeInfo};
+use sqlx::{Arguments, Column, Row, TypeInfo, ValueRef};
 use std::sync::LazyLock;
 
 /// Scoped recommendations: parent scenario owns the Company/branch identity.
@@ -142,15 +142,120 @@ fn bind_plan_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
 
 fn plan_row_to_json(row: &PgRow) -> Result<Value, BusinessError> {
     let mut object = serde_json::Map::new();
-    for column in row.columns() {
+    for (index, column) in row.columns().iter().enumerate() {
         let name = column.name();
-        let value = plan_cell(row, column)?;
+        let value = plan_cell(row, index, column)?;
         object.insert(name.to_owned(), value);
     }
     Ok(Value::Object(object))
 }
 
-fn plan_cell(row: &PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, BusinessError> {
+fn plan_numeric_cell(row: &PgRow, index: usize) -> Result<Value, BusinessError> {
+    let raw = row.try_get_raw(index).map_err(|_| unavailable())?;
+    if raw.is_null() {
+        return Ok(Value::Null);
+    }
+    let bytes = raw.as_bytes().map_err(|_| unavailable())?;
+    let text = numeric_text(bytes).ok_or_else(unavailable)?;
+    if let Ok(int) = text.parse::<i64>() {
+        return Ok(Value::from(int));
+    }
+    match text.parse::<f64>() {
+        Ok(number) => serde_json::Number::from_f64(number)
+            .map(Value::Number)
+            .ok_or_else(unavailable),
+        Err(_) => Ok(Value::String(text)),
+    }
+}
+
+fn numeric_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let ndigits_raw = i16::from_be_bytes([bytes[0], bytes[1]]);
+    if ndigits_raw < 0 {
+        return None;
+    }
+    let ndigits = ndigits_raw as usize;
+    if bytes.len() < 8usize.checked_add(ndigits.checked_mul(2)?)? {
+        return None;
+    }
+    let weight = i16::from_be_bytes([bytes[2], bytes[3]]);
+    let sign = u16::from_be_bytes([bytes[4], bytes[5]]);
+    let scale = i16::from_be_bytes([bytes[6], bytes[7]]) as i32;
+    if sign == 0xC000 {
+        return Some("NaN".to_owned());
+    }
+    if sign == 0xD000 {
+        return Some("Infinity".to_owned());
+    }
+    if sign == 0xF000 {
+        return Some("-Infinity".to_owned());
+    }
+    if sign != 0 && sign != 0x4000 {
+        return None;
+    }
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        let off = 8 + i * 2;
+        let digit = i16::from_be_bytes([bytes[off], bytes[off + 1]]) as i32;
+        if !(0..=9999).contains(&digit) {
+            return None;
+        }
+        digits.push(digit);
+    }
+    let int_groups = (weight as i32 + 1).max(0) as usize;
+    let mut out = String::new();
+    if int_groups == 0 {
+        out.push('0');
+    } else {
+        for (i, digit) in digits.iter().take(int_groups).enumerate() {
+            out.push_str(&if i == 0 {
+                digit.to_string()
+            } else {
+                format!("{digit:04}")
+            });
+        }
+        for _ in digits.len()..int_groups {
+            out.push_str("0000");
+        }
+        let trimmed = out.trim_start_matches('0');
+        out = if trimmed.is_empty() {
+            "0".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    if scale > 0 {
+        let scale = scale as usize;
+        let mut frac = String::new();
+        if weight < -1 {
+            let lead = ((-1 - weight as i32) as usize)
+                .saturating_mul(4)
+                .min(scale);
+            frac.push_str(&"0".repeat(lead));
+        }
+        for digit in digits.iter().skip(int_groups) {
+            frac.push_str(&format!("{digit:04}"));
+        }
+        frac.truncate(scale);
+        while frac.len() < scale {
+            frac.push('0');
+        }
+        out.push('.');
+        out.push_str(&frac);
+    }
+    if sign == 0x4000 && !digits.iter().all(|digit| *digit == 0) {
+        out.insert(0, '-');
+    }
+    Some(out)
+}
+
+fn plan_cell(
+    row: &PgRow,
+    index: usize,
+    column: &sqlx::postgres::PgColumn,
+) -> Result<Value, BusinessError> {
     let name = column.name();
     match column.type_info().name() {
         "BOOL" => Ok(row
@@ -188,6 +293,7 @@ fn plan_cell(row: &PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, Bu
             .try_get::<Option<Value>, _>(name)
             .map_err(|_| unavailable())?
             .unwrap_or(Value::Null)),
+        "NUMERIC" => plan_numeric_cell(row, index),
         _ => {
             if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
                 return Ok(Value::String(text));
@@ -1018,5 +1124,48 @@ mod tests {
             positional("SELECT '?' , ?::text, \"a?b\", (?,?)"),
             "SELECT '?' , $1::text, \"a?b\", ($2,$3)"
         );
+    }
+
+    #[test]
+    fn numeric_wire_decode_matches_postgres_text() {
+        let wire = |ndigits: i16, weight: i16, sign: u16, scale: i16, digits: &[i16]| {
+            let mut bytes = Vec::new();
+            for part in [ndigits, weight] {
+                bytes.extend_from_slice(&part.to_be_bytes());
+            }
+            bytes.extend_from_slice(&sign.to_be_bytes());
+            bytes.extend_from_slice(&scale.to_be_bytes());
+            for digit in digits {
+                bytes.extend_from_slice(&digit.to_be_bytes());
+            }
+            bytes
+        };
+        assert_eq!(numeric_text(&wire(1, 0, 0, 0, &[45])).as_deref(), Some("45"));
+        assert_eq!(
+            numeric_text(&wire(2, 1, 0, 0, &[1, 0])).as_deref(),
+            Some("10000")
+        );
+        assert_eq!(
+            numeric_text(&wire(3, 1, 0, 1, &[1, 2345, 6000])).as_deref(),
+            Some("12345.6")
+        );
+        assert_eq!(numeric_text(&wire(1, 0, 0x4000, 0, &[7])).as_deref(), Some("-7"));
+        assert_eq!(numeric_text(&wire(0, 0, 0, 0, &[])).as_deref(), Some("0"));
+        assert_eq!(
+            numeric_text(&wire(1, -1, 0, 2, &[4500])).as_deref(),
+            Some("0.45")
+        );
+        assert_eq!(
+            numeric_text(&wire(1, -2, 0, 5, &[1000])).as_deref(),
+            Some("0.00001")
+        );
+        assert_eq!(
+            numeric_text(&wire(0, 0, 0xD000, 0, &[])).as_deref(),
+            Some("Infinity")
+        );
+        assert_eq!(numeric_text(&wire(-1, 0, 0, 0, &[])), None);
+        assert_eq!(numeric_text(&wire(2, 0, 0, 0, &[5])), None);
+        assert_eq!(numeric_text(&wire(1, 0, 0, 0, &[10000])), None);
+        assert_eq!(numeric_text(&[0, 0, 0]), None);
     }
 }

@@ -19,29 +19,31 @@ const whole = z.string().regex(/^(0|[1-9][0-9]*)$/);
 const revision = z.number().int().positive();
 const nullableRevision = revision.nullable();
 
+const scalars = (max: number) => (value: string) => [...value].length <= max;
+
 /** Exact full owner row. Extra fields, wrong primitive types and unbounded
  * text are rejected; the Runtime contract accepts the resulting narrow type. */
 const evidenceRowSchema = z.object({
-  id: z.string().min(1).max(200),
-  scenario_id: z.string().min(1).max(200),
-  recommendation_id: z.string().min(1).max(200).nullable(),
-  branch_id: z.string().min(1).max(200),
-  branch_name: z.string().max(200).nullable(),
-  warehouse_id: z.string().min(1).max(200),
-  warehouse_name: z.string().max(200).nullable(),
-  specification_id: z.string().min(1).max(200),
-  specification_name: z.string().max(200).nullable(),
-  output_product_id: z.string().min(1).max(200).nullable(),
-  output_product_name: z.string().max(200).nullable(),
+  id: z.string().min(1).refine(scalars(200)),
+  scenario_id: z.string().min(1).refine(scalars(200)),
+  recommendation_id: z.string().min(1).refine(scalars(200)).nullable(),
+  branch_id: z.string().min(1).refine(scalars(200)),
+  branch_name: z.string().refine(scalars(200)).nullable(),
+  warehouse_id: z.string().min(1).refine(scalars(200)),
+  warehouse_name: z.string().refine(scalars(200)).nullable(),
+  specification_id: z.string().min(1).refine(scalars(200)),
+  specification_name: z.string().refine(scalars(200)).nullable(),
+  output_product_id: z.string().min(1).refine(scalars(200)).nullable(),
+  output_product_name: z.string().refine(scalars(200)).nullable(),
   specification_version: revision,
   demand_quantity_milli: whole,
   due_date: date,
   capacity_minutes: whole,
-  scenario_status: z.string().min(1).max(80),
+  scenario_status: z.string().min(1).refine(scalars(80)),
   scenario_version: revision,
   scenario_created_at: z.number().int().positive(),
   scenario_updated_at: z.number().int().positive(),
-  recommendation_status: z.string().min(1).max(80).nullable(),
+  recommendation_status: z.string().min(1).refine(scalars(80)).nullable(),
   recommended_quantity_milli: whole.nullable(),
   required_minutes: whole.nullable(),
   feasible_date: date.nullable(),
@@ -50,7 +52,7 @@ const evidenceRowSchema = z.object({
   recommendation_created_at: z.number().int().positive().nullable(),
   recommendation_updated_at: z.number().int().positive().nullable(),
   shortage_count: whole,
-  shortage_items_json: z.string().max(1_048_576),
+  shortage_items_json: z.string().refine(scalars(1_048_576)),
 }).strict();
 
 const rowsSchema = z.object({ rows: z.array(evidenceRowSchema).max(51) }).strict();
@@ -158,7 +160,7 @@ async function nativeSearch(actor: WorkContext, input: Input): Promise<EvidenceR
     "x-erpx-context-assignment-version": String(actor.authority.assignmentVersion),
   });
   const cookie = incoming.get("cookie");
-  if (cookie) { if (Buffer.byteLength(cookie) > 8192) return fail(); h.set("cookie", cookie); }
+  if (cookie) { if ([...cookie].length > 8192) return fail(); h.set("cookie", cookie); }
   if (origin) h.set("origin", origin);
   if (actor.scope.kind !== "holding" && actor.scope.branchSlug)
     h.set("x-erpx-workspace-branch", actor.scope.branchSlug);
@@ -173,7 +175,7 @@ async function nativeSearch(actor: WorkContext, input: Input): Promise<EvidenceR
     cursor: input.cursor ?? null,
     limit: input.limit,
   });
-  if (new TextEncoder().encode(body).length > 16 * 1024) return fail("EVIDENCE_INPUT_INVALID", 422);
+  if ([...body].length > 16 * 1024) return fail("EVIDENCE_INPUT_INVALID", 422);
 
   let reply: Awaited<ReturnType<typeof send>>;
   try { reply = await send(config, target.holdingSlug, h, config.timeoutMs, body); }

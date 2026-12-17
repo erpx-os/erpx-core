@@ -18,7 +18,7 @@ where
         .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
     assert!(
-        admin_options.get_host() == "127.0.0.1",
+        admin_options.get_host() == "127.0.0.1" || admin_options.get_host() == "host.docker.internal",
         "test admin must be local"
     );
     assert_eq!(

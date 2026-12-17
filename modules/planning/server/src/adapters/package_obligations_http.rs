@@ -18,6 +18,10 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 8 * 1024;
+
+fn within_body_limit(body: &[u8]) -> bool {
+    std::str::from_utf8(body).is_ok_and(|text| text.chars().count() <= BODY_LIMIT)
+}
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
 pub type PlanningPackageObligationsFuture<'a, T> =
@@ -278,7 +282,7 @@ impl PlanningPackageObligationsState {
         query: Option<&str>,
         body: &[u8],
     ) -> Result<serde_json::Value, BusinessError> {
-        if query.is_some() || body.len() > BODY_LIMIT {
+        if query.is_some() || !within_body_limit(body) {
             return Err(invalid());
         }
         let host = unique_header(headers, header::HOST.as_str())?
@@ -338,7 +342,7 @@ async fn read_obligations(
     let query = request.uri().query().map(ToOwned::to_owned);
     let result = async move {
         let headers = request.headers().clone();
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT * 4)
             .await
             .map_err(|_| invalid())?;
         state
@@ -455,6 +459,15 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[test]
+    fn body_limit_counts_unicode_scalars_not_bytes() {
+        let at_limit = "ก".repeat(BODY_LIMIT);
+        assert!(at_limit.len() > BODY_LIMIT);
+        assert!(within_body_limit(at_limit.as_bytes()));
+        assert!(!within_body_limit("ก".repeat(BODY_LIMIT + 1).as_bytes()));
+        assert!(!within_body_limit(&[0xff, 0xfe]));
     }
 
     #[tokio::test]

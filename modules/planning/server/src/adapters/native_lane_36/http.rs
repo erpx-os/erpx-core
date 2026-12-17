@@ -26,6 +26,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const PLAN_BODY_LIMIT: usize = 8 * 1024;
+
+fn within_plan_body_limit(body: &[u8]) -> bool {
+    std::str::from_utf8(body).is_ok_and(|text| text.chars().count() <= PLAN_BODY_LIMIT)
+}
 const MAX_PLAN_VALUES: usize = 64;
 
 /// Exact registered Holding target. Duplicate host/slug pairs are rejected.
@@ -180,6 +184,9 @@ impl LaneState {
             .readers
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
+        if !within_plan_body_limit(body) {
+            return Err(plan_invalid());
+        }
         let parsed: serde_json::Value = serde_json::from_slice(body).map_err(|_| plan_invalid())?;
         let object = parsed.as_object().ok_or_else(plan_invalid)?;
         if object.len() != 2 {
@@ -430,7 +437,7 @@ async fn plan(
         return error_response(plan_invalid());
     }
     let (parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, PLAN_BODY_LIMIT).await {
+    let bytes = match to_bytes(body, PLAN_BODY_LIMIT * 4).await {
         Ok(bytes) => bytes,
         Err(_) => return error_response(plan_invalid()),
     };
@@ -1045,6 +1052,17 @@ mod tests {
             .read_plan(&headers("company-1"), "acme", over_limit.as_bytes())
             .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn plan_body_limit_counts_unicode_scalars_not_bytes() {
+        let at_limit = "ก".repeat(PLAN_BODY_LIMIT);
+        assert!(at_limit.len() > PLAN_BODY_LIMIT);
+        assert!(within_plan_body_limit(at_limit.as_bytes()));
+        assert!(!within_plan_body_limit(
+            "ก".repeat(PLAN_BODY_LIMIT + 1).as_bytes()
+        ));
+        assert!(!within_plan_body_limit(&[0xff, 0xfe]));
     }
 
     #[test]
