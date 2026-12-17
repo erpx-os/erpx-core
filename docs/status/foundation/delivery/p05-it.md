@@ -162,3 +162,7 @@ Code issues found, not fixed (docs-only task): HTTP 403 maps to the same "sessio
 **Go for release review of the pattern slice; no-go for IT family release or certification.** The entries and assignments read pattern is proven at the port layer (found, absent, malformed, denied, transport and local-validation states) and is a sound template for the remaining kinds. Blockers before family release: build the J03 organization kinds/workspace, J05 sections, J06 directory lists, J07 resources and J08 settings surfaces, and J09 group records with their section mounts; follow `next_cursor` beyond page one; fix the 403 sign-in copy and decide the derived-assignment 404 semantics (server detail route preferred); seed or otherwise resolve the `identity_access` grant gap so ordinary roles can reach the destination; verify gateway header stamping for `/people/access/*` and `/iam/assignments`; and execute the live server/PostgreSQL round trip (allowed and denied roles, other-holding denial) that this submission leaves unproven. No write-path claim is made anywhere in this section.
 
 
+
+## 2026-12-17 lead acceptance update
+
+REV-IT-04 fixed the styling and readiness gaps (committed 8a1fc47acdb6) and REV-IT-05 independently passed every acceptance criterion: 66 unit + 24 integration passed, 0 failed (container, CARGO_BUILD_JOBS=2). P05-IT-04 (Verify correctness) is done for the implemented slice. P05-IT-05 stays in review pending the live round trip.
