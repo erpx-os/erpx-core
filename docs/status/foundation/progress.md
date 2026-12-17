@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 25/95 | 0 | 0 | 1 | 65 | 4 |
+| P05 | 28/95 | 0 | 0 | 1 | 62 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
 | P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
@@ -96,12 +96,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · [review](delivery/p05-sales.md) · Standalone use
 - [ ] P05-SALES-03 · [review](delivery/p05-sales.md) · Open in ERPX
-- [ ] P05-SALES-04 · [review](delivery/p05-sales.md) · Verify correctness
+- [x] P05-SALES-04 · [done](delivery/p05-sales.md) · Verify correctness
 - [ ] P05-SALES-05 · [review](delivery/p05-sales.md) · Submit for release review
 - [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · [review](delivery/p05-supply.md) · Standalone use
 - [ ] P05-SUPPLY-03 · [review](delivery/p05-supply.md) · Open in ERPX
-- [ ] P05-SUPPLY-04 · [review](delivery/p05-supply.md) · Verify correctness
+- [x] P05-SUPPLY-04 · [done](delivery/p05-supply.md) · Verify correctness
 - [ ] P05-SUPPLY-05 · [review](delivery/p05-supply.md) · Submit for release review
 - [x] P05-ASSETS-01 · [done](delivery/p05-assets.md) · Define scope
 - [ ] P05-ASSETS-02 · [review](delivery/p05-assets.md) · Standalone use
@@ -131,7 +131,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-SERVICE-01 · [done](delivery/p05-service.md) · Define scope
 - [ ] P05-SERVICE-02 · [review](delivery/p05-service.md) · Standalone use
 - [ ] P05-SERVICE-03 · [review](delivery/p05-service.md) · Open in ERPX
-- [ ] P05-SERVICE-04 · [review](delivery/p05-service.md) · Verify correctness
+- [x] P05-SERVICE-04 · [done](delivery/p05-service.md) · Verify correctness
 - [ ] P05-SERVICE-05 · [review](delivery/p05-service.md) · Submit for release review
 - [x] P05-LEGAL-01 · [done](delivery/p05-legal.md) · Define scope
 - [ ] P05-LEGAL-02 · [review](delivery/p05-legal.md) · Standalone use

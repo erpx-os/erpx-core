@@ -259,3 +259,5 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ### 7.6 Recommendation
 
 **GO to submit this evidence package for review; NO-GO to certify or release the pattern slice as the Sales product.** Blockers to any stronger claim: (1) J01, J02, J05–J11 and B01–B05 have no port, screen, or write in the slice; (2) J03/J04 cover first-page list and detail reads only — no sections, drawer, create/edit, transitions, `q`/`status` filters, or pagination — as a read-only trait; (3) no live round trip against PostgreSQL or the running gateway (recording-transport proof only); (4) detail Counterparty is blank until the Commerce detail wire carries `party_name`; (5) live allowed/denied, wrong-holding, and expired-context cases are unproven. Reviewers should re-run the §7.5 command and one allowed plus one denied case per covered journey (J03/J04) on a live holding before recording any readiness verdict. Submission is not certification, and no legacy route retires under §4 on this evidence.
+
+REV-SALES-06 verification: 28 passed, 0 failed in the Foundation Dev Container.
