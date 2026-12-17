@@ -262,20 +262,13 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// Zod v4 string limits count Unicode scalar values (code points), not
-/// UTF-16 code units or UTF-8 bytes. Command input (`jobTitle`,
-/// `description`, change `reason`) uses this; persisted source rows stay
-/// measured in UTF-16 units, which anchor to bytes via the
-/// native-talent-requisition trimmed read contract and must not weaken to
-/// code points.
+/// Every Talent text bound counts Unicode scalar values (code points),
+/// not UTF-16 code units or UTF-8 bytes: command input (`jobTitle`,
+/// `description`, change `reason`) and persisted source rows
+/// (`validate_source`, event validation) share this one measure, which
+/// is also the measure the Dioxus Recruit port validates with.
 pub(crate) fn chars_len(value: &str) -> usize {
     value.chars().count()
-}
-
-/// UTF-16 code-unit length, retained only for persisted source rows
-/// (`validate_source`, `validate_events`). Command paths use [`chars_len`].
-pub(crate) fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
@@ -378,9 +371,9 @@ impl RequisitionRow {
             || self.branch_id.is_empty()
             || self.created_by.is_empty()
             || self.job_title.is_empty()
-            || utf16_len(&self.job_title) > MAX_TITLE
+            || chars_len(&self.job_title) > MAX_TITLE
             || self.description.is_empty()
-            || utf16_len(&self.description) > MAX_DESCRIPTION
+            || chars_len(&self.description) > MAX_DESCRIPTION
             || !(1..=MAX_OPENINGS).contains(&self.openings)
             || !valid_date(&self.target_start_date)
             || self.version < 1
@@ -617,4 +610,46 @@ pub fn change_plan(
         event_id: format!("talent-req-event-{key}"),
         now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> RequisitionRow {
+        RequisitionRow {
+            id: "talent-req-1".into(),
+            company_id: "company-1".into(),
+            branch_id: "branch-1".into(),
+            department_id: None,
+            job_title: "Service specialist".into(),
+            openings: 2,
+            target_start_date: "2026-11-01".into(),
+            description: "Serve customer cases.".into(),
+            status: "draft".into(),
+            created_by: "user-1".into(),
+            reviewed_by: None,
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn source_title_and_description_bounds_count_unicode_scalars() {
+        let mut at_limit = row();
+        at_limit.job_title = "ก".repeat(MAX_TITLE);
+        at_limit.description = "ก".repeat(MAX_DESCRIPTION);
+        assert!(at_limit.validate_source().is_ok());
+        let mut emoji = row();
+        emoji.job_title = "😀".repeat(MAX_TITLE);
+        emoji.description = "😀".repeat(MAX_DESCRIPTION);
+        assert!(emoji.validate_source().is_ok());
+        let mut long_title = row();
+        long_title.job_title = "ก".repeat(MAX_TITLE + 1);
+        assert!(long_title.validate_source().is_err());
+        let mut long_description = row();
+        long_description.description = "😀".repeat(MAX_DESCRIPTION + 1);
+        assert!(long_description.validate_source().is_err());
+    }
 }

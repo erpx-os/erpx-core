@@ -84,7 +84,7 @@ pub fn validate_values(kind: &str, values: &[Value]) -> Result<(), BusinessError
                 }
             }
             Value::String(text) => {
-                if text.len() > MAX_BIND_LEN || text.contains('\u{0000}') {
+                if text.chars().count() > MAX_BIND_LEN || text.contains('\u{0000}') {
                     return Err(invalid());
                 }
             }
@@ -254,5 +254,31 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn string_bind_bound_counts_unicode_scalars() {
+        let kind = "talent_rd_assignment_version";
+        let at_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("ก".repeat(MAX_BIND_LEN)),
+        ];
+        assert!(validate_values(kind, &at_limit).is_ok());
+        let emoji_at_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("😀".repeat(MAX_BIND_LEN)),
+        ];
+        assert!(validate_values(kind, &emoji_at_limit).is_ok());
+        let over_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("ก".repeat(MAX_BIND_LEN + 1)),
+        ];
+        assert!(validate_values(kind, &over_limit).is_err());
     }
 }

@@ -228,12 +228,12 @@ fn as_integral(value: Option<&Value>) -> Option<i64> {
         None
     }
 }
-/// Retained transport `text()` check: minimum in Unicode scalar values,
-/// maximum in UTF-8 bytes, no trimming.
+/// Retained transport `text()` check: both bounds in Unicode scalar
+/// values, no trimming.
 fn text_within(value: Option<&Value>, minimum: usize, maximum: usize) -> bool {
     value.is_some_and(|item| {
         item.as_str()
-            .is_some_and(|text| chars_len(text) >= minimum && text.len() <= maximum)
+            .is_some_and(|text| (minimum..=maximum).contains(&chars_len(text)))
     })
 }
 fn stripped_body(body: &Value) -> Value {
@@ -1074,6 +1074,55 @@ mod tests {
         .await;
         assert_eq!(status, 405);
         assert!(seen.lock().unwrap().is_empty());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn requisition_create_bounds_count_unicode_scalars() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = talent_dispatcher_http_router(vec![target(seen.clone())]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/talent";
+        let host = "acme.example.test";
+        let title = "ก".repeat(160);
+        let description = "😀".repeat(3_000);
+        let body = serde_json::json!({
+            "entity": "requisition",
+            "jobTitle": title,
+            "openings": 1,
+            "targetStartDate": "2026-11-01",
+            "description": description,
+        })
+        .to_string();
+        let (status, _, _) = http(
+            addr,
+            post(path, host, None, Some("talent-req-unicode-1"), &body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let long_body = serde_json::json!({
+            "entity": "requisition",
+            "jobTitle": "ก".repeat(161),
+            "openings": 1,
+            "targetStartDate": "2026-11-01",
+            "description": "Serve customer cases.",
+        })
+        .to_string();
+        let (status, reply, _) = http(
+            addr,
+            post(path, host, None, Some("talent-req-unicode-2"), &long_body),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "TALENT_REQUISITION_INVALID");
+        assert_eq!(seen.lock().unwrap().len(), 1);
 
         server.abort();
     }
