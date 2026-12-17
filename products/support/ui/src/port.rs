@@ -759,34 +759,16 @@ pub trait SupportPort: Send + Sync {
     fn get_incident<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Incident>>;
     fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
         Box::pin(async move {
-            let page = self.list_tickets().await?;
-            Ok(TicketWorkspace {
-                items: page.items,
-                can_create: false,
-                can_create_order: false,
-                own_reports_only: false,
-                sources: Vec::new(),
-            })
+            Err(SupportError::Unavailable(
+                "ticket workspace is unavailable in this port".into(),
+            ))
         })
     }
-    fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+    fn get_ticket_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketDetail>> {
         Box::pin(async move {
-            let Some(ticket) = self.get_ticket(id).await? else {
-                return Ok(None);
-            };
-            Ok(Some(TicketDetail {
-                ticket,
-                can_work: false,
-                can_manage: false,
-                can_report: false,
-                can_confirm: false,
-                can_reopen: false,
-                has_sla_clock: false,
-                sla_policies: Vec::new(),
-                recipients: Vec::new(),
-                notes: Vec::new(),
-                history: Vec::new(),
-            }))
+            Err(SupportError::Unavailable(
+                "ticket detail is unavailable in this port".into(),
+            ))
         })
     }
     fn list_order_recipients<'a>(&'a self, _order_id: &'a str) -> Fut<'a, Vec<Recipient>> {
@@ -830,33 +812,16 @@ pub trait SupportPort: Send + Sync {
     }
     fn incident_workspace<'a>(&'a self) -> Fut<'a, IncidentWorkspace> {
         Box::pin(async move {
-            let page = self.list_incidents().await?;
-            Ok(IncidentWorkspace {
-                items: page.items,
-                tickets: Vec::new(),
-                can_manage: false,
-            })
+            Err(SupportError::Unavailable(
+                "incident workspace is unavailable in this port".into(),
+            ))
         })
     }
-    fn get_incident_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
+    fn get_incident_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
         Box::pin(async move {
-            let Some(incident) = self.get_incident(id).await? else {
-                return Ok(None);
-            };
-            Ok(Some(IncidentDetail {
-                incident,
-                root_cause: String::new(),
-                mitigation: String::new(),
-                mitigated_by: String::new(),
-                links: Vec::new(),
-                recipients: Vec::new(),
-                candidates: Vec::new(),
-                history: Vec::new(),
-                can_manage: false,
-                can_work: false,
-                can_review: false,
-                can_reopen: false,
-            }))
+            Err(SupportError::Unavailable(
+                "incident detail is unavailable in this port".into(),
+            ))
         })
     }
     fn create_incident<'a>(&'a self, _input: &'a CreateIncident) -> Fut<'a, TicketResult> {

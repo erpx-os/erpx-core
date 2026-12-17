@@ -7,8 +7,7 @@ use erpx_support_product_ui::port::{
     Fut, HttpSupportPort, Incident, IncidentPage, SupportError, SupportPort, Ticket, TicketPage,
 };
 use erpx_support_product_ui::screens::{
-    Pick, error_line, find_incident, find_ticket, incident_rows, pick_incident, pick_ticket,
-    retryable, ticket_rows,
+    error_line, incident_rows, retryable, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -189,11 +188,6 @@ fn mock_ticket_list_then_record_selection() {
     assert_eq!(rows[0].title, "Cannot print");
     assert_eq!(rows[0].sub, "in_progress · u1");
     assert_eq!(rows[0].tag, "general");
-    assert_eq!(pick_ticket(&page, "t2"), Pick::Show("t2".to_owned()));
-    assert_eq!(
-        pick_ticket(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
     let found = run(mock.get_ticket("t2")).expect("ticket read");
     assert_eq!(
         found.map(|item| item.title),
@@ -201,7 +195,6 @@ fn mock_ticket_list_then_record_selection() {
     );
     let absent = run(mock.get_ticket("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_ticket(&page, "t1").is_some());
 }
 
 #[test]
@@ -213,14 +206,10 @@ fn mock_incident_list_then_record_selection() {
     assert_eq!(rows[0].title, "Branch outage");
     assert_eq!(rows[0].sub, "high · investigating");
     assert_eq!(rows[0].tag, "2026-12-21");
-    assert_eq!(pick_incident(&page, "i1"), Pick::Show("i1".to_owned()));
-    assert_eq!(
-        pick_incident(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_incident(&page, "i1").is_some());
     let found = run(mock.get_incident("i1")).expect("incident read");
     assert_eq!(found.map(|item| item.severity), Some("high".to_owned()));
+    let absent = run(mock.get_incident("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -229,11 +218,6 @@ fn empty_pages_have_no_rows() {
     let incidents = IncidentPage { items: Vec::new() };
     assert!(ticket_rows(&tickets).is_empty());
     assert!(incident_rows(&incidents).is_empty());
-    assert_eq!(pick_ticket(&tickets, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(
-        pick_incident(&incidents, "x"),
-        Pick::Missing("x".to_owned())
-    );
 }
 
 #[test]
@@ -259,6 +243,31 @@ fn mock_failure_surfaces_error() {
     mock.fail = Some(SupportError::Unavailable("down".to_owned()));
     let err = run(mock.list_tickets()).expect_err("page must fail");
     assert_eq!(err, SupportError::Unavailable("down".to_owned()));
+}
+
+#[test]
+fn port_defaults_fail_closed_without_fabricated_detail() {
+    let mock = Mock::sample();
+    let err = run(mock.ticket_workspace()).expect_err("workspace must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("ticket workspace is unavailable in this port".to_owned())
+    );
+    let err = run(mock.get_ticket_detail("t1")).expect_err("detail must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("ticket detail is unavailable in this port".to_owned())
+    );
+    let err = run(mock.incident_workspace()).expect_err("workspace must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("incident workspace is unavailable in this port".to_owned())
+    );
+    let err = run(mock.get_incident_detail("i1")).expect_err("detail must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("incident detail is unavailable in this port".to_owned())
+    );
 }
 
 fn ctx() -> Context {
@@ -628,5 +637,353 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         SupportError::Invalid("incident id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_get_ticket_detail_parse_row_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"t1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":4},"managedInFieldService":false,"canWork":true,"canManage":true,"canReport":false,"canConfirm":true,"canReopen":true,"slaClock":{"state":"running"},"slaPolicies":[{"id":"p1","name":"Standard","version":2}],"recipients":[{"id":"u2","name":"Mali"}],"notes":[{"id":"n1","version":1,"channel":"phone","occurred_at":10,"body":"Customer called"}],"history":[{"id":"h1","version":4,"action":"start","status":"in_progress","reason":"Accepted"}]}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_ticket_detail("t/1")).expect("ticket detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.ticket.id, "t1");
+    assert_eq!(detail.ticket.version, 4);
+    assert!(detail.can_work);
+    assert!(detail.can_manage);
+    assert!(!detail.can_report);
+    assert!(detail.can_confirm);
+    assert!(detail.can_reopen);
+    assert!(detail.has_sla_clock);
+    assert_eq!(detail.sla_policies.len(), 1);
+    assert_eq!(detail.sla_policies[0].id, "p1");
+    assert_eq!(detail.recipients.len(), 1);
+    assert_eq!(detail.recipients[0].name, "Mali");
+    assert_eq!(detail.notes.len(), 1);
+    assert_eq!(detail.notes[0].id, "n1");
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].action, "start");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support?id=t%2F1"
+    );
+}
+
+#[test]
+fn http_ticket_detail_error_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_ticket_detail("t9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_ticket_detail("t9")).expect_err("generic 404 must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_ticket_detail("t1")).expect_err("denied detail must fail");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_ticket_detail("t1")).expect_err("transport detail must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"managedInFieldService":false}}"#));
+    let err = run(port.get_ticket_detail("t1")).expect_err("malformed detail must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "malformed detail: {err:?}"
+    );
+}
+
+#[test]
+fn http_get_incident_detail_parse_row_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"i1","title":"Branch outage","impact":"Branch offline","severity":"critical","status":"investigating","owner_id":"u2","due_date":"2026-12-21","version":5,"root_cause":"Power cut","mitigation":"Generator started","mitigated_by":"u2"},"links":[{"id":"t1","title":"Cannot print","status":"open","version":4}],"recipients":[{"id":"u3","name":"Ana"}],"candidates":[{"id":"t2","title":"VPN slow","version":1}],"history":[{"id":"h1","version":5,"action":"mitigate","reason":"Generator on"}],"canManage":true,"canWork":true,"canReview":false,"canReopen":true}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_incident_detail("i/1")).expect("incident detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.incident.id, "i1");
+    assert_eq!(detail.incident.severity, "critical");
+    assert_eq!(detail.root_cause, "Power cut");
+    assert_eq!(detail.mitigation, "Generator started");
+    assert_eq!(detail.mitigated_by, "u2");
+    assert_eq!(detail.links.len(), 1);
+    assert_eq!(detail.links[0].id, "t1");
+    assert_eq!(detail.recipients.len(), 1);
+    assert_eq!(detail.candidates.len(), 1);
+    assert_eq!(detail.candidates[0].id, "t2");
+    assert_eq!(detail.history.len(), 1);
+    assert!(detail.can_manage);
+    assert!(detail.can_work);
+    assert!(!detail.can_review);
+    assert!(detail.can_reopen);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents?id=i%2F1"
+    );
+}
+
+#[test]
+fn http_incident_detail_error_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_INCIDENT_NOT_FOUND","message":"Incident is not available in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_incident_detail("i9")).expect("read"), None);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_incident_detail("i1")).expect_err("denied detail must fail");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_incident_detail("i1")).expect_err("transport detail must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"canManage":true}}"#));
+    let err = run(port.get_incident_detail("i1")).expect_err("malformed detail must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "malformed detail: {err:?}"
+    );
+}
+
+#[test]
+fn http_ticket_workspace_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"t1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"general","version":2,"updated_at":10,"source_record_json":null}],"sources":[{"id":"o1","number":"SO-9","version":3,"customer_name":"Acme Co"}],"canCreate":true,"canCreateOrder":false,"ownReportsOnly":true}}"#,
+    );
+    let port = http(rec.clone());
+    let workspace = run(port.ticket_workspace()).expect("ticket workspace");
+    assert_eq!(workspace.items.len(), 1);
+    assert_eq!(workspace.items[0].id, "t1");
+    assert_eq!(workspace.sources.len(), 1);
+    assert_eq!(workspace.sources[0].number, "SO-9");
+    assert_eq!(workspace.sources[0].version, 3);
+    assert!(workspace.can_create);
+    assert!(!workspace.can_create_order);
+    assert!(workspace.own_reports_only);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+    );
+}
+
+#[test]
+fn http_incident_workspace_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"i1","title":"Branch outage","impact":"Branch offline","severity":"high","status":"investigating","owner_id":"u2","due_date":"2026-12-21","version":3}],"tickets":[{"id":"t1","title":"Cannot print","version":4,"status":"open"}],"canManage":true}}"#,
+    );
+    let port = http(rec.clone());
+    let workspace = run(port.incident_workspace()).expect("incident workspace");
+    assert_eq!(workspace.items.len(), 1);
+    assert_eq!(workspace.items[0].id, "i1");
+    assert_eq!(workspace.tickets.len(), 1);
+    assert_eq!(workspace.tickets[0].id, "t1");
+    assert!(workspace.can_manage);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents"
+    );
+}
+
+const SESSION_ROW: &str = r#"{"id":"s1","ticket_id":"t1","ticket_version":4,"title":"Cannot print","order_number":"SO-9","customer_name":"Acme Co","requested_for":"u2","requested_for_name":"Mali","reason":"Diagnose printer","status":"pending","effective_status":"pending","created_by":"u1","reviewed_by":"","expires_at":999,"version":2,"canReview":true,"canManage":false,"canApprove":true,"canIssueCapability":false}"#;
+
+#[test]
+fn http_session_workspace_parse_and_request() {
+    let body = format!(
+        r#"{{"data":{{"actorId":"u9","rows":[{SESSION_ROW}],"tickets":[{{"id":"t1","title":"Cannot print","version":4}}]}}}}"#
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let workspace = run(port.session_workspace()).expect("session workspace");
+    assert_eq!(workspace.actor_id, "u9");
+    assert_eq!(workspace.items.len(), 1);
+    assert_eq!(workspace.items[0].id, "s1");
+    assert_eq!(workspace.items[0].ticket_id, "t1");
+    assert_eq!(workspace.items[0].status, "pending");
+    assert!(workspace.items[0].can_review);
+    assert!(workspace.items[0].can_approve);
+    assert_eq!(workspace.tickets.len(), 1);
+    assert_eq!(workspace.tickets[0].id, "t1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions"
+    );
+}
+
+#[test]
+fn http_get_session_detail_parse_row_and_request() {
+    let body = format!(
+        r#"{{"data":{{"row":{SESSION_ROW},"capabilities":[{{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u1","version":1}}],"history":[{{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}}]}}}}"#
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let got = run(port.get_session_detail("s/1")).expect("session detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.session.id, "s1");
+    assert_eq!(detail.session.version, 2);
+    assert_eq!(detail.capabilities.len(), 1);
+    assert_eq!(detail.capabilities[0].code, "customer_order_context");
+    assert_eq!(detail.capabilities[0].status, "active");
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].action, "approve");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions?id=s%2F1"
+    );
+}
+
+#[test]
+fn http_session_detail_error_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_SESSION_NOT_FOUND","message":"Support session not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_session_detail("s9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_session_detail("s9")).expect_err("generic 404 must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_session_detail("s1")).expect_err("denied detail must fail");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_session_detail("s1")).expect_err("transport detail must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_session_detail("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("session id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, r#"{"data":{"capabilities":[],"history":[]}}"#));
+    let err = run(port.get_session_detail("s1")).expect_err("malformed detail must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "malformed detail: {err:?}"
+    );
+}
+
+#[test]
+fn http_sla_workspace_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"canManage":true,"canCreate":false,"now":123,"policies":[{"id":"p1","name":"Standard","version":2,"status":"draft","createdBy":"u1","canApprove":true,"policy":{"targetMinutes":60,"pauseWhileWaiting":true,"calendar":{"timezone":"Asia/Bangkok","weekdays":[1,2,3,4,5],"opensAtMinute":540,"closesAtMinute":1020,"holidays":["2026-12-25"]}}}],"alerts":[{"id":"a1","ticket_id":"t1","title":"Cannot print","breached_at":77,"version":1,"acknowledged_by":"","reason":"","recipients":2,"can_ack":1}],"items":[{"id":"t1","title":"Cannot print","status":"open","ownerId":"u1","policyId":"p1","policyVersion":2,"clock":{"state":"running","dueAt":555,"breachedAt":null}}]}}"#,
+    );
+    let port = http(rec.clone());
+    let workspace = run(port.sla_workspace()).expect("sla workspace");
+    assert!(workspace.can_manage);
+    assert!(!workspace.can_create);
+    assert_eq!(workspace.now, 123);
+    assert_eq!(workspace.policies.len(), 1);
+    assert_eq!(workspace.policies[0].id, "p1");
+    assert_eq!(workspace.policies[0].status, "draft");
+    assert!(workspace.policies[0].can_approve);
+    assert_eq!(workspace.policies[0].spec.target_minutes, 60);
+    assert!(workspace.policies[0].spec.pause_while_waiting);
+    assert_eq!(workspace.policies[0].spec.calendar.timezone, "Asia/Bangkok");
+    assert_eq!(workspace.policies[0].spec.calendar.weekdays.len(), 5);
+    assert_eq!(workspace.policies[0].spec.calendar.holidays.len(), 1);
+    assert_eq!(workspace.alerts.len(), 1);
+    assert_eq!(workspace.alerts[0].ticket_id, "t1");
+    assert!(workspace.alerts[0].can_ack);
+    assert_eq!(workspace.alerts[0].recipients, 2);
+    assert_eq!(workspace.items.len(), 1);
+    assert_eq!(workspace.items[0].policy_id, "p1");
+    assert_eq!(workspace.items[0].clock_state, "running");
+    assert_eq!(workspace.items[0].due_at, Some(555));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sla"
+    );
+}
+
+#[test]
+fn http_sla_workspace_error_semantics() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.sla_workspace()).expect_err("denied workspace must fail");
+    assert_eq!(err, SupportError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.sla_workspace()).expect_err("transport workspace must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_list_order_recipients_parse_and_request() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"u2","name":"Mali"},{"id":"u3","name":"Ana"}]}"#,
+    );
+    let port = http(rec.clone());
+    let recipients = run(port.list_order_recipients("o/1")).expect("recipients");
+    assert_eq!(recipients.len(), 2);
+    assert_eq!(recipients[0].id, "u2");
+    assert_eq!(recipients[1].name, "Ana");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support?order_id=o%2F1"
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.list_order_recipients("")).expect_err("empty order must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("order id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_order_recipients("o1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
     );
 }

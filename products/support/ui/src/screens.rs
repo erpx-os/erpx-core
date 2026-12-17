@@ -476,34 +476,6 @@ pub fn incident_rows(page: &IncidentPage) -> Vec<Row> {
     page.items.iter().map(incident_row).collect()
 }
 
-pub fn find_ticket<'a>(page: &'a TicketPage, id: &str) -> Option<&'a Ticket> {
-    page.items.iter().find(|ticket| ticket.id == id)
-}
-
-pub fn find_incident<'a>(page: &'a IncidentPage, id: &str) -> Option<&'a Incident> {
-    page.items.iter().find(|incident| incident.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_ticket(page: &TicketPage, id: &str) -> Pick {
-    match find_ticket(page, id) {
-        Some(ticket) => Pick::Show(ticket.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_incident(page: &IncidentPage, id: &str) -> Pick {
-    match find_incident(page, id) {
-        Some(incident) => Pick::Show(incident.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 pub const QUEUE_PAGE_SIZE: usize = 25;
 
 pub const QUEUE_LIMIT: usize = 200;
@@ -568,13 +540,6 @@ pub fn queue_page(items: &[Ticket], page: usize, size: usize) -> QueueSlice {
         pages,
         total,
     }
-}
-
-pub fn queue_pick(items: &[Ticket], id: &str) -> Option<String> {
-    items
-        .iter()
-        .find(|ticket| ticket.id == id)
-        .map(|ticket| ticket.id.clone())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4628,10 +4593,7 @@ pub fn TicketList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
     }
     let page_now = slice.page;
     let pages_now = slice.pages;
-    let want = picked
-        .read()
-        .clone()
-        .filter(|id| queue_pick(&slice.items, id).is_some());
+    let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
