@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 32/95 | 0 | 0 | 1 | 58 | 4 |
+| P05 | 33/95 | 0 | 0 | 1 | 57 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
 | P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
@@ -111,7 +111,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-PROJECTS-01 · [done](delivery/p05-projects.md) · Define scope
 - [ ] P05-PROJECTS-02 · [review](delivery/p05-projects.md) · Standalone use
 - [ ] P05-PROJECTS-03 · [review](delivery/p05-projects.md) · Open in ERPX
-- [ ] P05-PROJECTS-04 · [review](delivery/p05-projects.md) · Verify correctness
+- [x] P05-PROJECTS-04 · [done](delivery/p05-projects.md) · Verify correctness
 - [ ] P05-PROJECTS-05 · [review](delivery/p05-projects.md) · Submit for release review
 - [x] P05-RECRUIT-01 · [done](delivery/p05-recruit.md) · Define scope
 - [ ] P05-RECRUIT-02 · [review](delivery/p05-recruit.md) · Standalone use
