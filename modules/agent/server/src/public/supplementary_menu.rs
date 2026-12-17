@@ -1,6 +1,7 @@
 pub use crate::application::supplementary_menu::{
-    gate_menu_publish, parse_menu_definition, validate_menu_definition, MenuPublishGate,
-    MenuPublishGateReason, MenuPublishOutcome,
+    gate_menu_publish, parse_menu_definition, publish_menu_definition, validate_menu_definition,
+    MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
+    SupplementaryMenuPorts,
 };
 pub use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuFieldRule,

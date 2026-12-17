@@ -1,11 +1,13 @@
 use crate::domain::menu_impact::{
     MenuHumanDecision, MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel,
+    classify_menu_impact,
 };
-use crate::domain::supplementary_menu::MenuDefinition;
-use erpx_platform_shared_server::public::BusinessError;
+use crate::domain::supplementary_menu::{MenuDefinition, MenuDefinitionState};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::future::Future;
 
 pub fn parse_menu_definition(
     value: &Value,
@@ -147,6 +149,83 @@ pub fn gate_menu_publish(
         version_in_use: decision.version_in_use,
         outcome,
         reason,
+    }
+}
+
+pub trait SupplementaryMenuPorts {
+    type Error: From<BusinessError> + Send;
+
+    fn published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> impl Future<Output = Result<Option<MenuDefinition>, Self::Error>> + Send;
+
+    fn pending_review(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> impl Future<
+        Output = Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error>,
+    > + Send;
+
+    fn save_pending_review(
+        &mut self,
+        draft: &MenuDefinition,
+        gate: &MenuPublishGate,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn save_published(
+        &mut self,
+        definition: &MenuDefinition,
+        gate: &MenuPublishGate,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuPublishInput {
+    pub draft: Value,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub decision: MenuHumanDecision,
+    pub actor_id: Option<String>,
+    pub has_publish_permission: bool,
+    pub version_in_use: i64,
+}
+
+pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    input: &MenuPublishInput,
+) -> Result<MenuPublishGate, P::Error> {
+    let draft = parse_menu_definition(&input.draft, &input.approved_extension_fields)?;
+    let published = ports
+        .published(&draft.id, &draft.company_id)
+        .await?
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::NotFound,
+                "MENU_PUBLISH_NO_PUBLISHED_VERSION",
+                "Publish a supplementary menu only after a published version exists to classify against.",
+            )
+        })?;
+    let assessment = classify_menu_impact(&published, &draft);
+    let record = assessment.clone().decide(
+        input.decision,
+        input.actor_id.clone(),
+        input.version_in_use,
+    );
+    let gate = gate_menu_publish(&assessment, &record, input.has_publish_permission);
+    match gate.outcome {
+        MenuPublishOutcome::Denied => Ok(gate),
+        MenuPublishOutcome::RequiresReview => {
+            ports.save_pending_review(&draft, &gate).await?;
+            Ok(gate)
+        }
+        MenuPublishOutcome::Allowed => {
+            let mut definition = draft;
+            definition.state = MenuDefinitionState::Published;
+            ports.save_published(&definition, &gate).await?;
+            Ok(gate)
+        }
     }
 }
 
@@ -531,5 +610,408 @@ mod tests {
             &approved,
         )
         .is_err());
+    }
+
+    struct Fake {
+        published: Option<MenuDefinition>,
+        published_gate: Option<MenuPublishGate>,
+        pending: Option<(MenuDefinition, MenuPublishGate)>,
+    }
+
+    impl SupplementaryMenuPorts for Fake {
+        type Error = BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            Ok(self
+                .published
+                .clone()
+                .filter(|value| value.id == menu_id && value.company_id == company_id))
+        }
+
+        async fn pending_review(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
+            Ok(self.pending.clone().filter(|(value, _)| {
+                value.id == menu_id && value.company_id == company_id
+            }))
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            draft: &MenuDefinition,
+            gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.pending = Some((draft.clone(), gate.clone()));
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            value: &MenuDefinition,
+            gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.published = Some(value.clone());
+            self.published_gate = Some(gate.clone());
+            Ok(())
+        }
+    }
+
+    fn approved_fields() -> BTreeSet<String> {
+        ["shift.note".to_owned(), "shift.extra".to_owned()]
+            .into_iter()
+            .collect()
+    }
+
+    fn store() -> Fake {
+        Fake {
+            published: Some(definition(MenuDefinitionState::Published, 1)),
+            published_gate: None,
+            pending: None,
+        }
+    }
+
+    fn publish_input(
+        draft: &MenuDefinition,
+        decision: MenuHumanDecision,
+        actor_id: Option<String>,
+        permission: bool,
+        version_in_use: i64,
+    ) -> MenuPublishInput {
+        MenuPublishInput {
+            draft: serde_json::to_value(draft).unwrap(),
+            approved_extension_fields: approved_fields(),
+            decision,
+            actor_id,
+            has_publish_permission: permission,
+            version_in_use,
+        }
+    }
+
+    fn extra_field() -> MenuField {
+        MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            extension_field: "shift.extra".to_owned(),
+        }
+    }
+
+    async fn reread_published(fake: &mut Fake) -> MenuDefinition {
+        fake.published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn reread_pending(
+        fake: &mut Fake,
+    ) -> Option<(MenuDefinition, MenuPublishGate)> {
+        fake.pending_review("menu-shift-record", "company")
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn publish_allowed_low_persists_published_with_record() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.title = "Shift notes".to_owned();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Low);
+        assert_eq!(gate.assessment.published_version, 1);
+        assert_eq!(gate.assessment.draft_version, 2);
+        assert_eq!(gate.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(gate.version_in_use, 1);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.title, "Shift notes");
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Low);
+        assert!(record
+            .assessment
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::TitleChanged));
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(record.assessment.published_version, 1);
+        assert_eq!(record.assessment.draft_version, 2);
+        assert_eq!(record.version_in_use, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_allowed_medium_persists_published() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields.push(extra_field());
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Medium);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.fields.len(), 2);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_requires_review_medium_lands_pending_with_record() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields.push(extra_field());
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(gate.reason, MenuPublishGateReason::AwaitingDecision);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.title, "Shift record");
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending.version, 2);
+        assert_eq!(pending.fields.len(), 2);
+        assert_eq!(record.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Medium);
+        assert!(record
+            .assessment
+            .impact
+            .contains(crate::domain::menu_impact::MenuImpactReason::FieldAdded));
+        assert_eq!(record.decision, MenuHumanDecision::Pending);
+        assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(record.assessment.published_version, 1);
+        assert_eq!(record.assessment.draft_version, 2);
+        assert_eq!(record.version_in_use, 1);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_requires_review_unknown_never_allows() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].required = false;
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+        assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert!(saved.fields[0].required);
+        let (pending, record) = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending.version, 2);
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_denied_variants_persist_nothing() {
+        let mut low = definition(MenuDefinitionState::Draft, 2);
+        low.title = "Shift notes".to_owned();
+        let mut fake = store();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &low,
+                MenuHumanDecision::PublishDenied,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+        let mut fake = store();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &low,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                false,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert_eq!(reread_published(&mut fake).await.title, "Shift record");
+        assert!(reread_pending(&mut fake).await.is_none());
+        let mut fake = store();
+        for actor in [None, Some(String::new()), Some(" ".to_owned())] {
+            let gate = publish_menu_definition(
+                &mut fake,
+                &publish_input(&low, MenuHumanDecision::PublishApproved, actor, true, 1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::MissingActor);
+        }
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_identity_mismatch_persists_nothing() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.title = "Shift notes".to_owned();
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                99,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::IdentityMismatch);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_high_core_binding_never_persists_even_when_approved() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.storage.collection = "core_shift_records".to_owned();
+        let error = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.storage.collection, "ext_shift_records");
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_invalid_draft_persists_nothing() {
+        let mut fake = store();
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].extension_field = "shift.other".to_owned();
+        let error = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_without_published_version_fails_closed() {
+        let mut fake = Fake {
+            published: None,
+            published_gate: None,
+            pending: None,
+        };
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let error = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_PUBLISH_NO_PUBLISHED_VERSION");
+        assert!(fake
+            .published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reread_pending(&mut fake).await.is_none());
     }
 }
