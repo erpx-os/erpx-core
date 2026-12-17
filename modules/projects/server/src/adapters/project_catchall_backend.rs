@@ -191,13 +191,13 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                     }
                     Ok(json!({
                         "project": value(&project)?,
-                        "members": value(&members)?,
+                        "members": value(&members.members)?,
                         "tasks": tasks,
                     }))
                 }
                 ProjectsCatchallReadKind::Milestones(id) => {
-                    let rows = self.read.list_milestones(read_request(Some(id))).await?;
-                    value(&rows)
+                    let reply = self.read.list_milestones(read_request(Some(id))).await?;
+                    value(&reply.milestones)
                 }
                 ProjectsCatchallReadKind::WorkLogs(id) => {
                     let reply = self
@@ -323,7 +323,8 @@ mod tests {
     use crate::adapters::project_members_http::ProjectMemberHttpFuture;
     use crate::adapters::project_read_http::ProjectReadHttpFuture;
     use crate::adapters::project_save_http::{ProjectSaveHttpFuture, ProjectSaveHttpResponse};
-    use crate::domain::project_members::ProjectMemberRow;
+    use crate::application::project_read::ProjectMilestones;
+    use crate::domain::project_members::{ProjectMemberRow, ProjectMembers};
     use crate::domain::project_read::ProjectRow;
     use crate::domain::project_wbs::MilestoneRow;
     use erpx_platform_runtime_server::public::http_support::HeaderValue;
@@ -344,6 +345,8 @@ mod tests {
             lifecycle_status: "active".into(),
             version: 2,
             updated_at: 7,
+            is_owner: true,
+            can_write: true,
         }
     }
 
@@ -422,9 +425,15 @@ mod tests {
         fn list_milestones<'a>(
             &'a self,
             _request: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
             self.log.lock().unwrap().push("list_milestones".into());
-            Box::pin(async move { Ok(vec![milestone_row()]) })
+            Box::pin(async move {
+                Ok(ProjectMilestones {
+                    milestones: vec![milestone_row()],
+                    is_owner: true,
+                    can_write: true,
+                })
+            })
         }
     }
 
@@ -436,20 +445,24 @@ mod tests {
         fn read<'a>(
             &'a self,
             request: ProjectMemberHttpRequest<'a>,
-        ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
+        ) -> ProjectMemberHttpFuture<'a, ProjectMembers> {
             self.log
                 .lock()
                 .unwrap()
                 .push(format!("members:{}", request.user));
             Box::pin(async move {
-                Ok(vec![
-                    ProjectMemberRow {
-                        user_id: "user-1".into(),
-                    },
-                    ProjectMemberRow {
-                        user_id: "user-2".into(),
-                    },
-                ])
+                Ok(ProjectMembers {
+                    members: vec![
+                        ProjectMemberRow {
+                            user_id: "user-1".into(),
+                        },
+                        ProjectMemberRow {
+                            user_id: "user-2".into(),
+                        },
+                    ],
+                    is_owner: true,
+                    can_write: true,
+                })
             })
         }
     }

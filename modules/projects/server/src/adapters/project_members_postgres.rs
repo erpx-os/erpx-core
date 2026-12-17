@@ -6,10 +6,11 @@
 //! Company. No caller supplies SQL or a relation name.
 
 use crate::application::project_members::{ProjectMemberFuture, ProjectMemberRepository};
-use crate::domain::project_members::{ProjectMemberScope, unavailable};
+use crate::domain::project_members::{ProjectMemberRoster, ProjectMemberScope, unavailable};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use sqlx::Row;
 
-const MEMBERS_SQL: &str = "SELECT m.user_id FROM staff_project_members m \
+const MEMBERS_SQL: &str = "SELECT m.user_id,p.owner_user_id FROM staff_project_members m \
      JOIN staff_projects p ON p.id=m.project_id AND p.company_id=$1 \
      WHERE m.project_id=$2 ORDER BY m.user_id";
 
@@ -24,17 +25,29 @@ impl PgProjectMembers {
 }
 
 impl ProjectMemberRepository for PgProjectMembers {
-    fn user_ids<'a>(
+    fn roster<'a>(
         &'a self,
         scope: &'a ProjectMemberScope,
-    ) -> ProjectMemberFuture<'a, Vec<String>> {
+    ) -> ProjectMemberFuture<'a, ProjectMemberRoster> {
         Box::pin(async move {
-            sqlx::query_scalar::<_, String>(MEMBERS_SQL)
+            let rows = sqlx::query(MEMBERS_SQL)
                 .bind(scope.company_id.as_str())
                 .bind(scope.project_id.as_str())
                 .fetch_all(self.pool.raw())
                 .await
-                .map_err(|_| unavailable())
+                .map_err(|_| unavailable())?;
+            let mut user_ids = Vec::with_capacity(rows.len());
+            let mut owner_user_id = None;
+            for row in &rows {
+                user_ids.push(row.try_get("user_id").map_err(|_| unavailable())?);
+                if owner_user_id.is_none() {
+                    owner_user_id = row.try_get("owner_user_id").map_err(|_| unavailable())?;
+                }
+            }
+            Ok(ProjectMemberRoster {
+                user_ids,
+                owner_user_id,
+            })
         })
     }
 }

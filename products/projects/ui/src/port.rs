@@ -1149,6 +1149,27 @@ mod tests {
                 body: self.body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let head = headers
+                .iter()
+                .map(|(name, value)| format!("{name}:{value}"))
+                .collect::<Vec<String>>()
+                .join(",");
+            self.log
+                .lock()
+                .expect("log lock")
+                .push(format!("PATCH {url} | {body} | {head}"));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
     }
 
     fn http(rec: Rec) -> HttpProjectsPort<Rec> {

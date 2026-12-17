@@ -8,8 +8,8 @@
 //! responsibilities supplied through the backend trait; the SQL is executed
 //! by this crate's sqlx adapter over the validated scope.
 
+use crate::application::project_read::ProjectMilestones;
 use crate::domain::project_read::ProjectRow;
-use crate::domain::project_wbs::MilestoneRow;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -50,7 +50,7 @@ pub trait ProjectReadHttpBackend: Send + Sync {
     fn list_milestones<'a>(
         &'a self,
         request: ProjectReadHttpRequest<'a>,
-    ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>>;
+    ) -> ProjectReadHttpFuture<'a, ProjectMilestones>;
 }
 
 pub struct ProjectReadHttpTarget {
@@ -155,7 +155,16 @@ fn error_response(error: BusinessError) -> Response {
 }
 
 fn bounded(data: serde_json::Value) -> Response {
-    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": data}))).into_response();
+    bounded_proof(data, None)
+}
+
+fn bounded_proof(data: serde_json::Value, proof: Option<(bool, bool)>) -> Response {
+    let mut envelope = serde_json::json!({"data": data});
+    if let Some((is_owner, can_write)) = proof {
+        envelope["is_owner"] = serde_json::json!(is_owner);
+        envelope["can_write"] = serde_json::json!(can_write);
+    }
+    let mut response = (StatusCode::OK, Json(envelope)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -280,11 +289,13 @@ async fn read_project(
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let row = target.backend.read_project(http_request).await?;
-        serde_json::to_value(row).map_err(|_| request_invalid())
+        let proof = (row.is_owner, row.can_write);
+        let data = serde_json::to_value(row).map_err(|_| request_invalid())?;
+        Ok::<_, BusinessError>((data, proof))
     }
     .await;
     match result {
-        Ok(data) => bounded(data),
+        Ok((data, proof)) => bounded_proof(data, Some(proof)),
         Err(error) => error_response(error),
     }
 }
@@ -297,12 +308,14 @@ async fn list_milestones(
     let result = async move {
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
-        let rows = target.backend.list_milestones(http_request).await?;
-        serde_json::to_value(rows).map_err(|_| request_invalid())
+        let reply = target.backend.list_milestones(http_request).await?;
+        let proof = (reply.is_owner, reply.can_write);
+        let data = serde_json::to_value(reply.milestones).map_err(|_| request_invalid())?;
+        Ok::<_, BusinessError>((data, proof))
     }
     .await;
     match result {
-        Ok(data) => bounded(data),
+        Ok((data, proof)) => bounded_proof(data, Some(proof)),
         Err(error) => error_response(error),
     }
 }
@@ -336,8 +349,14 @@ mod tests {
         fn list_milestones<'a>(
             &'a self,
             _: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
-            Box::pin(async { Ok(Vec::new()) })
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
+            Box::pin(async {
+                Ok(ProjectMilestones {
+                    milestones: Vec::new(),
+                    is_owner: false,
+                    can_write: false,
+                })
+            })
         }
     }
 
@@ -473,11 +492,15 @@ mod tests {
         fn list_milestones<'a>(
             &'a self,
             request: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
             self.record(&request);
             Box::pin(async move {
                 match self.mode {
-                    FakeMode::Ok => Ok(vec![milestone_row()]),
+                    FakeMode::Ok => Ok(ProjectMilestones {
+                        milestones: vec![milestone_row()],
+                        is_owner: true,
+                        can_write: true,
+                    }),
                     FakeMode::ProjectNotFound => Err(fake_not_found()),
                     FakeMode::Unavailable => Err(fake_unavailable()),
                 }
@@ -497,11 +520,13 @@ mod tests {
             lifecycle_status: "active".into(),
             version: 3,
             updated_at: 42,
+            is_owner: true,
+            can_write: true,
         }
     }
 
-    fn milestone_row() -> MilestoneRow {
-        MilestoneRow {
+    fn milestone_row() -> crate::domain::project_wbs::MilestoneRow {
+        crate::domain::project_wbs::MilestoneRow {
             id: "milestone-1".into(),
             company_id: "company-1".into(),
             project_id: "project-1".into(),
@@ -617,6 +642,8 @@ mod tests {
             "lifecycle_status": "active",
             "version": 3,
             "updated_at": 42,
+            "is_owner": true,
+            "can_write": true,
         });
         let (seen, state) = fake_state(FakeMode::Ok);
         let response = list_projects(
@@ -637,7 +664,10 @@ mod tests {
         .await;
         let (status, value) = payload(response).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(value, serde_json::json!({"data": project_json}));
+        assert_eq!(
+            value,
+            serde_json::json!({"data": project_json, "is_owner": true, "can_write": true})
+        );
 
         let response = list_milestones(
             State(state),
@@ -671,7 +701,7 @@ mod tests {
                 "depends_on_titles": ["Discovery"],
                 "blocked_by_titles": ["Discovery"],
                 "blocked_by_count": 1,
-            }]})
+            }], "is_owner": true, "can_write": true})
         );
         assert_eq!(
             seen.lock().unwrap().as_slice(),

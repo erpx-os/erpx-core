@@ -73,6 +73,8 @@ fn project_row(row: &sqlx::postgres::PgRow) -> Result<ProjectRow, BusinessError>
         lifecycle_status: row.try_get("lifecycle_status").map_err(|_| unavailable())?,
         version: row.try_get("version").map_err(|_| unavailable())?,
         updated_at: row.try_get("updated_at").map_err(|_| unavailable())?,
+        is_owner: false,
+        can_write: false,
     })
 }
 

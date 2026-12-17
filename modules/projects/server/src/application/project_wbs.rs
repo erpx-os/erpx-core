@@ -47,8 +47,10 @@ pub async fn project_wbs<R: ProjectWbsReadRepository>(
         .milestones(&actor.company_id, project_id.as_str())
         .await?;
     let milestones = validate_milestones(&actor.company_id, project_id.as_str(), milestones, now)?;
+    let can_write = project.is_owner && actor.can_write_records();
     Ok(ProjectWbs {
         project,
         milestones,
+        can_write,
     })
 }

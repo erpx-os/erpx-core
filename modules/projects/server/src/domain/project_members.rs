@@ -26,6 +26,8 @@ pub struct ProjectMemberRow {
 pub struct ProjectMemberScope {
     pub company_id: CompanyId,
     pub project_id: RecordId,
+    pub viewer_user_id: Option<String>,
+    pub can_write_records: bool,
 }
 
 impl ProjectMemberScope {
@@ -33,8 +35,31 @@ impl ProjectMemberScope {
         Ok(Self {
             company_id: CompanyId::new(company_id).map_err(|_| scope_invalid())?,
             project_id: RecordId::new(project_id).map_err(|_| scope_invalid())?,
+            viewer_user_id: None,
+            can_write_records: false,
         })
     }
+
+    pub fn with_viewer(mut self, user_id: &str, can_write_records: bool) -> Self {
+        if let Ok(user_id) = RecordId::new(user_id) {
+            self.viewer_user_id = Some(user_id.as_str().to_owned());
+            self.can_write_records = can_write_records;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectMemberRoster {
+    pub user_ids: Vec<String>,
+    pub owner_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectMembers {
+    pub members: Vec<ProjectMemberRow>,
+    pub is_owner: bool,
+    pub can_write: bool,
 }
 
 pub fn scope_invalid() -> BusinessError {
@@ -104,6 +129,23 @@ mod tests {
             serde_json::to_value(&rows).unwrap(),
             serde_json::json!([{"user_id": "a"}, {"user_id": "b"}])
         );
+    }
+
+    #[test]
+    fn scope_viewer_defaults_closed_and_binds_when_valid() {
+        let scope = ProjectMemberScope::new("company", "project").unwrap();
+        assert_eq!(scope.viewer_user_id, None);
+        assert!(!scope.can_write_records);
+        let scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", true);
+        assert_eq!(scope.viewer_user_id.as_deref(), Some("owner"));
+        assert!(scope.can_write_records);
+        let scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("", true);
+        assert_eq!(scope.viewer_user_id, None);
+        assert!(!scope.can_write_records);
     }
 
     #[test]

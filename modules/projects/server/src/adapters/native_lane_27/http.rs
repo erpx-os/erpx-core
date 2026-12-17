@@ -1112,10 +1112,10 @@ mod tests {
         );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            [
-                r#"projects_guard_attachment_project_version:true:false:["project-1","company-1",3]"#,
-                r#"projects_lock_project_share:false:false:["project-1","company-1"]"#,
-                r#"projects_lock_project_members_share:false:false:[]"#,
+            vec![
+                r#"projects_guard_attachment_project_version:true:false:["project-1","company-1",3]"#.to_owned(),
+                r#"projects_lock_project_share:false:false:["project-1","company-1"]"#.to_owned(),
+                r#"projects_lock_project_members_share:false:false:[]"#.to_owned(),
                 format!(
                     "projects_write_attachment_version_step:false:true:{}",
                     serde_json::json!(["\u{0e01}now-\u{1f600}", "project-1", 1])
