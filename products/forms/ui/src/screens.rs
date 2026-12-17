@@ -1,0 +1,432 @@
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+use erpx_client::wire::{escape, valid_command_key};
+
+use crate::port::{Config, FormError, FormPort, Presentation, Receipt, Submission};
+
+const CSS: &str = ".frm-root{font-family:system-ui,sans-serif;color:#17202b}\
+.frm-card{max-width:680px;margin:3rem auto;padding:1rem}\
+.frm-title{font-size:1.75rem;margin:0 0 .5rem}\
+.frm-muted{color:#4b5b6b}\
+.frm-input{width:100%;box-sizing:border-box;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid #9db0c3;border-radius:.375rem}\
+.frm-label{display:block;font-weight:600;margin-top:.5rem}\
+.frm-btn{background:#1450a0;color:#fff;border:0;border-radius:.375rem;padding:.5rem 1rem;cursor:pointer}\
+.frm-btn-ghost{background:#fff;color:#1450a0;border:1px solid #1450a0;margin-left:.5rem}\
+.frm-error{color:#a11d21}\
+.frm-load-error{border:1px solid #e5b4b6;background:#fdf1f1;border-radius:.375rem;padding:.75rem;margin:1rem 0}\
+.frm-media{width:100%;height:auto;object-fit:contain}\
+.frm-note{color:#4b5b6b;font-size:.875rem}";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub config: Config,
+    pub form_version: i64,
+    pub submission: Submission,
+    pub key: String,
+    pub edits: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    Ready,
+    Sending,
+    Uncertain(FormError),
+    Failed(FormError),
+    Recorded(Receipt, bool),
+}
+
+pub fn view_for(
+    attempt: Option<&Attempt>,
+    result: Option<&Result<Option<Receipt>, FormError>>,
+    edits: u64,
+) -> View {
+    let Some(attempt) = attempt else {
+        return View::Ready;
+    };
+    match result {
+        None | Some(Ok(None)) => View::Sending,
+        Some(Ok(Some(receipt))) => View::Recorded(receipt.clone(), edits == attempt.edits),
+        Some(Err(error)) if error.retryable() => View::Uncertain(error.clone()),
+        Some(Err(error)) => View::Failed(error.clone()),
+    }
+}
+
+pub fn intro_text(presentation: &Presentation) -> String {
+    presentation
+        .headline
+        .clone()
+        .or_else(|| presentation.summary.clone())
+        .unwrap_or_else(|| "Contact our team.".to_owned())
+}
+
+pub fn show_approved(presentation: &Presentation) -> bool {
+    presentation.headline.is_some()
+        || presentation.summary.is_some()
+        || presentation.media.is_some()
+}
+
+pub fn media_url(base_url: &str, holding_slug: &str, media_id: &str) -> String {
+    format!(
+        "{}/api/public/holdings/{}/media-publications/{}/content",
+        base_url.trim_end_matches('/'),
+        escape(holding_slug),
+        escape(media_id)
+    )
+}
+
+pub fn mint_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("pubform-{nonce}");
+    valid_command_key(&key).then_some(key)
+}
+
+#[allow(non_snake_case)]
+pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
+    let load_port = port.clone();
+    let load_config = config.clone();
+    let loaded = use_resource(move || {
+        let p = load_port.clone();
+        let c = load_config.clone();
+        async move { p.load(&c) }
+    });
+    let mut attempt = use_signal(|| None::<Attempt>);
+    let mut local_error = use_signal(|| None::<FormError>);
+    let contact_name = use_signal(String::new);
+    let contact_detail = use_signal(String::new);
+    let brief = use_signal(String::new);
+    let consent = use_signal(|| false);
+    let edits = use_signal(|| 0u64);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match attempt.read().clone() {
+                Some(want) => p
+                    .submit(&want.config, want.form_version, &want.submission, &want.key)
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let reload = Callback::new(move |_: ()| {
+        attempt.set(None);
+        local_error.set(None);
+        let mut r = loaded;
+        r.restart();
+    });
+    let got = loaded.read();
+    match (*got).as_ref() {
+        None => rsx! {
+            div { class: "frm-root",
+                style { "{CSS}" }
+                main { class: "frm-card", aria_label: "Public form",
+                    p { class: "frm-muted", role: "status", "Loading form…" }
+                }
+            }
+        },
+        Some(Err(error)) => {
+            let text = error.message().to_owned();
+            let can_retry = error.retryable();
+            rsx! {
+                div { class: "frm-root",
+                    style { "{CSS}" }
+                    main { class: "frm-card", aria_label: "Public form",
+                        div { class: "frm-load-error", role: "alert",
+                            p { class: "frm-error", "{text}" }
+                            if can_retry {
+                                button {
+                                    class: "frm-btn frm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Try again"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Ok(presentation)) => {
+            let presentation = presentation.clone();
+            let got_submit = submit.read();
+            let attempt_now = attempt.read().clone();
+            let edits_now = *edits.read();
+            let view_now = view_for(attempt_now.as_ref(), (*got_submit).as_ref(), edits_now);
+            let retry_attempt = Callback::new(move |_: ()| {
+                if attempt.read().is_some() {
+                    let mut s = submit;
+                    s.restart();
+                }
+            });
+            let form_config = config.clone();
+            let version_now = presentation.version;
+            let view_for_submit = view_now.clone();
+            let on_submit = Callback::new(move |_: ()| {
+                if matches!(view_for_submit, View::Sending) {
+                    return;
+                }
+                let draft = Submission {
+                    contact_name: contact_name.read().clone(),
+                    contact_detail: contact_detail.read().clone(),
+                    brief: brief.read().clone(),
+                    consent: *consent.read(),
+                    source: form_config
+                        .source
+                        .clone()
+                        .unwrap_or_else(|| "Direct web form".to_owned()),
+                    campaign_id: form_config
+                        .campaign_id
+                        .clone()
+                        .filter(|value| !value.is_empty()),
+                };
+                let normalized = match draft.normalized() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        local_error.set(Some(error));
+                        return;
+                    }
+                };
+                if let Some(current) = attempt.read().clone() {
+                    if current.submission == normalized
+                        && current.config.holding_slug == form_config.holding_slug
+                        && current.config.form_id == form_config.form_id
+                        && current.form_version == version_now
+                    {
+                        local_error.set(None);
+                        let mut s = submit;
+                        s.restart();
+                        return;
+                    }
+                    if matches!(view_for_submit, View::Uncertain(_)) {
+                        local_error.set(Some(FormError::Invalid(
+                            "Retry the submitted request first. Your newer details are still here."
+                                .into(),
+                        )));
+                        return;
+                    }
+                }
+                match mint_key() {
+                    Some(key) => {
+                        local_error.set(None);
+                        attempt.set(Some(Attempt {
+                            config: form_config.clone(),
+                            form_version: version_now,
+                            submission: normalized,
+                            key,
+                            edits: *edits.read(),
+                        }));
+                        let mut s = submit;
+                        s.restart();
+                    }
+                    None => local_error.set(Some(unavailable_key())),
+                }
+            });
+            form_element(
+                &presentation,
+                &config,
+                &view_now,
+                local_error.read().as_ref(),
+                contact_name.read().clone(),
+                contact_detail.read().clone(),
+                brief.read().clone(),
+                *consent.read(),
+                on_submit,
+                retry_attempt,
+                reload,
+                contact_name,
+                contact_detail,
+                brief,
+                consent,
+                edits,
+            )
+        }
+    }
+}
+
+fn unavailable_key() -> FormError {
+    FormError::Unavailable(
+        "Secure request key is unavailable. Reload the page, then try again.".into(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn form_element(
+    presentation: &Presentation,
+    config: &Config,
+    view: &View,
+    local: Option<&FormError>,
+    name_now: String,
+    detail_now: String,
+    brief_now: String,
+    consent_now: bool,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_reload: Callback<()>,
+    mut name_sig: Signal<String>,
+    mut detail_sig: Signal<String>,
+    mut brief_sig: Signal<String>,
+    mut consent_sig: Signal<bool>,
+    mut edits_sig: Signal<u64>,
+) -> Element {
+    if let View::Recorded(receipt, true) = view {
+        return rsx! {
+            div { class: "frm-root",
+                style { "{CSS}" }
+                main { class: "frm-card", aria_label: "Public form", role: "status",
+                    h2 { "Thank you" }
+                    p { class: "frm-muted", "Your message is awaiting review." }
+                    p { class: "frm-note", "Reference {receipt.id} ({receipt.status})." }
+                }
+            }
+        };
+    }
+    let submitting = matches!(view, View::Sending);
+    let intro = intro_text(presentation);
+    let summary = presentation
+        .headline
+        .as_ref()
+        .and_then(|_| presentation.summary.clone());
+    let media_src = presentation
+        .media
+        .as_ref()
+        .map(|media| media_url(&config.base_url, &config.holding_slug, &media.id));
+    let media_alt = presentation
+        .media
+        .as_ref()
+        .map(|media| media.alt_text.clone());
+    let button_label = if submitting {
+        "Submitting…"
+    } else {
+        "Send request"
+    };
+    rsx! {
+        div { class: "frm-root",
+            style { "{CSS}" }
+            main { class: "frm-card", aria_label: "Public form",
+                h1 { class: "frm-title", "{presentation.name}" }
+                p { class: "frm-muted", "{intro}" }
+                if let Some(text) = summary {
+                    p { class: "frm-muted", "{text}" }
+                }
+                if show_approved(presentation) {
+                    section { aria_label: "Approved form content",
+                        if let (Some(src), Some(alt)) = (media_src, media_alt) {
+                            img {
+                                class: "frm-media",
+                                src: "{src}",
+                                alt: "{alt}",
+                                width: "640",
+                                height: "400",
+                            }
+                        }
+                    }
+                }
+                div {
+                    label { class: "frm-label", r#for: "frm-name", "Name" }
+                    input {
+                        id: "frm-name",
+                        class: "frm-input",
+                        r#type: "text",
+                        minlength: "2",
+                        maxlength: "160",
+                        value: "{name_now}",
+                        oninput: move |event| {
+                            name_sig.set(event.value());
+                            let n = *edits_sig.read();
+                            edits_sig.set(n + 1);
+                        },
+                    }
+                    label { class: "frm-label", r#for: "frm-detail", "How can we contact you?" }
+                    textarea {
+                        id: "frm-detail",
+                        class: "frm-input",
+                        rows: "3",
+                        minlength: "3",
+                        maxlength: "2000",
+                        value: "{detail_now}",
+                        oninput: move |event| {
+                            detail_sig.set(event.value());
+                            let n = *edits_sig.read();
+                            edits_sig.set(n + 1);
+                        },
+                    }
+                    label { class: "frm-label", r#for: "frm-brief", "How can we help?" }
+                    textarea {
+                        id: "frm-brief",
+                        class: "frm-input",
+                        rows: "3",
+                        minlength: "3",
+                        maxlength: "3000",
+                        value: "{brief_now}",
+                        oninput: move |event| {
+                            brief_sig.set(event.value());
+                            let n = *edits_sig.read();
+                            edits_sig.set(n + 1);
+                        },
+                    }
+                    label { class: "frm-note",
+                        input {
+                            r#type: "checkbox",
+                            checked: consent_now,
+                            onclick: move |_| {
+                                let now = *consent_sig.read();
+                                consent_sig.set(!now);
+                                let n = *edits_sig.read();
+                                edits_sig.set(n + 1);
+                            },
+                        }
+                        span { "I agree to be contacted about this request." }
+                    }
+                    div {
+                        button {
+                            class: "frm-btn",
+                            type: "button",
+                            disabled: submitting,
+                            onclick: move |_| on_submit.call(()),
+                            "{button_label}"
+                        }
+                        if matches!(view, View::Uncertain(_)) {
+                            button {
+                                class: "frm-btn frm-btn-ghost",
+                                type: "button",
+                                disabled: submitting,
+                                onclick: move |_| on_retry.call(()),
+                                "Retry submitted request"
+                            }
+                        }
+                    }
+                    match view {
+                        View::Uncertain(error) => rsx! {
+                            div { class: "frm-load-error", role: "alert",
+                                p { class: "frm-error", "{error.message()}" }
+                                p { class: "frm-note", "The result is uncertain. Retry sends the exact submitted request." }
+                            }
+                        },
+                        View::Failed(error) => rsx! {
+                            div { class: "frm-load-error", role: "alert",
+                                p { class: "frm-error", "{error.message()}" }
+                                button {
+                                    class: "frm-btn frm-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| on_reload.call(()),
+                                    "Reload form"
+                                }
+                            }
+                        },
+                        View::Recorded(_, false) => rsx! {
+                            p { class: "frm-note", role: "status", "Your submitted request is awaiting review. Your newer details are still here." }
+                        },
+                        _ => rsx! { span {} },
+                    }
+                    if let Some(error) = local {
+                        p { class: "frm-error", role: "alert", "{error.message()}" }
+                    }
+                }
+            }
+        }
+    }
+}

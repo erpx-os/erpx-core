@@ -1,0 +1,432 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use erpx_client::{Transport, TransportResponse};
+use erpx_forms_product_ui::port::{Config, FormError, FormPort, HttpFormPort, Submission};
+use erpx_forms_product_ui::screens::{
+    Attempt, View, intro_text, media_url, show_approved, view_for,
+};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+struct RecInner {
+    calls: Mutex<Vec<Call>>,
+    replies: Mutex<VecDeque<Result<(u16, String), String>>>,
+}
+
+#[derive(Clone)]
+struct Rec {
+    inner: Arc<RecInner>,
+}
+
+impl Rec {
+    fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
+        Self {
+            inner: Arc::new(RecInner {
+                calls: Mutex::new(Vec::new()),
+                replies: Mutex::new(replies.into_iter().collect()),
+            }),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.inner.calls.lock().unwrap().clone()
+    }
+
+    fn next(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.inner.calls.lock().unwrap().push(Call {
+            method: method.to_owned(),
+            url: url.to_owned(),
+            headers: headers.to_vec(),
+            body: body.to_owned(),
+        });
+        self.inner
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .map(|reply| reply.map(|(status, body)| TransportResponse { status, body }))
+            .unwrap_or_else(|| Err("no scripted reply".to_owned()))
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.next("GET", url, headers, "")
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.next("POST", url, headers, body)
+    }
+}
+
+fn config() -> Config {
+    Config::new("https://acme.example.test", "acme", "form-1")
+        .with_origin("https://acme.example.test")
+}
+
+fn submission() -> Submission {
+    Submission {
+        contact_name: "  Ada Lovelace  ".into(),
+        contact_detail: "ada@example.test".into(),
+        brief: "Please help with delivery".into(),
+        consent: true,
+        source: "Direct web form".into(),
+        campaign_id: Some("camp-1".into()),
+    }
+}
+
+fn ready_body() -> String {
+    json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":"Preview hi","summary":"Preview sum"},"presentation":{"ready":true,"blockers":[],"content":{"id":"content-1","version":3,"headline":"Approved hi","summary":"Approved sum"},"media":{"id":"pub-1","altText":"Acme mark","revision":1}},"consentRequired":true}}).to_string()
+}
+
+fn err_body(code: &str, message: &str) -> String {
+    json!({"error":{"code":code,"message":message}}).to_string()
+}
+
+fn header_names(call: &Call) -> Vec<String> {
+    call.headers
+        .iter()
+        .map(|(name, _)| name.to_lowercase())
+        .collect()
+}
+
+fn load_with(status: u16, body: &str) -> Result<erpx_forms_product_ui::Presentation, FormError> {
+    let rec = Rec::new(vec![Ok((status, body.to_owned()))]);
+    let port = HttpFormPort::new(rec.clone());
+    port.load(&config())
+}
+
+#[test]
+fn load_issues_only_the_by_id_get() {
+    let rec = Rec::new(vec![Ok((200, ready_body()))]);
+    let port = HttpFormPort::new(rec.clone());
+    let loaded = port.load(&config()).unwrap();
+    assert_eq!(loaded.id, "form-1");
+    assert_eq!(loaded.version, 2);
+    assert_eq!(loaded.headline.as_deref(), Some("Approved hi"));
+    assert_eq!(loaded.summary.as_deref(), Some("Approved sum"));
+    assert_eq!(
+        loaded.media.as_ref().map(|media| media.id.as_str()),
+        Some("pub-1")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/public/marketing/acme/form-1"
+    );
+    let names = header_names(&calls[0]);
+    for forbidden in [
+        "authorization",
+        "cookie",
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-public-ip",
+        "cf-connecting-ip",
+        "x-forwarded-for",
+    ] {
+        assert!(!names.iter().any(|name| name == forbidden), "{forbidden}");
+    }
+    assert!(names.iter().any(|name| name == "host"));
+}
+
+#[test]
+fn load_falls_back_to_preview_when_approved_content_is_invalid() {
+    let body = json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":"Preview hi","summary":"Preview sum"},"presentation":{"ready":true,"blockers":[],"content":null,"media":{"id":"pub-1","altText":"Acme mark","revision":1}},"consentRequired":true}}).to_string();
+    let loaded = load_with(200, &body).unwrap();
+    assert_eq!(loaded.headline.as_deref(), Some("Preview hi"));
+    assert_eq!(loaded.summary.as_deref(), Some("Preview sum"));
+    assert!(intro_text(&loaded) == "Preview hi");
+    assert!(show_approved(&loaded));
+}
+
+#[test]
+fn load_maps_statuses_to_exact_semantics() {
+    let not_found = load_with(404, &err_body("NOT_FOUND", "Not found.")).unwrap_err();
+    assert!(matches!(not_found, FormError::NotFound(_)), "{not_found:?}");
+    assert!(!not_found.retryable());
+
+    let denied =
+        load_with(403, &err_body("ORIGIN_FORBIDDEN", "Use the form website.")).unwrap_err();
+    assert!(matches!(denied, FormError::Denied(_)), "{denied:?}");
+    assert!(!denied.retryable());
+    assert_eq!(denied.message(), "Use the form website.");
+
+    let unauthenticated = load_with(401, &err_body("UNAUTHENTICATED", "Sign in.")).unwrap_err();
+    assert!(matches!(unauthenticated, FormError::Denied(_)));
+    assert!(!unauthenticated.retryable());
+
+    let conflict = load_with(409, &err_body("FORM_READ_CHANGED", "Reload.")).unwrap_err();
+    assert!(matches!(conflict, FormError::Conflict(_)));
+    assert!(!conflict.retryable());
+
+    let limited = load_with(429, &err_body("FORM_RATE_LIMIT", "Slow down.")).unwrap_err();
+    assert!(matches!(limited, FormError::RateLimited(_)));
+    assert!(!limited.retryable());
+
+    for status in [400, 413, 415, 422] {
+        let invalid = load_with(status, &err_body("INVALID", "Bad request.")).unwrap_err();
+        assert!(
+            matches!(invalid, FormError::Invalid(_)),
+            "{status} {invalid:?}"
+        );
+        assert!(!invalid.retryable());
+    }
+
+    let unavailable = load_with(503, &err_body("UNAVAILABLE", "Down.")).unwrap_err();
+    assert!(matches!(unavailable, FormError::Unavailable(_)));
+    assert!(unavailable.retryable());
+}
+
+#[test]
+fn load_transport_error_is_retryable_unavailable() {
+    let rec = Rec::new(vec![Err("connection refused".into())]);
+    let port = HttpFormPort::new(rec.clone());
+    let error = port.load(&config()).unwrap_err();
+    assert!(matches!(error, FormError::Unavailable(_)));
+    assert!(error.retryable());
+    assert_eq!(error.message(), "Form service is unavailable.");
+}
+
+#[test]
+fn load_invalid_ids_make_no_call() {
+    for (slug, form) in [
+        ("Acme", "form-1"),
+        ("acme", "bad id"),
+        ("", "form-1"),
+        ("acme", ""),
+    ] {
+        let rec = Rec::new(vec![Ok((200, ready_body()))]);
+        let port = HttpFormPort::new(rec.clone());
+        let bad = Config::new("https://acme.example.test", slug, form)
+            .with_origin("https://acme.example.test");
+        let error = port.load(&bad).unwrap_err();
+        assert!(matches!(error, FormError::Invalid(_)), "{slug} {form}");
+        assert!(rec.calls().is_empty(), "{slug} {form}");
+    }
+}
+
+#[test]
+fn load_rejects_wrong_id_unconsented_and_not_ready() {
+    let wrong = ready_body().replace("\"id\":\"form-1\"", "\"id\":\"form-2\"");
+    let error = load_with(200, &wrong).unwrap_err();
+    assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+
+    let unconsented = ready_body().replace("\"consentRequired\":true", "\"consentRequired\":false");
+    let error = load_with(200, &unconsented).unwrap_err();
+    assert!(matches!(error, FormError::NotFound(_)), "{error:?}");
+
+    let not_ready = ready_body().replace("\"ready\":true", "\"ready\":false");
+    let error = load_with(200, &not_ready).unwrap_err();
+    assert!(matches!(error, FormError::NotFound(_)), "{error:?}");
+
+    let blocked = ready_body().replace(
+        "\"blockers\":[]",
+        "\"blockers\":[\"reviewed_content_unavailable\"]",
+    );
+    let error = load_with(200, &blocked).unwrap_err();
+    assert!(matches!(error, FormError::NotFound(_)), "{error:?}");
+}
+
+#[test]
+fn load_counts_name_bounds_in_unicode_scalars() {
+    let name = "😀".repeat(512);
+    let body = json!({"data":{"id":"form-1","name":name,"version":0,"preview":{},"presentation":{"ready":true,"blockers":[],"content":null,"media":null},"consentRequired":true}}).to_string();
+    let loaded = load_with(200, &body).unwrap();
+    assert_eq!(loaded.name.chars().count(), 512);
+
+    let name = "😀".repeat(513);
+    let body = json!({"data":{"id":"form-1","name":name,"version":0,"preview":{},"presentation":{"ready":true,"blockers":[],"content":null,"media":null},"consentRequired":true}}).to_string();
+    let error = load_with(200, &body).unwrap_err();
+    assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+}
+
+#[test]
+fn load_omits_malformed_media_but_keeps_form() {
+    let body = ready_body().replace("\"altText\":\"Acme mark\"", "\"altText\":\"\"");
+    let loaded = load_with(200, &body).unwrap();
+    assert!(loaded.media.is_none());
+    assert_eq!(
+        media_url("https://acme.example.test", "acme", "pub-1"),
+        "https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content"
+    );
+}
+
+#[test]
+fn submit_sends_by_id_post_without_versioned_key() {
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let receipt = port
+        .submit(
+            &config(),
+            2,
+            &submission(),
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+    assert_eq!(receipt.id, "lead-1");
+    assert_eq!(receipt.status, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/public/marketing/acme/form-1"
+    );
+    let body: Value = serde_json::from_str(&calls[0].body).unwrap();
+    let object = body.as_object().unwrap();
+    assert!(!object.contains_key("versioned"), "{body}");
+    assert_eq!(object.get("formVersion"), Some(&json!(2)));
+    assert_eq!(object.get("contactName"), Some(&json!("Ada Lovelace")));
+    assert_eq!(object.get("consentAccepted"), Some(&json!(true)));
+    assert_eq!(object.get("campaignId"), Some(&json!("camp-1")));
+    let names = header_names(&calls[0]);
+    assert!(names.iter().any(|name| name == "idempotency-key"));
+    assert!(names.iter().any(|name| name == "origin"));
+    assert!(names.iter().any(|name| name == "content-type"));
+    assert!(!names.iter().any(|name| name == "authorization"));
+    assert!(!names.iter().any(|name| name == "cookie"));
+}
+
+#[test]
+fn submit_version_zero_omits_form_version() {
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-2","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    port.submit(
+        &config(),
+        0,
+        &submission(),
+        "pubform-0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let calls = rec.calls();
+    let body: Value = serde_json::from_str(&calls[0].body).unwrap();
+    let object = body.as_object().unwrap();
+    assert!(!object.contains_key("formVersion"), "{body}");
+    assert!(!object.contains_key("versioned"), "{body}");
+}
+
+#[test]
+fn submit_denied_and_invalid_are_failed_never_uncertain() {
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: "pubform-0123456789abcdef0123456789abcdef".into(),
+        edits: 1,
+    };
+    let denied = FormError::Denied("Use the form website.".into());
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Err(denied.clone())), 1),
+        View::Failed(denied)
+    );
+    let invalid = FormError::Invalid("Bad request.".into());
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Err(invalid.clone())), 1),
+        View::Failed(invalid)
+    );
+    let down = FormError::Unavailable("Form service is unavailable.".into());
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Err(down.clone())), 1),
+        View::Uncertain(down)
+    );
+    assert_eq!(view_for(None, None, 0), View::Ready);
+    assert_eq!(view_for(Some(&attempt), None, 1), View::Sending);
+    let receipt = erpx_forms_product_ui::Receipt {
+        id: "lead-1".into(),
+        status: "pending".into(),
+    };
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Ok(Some(receipt.clone()))), 1),
+        View::Recorded(receipt.clone(), true)
+    );
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Ok(Some(receipt))), 2),
+        View::Recorded(
+            erpx_forms_product_ui::Receipt {
+                id: "lead-1".into(),
+                status: "pending".into(),
+            },
+            false
+        )
+    );
+}
+
+#[test]
+fn submit_http_denied_maps_without_retry() {
+    let rec = Rec::new(vec![Ok((
+        403,
+        err_body("ORIGIN_FORBIDDEN", "Use the form website."),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let error = port
+        .submit(
+            &config(),
+            2,
+            &submission(),
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap_err();
+    assert!(matches!(error, FormError::Denied(_)), "{error:?}");
+    assert!(!error.retryable());
+}
+
+#[test]
+fn submit_scalar_bounds_and_bad_key_make_no_call() {
+    let mut wide = submission();
+    wide.contact_name = "é".repeat(160);
+    assert!(wide.normalized().is_ok());
+    wide.contact_name = "é".repeat(161);
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-3","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let error = port
+        .submit(
+            &config(),
+            2,
+            &wide,
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap_err();
+    assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+    assert!(rec.calls().is_empty());
+
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-3","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let error = port
+        .submit(&config(), 2, &submission(), "short")
+        .unwrap_err();
+    assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+    assert!(rec.calls().is_empty());
+}

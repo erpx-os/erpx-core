@@ -1,0 +1,497 @@
+use std::fmt;
+
+use erpx_client::Transport;
+use erpx_client::wire::{error_fields, escape, valid_command_key};
+use serde_json::{Value, json};
+
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_TEXT: usize = 1_048_576;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormError {
+    Invalid(String),
+    NotFound(String),
+    Denied(String),
+    Conflict(String),
+    RateLimited(String),
+    Unavailable(String),
+}
+
+impl FormError {
+    pub fn retryable(&self) -> bool {
+        matches!(self, FormError::Unavailable(_))
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            FormError::Invalid(message)
+            | FormError::NotFound(message)
+            | FormError::Denied(message)
+            | FormError::Conflict(message)
+            | FormError::RateLimited(message)
+            | FormError::Unavailable(message) => message,
+        }
+    }
+}
+
+impl fmt::Display for FormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
+impl std::error::Error for FormError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub base_url: String,
+    pub holding_slug: String,
+    pub form_id: String,
+    pub origin: Option<String>,
+    pub source: Option<String>,
+    pub campaign_id: Option<String>,
+}
+
+impl Config {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        form_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            holding_slug: holding_slug.into(),
+            form_id: form_id.into(),
+            origin: None,
+            source: None,
+            campaign_id: None,
+        }
+    }
+
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
+        self
+    }
+
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    pub fn with_campaign_id(mut self, campaign_id: impl Into<String>) -> Self {
+        self.campaign_id = Some(campaign_id.into());
+        self
+    }
+
+    fn base(&self) -> String {
+        self.base_url.trim_end_matches('/').to_owned()
+    }
+
+    fn checked(&self, for_submit: bool) -> Result<(), FormError> {
+        if !valid_slug(&self.holding_slug) {
+            return Err(FormError::Invalid("Use a valid holding link.".into()));
+        }
+        if !valid_id(&self.form_id) {
+            return Err(FormError::Invalid("Use a bounded public form id.".into()));
+        }
+        let base = self.base();
+        if !base.is_empty() && !valid_origin(&base) {
+            return Err(FormError::Invalid(
+                "Form service address is invalid.".into(),
+            ));
+        }
+        if for_submit {
+            match self.origin.as_deref() {
+                Some(origin) if valid_origin(origin) => {}
+                _ => {
+                    return Err(FormError::Invalid(
+                        "Form origin is unavailable. Reload the page, then try again.".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn host_header(&self) -> Option<String> {
+        if let Some(origin) = self.origin.as_deref()
+            && let Some(authority) = authority_of(origin)
+        {
+            return Some(authority.to_owned());
+        }
+        authority_of(&self.base()).map(|authority| authority.to_owned())
+    }
+}
+
+fn scalars(value: &str) -> usize {
+    value.chars().count()
+}
+
+pub fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && scalars(slug) <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+pub fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && scalars(value) <= 200
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn valid_ref(value: &str) -> bool {
+    !value.is_empty() && scalars(value) <= 180 && valid_id(value)
+}
+
+fn authority_of(origin: &str) -> Option<&str> {
+    let authority = origin.strip_prefix("https://")?;
+    let authority = authority.split('/').next()?;
+    (!authority.is_empty()).then_some(authority)
+}
+
+fn valid_origin(origin: &str) -> bool {
+    let Some(authority) = authority_of(origin) else {
+        return false;
+    };
+    if origin.contains(['?', '#', '@'])
+        || origin
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || authority.len() > 253
+        || authority.starts_with(['-', '.', ':', ']'])
+        || (!authority.starts_with('[') && authority.ends_with(['-', '.', ':', ']']))
+        || (authority.starts_with('[') && !authority.ends_with(']') && !authority.contains("]:"))
+    {
+        return false;
+    }
+    authority.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
+    })
+}
+
+fn bounded_text(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if !(min..=max).contains(&scalars(trimmed)) || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Media {
+    pub id: String,
+    pub alt_text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presentation {
+    pub id: String,
+    pub name: String,
+    pub version: i64,
+    pub headline: Option<String>,
+    pub summary: Option<String>,
+    pub media: Option<Media>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub id: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submission {
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub brief: String,
+    pub consent: bool,
+    pub source: String,
+    pub campaign_id: Option<String>,
+}
+
+impl Submission {
+    pub fn normalized(&self) -> Result<Self, FormError> {
+        let invalid = |message: &str| FormError::Invalid(message.to_owned());
+        if !self.consent {
+            return Err(invalid("Agree to be contacted about this request."));
+        }
+        let campaign_id = match &self.campaign_id {
+            None => None,
+            Some(value)
+                if !value.is_empty()
+                    && scalars(value) <= 200
+                    && !value.chars().any(char::is_control) =>
+            {
+                Some(value.clone())
+            }
+            Some(_) => return Err(invalid("Campaign ID is unavailable.")),
+        };
+        Ok(Self {
+            contact_name: bounded_text(&self.contact_name, 2, 160)
+                .ok_or_else(|| invalid("Name must be between 2 and 160 characters."))?,
+            contact_detail: bounded_text(&self.contact_detail, 3, 2000)
+                .ok_or_else(|| invalid("Contact detail must be between 3 and 2000 characters."))?,
+            brief: bounded_text(&self.brief, 3, 3000)
+                .ok_or_else(|| invalid("Brief must be between 3 and 3000 characters."))?,
+            consent: true,
+            source: bounded_text(&self.source, 2, 120)
+                .ok_or_else(|| invalid("Source must be between 2 and 120 characters."))?,
+            campaign_id,
+        })
+    }
+}
+
+pub trait FormPort: Send + Sync {
+    fn load(&self, config: &Config) -> Result<Presentation, FormError>;
+    fn submit(
+        &self,
+        config: &Config,
+        form_version: i64,
+        submission: &Submission,
+        key: &str,
+    ) -> Result<Receipt, FormError>;
+}
+
+pub struct HttpFormPort<T: Transport> {
+    transport: T,
+}
+
+impl<T: Transport> HttpFormPort<T> {
+    pub fn new(transport: T) -> Self {
+        Self { transport }
+    }
+
+    fn url(&self, config: &Config) -> String {
+        format!(
+            "{}/api/public/marketing/{}/{}",
+            config.base(),
+            escape(&config.holding_slug),
+            escape(&config.form_id)
+        )
+    }
+
+    fn headers(&self, config: &Config) -> Vec<(String, String)> {
+        let mut headers = vec![
+            ("accept".to_owned(), "application/json".to_owned()),
+            ("cache-control".to_owned(), "no-cache".to_owned()),
+        ];
+        if let Some(host) = config.host_header() {
+            headers.push(("host".to_owned(), host));
+        }
+        headers
+    }
+}
+
+fn unavailable(message: &str) -> FormError {
+    FormError::Unavailable(message.to_owned())
+}
+
+fn map_status(status: u16, body: &str) -> FormError {
+    let (_, message) = error_fields(body);
+    let text = message.unwrap_or_else(|| format!("http {status}"));
+    match status {
+        404 => FormError::NotFound(text),
+        401 | 403 => FormError::Denied(text),
+        409 => FormError::Conflict(text),
+        429 => FormError::RateLimited(text),
+        400 | 413 | 415 | 422 => FormError::Invalid(text),
+        _ => unavailable(&text),
+    }
+}
+
+fn data_of(body: &str) -> Result<Value, FormError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| unavailable("invalid form response"))?;
+    root.get("data")
+        .cloned()
+        .ok_or_else(|| unavailable("invalid form response"))
+}
+
+fn opt_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if scalars(text) <= MAX_TEXT => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn approved_text(presentation: &Value, key: &str) -> Option<String> {
+    let content = presentation.get("content")?;
+    if content.is_null() {
+        return None;
+    }
+    let content = content.as_object()?;
+    let id = content
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let version = content.get("version").and_then(Value::as_i64);
+    if !valid_ref(id) || !version.is_some_and(|value| (1..=MAX_SAFE).contains(&value)) {
+        return None;
+    }
+    match content.get(key) {
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn media_of(presentation: &Value) -> Option<Media> {
+    let media = presentation.get("media")?;
+    if media.is_null() {
+        return None;
+    }
+    let media = media.as_object()?;
+    let id = media.get("id").and_then(Value::as_str).unwrap_or_default();
+    let alt = media
+        .get("altText")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !valid_ref(id) || !(1..=500).contains(&scalars(alt)) {
+        return None;
+    }
+    Some(Media {
+        id: id.to_owned(),
+        alt_text: alt.to_owned(),
+    })
+}
+
+fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormError> {
+    let data = data_of(body)?;
+    let bad = || unavailable("invalid form response");
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id != want_id || !valid_id(id) {
+        return Err(bad());
+    }
+    let name = data.get("name").and_then(Value::as_str).unwrap_or_default();
+    if !(1..=512).contains(&scalars(name)) {
+        return Err(bad());
+    }
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|value| (0..=MAX_SAFE).contains(value))
+        .ok_or_else(bad)?;
+    if data.get("consentRequired").and_then(Value::as_bool) != Some(true) {
+        return Err(FormError::NotFound("Form not found.".into()));
+    }
+    let preview = match data.get("preview") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => return Err(bad()),
+    };
+    let presentation = match data.get("presentation") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => return Err(bad()),
+    };
+    if presentation.get("ready").and_then(Value::as_bool) != Some(true) {
+        return Err(FormError::NotFound(
+            "The approved form presentation is currently unavailable.".into(),
+        ));
+    }
+    let blockers = presentation
+        .get("blockers")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if !blockers.is_empty() {
+        return Err(FormError::NotFound(
+            "The approved form presentation is currently unavailable.".into(),
+        ));
+    }
+    let headline = approved_text(&presentation, "headline")
+        .or_else(|| preview.get("headline").and_then(opt_text));
+    let summary = approved_text(&presentation, "summary")
+        .or_else(|| preview.get("summary").and_then(opt_text));
+    Ok(Presentation {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        version,
+        headline,
+        summary,
+        media: media_of(&presentation),
+    })
+}
+
+fn parse_receipt(body: &str) -> Result<Receipt, FormError> {
+    let data = data_of(body)?;
+    let bad = || unavailable("invalid form acknowledgement");
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 2 {
+        return Err(bad());
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    let status = object
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !valid_id(id) || status != "pending" {
+        return Err(bad());
+    }
+    Ok(Receipt {
+        id: id.to_owned(),
+        status: status.to_owned(),
+    })
+}
+
+impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
+    fn load(&self, config: &Config) -> Result<Presentation, FormError> {
+        config.checked(false)?;
+        let reply = self
+            .transport
+            .get(&self.url(config), &self.headers(config))
+            .map_err(|_| unavailable("Form service is unavailable."))?;
+        if !(200..300).contains(&reply.status) {
+            return Err(map_status(reply.status, &reply.body));
+        }
+        parse_presentation(&reply.body, &config.form_id)
+    }
+
+    fn submit(
+        &self,
+        config: &Config,
+        form_version: i64,
+        submission: &Submission,
+        key: &str,
+    ) -> Result<Receipt, FormError> {
+        config.checked(true)?;
+        if !valid_command_key(key) {
+            return Err(FormError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        if !(0..=MAX_SAFE).contains(&form_version) {
+            return Err(FormError::Invalid(
+                "Reload the approved form before submitting your request.".into(),
+            ));
+        }
+        let submission = submission.normalized()?;
+        let mut body = json!({
+            "contactName": submission.contact_name,
+            "contactDetail": submission.contact_detail,
+            "brief": submission.brief,
+            "consentAccepted": true,
+            "source": submission.source,
+        });
+        if form_version >= 1 {
+            body["formVersion"] = json!(form_version);
+        }
+        if let Some(campaign_id) = &submission.campaign_id {
+            body["campaignId"] = json!(campaign_id);
+        }
+        let mut headers = self.headers(config);
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        if let Some(origin) = &config.origin {
+            headers.push(("origin".to_owned(), origin.clone()));
+        }
+        let reply = self
+            .transport
+            .post(&self.url(config), &headers, &body.to_string())
+            .map_err(|_| unavailable("Form service is unavailable."))?;
+        if !(200..300).contains(&reply.status) {
+            return Err(map_status(reply.status, &reply.body));
+        }
+        parse_receipt(&reply.body)
+    }
+}
