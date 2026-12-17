@@ -8,7 +8,7 @@ Build and run the work of your organization on software you can inspect,
 self-host, and extend — without surrendering your data or your workflows
 to a vendor.
 
-[Quick start](#quick-start) · [Why ERPX](#why-erpx) · [Architecture](#architecture) · [Community guidelines](#community-guidelines) · [Contributing](#contributing) · [License](#license)
+[Quick start](#quick-start) · [Why ERPX](#why-erpx) · [Architecture](#architecture) · [Public roadmap](https://github.com/orgs/erpx-os/projects/1) · [Community guidelines](#community-guidelines) · [Contributing](#contributing) · [License](#license)
 
 </div>
 
@@ -19,7 +19,10 @@ to a vendor.
 > transition, and migration completion and production acceptance are not
 > yet verified. Start from the [Foundation handoff](docs/status/foundation/README.md)
 > and the [live progress register](docs/status/foundation/progress.md)
-> rather than treating this README as a release claim.
+> rather than treating this README as a release claim. The public
+> [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) mirrors the
+> same register for outside readers, and [Community progress](docs/community/progress.md)
+> reports it in five separate dimensions. Neither one certifies a release.
 
 ## Why ERPX
 
@@ -66,6 +69,54 @@ being migrated module by module. The
 [progress register](docs/status/foundation/progress.md) is the live source for
 what is done, in review, or still planned.
 
+## Ecosystem overview
+
+The repository inventory behind that coverage is:
+
+| Tree | What is in it |
+| --- | --- |
+| `products/` | 24 product areas, from Account and Admin to Sales, Service and Support. Product page assembly lives here. |
+| `apps/` | 21 legacy Next.js applications still in the tree during migration, plus the stable `apps/launcher` identity. |
+| `modules/` | 39 business owners, each with a Rust server crate — Sales, Commerce, Inventory, Finance, Quality, People, Field Service, and the rest. Business rules stay with their owner. |
+| `platform/` | Shared contracts, UI, client, runtime, catalogue and composition. Typed owner ports are bound in `platform/composition/`. |
+
+One Cargo workspace ties the Rust side together: 65 members made up of the
+launcher, 7 platform crates, 39 module servers and 18 product UIs. Six
+products still have TypeScript UIs only, and every product family is being
+migrated module by module rather than all at once. The detailed inventory,
+with the method used to produce it, is in the
+[discovery report](docs/community/discovery.md).
+
+## Supported platforms
+
+Delivery is web and macOS first. The same Dioxus screen set runs standalone
+and inside the Shell, with the Blitz renderer as the primary web renderer
+and Dioxus Web as the fallback. Other platforms stay behind platform
+adapters and are not yet delivered product surfaces, so treat any other
+platform as a target behind an adapter, not a supported release.
+
+| Surface | Status |
+| --- | --- |
+| Web (Blitz primary, Dioxus Web fallback) | First delivery target |
+| macOS native | First delivery target |
+| Linux and WSL 2 | Contributor Dev Container hosts under test; that check is still in progress and uncertified |
+| Other native platforms | Behind adapters, not yet delivered |
+
+## Current development status
+
+ERPX is mid-transition, and this README makes no release claim. The
+Foundation register holds 141 tasks: 43 `done`, 83 in `review`, 7 in
+progress, 6 planned, 1 blocked and 1 waived. A task in review is finished
+work waiting for lead review, not completed work. Per product family, only
+the scope step is closed so far. The Next.js exit track has no closed step
+yet, legacy routes remain in the tree, and no product carries a recorded
+release approval. [Community progress](docs/community/progress.md) breaks
+this down into implementation, verification, release readiness, migration
+and Next.js retirement, with explicit unknowns where the register cannot
+answer. Broad verification and CI are deferred to the final Phase 08 gate
+by policy, except for security and data-integrity checks, which are never
+deferred.
+
 ## Architecture
 
 ```mermaid
@@ -94,6 +145,39 @@ The decisions behind this design are recorded as ADRs, starting with
 [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md)
 and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md). The
 [documentation index](docs/TOC.md) is the map to everything else.
+
+## Documentation and public roadmap
+
+Start from the [documentation index](docs/TOC.md), the map to contracts,
+ADRs and evidence. For current work, read the
+[Foundation register](docs/status/foundation/queue.json) first — it is the
+source of truth — then [Community progress](docs/community/progress.md) for
+the five-dimension summary. The public
+[ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) shows
+the same phases as milestones M00 and P00 to P08 for outside readers.
+GitHub status alone never certifies completion: implementation,
+verification, release readiness, migration and Next.js retirement are
+reported separately from reviewed deliverables only. The fifteen named
+project views are maintainer-configured in the GitHub UI; the steps are in
+[views.md](docs/community/views.md), including the honest note that views
+cannot be created from this repository.
+
+## Community and Enterprise
+
+Community code lives in this repository. Enterprise is a separate
+repository that calls only the public Community API and must not create a
+reverse dependency, and a single-app Community installation must not pull
+in Enterprise implicitly. The split below mirrors the approved scope
+record; it adds no new terms, and licensing itself stays as written in
+[LICENSE](LICENSE) and [LICENSING.md](docs/community/LICENSING.md).
+
+| Capability | Community | Requires Enterprise |
+| --- | --- | --- |
+| Single app, Local Mode, LAN, roles, app installation | Install and use independently, without private dependencies | Paid add-on services such as hosting, backup and support |
+| Multi-server reporting | Read data you are authorised for, then open a branch app to act | Direct control from a central dashboard, even with a single branch |
+| Cross-app transactions | Combine within a single verified company, across multiple servers | Automatic action across companies, even on the same database |
+| Automation | Participants work normally within granted permissions | Charging the rule creator and administrator within their permissions, with rules owned by the organisation after the creator leaves |
+| Extensions and AI | Bring your own key or a local provider | ERPX AI, where ERPX pays the provider first and any user charge is calculated afterwards |
 
 ## Quick start
 
@@ -135,6 +219,7 @@ full walkthrough and recovery commands are in the [Service Count quickstart](doc
 | Set up your environment or run checks | [Foundation quickstart](.devcontainer/foundation/README.md#contributor-quickstart) and [environment guide](docs/development/environment.md) |
 | Understand who owns a business rule | [Context map](CONTEXT-MAP.md) and [owner contracts](docs/contracts/next/README.md) |
 | Contribute code, tests, or docs | [Contributing](#contributing) below and [CONTRIBUTING.md](CONTRIBUTING.md) |
+| See current work and pick a task | [Public roadmap](https://github.com/orgs/erpx-os/projects/1), [Community progress](docs/community/progress.md) and the [Foundation register](docs/status/foundation/queue.json) |
 | Report a vulnerability | [SECURITY.md](.github/SECURITY.md) — privately, never in a public issue |
 | Understand a past decision | [ADR index](docs/adr/README.md) and [recovery guide](docs/recovery.md) |
 
@@ -210,7 +295,12 @@ validation you actually ran. Ordinary pull requests target
 disposable fixtures, and never deploy or publish anything by merging.
 
 The complete rules — local setup, pinned versions, review, and sign-off —
-are in [CONTRIBUTING.md](CONTRIBUTING.md). New to the codebase? The
+are in [CONTRIBUTING.md](CONTRIBUTING.md), including the
+[GitHub project workflow](CONTRIBUTING.md#github-project-workflow): the
+[public roadmap](https://github.com/orgs/erpx-os/projects/1) mirrors the
+Foundation register, only the lead and maintainers update GitHub, and
+contributors pick up `Ready` items labelled `good first issue` or
+`help wanted` only when the register shows them unclaimed. New to the codebase? The
 [Foundation handoff](docs/status/foundation/README.md) explains where
 the work stands and what to read next.
 
@@ -234,6 +324,6 @@ vulnerability reporting.
 
 **Run it. Break it honestly. Build it with us.**
 
-[Documentation index](docs/TOC.md) · [Contributing](CONTRIBUTING.md) · [Governance](docs/community/GOVERNANCE.md) · [License](LICENSE)
+[Documentation index](docs/TOC.md) · [Public roadmap](https://github.com/orgs/erpx-os/projects/1) · [Community progress](docs/community/progress.md) · [Contributing](CONTRIBUTING.md) · [Governance](docs/community/GOVERNANCE.md) · [License](LICENSE)
 
 </div>

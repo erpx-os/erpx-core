@@ -33,6 +33,54 @@ Run checks that cover the behavior and owner you changed. Start with `bun run te
 
 For a clean CI candidate, use `bun run test:ci --base=<sha> --head=<sha>` from the exact checked-out commit. Report skipped or unavailable provider/browser checks honestly. UI changes require actual browser inspection through normal authentication, using fictional test accounts.
 
+## GitHub project workflow
+
+The public [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1)
+(`erpx-os` project 1, linked to `erpx-os/erpx-core`) is the outside view of
+current work. Milestones 1 to 10 mirror M00 and P00 to P08. The version-controlled
+source of truth stays in this repository:
+[`docs/status/foundation/queue.json`](docs/status/foundation/queue.json) owns
+engineering state, [`docs/community/mapping.json`](docs/community/mapping.json)
+owns the stable-ID to GitHub mapping, and
+[`scripts/community/sync.py`](scripts/community/sync.py) owns idempotent
+synchronization through the authenticated `gh` CLI.
+
+- **Read the register before the project.** Always re-read `queue.json`,
+  the newest handoff and `AGENTS.md` before relying on any GitHub status.
+  `review` in the queue means awaiting lead review and is never shown as
+  done. GitHub status alone never certifies completion.
+- **Only the lead and maintainers mutate GitHub.** Contributors and workers
+  do not create or edit project fields, milestones, issues or labels, do not
+  move cards to claim work, and do not publish project updates. Return
+  evidence in your pull request or report instead, and let the lead sync in
+  one reviewed batch. A temporary agent assignment never becomes a GitHub
+  issue.
+- **Picking up work.** Community contributors pick up `Ready` items labelled
+  `good first issue` or `help wanted` only when the queue shows them
+  unclaimed. Actively claimed work is never advertised as available, even if
+  its project status was not updated. When in doubt, ask in the issue before
+  starting.
+- **Views are UI-only.** The fifteen named roadmap, board and readiness views
+  are configured by a maintainer in the GitHub web UI following
+  [`docs/community/views.md`](docs/community/views.md). They cannot be
+  created from this repository or the sync tool, so never claim a view exists
+  because it is documented here, and never report progress from a view.
+- **Progress stays five-dimensional.** Implementation, verification, release
+  readiness, migration and Next.js retirement are reported separately as
+  counts from the queue in [`docs/community/progress.md`](docs/community/progress.md),
+  with explicit unknowns — never as agent percentages, commit counts or
+  elapsed time.
+- **Sync is maintainer work.** Before any sync, re-read the queue, inspect
+  live GitHub state, and review `python3 scripts/community/sync.py plan`
+  dry run. Never store tokens or raw API responses in Git. Never delete
+  issues, projects or milestones automatically; nothing in this workflow
+  authorizes deletion as a shortcut. After a sync, verify the remote
+  project, milestone and issue state independently before refilling work.
+- **Stay safe to publish.** Before anything public is proposed, scan for
+  credentials, private hostnames, customer data, operational logs and agent
+  transcripts. New community requests enter triage before becoming approved
+  engineering work.
+
 ## Pull requests and review
 
 Use a `codex/` branch for agent work unless the maintainer requests another name. Give the PR a concrete problem, resulting behavior and relevant validation. Link the issue or ADR and identify remaining migration work. Keep commits at reviewable milestones; do not combine generated evidence with claims that it accepts an unrelated release.
