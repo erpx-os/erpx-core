@@ -15,6 +15,8 @@ use erpx_platform_runtime_server::public::{
 use erpx_platform_shared_server::public::Clock;
 #[cfg(feature = "existing-business")]
 use std::sync::Arc;
+#[cfg(feature = "existing-business")]
+mod restore_revocations;
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     match run_cli(std::env::args().skip(1)).await {
@@ -34,6 +36,13 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
         .is_some_and(|argument| argument == "first-admin")
     {
         return run_first_admin(&arguments).await;
+    }
+    #[cfg(feature = "existing-business")]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "restore-revocations")
+    {
+        return restore_revocations::run(&arguments).await;
     }
     match arguments.as_slice() {
         #[cfg(feature = "legal-document-worker")]
@@ -574,7 +583,7 @@ fn cli_usage() -> String {
     }
     if cfg!(feature = "existing-business") {
         usage.push_str(
-            " | erpx-server first-admin --development-config /absolute/private.json --email <addr> --name <name>",
+            " | erpx-server restore-revocations [--verify|--apply] --config /absolute/private.json | erpx-server first-admin --development-config /absolute/private.json --email <addr> --name <name>",
         );
         if cfg!(feature = "private-field-api") {
             usage.push_str(
