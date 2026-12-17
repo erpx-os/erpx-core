@@ -1,4 +1,6 @@
-use crate::application::supplementary_menu::{MenuPublishGate, SupplementaryMenuPorts};
+use crate::application::supplementary_menu::{
+    MenuDraftRecord, MenuPublishGate, SupplementaryMenuPorts,
+};
 use crate::domain::supplementary_menu::MenuDefinition;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -215,5 +217,69 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         .await?;
         Self::append_assessment(&mut *self.connection, gate).await?;
         Ok(())
+    }
+
+    async fn save_draft(
+        &mut self,
+        draft: &MenuDraftRecord,
+    ) -> Result<(), Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(
+            &mut *self.connection,
+            &draft.definition.company_id,
+            &draft.definition.id,
+        )
+        .await?;
+        let definition_json = serde_json::to_string(&draft.definition).map_err(|_| {
+            BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a valid supplementary menu definition.",
+            )
+        })?;
+        let provenance_json = serde_json::to_string(&draft.provenance).map_err(|_| {
+            BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a valid supplementary menu generation draft.",
+            )
+        })?;
+        sqlx::query(
+            "INSERT INTO supplementary_menu_generation_drafts(company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,feature,created_at) \
+             VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10,floor(extract(epoch from clock_timestamp())*1000)::bigint)",
+        )
+        .bind(&draft.definition.company_id)
+        .bind(&draft.definition.id)
+        .bind(draft.definition.version)
+        .bind(definition_json)
+        .bind(provenance_json)
+        .bind(&draft.provenance.snapshot_id)
+        .bind(draft.provenance.funding.as_str())
+        .bind(&draft.provenance.provider)
+        .bind(&draft.provenance.model)
+        .bind(&draft.provenance.feature)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(())
+    }
+
+    async fn load_draft(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<MenuDraftRecord>, Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        let row = sqlx::query(
+            "SELECT definition_json,provenance_json FROM supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        match row {
+            Some(row) => Ok(Some(MenuDraftRecord {
+                definition: Self::stored(row.try_get("definition_json")?)?,
+                provenance: Self::stored(row.try_get("provenance_json")?)?,
+            })),
+            None => Ok(None),
+        }
     }
 }

@@ -461,6 +461,7 @@ async fn pending_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::supplementary_menu::MenuDraftRecord;
     use crate::domain::supplementary_menu::MenuDefinitionState;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -469,6 +470,7 @@ mod tests {
         published: Option<MenuDefinition>,
         published_gate: Option<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
+        draft: Option<MenuDraftRecord>,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -513,6 +515,27 @@ mod tests {
             self.published = Some(value.clone());
             self.published_gate = Some(gate.clone());
             Ok(())
+        }
+
+        async fn save_draft(
+            &mut self,
+            draft: &MenuDraftRecord,
+        ) -> Result<(), BusinessError> {
+            self.draft = Some(draft.clone());
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(self
+                .draft
+                .clone()
+                .filter(|value| {
+                    value.definition.id == menu_id && value.definition.company_id == company_id
+                }))
         }
     }
 
@@ -639,6 +662,7 @@ mod tests {
                 published: None,
                 published_gate: None,
                 pending: None,
+                draft: None,
             })),
             context: Arc::new(tokio::sync::Mutex::new(context())),
             keys: Arc::new(Mutex::new(Vec::new())),
@@ -693,6 +717,7 @@ mod tests {
             published: None,
             published_gate: None,
             pending: None,
+            draft: None,
         }));
         let ctx = Arc::new(tokio::sync::Mutex::new(context()));
         let keys = Arc::new(Mutex::new(Vec::new()));

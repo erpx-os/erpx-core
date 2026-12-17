@@ -2,9 +2,12 @@ pub use crate::adapters::supplementary_menu_postgres::{
     PgSupplementaryMenu, SupplementaryMenuError,
 };
 pub use crate::application::supplementary_menu::{
-    gate_menu_publish, parse_menu_definition, publish_initial_menu_definition,
-    publish_menu_definition, validate_menu_definition, MenuPublishGate, MenuPublishGateReason,
-    MenuPublishInput, MenuPublishOutcome, SupplementaryMenuPorts,
+    MENU_GENERATION_FEATURE, MenuDraftProvenance, MenuDraftRecord, MenuGenerationFunding,
+    MenuGenerationInput, MenuGenerationPorts, MenuGenerationRecord, MenuProviderSnapshot,
+    MenuResolvedEndpoint, SupplementaryMenuPorts, gate_menu_publish, generate_menu_draft,
+    parse_menu_definition, publish_initial_menu_definition, publish_menu_definition,
+    validate_menu_definition, MenuPublishGate, MenuPublishGateReason, MenuPublishInput,
+    MenuPublishOutcome,
 };
 pub use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuFieldRule,

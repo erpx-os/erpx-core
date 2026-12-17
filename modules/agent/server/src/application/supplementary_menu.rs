@@ -1,12 +1,17 @@
+use crate::application::transport::GeneratedJson;
 use crate::domain::menu_impact::{
     MenuHumanDecision, MenuImpact, MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel,
     MenuImpactReason, classify_menu_impact,
 };
+use crate::domain::quota::FundingSource;
+use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
 use crate::domain::supplementary_menu::{MenuDefinition, MenuDefinitionState};
+use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
+use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::BTreeSet;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 pub fn parse_menu_definition(
@@ -180,6 +185,261 @@ pub trait SupplementaryMenuPorts {
         definition: &MenuDefinition,
         gate: &MenuPublishGate,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn save_draft(
+        &mut self,
+        draft: &MenuDraftRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn load_draft(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> impl Future<Output = Result<Option<MenuDraftRecord>, Self::Error>> + Send;
+}
+
+pub const MENU_GENERATION_FEATURE: &str = "menu-generation";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuGenerationFunding {
+    Erpx,
+    Byok,
+    Local,
+    Simulation,
+}
+
+impl MenuGenerationFunding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Erpx => "erpx",
+            Self::Byok => "byok",
+            Self::Local => "local",
+            Self::Simulation => "simulation",
+        }
+    }
+
+    fn billable(self) -> Option<FundingSource> {
+        match self {
+            Self::Erpx => Some(FundingSource::Erpx),
+            Self::Byok => Some(FundingSource::Byok),
+            Self::Local => Some(FundingSource::Local),
+            Self::Simulation => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuProviderSnapshot {
+    pub snapshot_id: String,
+    pub company_id: String,
+    pub funding: MenuGenerationFunding,
+    pub provider: String,
+    pub model: String,
+    pub connection_id: Option<String>,
+    pub revision: i64,
+    pub settings_version: i64,
+    pub deployment_digest: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuResolvedEndpoint {
+    pub snapshot: MenuProviderSnapshot,
+    pub endpoint: AiEndpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuDraftProvenance {
+    pub snapshot_id: String,
+    pub funding: MenuGenerationFunding,
+    pub provider: String,
+    pub model: String,
+    pub feature: String,
+    pub connection_id: Option<String>,
+    pub revision: i64,
+    pub settings_version: i64,
+    pub source_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuDraftRecord {
+    pub definition: MenuDefinition,
+    pub provenance: MenuDraftProvenance,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuGenerationInput {
+    pub holding_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub request_id: String,
+    pub source: MenuDefinition,
+    pub field_access: BTreeMap<String, FieldAccess>,
+    pub money_read: bool,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub instruction: String,
+    pub synthetic_row_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuGenerationRecord {
+    pub draft: MenuDraftRecord,
+    pub funding: MenuGenerationFunding,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+}
+
+pub trait MenuGenerationPorts: Send {
+    fn resolve(
+        &mut self,
+    ) -> impl Future<Output = Result<MenuResolvedEndpoint, BusinessError>> + Send;
+
+    fn snapshot_holds(
+        &mut self,
+        snapshot: &MenuProviderSnapshot,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send;
+
+    fn generate(
+        &mut self,
+        endpoint: &AiEndpoint,
+        messages: &[AiMessage],
+    ) -> impl Future<Output = Result<GeneratedJson, BusinessError>> + Send;
+}
+
+fn generation_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("MENU_GENERATION_INVALID", message)
+}
+
+fn snapshot_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MENU_GENERATION_SNAPSHOT_CHANGED",
+        "The AI provider selection changed while the draft was being generated. Review the provider and generate again.",
+    )
+}
+
+const MENU_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-menu designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary menu definition with id, companyId, title, version, state, storage.collection, and fields[].name, fields[].label, fields[].kind (text, number, money, boolean, or date), fields[].required, and fields[].extensionField. Use only extension fields present in the projected schema. Never reference a Core screen, command, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
+
+fn generation_messages(
+    input: &MenuGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+) -> Vec<AiMessage> {
+    vec![
+        AiMessage::system(MENU_GENERATION_SYSTEM_PROMPT),
+        AiMessage::user(
+            json!({
+                "instruction": input.instruction,
+                "menuId": input.source.id,
+                "companyId": input.company_id,
+                "sourceVersion": input.source.version,
+                "projectedSchema": projected,
+                "syntheticRows": rows,
+            })
+            .to_string(),
+        ),
+    ]
+}
+
+pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
+    generation: &mut M,
+    store: &mut S,
+    input: &MenuGenerationInput,
+) -> Result<MenuGenerationRecord, S::Error> {
+    let bounded = |value: &str, max: usize| {
+        !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    };
+    if !bounded(&input.holding_id, 180)
+        || !bounded(&input.company_id, 180)
+        || !bounded(&input.request_id, 180)
+        || input.instruction.trim().is_empty()
+        || input.instruction.len() > 4000
+        || input.source.company_id != input.company_id
+    {
+        return Err(
+            generation_invalid("Provide a bounded menu generation request for the selected Company.")
+                .into(),
+        );
+    }
+    let projected = project_schema(&input.source, &input.field_access, input.money_read)?;
+    if projected.fields.is_empty() {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_NO_PERMITTED_FIELDS",
+            "No readable supplementary menu fields are available to base a draft on.",
+        )
+        .into());
+    }
+    let rows = synthetic_rows(&projected.fields, input.synthetic_row_count)?;
+    let resolved = generation.resolve().await?;
+    if resolved.snapshot.company_id != input.company_id {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_COMPANY_MISMATCH",
+            "The selected AI provider belongs to another Company scope.",
+        )
+        .into());
+    }
+    if !generation.snapshot_holds(&resolved.snapshot).await? {
+        return Err(snapshot_changed().into());
+    }
+    let mut endpoint = resolved.endpoint.clone();
+    if let Some(funding) = resolved.snapshot.funding.billable() {
+        endpoint = endpoint.with_gateway(AiGatewayScope {
+            holding_id: input.holding_id.clone(),
+            company_id: input.company_id.clone(),
+            branch_id: input.branch_id.clone(),
+            connection_id: resolved.snapshot.connection_id.clone(),
+            funding_source: funding,
+            feature: MENU_GENERATION_FEATURE.to_owned(),
+            request_id: input.request_id.clone(),
+            usage_id: None,
+        });
+    }
+    let messages = generation_messages(input, &projected, &rows);
+    let generated = generation.generate(&endpoint, &messages).await?;
+    if !generation.snapshot_holds(&resolved.snapshot).await? {
+        return Err(snapshot_changed().into());
+    }
+    let mut draft = parse_menu_definition(&generated.result, &input.approved_extension_fields)?;
+    if draft.id != input.source.id || draft.company_id != input.company_id {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "MENU_GENERATION_IDENTITY_MISMATCH",
+            "The generated draft does not match the requested supplementary menu.",
+        )
+        .into());
+    }
+    draft.state = MenuDefinitionState::Draft;
+    let provenance = MenuDraftProvenance {
+        snapshot_id: resolved.snapshot.snapshot_id.clone(),
+        funding: resolved.snapshot.funding,
+        provider: resolved.snapshot.provider.clone(),
+        model: resolved.snapshot.model.clone(),
+        feature: MENU_GENERATION_FEATURE.to_owned(),
+        connection_id: resolved.snapshot.connection_id.clone(),
+        revision: resolved.snapshot.revision,
+        settings_version: resolved.snapshot.settings_version,
+        source_version: input.source.version,
+    };
+    let record = MenuDraftRecord {
+        definition: draft,
+        provenance,
+    };
+    store.save_draft(&record).await?;
+    Ok(MenuGenerationRecord {
+        funding: record.provenance.funding,
+        provider: record.provenance.provider.clone(),
+        model: record.provenance.model.clone(),
+        input_tokens: generated.input_tokens,
+        output_tokens: generated.output_tokens,
+        draft: record,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -318,11 +578,17 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::transport::{
+        AiTransportPorts, DnsAnswer, DnsKind, WireResponse, generate_provider_json,
+    };
     use crate::domain::menu_impact::{classify_menu_impact, MenuImpact};
+    use crate::domain::providers::{AiProtocol, credential_unavailable};
+    use crate::domain::quota::{FundingSource, QuotaOutcome};
     use crate::domain::supplementary_menu::{
         MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
     };
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn assessment(level: MenuImpactLevel) -> MenuImpactAssessment {
         MenuImpactAssessment {
@@ -702,6 +968,7 @@ mod tests {
         published: Option<MenuDefinition>,
         published_gate: Option<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
+        draft: Option<MenuDraftRecord>,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -746,6 +1013,25 @@ mod tests {
             self.published_gate = Some(gate.clone());
             Ok(())
         }
+
+        async fn save_draft(
+            &mut self,
+            draft: &MenuDraftRecord,
+        ) -> Result<(), BusinessError> {
+            self.draft = Some(draft.clone());
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(self
+                .draft
+                .clone()
+                .filter(|value| value.definition.id == menu_id && value.definition.company_id == company_id))
+        }
     }
 
     fn approved_fields() -> BTreeSet<String> {
@@ -759,6 +1045,7 @@ mod tests {
             published: Some(definition(MenuDefinitionState::Published, 1)),
             published_gate: None,
             pending: None,
+            draft: None,
         }
     }
 
@@ -1078,6 +1365,7 @@ mod tests {
             published: None,
             published_gate: None,
             pending: None,
+            draft: None,
         };
         let draft = definition(MenuDefinitionState::Draft, 1);
         let error = publish_menu_definition(
@@ -1106,6 +1394,7 @@ mod tests {
             published: None,
             published_gate: None,
             pending: None,
+            draft: None,
         }
     }
 
@@ -1424,5 +1713,551 @@ mod tests {
         assert_eq!(saved.title, "Shift record");
         assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
         assert!(fake.published_gate.is_none());
+    }
+
+    #[derive(Default)]
+    struct FakeTransport {
+        reserve_calls: usize,
+        finish_calls: usize,
+        finish_outcome: Option<QuotaOutcome>,
+        scopes: Vec<AiGatewayScope>,
+        bodies: Vec<Value>,
+        result: Option<Value>,
+    }
+
+    impl AiTransportPorts for FakeTransport {
+        type Error = BusinessError;
+
+        fn next_id(&mut self) -> String {
+            "menu-generation-test".to_owned()
+        }
+
+        async fn dns(
+            &mut self,
+            _host: &str,
+            kind: DnsKind,
+        ) -> Result<DnsAnswer, BusinessError> {
+            Ok(DnsAnswer {
+                status: Some(0),
+                answers: match kind {
+                    DnsKind::A => vec![(1, "93.184.216.34".to_owned())],
+                    DnsKind::Aaaa => Vec::new(),
+                },
+            })
+        }
+
+        async fn request(
+            &mut self,
+            _url: &str,
+            _addresses: &[String],
+            _headers: &[(String, String)],
+            body: Option<&Value>,
+            _timeout_ms: i64,
+        ) -> Result<WireResponse, BusinessError> {
+            self.bodies.push(body.cloned().unwrap_or(Value::Null));
+            let text = self
+                .result
+                .clone()
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            Ok(WireResponse {
+                status: 200,
+                json: Some(json!({
+                    "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 7}
+                })),
+            })
+        }
+
+        async fn reserve(
+            &mut self,
+            scope: &AiGatewayScope,
+            _provider: &str,
+            _model: &str,
+        ) -> Result<(), BusinessError> {
+            self.reserve_calls += 1;
+            self.scopes.push(scope.clone());
+            Ok(())
+        }
+
+        async fn finish(
+            &mut self,
+            _scope: &AiGatewayScope,
+            outcome: QuotaOutcome,
+            _input_tokens: i64,
+            _output_tokens: i64,
+            _units: &BTreeMap<String, i64>,
+        ) -> Result<(), BusinessError> {
+            self.finish_calls += 1;
+            self.finish_outcome = Some(outcome);
+            Ok(())
+        }
+    }
+
+    struct FakeGeneration {
+        resolved: Option<Result<MenuResolvedEndpoint, BusinessError>>,
+        holds: Vec<bool>,
+        holds_calls: usize,
+        transport: FakeTransport,
+        simulation_result: Option<Value>,
+    }
+
+    impl FakeGeneration {
+        fn new(
+            resolved: Result<MenuResolvedEndpoint, BusinessError>,
+            holds: Vec<bool>,
+            provider_result: Value,
+        ) -> Self {
+            Self {
+                resolved: Some(resolved),
+                holds,
+                holds_calls: 0,
+                transport: FakeTransport {
+                    result: Some(provider_result),
+                    ..FakeTransport::default()
+                },
+                simulation_result: None,
+            }
+        }
+    }
+
+    impl MenuGenerationPorts for FakeGeneration {
+        async fn resolve(
+            &mut self,
+        ) -> Result<MenuResolvedEndpoint, BusinessError> {
+            self.resolved.take().expect("resolved once")
+        }
+
+        async fn snapshot_holds(
+            &mut self,
+            _snapshot: &MenuProviderSnapshot,
+        ) -> Result<bool, BusinessError> {
+            self.holds_calls += 1;
+            Ok(if self.holds.is_empty() {
+                true
+            } else {
+                self.holds.remove(0)
+            })
+        }
+
+        async fn generate(
+            &mut self,
+            endpoint: &AiEndpoint,
+            messages: &[AiMessage],
+        ) -> Result<GeneratedJson, BusinessError> {
+            if let Some(result) = &self.simulation_result {
+                return Ok(GeneratedJson {
+                    result: result.clone(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                });
+            }
+            generate_provider_json(&mut self.transport, endpoint, messages, 2000).await
+        }
+    }
+
+    fn generation_field(
+        name: &str,
+        label: &str,
+        kind: MenuFieldKind,
+        extension_field: &str,
+    ) -> MenuField {
+        MenuField {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            kind,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            extension_field: extension_field.to_owned(),
+        }
+    }
+
+    fn generation_source() -> MenuDefinition {
+        MenuDefinition {
+            id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                generation_field("note", "Note", MenuFieldKind::Text, "shift.note"),
+                generation_field(
+                    "locked_note",
+                    "Locked Secret Label",
+                    MenuFieldKind::Text,
+                    "shift.locked",
+                ),
+                generation_field(
+                    "amount",
+                    "Amount Label",
+                    MenuFieldKind::Money,
+                    "shift.amount",
+                ),
+                generation_field("hours", "Hours", MenuFieldKind::Number, "shift.hours"),
+            ],
+        }
+    }
+
+    fn generation_access() -> BTreeMap<String, FieldAccess> {
+        BTreeMap::from([
+            (
+                "note".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            ),
+            (
+                "locked_note".to_owned(),
+                FieldAccess {
+                    locked: true,
+                    readable: true,
+                },
+            ),
+            (
+                "amount".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            ),
+            (
+                "hours".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: false,
+                },
+            ),
+        ])
+    }
+
+    fn generation_input(money_read: bool) -> MenuGenerationInput {
+        MenuGenerationInput {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            request_id: "menu-gen-1".to_owned(),
+            source: generation_source(),
+            field_access: generation_access(),
+            money_read,
+            approved_extension_fields: [
+                "shift.note".to_owned(),
+                "shift.locked".to_owned(),
+                "shift.amount".to_owned(),
+                "shift.hours".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: 2,
+        }
+    }
+
+    fn provider_draft() -> Value {
+        json!({
+            "id": "menu-shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 2,
+            "state": "draft",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true,
+                 "extensionField": "shift.note"}
+            ]
+        })
+    }
+
+    fn resolved_byok() -> MenuResolvedEndpoint {
+        let mut endpoint = AiEndpoint::new("https://api.example.com/v1", "byok-model");
+        endpoint.protocol = AiProtocol::ChatCompletions;
+        endpoint.api_key = Some("test-key".to_owned());
+        MenuResolvedEndpoint {
+            snapshot: MenuProviderSnapshot {
+                snapshot_id: "conn:conn-1:r3:s2".to_owned(),
+                company_id: "company".to_owned(),
+                funding: MenuGenerationFunding::Byok,
+                provider: "api.example.com".to_owned(),
+                model: "byok-model".to_owned(),
+                connection_id: Some("conn-1".to_owned()),
+                revision: 3,
+                settings_version: 2,
+                deployment_digest: None,
+            },
+            endpoint,
+        }
+    }
+
+    fn resolved_erpx() -> MenuResolvedEndpoint {
+        let mut endpoint = AiEndpoint::new("https://api.example.com/v1", "deployment-model");
+        endpoint.protocol = AiProtocol::ChatCompletions;
+        endpoint.api_key = Some("test-key".to_owned());
+        MenuResolvedEndpoint {
+            snapshot: MenuProviderSnapshot {
+                snapshot_id: "deployment:abc123".to_owned(),
+                company_id: "company".to_owned(),
+                funding: MenuGenerationFunding::Erpx,
+                provider: "api.example.com".to_owned(),
+                model: "deployment-model".to_owned(),
+                connection_id: None,
+                revision: 0,
+                settings_version: 2,
+                deployment_digest: Some("abc123".to_owned()),
+            },
+            endpoint,
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_byok_saves_draft_and_reserves_once() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        let record = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.funding, MenuGenerationFunding::Byok);
+        assert_eq!(record.model, "byok-model");
+        assert_eq!(record.provider, "api.example.com");
+        assert_eq!(record.input_tokens, 11);
+        assert_eq!(record.output_tokens, 7);
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(record.draft.definition.state, MenuDefinitionState::Draft);
+        assert_eq!(record.draft.provenance.feature, "menu-generation");
+        assert_eq!(record.draft.provenance.funding, MenuGenerationFunding::Byok);
+        assert_eq!(record.draft.provenance.snapshot_id, "conn:conn-1:r3:s2");
+        assert_eq!(record.draft.provenance.source_version, 1);
+        assert_eq!(generation.transport.reserve_calls, 1);
+        assert_eq!(generation.transport.finish_calls, 1);
+        assert_eq!(
+            generation.transport.finish_outcome,
+            Some(QuotaOutcome::Succeeded)
+        );
+        let scope = &generation.transport.scopes[0];
+        assert_eq!(scope.feature, "menu-generation");
+        assert_eq!(scope.funding_source, FundingSource::Byok);
+        assert_eq!(scope.connection_id.as_deref(), Some("conn-1"));
+        assert_eq!(scope.request_id, "menu-gen-1");
+        assert_eq!(scope.holding_id, "holding-1");
+        assert_eq!(scope.company_id, "company");
+        assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(generation.holds_calls, 2);
+        let saved = store
+            .load_draft("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, record.draft);
+        let published = reread_published(&mut store).await;
+        assert_eq!(published.version, 1);
+        assert_eq!(published.state, MenuDefinitionState::Published);
+        assert!(reread_pending(&mut store).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn generate_erpx_saves_draft_and_reserves_once() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());
+        let mut store = store();
+        let record = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.funding, MenuGenerationFunding::Erpx);
+        assert_eq!(record.model, "deployment-model");
+        assert_eq!(record.draft.provenance.snapshot_id, "deployment:abc123");
+        assert_eq!(generation.transport.reserve_calls, 1);
+        assert_eq!(generation.transport.finish_calls, 1);
+        assert_eq!(
+            generation.transport.finish_outcome,
+            Some(QuotaOutcome::Succeeded)
+        );
+        let scope = &generation.transport.scopes[0];
+        assert_eq!(scope.funding_source, FundingSource::Erpx);
+        assert!(scope.connection_id.is_none());
+        assert!(store.draft.is_some());
+    }
+
+    #[tokio::test]
+    async fn generate_snapshot_stale_after_generation_saves_nothing() {
+        let mut generation = FakeGeneration::new(
+            Ok(resolved_byok()),
+            vec![true, false],
+            provider_draft(),
+        );
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_SNAPSHOT_CHANGED");
+        assert!(store.draft.is_none());
+        assert_eq!(generation.holds_calls, 2);
+        assert_eq!(generation.transport.bodies.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn generate_snapshot_stale_before_generation_skips_provider() {
+        let mut generation = FakeGeneration::new(
+            Ok(resolved_erpx()),
+            vec![false],
+            provider_draft(),
+        );
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(true),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_SNAPSHOT_CHANGED");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn generate_core_bound_draft_rejected_and_not_saved() {
+        let mut core_draft = provider_draft();
+        core_draft["storage"]["collection"] = json!("core_shift_records");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], core_draft);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(true),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        assert!(store.draft.is_none());
+        assert_eq!(generation.transport.finish_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn generate_prompt_excludes_unpermitted_fields() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap();
+        assert_eq!(generation.transport.bodies.len(), 1);
+        let body = generation.transport.bodies[0].to_string();
+        assert!(body.contains("note"), "{body}");
+        assert!(body.contains("synthetic-0001"), "{body}");
+        for forbidden in [
+            "locked_note",
+            "Locked Secret Label",
+            "shift.locked",
+            "amount",
+            "Amount Label",
+            "shift.amount",
+            "hours",
+            "shift.hours",
+        ] {
+            assert!(!body.contains(forbidden), "{forbidden} in {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_never_reserves() {
+        let mut endpoint =
+            AiEndpoint::new("simulation://thai-hotel-v1", "thai-hotel-v1-ai-deterministic-v1");
+        endpoint.protocol = AiProtocol::ChatCompletions;
+        let resolved = MenuResolvedEndpoint {
+            snapshot: MenuProviderSnapshot {
+                snapshot_id: "simulation:thai-hotel-v1-ai-deterministic-v1".to_owned(),
+                company_id: "company".to_owned(),
+                funding: MenuGenerationFunding::Simulation,
+                provider: "simulation".to_owned(),
+                model: "thai-hotel-v1-ai-deterministic-v1".to_owned(),
+                connection_id: None,
+                revision: 1,
+                settings_version: 0,
+                deployment_digest: Some(
+                    "simulation:thai-hotel-v1-ai-deterministic-v1".to_owned(),
+                ),
+            },
+            endpoint,
+        };
+        let mut generation =
+            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        generation.simulation_result = Some(provider_draft());
+        let mut store = store();
+        let record = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.funding, MenuGenerationFunding::Simulation);
+        assert_eq!(
+            record.draft.provenance.funding,
+            MenuGenerationFunding::Simulation
+        );
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert!(generation.transport.bodies.is_empty());
+        assert!(store.draft.is_some());
+    }
+
+    #[tokio::test]
+    async fn generate_byok_without_credential_never_calls_provider() {
+        let mut generation = FakeGeneration::new(
+            Err(credential_unavailable()),
+            vec![true, true],
+            provider_draft(),
+        );
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CREDENTIAL_STORAGE_UNAVAILABLE");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn generate_identity_mismatch_saves_nothing() {
+        let mut other = provider_draft();
+        other["id"] = json!("menu-other");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], other);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(true),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_IDENTITY_MISMATCH");
+        assert!(store.draft.is_none());
     }
 }
