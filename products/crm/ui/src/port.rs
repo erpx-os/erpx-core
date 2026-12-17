@@ -229,6 +229,17 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn qualify_lead<'a>(
+        &'a self,
+        _lead_id: &'a str,
+        _qualify: &'a LeadQualify,
+    ) -> Fut<'a, LeadQualifyReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Lead qualification is unavailable in this port".into(),
+            ))
+        })
+    }
     fn get_activity_context<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, Option<ActivityContext>> {
         Box::pin(async move {
             Err(CrmError::Unavailable(
@@ -542,6 +553,9 @@ fn opportunity_of(row: &Value) -> Option<Opportunity> {
         linked_sales: Vec::new(),
         can_act: None,
         can_manage: None,
+        account_customer_id: opt_text(row, &["account_customer_id", "accountCustomerId"]),
+        customers: Vec::new(),
+        company_currency: String::new(),
     })
 }
 
@@ -566,6 +580,140 @@ fn linked_sales_of(data: &Value) -> Vec<LinkedSales> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn customers_of(data: &Value) -> Vec<QualifyCustomer> {
+    data.get("customers")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    Some(QualifyCustomer {
+                        id,
+                        name: text_of(row, &["name"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn valid_expected_value(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || value.chars().count() > 15 {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut int_digits = 0usize;
+    let mut frac_digits = 0usize;
+    for &byte in bytes {
+        if byte == b'.' {
+            if seen_dot {
+                return false;
+            }
+            seen_dot = true;
+        } else if byte.is_ascii_digit() {
+            if seen_dot {
+                frac_digits += 1;
+                if frac_digits > 2 {
+                    return false;
+                }
+            } else {
+                int_digits += 1;
+                if int_digits > 12 {
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    int_digits >= 1 && (!seen_dot || frac_digits >= 1)
+}
+
+pub fn qualify_key(lead_id: &str, qualify: &LeadQualify) -> String {
+    let expected = qualify.expected_version.to_string();
+    shared_command_key(
+        "crm-lead-qualify",
+        &[
+            lead_id,
+            qualify.customer_id.trim(),
+            qualify.expected_value.trim(),
+            qualify.close_date.trim(),
+            &expected,
+            qualify.reason.trim(),
+            &qualify.intent,
+        ],
+    )
+}
+
+fn validate_qualify(qualify: &LeadQualify) -> Result<(), CrmError> {
+    if !(8..=64).contains(&qualify.intent.len())
+        || !qualify
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid qualification intent.".into()));
+    }
+    if qualify.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    let customer = qualify.customer_id.trim();
+    if customer.is_empty()
+        || customer.chars().count() > 200
+        || customer.chars().any(char::is_control)
+    {
+        return Err(CrmError::Invalid("Use a valid customer.".into()));
+    }
+    if !valid_expected_value(qualify.expected_value.trim()) {
+        return Err(CrmError::Invalid("Use a valid expected value.".into()));
+    }
+    if !valid_activity_date(qualify.close_date.trim()) {
+        return Err(CrmError::Invalid("Use a valid close date.".into()));
+    }
+    let reason_len = qualify.reason.trim().encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid("Use a bounded reason.".into()));
+    }
+    Ok(())
+}
+
+fn qualify_receipt_of(root: &Value) -> Result<LeadQualifyReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing lead id in CRM response".into()))?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing lead version in CRM response".into())
+    })?;
+    let opportunity_id = opt_text(row, &["opportunityId", "opportunity_id"]).ok_or_else(|| {
+        CrmError::Unavailable("missing opportunity id in CRM response".into())
+    })?;
+    Ok(LeadQualifyReceipt {
+        id,
+        version,
+        opportunity_id,
+    })
+}
+
+pub(crate) fn qualify_receipt_matches(
+    receipt: &LeadQualifyReceipt,
+    lead_id: &str,
+    qualify: &LeadQualify,
+) -> bool {
+    receipt.id == lead_id
+        && qualify.expected_version.checked_add(1) == Some(receipt.version)
+        && !receipt.opportunity_id.is_empty()
+        && receipt.opportunity_id.chars().count() <= 200
+        && !receipt.opportunity_id.chars().any(char::is_control)
 }
 
 pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
@@ -1013,6 +1161,9 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                     opportunity.can_act = data.get("canAct").and_then(Value::as_bool);
                     opportunity.can_manage =
                         data.get("canManage").and_then(Value::as_bool);
+                    opportunity.customers = customers_of(&data);
+                    opportunity.company_currency =
+                        text_of(&data, &["companyCurrency", "company_currency"]);
                     Ok(Some(opportunity))
                 }
                 _ => Err(CrmError::Unavailable(
