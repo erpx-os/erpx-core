@@ -194,6 +194,7 @@ impl RecruitPort for Mock {
                     can_review: None,
                     actor_id: None,
                     owner_id: None,
+                    created_by: None,
                 })),
             }
         })

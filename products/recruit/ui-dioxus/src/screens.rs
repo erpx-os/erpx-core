@@ -165,6 +165,26 @@ pub fn legal_actions(
     actions
 }
 
+pub fn can_reject(detail: &ApplicationDetail) -> bool {
+    !matches!(
+        (detail.actor_id.as_deref(), detail.created_by.as_deref()),
+        (Some(actor), Some(created))
+            if !actor.is_empty() && !created.is_empty() && actor == created
+    )
+}
+
+pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
+    let allowed = can_reject(detail);
+    legal_actions(
+        &detail.application.state,
+        detail.owner_eligible,
+        detail.proposal_status.as_deref(),
+    )
+    .into_iter()
+    .filter(|act| allowed || *act != ApplicationAction::Reject)
+    .collect()
+}
+
 pub fn change_ok(
     action: ApplicationAction,
     reason: &str,
@@ -180,10 +200,6 @@ pub fn change_ok(
     } else {
         true
     }
-}
-
-pub fn change_key(id: &str, version: i64, attempts: u64) -> String {
-    format!("rec:{id}:{version}:{attempts}")
 }
 
 pub fn score_of(text: &str) -> Option<i64> {
@@ -289,6 +305,10 @@ pub fn offer_change_key() -> Option<String> {
 
 pub fn requisition_create_key() -> Option<String> {
     mint_proposal_key("rec-requisition-")
+}
+
+pub fn application_change_key() -> Option<String> {
+    mint_proposal_key("rec-application-")
 }
 
 pub fn openings_of(text: &str) -> Option<i64> {
@@ -756,11 +776,7 @@ fn application_change_view(
         };
     }
     let app = &detail.application;
-    let actions = legal_actions(
-        &app.state,
-        detail.owner_eligible,
-        detail.proposal_status.as_deref(),
-    );
+    let actions = legal_actions_for(detail);
     if detail.version.is_none() {
         return rsx! {
             p { class: "rec-muted rec-actions", "Refresh the application before continuing." }
@@ -787,6 +803,9 @@ fn application_change_view(
                 }
                 if app.state == "interview" && detail.proposal_status.as_deref() != Some("accepted") {
                     p { class: "rec-muted", "Selecting a candidate needs an accepted proposal first." }
+                }
+                if app.state == "applied" && !can_reject(detail) {
+                    p { class: "rec-muted", "The person who created this application cannot reject it; an independent reviewer must." }
                 }
                 div { class: "rec-filters",
                     if action == Some(ApplicationAction::Reassign) {
@@ -1852,7 +1871,6 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let mut owner_pick = use_signal(String::new);
     let mut reason_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
-    let mut attempts = use_signal(|| 0_u64);
     let mut recommendation_pick = use_signal(|| Recommendation::Hire);
     let mut score_pick = use_signal(String::new);
     let mut evidence_pick = use_signal(String::new);
@@ -2025,13 +2043,7 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     );
     let actions_now = detail_now
         .as_ref()
-        .map(|detail| {
-            legal_actions(
-                &detail.application.state,
-                detail.owner_eligible,
-                detail.proposal_status.as_deref(),
-            )
-        })
+        .map(legal_actions_for)
         .unwrap_or_default();
     let action_now = action_pick
         .read()
@@ -2447,20 +2459,20 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
-            let next = attempts.read().saturating_add(1);
-            attempts.set(next);
-            let version = detail.version.unwrap_or(0);
+            let Some(key) = application_change_key() else {
+                return;
+            };
             draft.set(Some(ChangeDraft {
                 id: detail.application.id.clone(),
                 action: act,
-                expected_version: version,
+                expected_version: detail.version.unwrap_or(0),
                 reason: reason_pick.read().clone().trim().to_owned(),
                 owner_id: if act == ApplicationAction::Reassign {
                     Some(owner_pick.read().clone().trim().to_owned())
                 } else {
                     None
                 },
-                key: change_key(&detail.application.id, version, next),
+                key,
             }));
         })
     };
@@ -2709,7 +2721,6 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let mut owner_pick = use_signal(String::new);
     let mut reason_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
-    let mut attempts = use_signal(|| 0_u64);
     let mut recommendation_pick = use_signal(|| Recommendation::Hire);
     let mut score_pick = use_signal(String::new);
     let mut evidence_pick = use_signal(String::new);
@@ -2861,13 +2872,7 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     );
     let actions_now = detail_now
         .as_ref()
-        .map(|detail| {
-            legal_actions(
-                &detail.application.state,
-                detail.owner_eligible,
-                detail.proposal_status.as_deref(),
-            )
-        })
+        .map(legal_actions_for)
         .unwrap_or_default();
     let action_now = action_pick
         .read()
@@ -3281,20 +3286,20 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
-            let next = attempts.read().saturating_add(1);
-            attempts.set(next);
-            let version = detail.version.unwrap_or(0);
+            let Some(key) = application_change_key() else {
+                return;
+            };
             draft.set(Some(ChangeDraft {
                 id: detail.application.id.clone(),
                 action: act,
-                expected_version: version,
+                expected_version: detail.version.unwrap_or(0),
                 reason: reason_pick.read().clone().trim().to_owned(),
                 owner_id: if act == ApplicationAction::Reassign {
                     Some(owner_pick.read().clone().trim().to_owned())
                 } else {
                     None
                 },
-                key: change_key(&detail.application.id, version, next),
+                key,
             }));
         })
     };
@@ -3332,9 +3337,10 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
 #[cfg(test)]
 mod tests {
     use super::{
-        amount_label, amount_minor_of, can_draft_offer, can_review_proposal, can_submit_proposal,
-        change_key, change_ok, currency_of, date_ok, filter_applications, legal_actions,
-        legal_offer_actions, next_step, offer_action_label, offer_change_ok, offer_draft_ok,
+        amount_label, amount_minor_of, application_change_key, can_draft_offer, can_reject,
+        can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
+        filter_applications, legal_actions, legal_actions_for, legal_offer_actions, next_step,
+        offer_action_label, offer_change_ok, offer_draft_ok,
         offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
         recommendation_of, requisition_create_key, requisition_draft_ok, requisition_status_label,
         review_ok, score_label, score_of, stage_counts, stage_label,
@@ -3455,7 +3461,18 @@ mod tests {
             "",
             &owners
         ));
-        assert_eq!(change_key("app1", 3, 2), "rec:app1:3:2");
+        if let Some(key) = application_change_key() {
+            assert!(erpx_client::wire::valid_command_key(&key));
+            assert_ne!(key, application_change_key().unwrap_or_default());
+        }
+        let mut mine = detail("applied", None, Some(true), Some("user-1"), Some("user-1"));
+        mine.created_by = Some("user-1".to_owned());
+        assert!(!can_reject(&mine));
+        assert!(!legal_actions_for(&mine).contains(&ApplicationAction::Reject));
+        let mut theirs = detail("applied", None, Some(true), Some("user-2"), Some("user-1"));
+        theirs.created_by = Some("user-1".to_owned());
+        assert!(can_reject(&theirs));
+        assert!(legal_actions_for(&theirs).contains(&ApplicationAction::Reject));
     }
 
     fn detail(
@@ -3480,6 +3497,7 @@ mod tests {
             can_review,
             actor_id: actor.map(str::to_owned),
             owner_id: owner.map(str::to_owned),
+            created_by: None,
         }
     }
 

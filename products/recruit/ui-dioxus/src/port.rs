@@ -172,6 +172,7 @@ pub struct ApplicationDetail {
     pub can_review: Option<bool>,
     pub actor_id: Option<String>,
     pub owner_id: Option<String>,
+    pub created_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -815,6 +816,7 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
             None => None,
         },
         owner_id: opt_text(row, "owner_id")?,
+        created_by: opt_text(row, "created_by")?,
     })
 }
 
