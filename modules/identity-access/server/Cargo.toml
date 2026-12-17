@@ -371,3 +371,7 @@ path = "../../../tests/integration/identity_access/rust-control-read-plan-revoca
 [[test]]
 name = "first_admin_postgres"
 path = "../../../tests/integration/identity_access/rust-first-admin-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-postgres.test.rs"

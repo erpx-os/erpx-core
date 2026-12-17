@@ -27,6 +27,7 @@ pub(crate) mod identity_write_http;
 pub(crate) mod native_r3_l15_preferences;
 pub(crate) mod native_r3_front_quick_access;
 pub(crate) mod native_r3_quick_access_ports;
+pub(crate) mod field_sharing_postgres;
 pub(crate) mod native_r3_account_quick_access;
 pub(crate) mod native_r3_account_quick_access_postgres;
 pub(crate) mod portal_session;

@@ -1,3 +1,4 @@
+pub use crate::adapters::field_sharing_postgres::{FieldSharingError, PgFieldSharing};
 pub use crate::application::field_sharing::{
     AppGrantBatchReceipt, InstallationPairRepository, PairAppGrantRepository, PairFuture,
     admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
