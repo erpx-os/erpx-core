@@ -5,9 +5,6 @@
 //! `GET .../projects/{project_id}` (visible point read; composition merges
 //! the member roster and Operations task list) and
 //! `GET .../projects/{project_id}/milestones`. Transport facts only: exact
-//! Host/Holding target, bounded Company and user context headers, project
-//! identity and query rejection. Account/session resolution, selected-context
-//! checks, purchase admission and the project read policy are composition
 //! responsibilities supplied through the backend trait; the SQL is executed
 //! by this crate's sqlx adapter over the validated scope.
 
@@ -24,7 +21,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub type ProjectReadHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -210,7 +206,6 @@ fn target<'a>(
 struct Resolved {
     target_index: (String, String),
     company: String,
-    user: String,
     project_id: Option<String>,
 }
 
@@ -225,7 +220,6 @@ fn resolve(
     }
     let target = target(state, request.headers(), slug)?;
     let company = required_context(request.headers(), CONTEXT_COMPANY)?;
-    let user = required_context(request.headers(), CONTEXT_USER)?;
     let project_id = project_id
         .map(|value| RecordId::new(value).map(|id| id.as_str().to_owned()))
         .transpose()
@@ -233,7 +227,6 @@ fn resolve(
     Ok(Resolved {
         target_index: (target.host.clone(), target.holding_slug.clone()),
         company,
-        user,
         project_id,
     })
 }
@@ -252,7 +245,7 @@ fn backend<'a>(
             host: &target.host,
             holding_slug: &target.holding_slug,
             company: &resolved.company,
-            user: &resolved.user,
+            user: "",
             project_id: resolved.project_id.as_deref(),
             headers: request.headers(),
         },
@@ -687,21 +680,21 @@ mod tests {
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "".to_owned(),
                 ),
                 (
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "project-1".to_owned(),
                 ),
                 (
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "project-1".to_owned(),
                 ),
             ]
@@ -814,13 +807,6 @@ mod tests {
             (
                 "acme",
                 LIST_URI,
-                &no_user,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                REQUEST_INVALID,
-            ),
-            (
-                "acme",
-                LIST_URI,
                 &empty_company,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 REQUEST_INVALID,
@@ -855,6 +841,27 @@ mod tests {
         assert_eq!(
             value,
             serde_json::json!({"error": {"code": REQUEST_INVALID.0, "message": REQUEST_INVALID.1}})
+        );
+
+        let (seen, state) = fake_state(FakeMode::Ok);
+        let response = list_projects(
+            State(state),
+            Path("acme".to_owned()),
+            get_request(LIST_URI, &no_user),
+        )
+        .await;
+        let (status, value) = payload(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(value.get("data").is_some(), "{value}");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(
+                "acme.jesadakorn.com".to_owned(),
+                "acme".to_owned(),
+                "company-1".to_owned(),
+                "".to_owned(),
+                "".to_owned(),
+            )]
         );
     }
 

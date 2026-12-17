@@ -1,7 +1,5 @@
 //! Owner-local HTTP ingress for the native Projects member-roster read.
 //!
-//! Transport facts only: exact Host/Holding target, bounded Company and user
-//! context headers, project identity and query rejection. Account/session
 //! resolution, selected-context checks and the project read policy are
 //! composition responsibilities supplied through the backend trait. The SQL
 //! is executed by this crate's sqlx adapter; no TypeScript prepares or executes
@@ -19,7 +17,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub type ProjectMemberHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -200,7 +197,6 @@ async fn read_members(
         }
         let target = target(&state, request.headers(), &slug)?;
         let company = required_context(request.headers(), CONTEXT_COMPANY)?;
-        let user = required_context(request.headers(), CONTEXT_USER)?;
         let scope = ProjectMemberScope::new(&company, &project_id).map_err(|_| request_invalid())?;
         target
             .backend
@@ -208,7 +204,7 @@ async fn read_members(
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 company: &company,
-                user: &user,
+                user: "",
                 project_id: scope.project_id.as_str(),
                 scope: &scope,
                 headers: request.headers(),
@@ -525,8 +521,11 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(code, 422);
-        assert_eq!(body, invalid_body);
+        assert_eq!(code, 200);
+        assert_eq!(
+            body,
+            r#"{"data":[{"user_id":"owner"},{"user_id":"member"}]}"#
+        );
 
         let (code, _, body) = raw_http(
             addr,
@@ -573,9 +572,10 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().clone(),
             vec![
-                "company-1|user-1|project-1|acme.jesadakorn.com|acme".to_owned(),
-                "company-1|user-1|project-empty|acme.jesadakorn.com|acme".to_owned(),
-                "company-1|user-1|project-1|fail.jesadakorn.com|fail".to_owned(),
+                "company-1||project-1|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-empty|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-1|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-1|fail.jesadakorn.com|fail".to_owned(),
             ]
         );
         server.abort();

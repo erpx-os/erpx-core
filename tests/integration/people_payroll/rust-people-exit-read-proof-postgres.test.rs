@@ -647,6 +647,80 @@ fn people_list_read_allowed_denied_missing_and_reread() {
             .await
             .unwrap();
             assert!(no_department.is_empty());
+            sqlx::raw_sql(
+                "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+                 ('node-x','branch','bangkok-branch','Bangkok X branch',NULL,'company',NULL,'active',1),\
+                 ('dept-node','department','engineering','Engineering',NULL,'company','node-x','active',1);\
+                 INSERT INTO hr_people(id,user_id,company_id,legal_name,preferred_name,email,country_code,status,version,created_by,created_at,updated_at,merged_into_id) VALUES \
+                 ('person-three',NULL,'company','Fixture person three','Fixture three',NULL,'TH','active',1,'user',0,0,NULL);\
+                 INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,pay_group_id,created_by,created_at,updated_at) VALUES \
+                 ('engagement-three','person-three','company','node-x','dept-node','employee','salaried','active','2026-01-01','Fixture three','THB','group','user',0,0);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let by_branch_slug = people_rows(
+                &pool,
+                ListPeopleQuery::new("company", Some("bangkok-branch"), None, None, None),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                by_branch_slug.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
+                vec![Some("person-three")]
+            );
+            assert_eq!(by_branch_slug[0].branch_name.as_deref(), Some("Bangkok X branch"));
+            assert!(people_rows(
+                &pool,
+                ListPeopleQuery::new("company", Some("node-x"), None, None, None),
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            assert!(people_rows(
+                &pool,
+                ListPeopleQuery::new("company", Some("no-such-branch"), None, None, None),
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            assert!(people_rows(
+                &pool,
+                ListPeopleQuery::new("foreign", Some("bangkok-branch"), None, None, None),
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            let other_branch = people_rows(
+                &pool,
+                ListPeopleQuery::new("company", Some("other-branch"), None, None, None),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                other_branch.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
+                vec![Some("person-two")]
+            );
+            let by_department_slug = people_rows(
+                &pool,
+                ListPeopleQuery::new("company", None, Some("engineering"), None, None),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                by_department_slug.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
+                vec![Some("person-three")]
+            );
+            let by_filter_department = people_rows(
+                &pool,
+                ListPeopleQuery::new("company", None, None, None, Some("dept-node")),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                by_filter_department.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
+                vec![Some("person-three")]
+            );
             let foreign = people_rows(
                 &pool,
                 ListPeopleQuery::new("foreign", None, None, None, None),
@@ -704,10 +778,11 @@ fn people_list_read_allowed_denied_missing_and_reread() {
             .unwrap();
             assert_eq!(
                 after.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
-                vec![Some("person-two"), Some("person-owner")]
+                vec![Some("person-three"), Some("person-two"), Some("person-owner")]
             );
-            assert_eq!(after[1].legal_name.as_deref(), Some("Zebra person"));
-            assert_eq!(after[0], all[1]);
+            assert_eq!(after[2].legal_name.as_deref(), Some("Zebra person"));
+            assert_eq!(after[1], all[1]);
+            assert_eq!(after[0], by_branch_slug[0]);
         })
     });
 }

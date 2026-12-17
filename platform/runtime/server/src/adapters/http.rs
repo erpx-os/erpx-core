@@ -102,7 +102,7 @@ pub struct ClientSchema {
 }
 
 impl ClientSchema {
-    fn unready() -> Self {
+    pub fn unready() -> Self {
         Self {
             schema_version: 0,
             schema_min: 0,
@@ -110,6 +110,176 @@ impl ClientSchema {
             ready: false,
         }
     }
+}
+
+pub async fn pool_billing_evidence(pool: &DatabasePool) -> Result<BillingEvidence, ()> {
+    let (pending, sealed_malware) =
+        query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
+            .fetch_one(pool.raw())
+            .await
+            .map_err(|_| ())?;
+    let latest = query_as::<Postgres, (bool, i64)>(BILLING_EVIDENCE_LATEST_SQL)
+        .fetch_optional(pool.raw())
+        .await
+        .map_err(|_| ())?;
+    let scan_ready = pending == 0;
+    let reconciliation_ready = latest.is_some_and(|(ready, _)| ready);
+    Ok(BillingEvidence {
+        ready: scan_ready && reconciliation_ready,
+        scan_ready,
+        reconciliation_ready,
+        pending,
+        sealed_malware,
+        reconciled_at: latest.map(|(_, created_at)| created_at),
+    })
+}
+
+pub async fn pool_pending_holdings(pools: &[DatabasePool]) -> Result<i64, ()> {
+    let mut pending: i64 = 0;
+    for pool in pools {
+        let ready = query_scalar::<Postgres, bool>(ATTACHMENT_RECONCILIATION_READY_SQL)
+            .fetch_optional(pool.raw())
+            .await
+            .map_err(|_| ())?;
+        if ready != Some(true) {
+            pending += 1;
+        }
+    }
+    Ok(pending)
+}
+
+pub async fn pool_jobs_heartbeat(pool: &DatabasePool) -> Result<Option<JobsHeartbeat>, ()> {
+    let row = query_as::<Postgres, (i64, String)>(JOBS_HEARTBEAT)
+        .fetch_optional(pool.raw())
+        .await
+        .map_err(|_| ())?;
+    Ok(row.map(|(heartbeat_at, details_json)| JobsHeartbeat {
+        heartbeat_at,
+        details_json,
+    }))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackProbe {
+    files: usize,
+    applied: Option<usize>,
+    ready: bool,
+    databases: Vec<String>,
+}
+
+fn min_pool_applied(values: &[Option<usize>]) -> usize {
+    values
+        .iter()
+        .map(|value| value.unwrap_or(0))
+        .min()
+        .unwrap_or(0)
+}
+
+fn aggregate_schema(probes: &[TrackProbe]) -> ClientSchema {
+    let mut total = 0i64;
+    let mut version = 0i64;
+    let mut ready = !probes.is_empty();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (index, probe) in probes.iter().enumerate() {
+        total = total.saturating_add(probe.files as i64);
+        version = version.saturating_add(probe.applied.unwrap_or(0).min(probe.files) as i64);
+        if !probe.ready {
+            ready = false;
+        }
+        for database in &probe.databases {
+            if let Some(previous) = seen.insert(database.as_str(), index)
+                && previous != index
+            {
+                ready = false;
+            }
+        }
+    }
+    ClientSchema {
+        schema_version: version,
+        schema_min: total,
+        schema_max: total,
+        ready,
+    }
+}
+
+enum PoolSlot<'a> {
+    Ready(&'a DatabasePool, Option<&'a str>),
+    Failed(Option<&'a str>),
+}
+
+async fn probe_schema_track(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    slots: &[PoolSlot<'_>],
+) -> TrackProbe {
+    let databases: Vec<String> = slots
+        .iter()
+        .filter_map(|slot| match slot {
+            PoolSlot::Ready(_, name) | PoolSlot::Failed(name) => *name,
+        })
+        .map(str::to_owned)
+        .collect();
+    let mut ready = !files.is_empty() && !slots.is_empty();
+    let mut applied_values = Vec::with_capacity(slots.len());
+    for slot in slots {
+        match slot {
+            PoolSlot::Failed(_) => {
+                ready = false;
+                applied_values.push(None);
+            }
+            PoolSlot::Ready(pool, _) => match inspect_migrations(pool, track, files).await {
+                Ok(status) => {
+                    if !status.pending.is_empty() {
+                        ready = false;
+                    }
+                    applied_values.push(Some(status.applied));
+                }
+                Err(_) => {
+                    ready = false;
+                    applied_values.push(None);
+                }
+            },
+        }
+    }
+    TrackProbe {
+        files: files.len(),
+        applied: Some(min_pool_applied(&applied_values)),
+        ready,
+        databases,
+    }
+}
+
+pub struct PoolSchemaTrack<'a> {
+    pub track: MigrationTrack,
+    pub files: &'a [MigrationFile],
+    pub pools: Vec<(DatabasePool, Option<String>)>,
+}
+
+pub async fn pool_client_schema(tracks: &[PoolSchemaTrack<'_>]) -> ClientSchema {
+    let mut grouped: Vec<(
+        MigrationTrack,
+        &[MigrationFile],
+        Vec<&(DatabasePool, Option<String>)>,
+    )> = Vec::new();
+    for track in tracks {
+        if let Some((_, _, pools)) = grouped
+            .iter_mut()
+            .find(|(existing, _, _)| existing == &track.track)
+        {
+            pools.extend(track.pools.iter());
+        } else {
+            grouped.push((track.track, track.files, track.pools.iter().collect()));
+        }
+    }
+    let mut probes = Vec::with_capacity(grouped.len());
+    for (track, files, pools) in &grouped {
+        let slots: Vec<PoolSlot<'_>> = pools
+            .iter()
+            .map(|(pool, name)| PoolSlot::Ready(pool, name.as_deref()))
+            .collect();
+        probes.push(probe_schema_track(*track, files, &slots).await);
+    }
+    aggregate_schema(&probes)
 }
 
 /// Owner probes behind the public `/api/health` handler, in the exact step
@@ -208,6 +378,17 @@ impl EnvHealthSource {
             .await
     }
 
+    fn database_name(
+        &self,
+        manifest: &DatabaseManifest,
+        binding: DatabaseBinding,
+    ) -> Option<String> {
+        manifest
+            .database(binding)
+            .ok()
+            .and_then(|config| config.database_name().map(str::to_owned))
+    }
+
     async fn schema(&self) -> ClientSchema {
         let Ok(manifest) = self.manifest().await else {
             return ClientSchema::unready();
@@ -220,85 +401,58 @@ impl EnvHealthSource {
             MigrationTrack::HoldingWrite,
             MigrationTrack::HoldingRead,
         ];
-        let mut version = 0i64;
-        let mut total = 0i64;
-        let mut ready = true;
+        let mut probes = Vec::with_capacity(tracks.len());
         for track in tracks {
+            let bindings: Vec<DatabaseBinding> = match track {
+                MigrationTrack::Control => vec![DatabaseBinding::ControlWrite],
+                MigrationTrack::ControlRead => vec![DatabaseBinding::ControlRead],
+                MigrationTrack::HoldingWrite => holdings
+                    .iter()
+                    .map(|holding| DatabaseBinding::HoldingWrite(holding.clone()))
+                    .collect(),
+                MigrationTrack::HoldingRead => holdings
+                    .iter()
+                    .map(|holding| DatabaseBinding::HoldingRead(holding.clone()))
+                    .collect(),
+            };
+            let names: Vec<Option<String>> = bindings
+                .iter()
+                .map(|binding| self.database_name(&manifest, binding.clone()))
+                .collect();
             let Some(Some(track_files)) = files.get(track.as_str()) else {
-                ready = false;
+                probes.push(TrackProbe {
+                    files: 0,
+                    applied: Some(0),
+                    ready: false,
+                    databases: names.into_iter().flatten().collect(),
+                });
                 continue;
             };
-            total = total.saturating_add(track_files.len() as i64);
-            let mut pools = Vec::new();
-            match track {
-                MigrationTrack::Control => pools.push(self.control_pool(&manifest).await),
-                MigrationTrack::ControlRead => {
-                    pools.push(
-                        self.pool(&manifest, DatabaseBinding::ControlRead, "CONTROL_READ_DB")
-                            .await,
-                    )
-                }
-                MigrationTrack::HoldingWrite => {
-                    for holding in &holdings {
-                        let label = format!("HOLDING_WRITE:{holding}");
-                        pools.push(
-                            self.pool(
-                                &manifest,
-                                DatabaseBinding::HoldingWrite(holding.clone()),
-                                &label,
-                            )
-                            .await,
-                        );
+            let mut pools: Vec<Result<DatabasePool, ()>> = Vec::with_capacity(bindings.len());
+            for binding in &bindings {
+                let label = match binding {
+                    DatabaseBinding::ControlWrite => "CONTROL_DB".to_owned(),
+                    DatabaseBinding::ControlRead => "CONTROL_READ_DB".to_owned(),
+                    DatabaseBinding::HoldingWrite(holding) => {
+                        format!("HOLDING_WRITE:{holding}")
                     }
-                }
-                MigrationTrack::HoldingRead => {
-                    for holding in &holdings {
-                        let label = format!("HOLDING_READ:{holding}");
-                        pools.push(
-                            self.pool(
-                                &manifest,
-                                DatabaseBinding::HoldingRead(holding.clone()),
-                                &label,
-                            )
-                            .await,
-                        );
+                    DatabaseBinding::HoldingRead(holding) => {
+                        format!("HOLDING_READ:{holding}")
                     }
-                }
+                };
+                pools.push(self.pool(&manifest, binding.clone(), &label).await);
             }
-            if pools.is_empty() {
-                ready = false;
-                continue;
-            }
-            let mut applied: Option<i64> = None;
-            for pool in pools {
-                match pool {
-                    Ok(pool) => match inspect_migrations(&pool, track, track_files).await {
-                        Ok(status) => {
-                            if !status.pending.is_empty() {
-                                ready = false;
-                            }
-                            let count = status.applied as i64;
-                            applied = Some(applied.map_or(count, |current| current.min(count)));
-                        }
-                        Err(_) => {
-                            ready = false;
-                            applied = Some(0);
-                        }
-                    },
-                    Err(_) => {
-                        ready = false;
-                        applied = Some(0);
-                    }
-                }
-            }
-            version = version.saturating_add(applied.unwrap_or(0));
+            let slots: Vec<PoolSlot<'_>> = pools
+                .iter()
+                .zip(&names)
+                .map(|(pool, name)| match pool {
+                    Ok(pool) => PoolSlot::Ready(pool, name.as_deref()),
+                    Err(_) => PoolSlot::Failed(name.as_deref()),
+                })
+                .collect();
+            probes.push(probe_schema_track(track, track_files, &slots).await);
         }
-        ClientSchema {
-            schema_version: version,
-            schema_min: total,
-            schema_max: total,
-            ready,
-        }
+        aggregate_schema(&probes)
     }
 }
 
@@ -353,53 +507,27 @@ impl HealthSource for EnvHealthSource {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
-            let (pending, sealed_malware) =
-                query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
-                    .fetch_one(pool.raw())
-                    .await
-                    .map_err(|_| ())?;
-            let latest = query_as::<Postgres, (bool, i64)>(BILLING_EVIDENCE_LATEST_SQL)
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| ())?;
-            let scan_ready = pending == 0;
-            let reconciliation_ready = latest.is_some_and(|(ready, _)| ready);
-            Ok(BillingEvidence {
-                ready: scan_ready && reconciliation_ready,
-                scan_ready,
-                reconciliation_ready,
-                pending,
-                sealed_malware,
-                reconciled_at: latest.map(|(_, created_at)| created_at),
-            })
+            pool_billing_evidence(&pool).await
         })
     }
-
     fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>> {
         Box::pin(async move {
             let manifest = self.manifest().await?;
-            let mut pending: i64 = 0;
+            let mut pools = Vec::new();
             for holding in manifest.holdings() {
                 let label = format!("HOLDING_WRITE:{holding}");
-                let pool = self
-                    .pool(
+                pools.push(
+                    self.pool(
                         &manifest,
                         DatabaseBinding::HoldingWrite(holding.to_owned()),
                         &label,
                     )
-                    .await?;
-                let ready = query_scalar::<Postgres, bool>(ATTACHMENT_RECONCILIATION_READY_SQL)
-                    .fetch_optional(pool.raw())
-                    .await
-                    .map_err(|_| ())?;
-                if ready != Some(true) {
-                    pending += 1;
-                }
+                    .await?,
+                );
             }
-            Ok(pending)
+            pool_pending_holdings(&pools).await
         })
     }
-
     fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
         Box::pin(self.schema())
     }
@@ -410,14 +538,7 @@ impl HealthSource for EnvHealthSource {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
-            let row = query_as::<Postgres, (i64, String)>(JOBS_HEARTBEAT)
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| ())?;
-            Ok(row.map(|(heartbeat_at, details_json)| JobsHeartbeat {
-                heartbeat_at,
-                details_json,
-            }))
+            pool_jobs_heartbeat(&pool).await
         })
     }
 }
@@ -1657,5 +1778,97 @@ mod tests {
             .as_deref(),
             Some("ATTACHMENT_PREVIEW_UNAVAILABLE")
         );
+    }
+
+    fn track_probe(
+        files: usize,
+        applied: Option<usize>,
+        ready: bool,
+        databases: &[&str],
+    ) -> TrackProbe {
+        TrackProbe {
+            files,
+            applied,
+            ready,
+            databases: databases.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn schema_aggregation_distinct_fully_applied_is_ready_at_total() {
+        let probes = [
+            track_probe(44, Some(44), true, &["control"]),
+            track_probe(2, Some(2), true, &["control_read"]),
+            track_probe(426, Some(426), true, &["holding"]),
+            track_probe(3, Some(3), true, &["holding_read"]),
+        ];
+        assert_eq!(
+            aggregate_schema(&probes),
+            ClientSchema {
+                schema_version: 475,
+                schema_min: 475,
+                schema_max: 475,
+                ready: true,
+            }
+        );
+    }
+
+    #[test]
+    fn schema_aggregation_aliased_databases_are_capped_and_not_ready() {
+        let inflated = [
+            track_probe(44, Some(44), true, &["control"]),
+            track_probe(2, Some(44), true, &["control"]),
+            track_probe(426, Some(426), true, &["holding"]),
+            track_probe(3, Some(426), true, &["holding"]),
+        ];
+        let schema = aggregate_schema(&inflated);
+        assert_eq!(schema.schema_version, 475);
+        assert_eq!((schema.schema_min, schema.schema_max), (475, 475));
+        assert!(!schema.ready);
+        let unmigrated = [
+            track_probe(44, Some(44), true, &["control"]),
+            track_probe(2, Some(0), false, &["control"]),
+            track_probe(426, Some(426), true, &["holding"]),
+            track_probe(3, Some(0), false, &["holding"]),
+        ];
+        let schema = aggregate_schema(&unmigrated);
+        assert_eq!(schema.schema_version, 470);
+        assert!(!schema.ready);
+        assert!(schema.schema_version <= schema.schema_max);
+    }
+
+    #[test]
+    fn schema_aggregation_distinct_unmigrated_reads_and_strays() {
+        let probes = [
+            track_probe(44, Some(44), true, &["control"]),
+            track_probe(2, Some(0), false, &["control_read"]),
+            track_probe(426, Some(426), true, &["holding"]),
+            track_probe(3, Some(0), false, &["holding_read"]),
+        ];
+        let schema = aggregate_schema(&probes);
+        assert_eq!(schema.schema_version, 470);
+        assert_eq!((schema.schema_min, schema.schema_max), (475, 475));
+        assert!(!schema.ready);
+        let stray = [track_probe(2, Some(999), true, &["only"])];
+        assert_eq!(aggregate_schema(&stray).schema_version, 2);
+        let missing = [
+            track_probe(44, Some(44), true, &["control"]),
+            track_probe(0, None, false, &["missing"]),
+        ];
+        let schema = aggregate_schema(&missing);
+        assert_eq!(
+            (schema.schema_version, schema.schema_min, schema.schema_max),
+            (44, 44, 44)
+        );
+        assert!(!schema.ready);
+        assert_eq!(aggregate_schema(&[]), ClientSchema::unready());
+    }
+
+    #[test]
+    fn min_pool_applied_uses_the_least_applied_pool() {
+        assert_eq!(min_pool_applied(&[Some(426), Some(400)]), 400);
+        assert_eq!(min_pool_applied(&[Some(426), None]), 0);
+        assert_eq!(min_pool_applied(&[Some(7)]), 7);
+        assert_eq!(min_pool_applied(&[]), 0);
     }
 }

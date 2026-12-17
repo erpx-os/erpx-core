@@ -73,27 +73,43 @@ async fn seed(pool: &DatabasePool, now: i64) {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES($1,'collaboration_pg',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)",
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES($1,'collaboration_pg',1,'[\"records.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)",
+        )
+        .bind(company)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES($1,'collaboration_pg_no_read','Collaboration pg no read',true,1,'active')",
+        )
+        .bind(company)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES($1,'collaboration_pg_no_read',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)",
         )
         .bind(company)
         .execute(pool.raw())
         .await
         .unwrap();
     }
-    for (id, user, company) in [
-        ("grant-author", "author", "company"),
-        ("grant-reader", "reader", "company"),
-        ("grant-other", "other", "company"),
-        ("grant-foreign", "foreign", "other"),
+    for (id, user, company, role) in [
+        ("grant-author", "author", "company", "collaboration_pg"),
+        ("grant-reader", "reader", "company", "collaboration_pg"),
+        ("grant-other", "other", "company", "collaboration_pg"),
+        ("grant-noperm", "noperm", "company", "collaboration_pg_no_read"),
+        ("grant-foreign", "foreign", "other", "collaboration_pg"),
     ] {
         sqlx::query(
-            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES($1,$2,'collaboration_pg','[\"collaboration\"]',$3,'branch',$4,$5,1,'branch','branch')",
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES($1,$2,$6,'[\"collaboration\"]',$3,'branch',$4,$5,1,'branch','branch')",
         )
         .bind(id)
         .bind(user)
         .bind(company)
         .bind(now - 60_000)
         .bind(now + 3_600_000)
+        .bind(role)
         .execute(pool.raw())
         .await
         .unwrap();
@@ -293,6 +309,7 @@ async fn notices(
     user: &str,
     assignment: &str,
     now: i64,
+    assignment_version: i64,
 ) -> Result<Vec<serde_json::Value>, Error> {
     let company = company.to_owned();
     let user = user.to_owned();
@@ -303,7 +320,9 @@ async fn notices(
             let user = user.clone();
             let assignment = assignment.clone();
             Box::pin(async move {
-                let scope = InboxScope::new(&company, &user, &assignment, now).unwrap();
+                let scope = InboxScope::new(&company, &user, &assignment, now)
+                .unwrap()
+                .assignment_version(assignment_version);
                 let mut targets = UnavailableInboxTargets;
                 let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                 unit.notices().await
@@ -318,6 +337,7 @@ async fn notice(
     user: &str,
     assignment: &str,
     now: i64,
+    assignment_version: i64,
     id: &str,
 ) -> Result<Option<serde_json::Value>, Error> {
     let company = company.to_owned();
@@ -331,7 +351,9 @@ async fn notice(
             let assignment = assignment.clone();
             let id = id.clone();
             Box::pin(async move {
-                let scope = InboxScope::new(&company, &user, &assignment, now).unwrap();
+                let scope = InboxScope::new(&company, &user, &assignment, now)
+                .unwrap()
+                .assignment_version(assignment_version);
                 let mut targets = UnavailableInboxTargets;
                 let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                 unit.notice(&id).await
@@ -396,6 +418,25 @@ fn feed_read_allowed_denied_missing_and_reread() {
                 .await,
                 "MEMBERSHIP_REQUIRED",
                 FailureKind::Forbidden,
+            );
+            let (noperm, noperm_more) = feed(
+                &pool,
+                social_scope("company", "noperm", "grant-noperm", now),
+            )
+            .await
+            .unwrap();
+            assert!(!noperm_more);
+            assert_eq!(
+                noperm
+                    .iter()
+                    .map(|post| post.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["post-b", "post-a"]
+            );
+            denied(
+                feed(&pool, reader().assignment_version(2)).await,
+                "SOCIAL_SOURCE_CHANGED",
+                FailureKind::Conflict,
             );
             let (again, _) = feed(&pool, reader()).await.unwrap();
             assert_eq!(
@@ -495,7 +536,7 @@ fn notices_read_allowed_denied_missing_and_reread() {
             migrate(&pool).await;
             let now = clock_now(&pool).await;
             seed(&pool, now).await;
-            let mine = notices(&pool, "company", "author", "grant-author", now)
+            let mine = notices(&pool, "company", "author", "grant-author", now, 0)
                 .await
                 .unwrap();
             assert_eq!(mine.len(), 1);
@@ -504,34 +545,39 @@ fn notices_read_allowed_denied_missing_and_reread() {
             assert_eq!(mine[0]["accepted_count"], 1);
             assert_eq!(mine[0]["delivered_count"], 1);
             assert_eq!(mine[0]["created_at"], serde_json::json!(now - 200));
-            let others = notices(&pool, "company", "other", "grant-other", now)
+            let others = notices(&pool, "company", "other", "grant-other", now, 0)
                 .await
                 .unwrap();
             assert_eq!(others.len(), 1);
             assert_eq!(others[0]["id"], "notice-2");
             assert_eq!(others[0]["accepted_count"], 3);
             assert!(
-                notices(&pool, "company", "reader", "grant-reader", now)
+                notices(&pool, "company", "reader", "grant-reader", now, 0)
                     .await
                     .unwrap()
                     .is_empty()
             );
-            let foreign = notices(&pool, "other", "foreign", "grant-foreign", now)
+            let foreign = notices(&pool, "other", "foreign", "grant-foreign", now, 0)
                 .await
                 .unwrap();
             assert_eq!(foreign.len(), 1);
             assert_eq!(foreign[0]["id"], "notice-f");
             denied(
-                notices(&pool, "ghost", "author", "grant-author", now).await,
+                notices(&pool, "ghost", "author", "grant-author", now, 0).await,
                 "MEMBERSHIP_REQUIRED",
                 FailureKind::Forbidden,
             );
             denied(
-                notices(&pool, "company", "author", "grant-missing", now).await,
+                notices(&pool, "company", "author", "grant-missing", now, 0).await,
                 "MEMBERSHIP_REQUIRED",
                 FailureKind::Forbidden,
             );
-            let again = notices(&pool, "company", "author", "grant-author", now)
+            denied(
+                notices(&pool, "company", "author", "grant-author", now, 2).await,
+                "INBOX_SOURCE_CHANGED",
+                FailureKind::Conflict,
+            );
+            let again = notices(&pool, "company", "author", "grant-author", now, 0)
                 .await
                 .unwrap();
             assert_eq!(again, mine);
@@ -541,7 +587,7 @@ fn notices_read_allowed_denied_missing_and_reread() {
             .execute(pool.raw())
             .await
             .unwrap();
-            let renamed = notices(&pool, "company", "author", "grant-author", now)
+            let renamed = notices(&pool, "company", "author", "grant-author", now, 0)
                 .await
                 .unwrap();
             assert_eq!(renamed.len(), 1);
@@ -560,7 +606,7 @@ fn notice_read_allowed_denied_missing_and_reread() {
             migrate(&pool).await;
             let now = clock_now(&pool).await;
             seed(&pool, now).await;
-            let got = notice(&pool, "company", "author", "grant-author", now, "notice-1")
+            let got = notice(&pool, "company", "author", "grant-author", now, 0, "notice-1")
                 .await
                 .unwrap()
                 .unwrap();
@@ -572,24 +618,24 @@ fn notice_read_allowed_denied_missing_and_reread() {
             assert_eq!(got["created_at"], serde_json::json!(now - 200));
             for missing in ["notice-2", "notice-f", "notice-missing", ""] {
                 assert!(
-                    notice(&pool, "company", "author", "grant-author", now, missing)
+                    notice(&pool, "company", "author", "grant-author", now, 0, missing)
                         .await
                         .unwrap()
                         .is_none()
                 );
             }
-            let foreign = notice(&pool, "other", "foreign", "grant-foreign", now, "notice-f")
+            let foreign = notice(&pool, "other", "foreign", "grant-foreign", now, 0, "notice-f")
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(foreign["id"], "notice-f");
             assert_eq!(foreign["body"], "Foreign body");
             denied(
-                notice(&pool, "ghost", "author", "grant-author", now, "notice-1").await,
+                notice(&pool, "ghost", "author", "grant-author", now, 0, "notice-1").await,
                 "MEMBERSHIP_REQUIRED",
                 FailureKind::Forbidden,
             );
-            let again = notice(&pool, "company", "author", "grant-author", now, "notice-1")
+            let again = notice(&pool, "company", "author", "grant-author", now, 0, "notice-1")
                 .await
                 .unwrap();
             assert_eq!(again.as_ref(), Some(&got));
@@ -599,7 +645,7 @@ fn notice_read_allowed_denied_missing_and_reread() {
             .execute(pool.raw())
             .await
             .unwrap();
-            let renamed = notice(&pool, "company", "author", "grant-author", now, "notice-1")
+            let renamed = notice(&pool, "company", "author", "grant-author", now, 0, "notice-1")
                 .await
                 .unwrap()
                 .unwrap();

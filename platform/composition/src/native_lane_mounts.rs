@@ -2536,20 +2536,32 @@ pub fn mount(
     );
 
     // Projects: member roster read.
+    let mut project_member_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        project_member_targets.push(crate::project_members::target(
+            holding.host.clone(),
+            holding.registration.slug.clone(),
+            pools[i + 1].clone(),
+            config.account_policy(),
+            Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+            Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_MEMBERS_INVALID")?,
+            ),
+            holding.registration.holding_id.clone(),
+            Arc::new(config.holding_companies(&holding.registration.holding_id)),
+        ));
+    }
     router = router.merge(
         erpx_projects_server::public::project_members_http::project_members_router(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    crate::project_members::target(
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
+            project_member_targets,
         )
         .map_err(|_| "PRIVATE_API_PROJECTS_MEMBERS_INVALID")?,
     );

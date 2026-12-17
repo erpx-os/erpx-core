@@ -5,7 +5,7 @@ use super::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Connection};
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 pub(crate) const MIGRATION_LOCK_KEY: i64 = 714928001;
 
@@ -179,17 +179,50 @@ pub async fn migrate_database(
     }
     result
 }
+
+fn status_from_receipts(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    receipts: &[(String, String)],
+) -> MigrationStatus {
+    let mut applied = 0usize;
+    let mut pending = Vec::new();
+    let mut latest_applied: Option<&str> = None;
+    for file in files {
+        let exact = receipts.iter().any(|(name, checksum)| {
+            name == &file.name
+                && (checksum == &file.checksum || allowed_predecessor(track, file, checksum))
+        });
+        if exact {
+            applied += 1;
+            if latest_applied.is_none_or(|latest| file.name.as_str() > latest) {
+                latest_applied = Some(file.name.as_str());
+            }
+        } else {
+            pending.push(file.name.clone());
+        }
+    }
+    pending.sort();
+    MigrationStatus {
+        track,
+        applied,
+        pending,
+        latest_applied: latest_applied.map(str::to_owned),
+    }
+}
 pub async fn inspect_migrations(
     pool: &DatabasePool,
     track: MigrationTrack,
     files: &[MigrationFile],
 ) -> Result<MigrationStatus, PersistenceError> {
-    let names: Vec<String> =
-        match sqlx::query_scalar("SELECT name FROM erpx_migration_receipts() ORDER BY name")
-            .fetch_all(pool.raw())
-            .await
+    let receipts: Vec<(String, String)> =
+        match sqlx::query_as::<sqlx::Postgres, (String, String)>(
+            "SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name",
+        )
+        .fetch_all(pool.raw())
+        .await
         {
-            Ok(names) => names,
+            Ok(receipts) => receipts,
             Err(error) => {
                 let error = PersistenceError::from(error);
                 if !matches!(error.sql_state(), Some("42P01" | "42883")) {
@@ -206,17 +239,89 @@ pub async fn inspect_migrations(
                 Vec::new()
             }
         };
-    let applied: BTreeSet<_> = names.iter().collect();
-    let mut pending: Vec<_> = files
-        .iter()
-        .filter(|f| !applied.contains(&f.name))
-        .map(|f| f.name.clone())
-        .collect();
-    pending.sort();
-    Ok(MigrationStatus {
-        track,
-        applied: names.len(),
-        pending,
-        latest_applied: names.last().cloned(),
-    })
+    Ok(status_from_receipts(track, files, &receipts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str) -> MigrationFile {
+        MigrationFile::from_sql(name, format!("-- {name}
+")).unwrap()
+    }
+
+    fn receipt(file: &MigrationFile) -> (String, String) {
+        (file.name.clone(), file.checksum.clone())
+    }
+
+    #[test]
+    fn exact_receipts_only_count_toward_the_track() {
+        let first = file("0001_baseline.sql");
+        let second = file("0002_next.sql");
+        let status = status_from_receipts(
+            MigrationTrack::ControlRead,
+            &[first.clone(), second.clone()],
+            &[
+                receipt(&first),
+                ("0002_next.sql".to_owned(), "0".repeat(64)),
+                ("9999_stray.sql".to_owned(), "1".repeat(64)),
+            ],
+        );
+        assert_eq!(status.applied, 1);
+        assert_eq!(status.pending, vec!["0002_next.sql".to_owned()]);
+        assert_eq!(status.latest_applied.as_deref(), Some("0001_baseline.sql"));
+    }
+
+    #[test]
+    fn same_name_different_checksum_is_pending_not_applied() {
+        let read_baseline = file("0001_baseline.sql");
+        let status = status_from_receipts(
+            MigrationTrack::ControlRead,
+            &[read_baseline],
+            &[("0001_baseline.sql".to_owned(), "f".repeat(64))],
+        );
+        assert_eq!(status.applied, 0);
+        assert_eq!(status.pending, vec!["0001_baseline.sql".to_owned()]);
+        assert_eq!(status.latest_applied, None);
+    }
+
+    #[test]
+    fn allowed_predecessor_counts_as_applied() {
+        let predecessor = MigrationFile {
+            name: "0041_leave_self_service.sql".to_owned(),
+            sql: String::new(),
+            checksum: "0b964e468801e0d410cbcce5e1b8f5d3c4cc85d095d51ec38feaa0d6844e007e"
+                .to_owned(),
+        };
+        let status = status_from_receipts(
+            MigrationTrack::HoldingWrite,
+            &[predecessor],
+            &[(
+                "0041_leave_self_service.sql".to_owned(),
+                "fb926c55f087b296c11f0f3356a32c2473bd3c56ea13834f25f186564da9038a".to_owned(),
+            )],
+        );
+        assert_eq!(status.applied, 1);
+        assert!(status.pending.is_empty());
+        assert_eq!(
+            status.latest_applied.as_deref(),
+            Some("0041_leave_self_service.sql")
+        );
+    }
+
+    #[test]
+    fn stray_receipts_never_inflate_applied() {
+        let only = file("0001_baseline.sql");
+        let mut receipts = vec![receipt(&only)];
+        for index in 0..50 {
+            receipts.push((format!("{index:04}_stray.sql"), "a".repeat(64)));
+        }
+        let status = status_from_receipts(MigrationTrack::Control, &[only], &receipts);
+        assert_eq!(status.applied, 1);
+        let empty = status_from_receipts(MigrationTrack::Control, &[file("0001_baseline.sql")], &[]);
+        assert_eq!(empty.applied, 0);
+        assert_eq!(empty.pending, vec!["0001_baseline.sql".to_owned()]);
+        assert_eq!(empty.latest_applied, None);
+    }
 }

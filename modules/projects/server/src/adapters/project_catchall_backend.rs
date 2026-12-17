@@ -62,7 +62,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 /// Operations staff-tasks read for the detail assembly, supplied by
 /// composition. Returns the assembled TS `listTasks` JSON array value.
@@ -117,7 +116,6 @@ fn unique_header(
 }
 
 /// Same bounded context rule as the sibling read/members transports: one
-/// unambiguous, identifier-shaped Company/user header pair.
 fn required_context(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
     let value = unique_header(headers, name)?
         .filter(|value| RecordId::new(*value).is_ok())
@@ -126,10 +124,7 @@ fn required_context(headers: &HeaderMap, name: HeaderName) -> Result<String, Bus
 }
 
 fn context(headers: &HeaderMap) -> Result<(String, String), BusinessError> {
-    Ok((
-        required_context(headers, CONTEXT_COMPANY)?,
-        required_context(headers, CONTEXT_USER)?,
-    ))
+    Ok((required_context(headers, CONTEXT_COMPANY)?, String::new()))
 }
 
 fn value<T: serde::Serialize>(input: &T) -> Result<Value, BusinessError> {
@@ -386,9 +381,12 @@ mod tests {
 
         fn read_project<'a>(
             &'a self,
-            _request: ProjectReadHttpRequest<'a>,
+            request: ProjectReadHttpRequest<'a>,
         ) -> ProjectReadHttpFuture<'a, ProjectRow> {
-            self.log.lock().unwrap().push("read_project".into());
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("read_project:{}", request.user));
             let fail = self.fail_project;
             Box::pin(async move {
                 if fail {
@@ -418,9 +416,12 @@ mod tests {
     impl ProjectMemberHttpBackend for FakeMembers {
         fn read<'a>(
             &'a self,
-            _request: ProjectMemberHttpRequest<'a>,
+            request: ProjectMemberHttpRequest<'a>,
         ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
-            self.log.lock().unwrap().push("members".into());
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("members:{}", request.user));
             Box::pin(async move {
                 Ok(vec![
                     ProjectMemberRow {
@@ -685,7 +686,30 @@ mod tests {
         assert_eq!(value["tasks"][0]["id"], "task-1");
         assert_eq!(
             log.lock().unwrap().as_slice(),
-            ["read_project", "members", "tasks"]
+            ["read_project:", "members:", "tasks"]
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_without_user_header_still_delegates_with_empty_user() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend(&log, false);
+        let mut ui_headers = HeaderMap::new();
+        ui_headers.insert(
+            "x-erpx-context-company",
+            HeaderValue::from_static("company-1"),
+        );
+        let value = backend
+            .read(read_request(
+                &ui_headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(value["project"]["id"], "project-1");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks"]
         );
     }
 
@@ -702,7 +726,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "PROJECT_NOT_FOUND");
-        assert_eq!(log.lock().unwrap().as_slice(), ["read_project"]);
+        assert_eq!(log.lock().unwrap().as_slice(), ["read_project:"]);
     }
 
     #[tokio::test]

@@ -127,9 +127,13 @@ use erpx_identity_access_server::public::{
     command_metadata::project_queued_command_iam, work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::{
-    foundation_router, foundation_router_without_ready,
+    BillingEvidence, ClientSchema, EnvHealthSource, HealthSource, JobsHeartbeat, PoolSchemaTrack,
+    PreviewRaw, ScannerRaw, foundation_router, foundation_router_with_health,
+    foundation_router_without_ready, foundation_router_without_ready_with_health,
+    pool_billing_evidence, pool_client_schema, pool_jobs_heartbeat, pool_pending_holdings,
     postgres::{
-        DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, MigrationTrack, PgRequestLease,
+        DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, MigrationFile, MigrationTrack,
+        PgRequestLease,
         PgTransactionError, PgUnitOfWork, PoolLimits, TransactionOptions, WorkerAttestationRequest,
         attest_worker_database, load_migrations, migrate_database,
         verify_current_migration_inventory,
@@ -1196,6 +1200,7 @@ pub(crate) struct HoldingConfiguration {
 /// exposes database credentials, key material, cookies or private file contents.
 pub struct DevelopmentApiConfiguration {
     profile: Profile,
+    local_health: bool,
     environment: String,
     listen: SocketAddr,
     policy: Arc<AccountPolicy>,
@@ -1316,6 +1321,16 @@ impl DevelopmentApiConfiguration {
                 .and_then(|companies| companies.iter().next())
                 .map(|company| company.as_str().to_owned())
         })
+    }
+
+    pub(crate) fn holding_companies(
+        &self,
+        holding: &HoldingId,
+    ) -> std::collections::BTreeSet<CompanyId> {
+        self.operations_companies
+            .get(holding)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 impl fmt::Debug for DevelopmentApiConfiguration {
@@ -2967,6 +2982,7 @@ impl DevelopmentApiConfiguration {
             commercial_package_grants,
             account_security_keys,
             directory,
+            local_health: false,
             installation: None,
         })
     }
@@ -3028,6 +3044,10 @@ struct LocalConfigurationDocument {
     database: LocalDatabaseDocument,
     holding_database: LocalDatabaseDocument,
     #[serde(default)]
+    control_read_database: Option<LocalDatabaseDocument>,
+    #[serde(default)]
+    holding_read_database: Option<LocalDatabaseDocument>,
+    #[serde(default)]
     database_port: Option<u16>,
     #[serde(default)]
     lan_sharing: bool,
@@ -3070,6 +3090,8 @@ pub struct LocalApiConfiguration {
     database_port: u16,
     database: RuntimeDatabase,
     holding_database: RuntimeDatabase,
+    control_read_database: Option<RuntimeDatabase>,
+    holding_read_database: Option<RuntimeDatabase>,
     lan: Option<LocalLanConfiguration>,
     installation: Option<LocalInstallationIdentity>,
 }
@@ -3152,14 +3174,38 @@ impl LocalApiConfiguration {
         }
         let database = local_database(&doc.database.url, database_port)?;
         let holding_database = local_database(&doc.holding_database.url, database_port)?;
-        let control_name = url::Url::parse(&doc.database.url)
-            .map(|url| url.path().trim_matches('/').to_owned())
-            .unwrap_or_default();
-        let holding_name = url::Url::parse(&doc.holding_database.url)
-            .map(|url| url.path().trim_matches('/').to_owned())
-            .unwrap_or_default();
-        if !control_name.is_empty() && control_name == holding_name {
-            return Err("LOCAL_DATABASES_MUST_BE_DISTINCT");
+        let control_read_database = doc
+            .control_read_database
+            .as_ref()
+            .map(|document| local_database(&document.url, database_port))
+            .transpose()?;
+        let holding_read_database = doc
+            .holding_read_database
+            .as_ref()
+            .map(|document| local_database(&document.url, database_port))
+            .transpose()?;
+        let mut names = BTreeSet::new();
+        for url in [
+            doc.database.url.as_str(),
+            doc.holding_database.url.as_str(),
+            doc.control_read_database
+                .as_ref()
+                .map(|document| document.url.as_str())
+                .unwrap_or_default(),
+            doc.holding_read_database
+                .as_ref()
+                .map(|document| document.url.as_str())
+                .unwrap_or_default(),
+        ] {
+            if url.is_empty() {
+                continue;
+            }
+            let name = url::Url::parse(url)
+                .map(|url| url.path().trim_matches('/').to_owned())
+                .unwrap_or_default();
+            if !name.is_empty() && !names.insert(name) {
+                return Err("LOCAL_DATABASES_MUST_BE_DISTINCT");
+            }
         }
         let lan = if doc.lan_sharing {
             let (lan_listen, lan_tls_cert, lan_tls_key) = match (
@@ -3201,6 +3247,8 @@ impl LocalApiConfiguration {
             database_port,
             database,
             holding_database,
+            control_read_database,
+            holding_read_database,
             lan,
             installation: None,
         })
@@ -3591,6 +3639,7 @@ impl LocalApiConfiguration {
         );
         Ok(DevelopmentApiConfiguration {
             profile: Profile::Development,
+            local_health: true,
             environment: "development".to_owned(),
             #[cfg(feature = "files-scan-worker")]
             field_files_providers: None,
@@ -3607,12 +3656,12 @@ impl LocalApiConfiguration {
             request_timeout: Duration::from_millis(5000),
             holdings_registry,
             control: self.database,
-            control_read: None,
+            control_read: self.control_read_database,
             holdings: vec![HoldingConfiguration {
                 host: LOCAL_HOLDING_HOST.to_owned(),
                 registration,
                 database: self.holding_database,
-                read_database: None,
+                read_database: self.holding_read_database,
                 projection_database: None,
             }],
             products: Vec::new(),
@@ -3685,10 +3734,17 @@ async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result
         max_connections: 1,
         acquire_timeout: Duration::from_secs(5),
     };
-    for (database, track) in [
+    let mut migrations = vec![
         (&configuration.database, MigrationTrack::Control),
         (&configuration.holding_database, MigrationTrack::HoldingWrite),
-    ] {
+    ];
+    if let Some(database) = &configuration.control_read_database {
+        migrations.push((database, MigrationTrack::ControlRead));
+    }
+    if let Some(database) = &configuration.holding_read_database {
+        migrations.push((database, MigrationTrack::HoldingRead));
+    }
+    for (database, track) in migrations {
         let pool = database
             .connect(limits)
             .await
@@ -3703,6 +3759,103 @@ async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result
         result?;
     }
     Ok(())
+}
+
+struct LocalHealthSource {
+    env: EnvHealthSource,
+    control: DatabasePool,
+    holding_writes: Vec<DatabasePool>,
+    control_read: Option<DatabasePool>,
+    holding_reads: Vec<DatabasePool>,
+    control_database: Option<String>,
+    holding_databases: Vec<Option<String>>,
+    control_read_database: Option<String>,
+    holding_read_databases: Vec<Option<String>>,
+    control_files: Arc<Vec<MigrationFile>>,
+    control_read_files: Arc<Vec<MigrationFile>>,
+    holding_write_files: Arc<Vec<MigrationFile>>,
+    holding_read_files: Arc<Vec<MigrationFile>>,
+}
+
+impl HealthSource for LocalHealthSource {
+    fn enabled(&self) -> bool {
+        self.env.enabled()
+    }
+    fn upload_frozen(&self) -> bool {
+        self.env.upload_frozen()
+    }
+    fn expected_clamav_version(&self) -> String {
+        self.env.expected_clamav_version()
+    }
+    fn app_probes(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ScannerRaw, PreviewRaw)> + Send + '_>>
+    {
+        self.env.app_probes()
+    }
+    fn billing_evidence(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<BillingEvidence, ()>> + Send + '_>>
+    {
+        let control = self.control.clone();
+        Box::pin(async move { pool_billing_evidence(&control).await })
+    }
+    fn pending_holdings(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<i64, ()>> + Send + '_>> {
+        let writes = self.holding_writes.clone();
+        Box::pin(async move { pool_pending_holdings(&writes).await })
+    }
+    fn jobs_heartbeat(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>>
+    {
+        let control = self.control.clone();
+        Box::pin(async move { pool_jobs_heartbeat(&control).await })
+    }
+    fn client_schema(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ClientSchema> + Send + '_>> {
+        let control = self.control.clone();
+        let control_database = self.control_database.clone();
+        let control_read = self.control_read.clone();
+        let control_read_database = self.control_read_database.clone();
+        let holding_writes = self.holding_writes.clone();
+        let holding_databases = self.holding_databases.clone();
+        let holding_reads = self.holding_reads.clone();
+        let holding_read_databases = self.holding_read_databases.clone();
+        let control_files = self.control_files.clone();
+        let control_read_files = self.control_read_files.clone();
+        let holding_write_files = self.holding_write_files.clone();
+        let holding_read_files = self.holding_read_files.clone();
+        Box::pin(async move {
+            let tracks = vec![
+                PoolSchemaTrack {
+                    track: MigrationTrack::Control,
+                    files: control_files.as_slice(),
+                    pools: vec![(control, control_database)],
+                },
+                PoolSchemaTrack {
+                    track: MigrationTrack::ControlRead,
+                    files: control_read_files.as_slice(),
+                    pools: control_read
+                        .map(|pool| vec![(pool, control_read_database)])
+                        .unwrap_or_default(),
+                },
+                PoolSchemaTrack {
+                    track: MigrationTrack::HoldingWrite,
+                    files: holding_write_files.as_slice(),
+                    pools: holding_writes.into_iter().zip(holding_databases).collect(),
+                },
+                PoolSchemaTrack {
+                    track: MigrationTrack::HoldingRead,
+                    files: holding_read_files.as_slice(),
+                    pools: holding_reads.into_iter().zip(holding_read_databases).collect(),
+                },
+            ];
+            pool_client_schema(&tracks).await
+        })
+    }
 }
 
 struct LanListener {
@@ -5289,6 +5442,361 @@ fn fa_optional_slug(
 }
 
 #[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct PeopleAccessSources;
+
+#[cfg(feature = "existing-business")]
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for PeopleAccessSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _: &'c mut sqlx::PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct PeopleAccessVerified {
+    company: String,
+    user: String,
+    assignment: String,
+    permissions: Vec<String>,
+    scope_kind: String,
+    scope_node: Option<String>,
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_ACCESS_UNAVAILABLE",
+        "The native People Payroll access service is unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_ACCESS_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_error(error: BusinessError) -> Response {
+    (
+        people_access_status(error.kind),
+        Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "existing-business")]
+struct PeopleAccessGate {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+impl PeopleAccessGate {
+    fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        holding: HoldingId,
+        company: CompanyId,
+    ) -> Self {
+        Self {
+            authorizer,
+            policy,
+            scopes,
+            holding,
+            company,
+        }
+    }
+
+    async fn mint(
+        &self,
+        host: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<PeopleAccessVerified, BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(people_access_not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        let workspace = HoldingWorkspaceRequest {
+            company_id: self.company.clone(),
+            branch_slug: branch,
+            department_slug: department,
+            expected: None,
+            mutation: false,
+        };
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                inbound.into_proof(),
+                move || Ok(workspace),
+                WorkAuthorizationRequest {
+                    permission: "iam.read".into(),
+                    module: Some("iam".to_owned()),
+                    destination: "iam".to_owned(),
+                    api: true,
+                },
+                PeopleAccessSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(PgTransactionError::Business(people_access_scope()));
+                        }
+                        current.require_permission("iam.read")?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        Ok(PeopleAccessVerified {
+                            company: workspace.company_id.as_str().to_owned(),
+                            user: current.user_id().as_str().to_owned(),
+                            assignment: assignment.id.as_str().to_owned(),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            scope_kind: match assignment.scope_kind {
+                                WorkScopeKind::Holding => "holding",
+                                WorkScopeKind::Branch => "branch",
+                                WorkScopeKind::Department => "department",
+                            }
+                            .to_owned(),
+                            scope_node: assignment
+                                .scope_node_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                        })
+                    })
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => people_access_unavailable(),
+            })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn people_access_slug(path: &str) -> Option<String> {
+    let mut parts = path.split('/');
+    if parts.next() != Some("")
+        || parts.next() != Some("api")
+        || parts.next() != Some("v1")
+        || parts.next() != Some("holdings")
+    {
+        return None;
+    }
+    let slug = parts.next().filter(|value| !value.is_empty())?.to_owned();
+    if parts.next() != Some("people") || parts.next() != Some("access") {
+        return None;
+    }
+    let tail: Vec<&str> = parts.collect();
+    let gated = matches!(tail.as_slice(), ["tree"] | ["entries"] | ["compare"])
+        || match tail.as_slice() {
+            ["objects", id] => !id.is_empty(),
+            _ => false,
+        };
+    gated.then_some(slug)
+}
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_COMPANY: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-company");
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_USER: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-user");
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_ASSIGNMENT: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-assignment");
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_PERMISSIONS: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-permissions");
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_SCOPE_KIND: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-scope-kind");
+
+#[cfg(feature = "existing-business")]
+const PEOPLE_ACCESS_SCOPE_NODE: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-scope-node");
+
+#[cfg(feature = "existing-business")]
+fn people_access_stamp(
+    headers: &mut axum::http::HeaderMap,
+    verified: &PeopleAccessVerified,
+) -> Result<(), BusinessError> {
+    for name in [
+        PEOPLE_ACCESS_COMPANY,
+        PEOPLE_ACCESS_USER,
+        PEOPLE_ACCESS_ASSIGNMENT,
+        PEOPLE_ACCESS_PERMISSIONS,
+        PEOPLE_ACCESS_SCOPE_KIND,
+        PEOPLE_ACCESS_SCOPE_NODE,
+    ] {
+        headers.remove(name);
+    }
+    let mut insert =
+        |name: axum::http::HeaderName, value: &str| -> Result<(), BusinessError> {
+            let value =
+                HeaderValue::try_from(value).map_err(|_| people_access_unavailable())?;
+            headers.insert(name, value);
+            Ok(())
+        };
+    insert(PEOPLE_ACCESS_COMPANY, &verified.company)?;
+    insert(PEOPLE_ACCESS_USER, &verified.user)?;
+    insert(PEOPLE_ACCESS_ASSIGNMENT, &verified.assignment)?;
+    if !verified.permissions.is_empty() {
+        insert(PEOPLE_ACCESS_PERMISSIONS, &verified.permissions.join(","))?;
+    }
+    insert(PEOPLE_ACCESS_SCOPE_KIND, &verified.scope_kind)?;
+    if let Some(node) = &verified.scope_node {
+        insert(PEOPLE_ACCESS_SCOPE_NODE, node)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+type PeopleAccessGates = Arc<BTreeMap<(String, String), Arc<PeopleAccessGate>>>;
+
+#[cfg(feature = "existing-business")]
+async fn people_access_gate(
+    State(gates): State<PeopleAccessGates>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(slug) = people_access_slug(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Some(host) = fa_header_str(request.headers(), "host")
+        .filter(|value| !value.is_empty() && value.len() <= 253)
+        .map(str::to_owned)
+    else {
+        return people_access_error(people_access_not_found());
+    };
+    let Some(gate) = gates.get(&(host.clone(), slug)).cloned() else {
+        return people_access_error(people_access_not_found());
+    };
+    let verified = match gate.mint(&host, request.headers()).await {
+        Ok(verified) => verified,
+        Err(error) => return people_access_error(error),
+    };
+    if let Err(error) = people_access_stamp(request.headers_mut(), &verified) {
+        return people_access_error(error);
+    }
+    next.run(request).await
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod people_access_gate_tests {
+    use super::*;
+
+    #[test]
+    fn gated_subpaths_only() {
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/tree").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/entries").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/objects/person:p-1")
+                .as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/compare").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(people_access_slug("/api/v1/holdings/acme/people/access"), None);
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/management"),
+            None
+        );
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/objects/"),
+            None
+        );
+        assert_eq!(
+            people_access_slug("/api/v1/holdings/acme/people/access/objects/a/b"),
+            None
+        );
+        assert_eq!(people_access_slug("/api/v1/holdings/acme/iam/assignments"), None);
+    }
+
+    #[test]
+    fn stamp_replaces_forged_headers() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(PEOPLE_ACCESS_PERMISSIONS, HeaderValue::from_static("iam.read"));
+        headers.insert(PEOPLE_ACCESS_USER, HeaderValue::from_static("forged-user"));
+        let verified = PeopleAccessVerified {
+            company: "co-1".to_owned(),
+            user: "u-1".to_owned(),
+            assignment: "a-1".to_owned(),
+            permissions: vec!["people.read".to_owned()],
+            scope_kind: "holding".to_owned(),
+            scope_node: None,
+        };
+        people_access_stamp(&mut headers, &verified).unwrap();
+        assert_eq!(
+            headers
+                .get(PEOPLE_ACCESS_PERMISSIONS)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "people.read"
+        );
+        assert_eq!(
+            headers.get(PEOPLE_ACCESS_USER).unwrap().to_str().unwrap(),
+            "u-1"
+        );
+        assert_eq!(
+            headers.get(PEOPLE_ACCESS_COMPANY).unwrap().to_str().unwrap(),
+            "co-1"
+        );
+        assert_eq!(headers.get_all(PEOPLE_ACCESS_USER).iter().count(), 1);
+        assert!(headers.get(PEOPLE_ACCESS_SCOPE_NODE).is_none());
+    }
+}
+
+#[cfg(feature = "existing-business")]
 struct FinancialAssetsSessionSource {
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,
@@ -6315,6 +6823,26 @@ async fn assemble_checked(
             .await
             .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     }
+    if config.local_health {
+        if let Some(pool) = control_read {
+            let files = load_migrations(&root, MigrationTrack::ControlRead)
+                .await
+                .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+            verify_current_migration_inventory(pool, MigrationTrack::ControlRead, &files)
+                .await
+                .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
+        }
+        if !holding_reads.is_empty() {
+            let files = load_migrations(&root, MigrationTrack::HoldingRead)
+                .await
+                .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+            for pool in holding_reads.values() {
+                verify_current_migration_inventory(pool, MigrationTrack::HoldingRead, &files)
+                    .await
+                    .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
+            }
+        }
+    }
     let registry = config.holdings_registry.clone();
     PgRequestLease::new(pools[0].clone())
         .run(move |c| {
@@ -6398,7 +6926,67 @@ async fn assemble_checked(
     // With an operator data dir, native operator readiness owns public
     // /api/ready; the foundation migration probe must not also register it
     // (axum merge panics on the duplicate method route).
-    let mut router = (if operator_data_dir.is_some() {
+    let mut router = (if config.local_health {
+        let control_read_files = load_migrations(&root, MigrationTrack::ControlRead)
+            .await
+            .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+        let holding_read_files = load_migrations(&root, MigrationTrack::HoldingRead)
+            .await
+            .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+        let holding_databases = config
+            .holdings
+            .iter()
+            .map(|holding| {
+                holding
+                    .database
+                    .durable_identity()
+                    .map(|(database, _)| database.clone())
+            })
+            .collect::<Vec<_>>();
+        let (holding_read_pools, holding_read_databases): (
+            Vec<DatabasePool>,
+            Vec<Option<String>>,
+        ) = config
+            .holdings
+            .iter()
+            .filter_map(|holding| {
+                let pool = holding_reads.get(&holding.registration.slug)?;
+                let name = holding
+                    .read_database
+                    .as_ref()
+                    .and_then(|database| database.durable_identity())
+                    .map(|(database, _)| database.clone());
+                Some((pool.clone(), name))
+            })
+            .unzip();
+        let source = LocalHealthSource {
+            env: EnvHealthSource::default(),
+            control: pools[0].clone(),
+            holding_writes: pools[1..].to_vec(),
+            control_read: control_read.cloned(),
+            holding_reads: holding_read_pools,
+            control_database: config
+                .control
+                .durable_identity()
+                .map(|(database, _)| database.clone()),
+            holding_databases,
+            control_read_database: config
+                .control_read
+                .as_ref()
+                .and_then(|database| database.durable_identity())
+                .map(|(database, _)| database.clone()),
+            holding_read_databases,
+            control_files: Arc::new(control_files.clone()),
+            control_read_files: Arc::new(control_read_files),
+            holding_write_files: Arc::new(holding_files.clone()),
+            holding_read_files: Arc::new(holding_read_files),
+        };
+        if operator_data_dir.is_some() {
+            foundation_router_without_ready_with_health(source)
+        } else {
+            foundation_router_with_health(source)
+        }
+    } else if operator_data_dir.is_some() {
         foundation_router_without_ready()
     } else {
         foundation_router()
@@ -11245,6 +11833,17 @@ async fn assemble_checked(
                 ));
                 #[cfg(feature = "existing-business")]
                 {
+                    let project_read_authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                    );
                     let project_read_backend: Arc<
                         dyn erpx_projects_server::public::project_read_http::ProjectReadHttpBackend,
                     > = Arc::new(crate::project_read::ProjectReadBackend::new(
@@ -11254,6 +11853,10 @@ async fn assemble_checked(
                         catalogue.clone(),
                         crate::projects::project_actuals_purchase_mode()
                             .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        project_read_authorizer.clone(),
+                        company.clone(),
                     ));
                     project_read_targets.push(
                         erpx_projects_server::public::project_read_http::ProjectReadHttpTarget {
@@ -11284,7 +11887,14 @@ async fn assemble_checked(
                                     inner: Arc::new(
                                         erpx_projects_server::public::project_catchall_backend::DelegatingProjectsCatchallBackend {
                                             read: project_read_backend,
-                                            members: Arc::new(crate::project_members::ProjectMemberBackend::new(pools[i + 1].clone())),
+                                            members: Arc::new(crate::project_members::ProjectMemberBackend::new(
+                                                pools[i + 1].clone(),
+                                                config.policy.clone(),
+                                                Arc::new(FinanceJournalReadScopeHeaders),
+                                                project_read_authorizer.clone(),
+                                                holding.registration.holding_id.clone(),
+                                                Arc::new(std::collections::BTreeSet::from([company.clone()])),
+                                            )),
                                             save: projects_backend.clone(),
                                             milestones: projects_backend.clone(),
                                             actuals: projects_backend.clone(),
@@ -13016,6 +13626,13 @@ async fn assemble_checked(
                             ),
                         },
                     ),
+                    std::sync::Arc::new(PeopleAccessGate::new(
+                        authorizer.clone(),
+                        config.policy.clone(),
+                        std::sync::Arc::new(FinanceJournalReadScopeHeaders),
+                        holding.registration.holding_id.clone(),
+                        company.clone(),
+                    )),
                 ));
                 people_payroll_native_companies
                     .insert(company.as_str().to_owned(), pools[i + 1].clone());
@@ -19331,13 +19948,38 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )),
             );
         }
+        #[cfg(feature = "existing-business")]
         if !people_access_targets.is_empty() {
+            let mut targets = Vec::new();
+            let mut gates = BTreeMap::new();
+            for (target, ports, gate) in people_access_targets {
+                if gates
+                    .insert((target.host.clone(), target.holding_slug.clone()), gate)
+                    .is_some()
+                {
+                    return Err("PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID");
+                }
+                targets.push((target, ports));
+            }
             router = router.merge(
                 erpx_people_payroll_server::public::native_r3_people_access::router_without_base(
-                    people_access_targets,
+                    targets,
                 )
-                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?
+                .layer(middleware::from_fn_with_state(
+                    Arc::new(gates),
+                    people_access_gate,
+                )),
             );
+        }
+        #[cfg(not(feature = "existing-business"))]
+        if !people_access_targets.is_empty() {
+            let _targets: Vec<(
+                erpx_people_payroll_server::public::native_r3_people_access::AccessTarget,
+                std::sync::Arc<
+                    erpx_people_payroll_server::public::native_r3_people_access::AccessPorts,
+                >,
+            )> = people_access_targets;
         }
         if !people_evaluation_targets.is_empty() {
             router = router.merge(
@@ -28625,6 +29267,105 @@ mod local_configuration_tests {
             LocalApiConfiguration::parse(&document.to_string()).err(),
             Some("LOCAL_DATABASES_MUST_BE_DISTINCT")
         );
+    }
+
+    fn document4() -> serde_json::Value {
+        let mut document = document();
+        document["controlReadDatabase"] = serde_json::json!({
+            "url": "postgres://erpx_local_control_read_app:synthetic@127.0.0.1:5432/erpx_local_control_read"
+        });
+        document["holdingReadDatabase"] = serde_json::json!({
+            "url": "postgres://erpx_local_holding_read_app:synthetic@127.0.0.1:5432/erpx_local_holding_read"
+        });
+        document
+    }
+
+    #[test]
+    fn legacy_two_database_document_keeps_reads_unwired() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        assert!(parsed.control_read_database.is_none());
+        assert!(parsed.holding_read_database.is_none());
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        assert!(converted.local_health);
+        assert!(converted.control_read.is_none());
+        assert!(converted.holdings[0].read_database.is_none());
+        assert!(converted.holdings[0].projection_database.is_none());
+    }
+
+    #[test]
+    fn four_database_document_wires_read_databases() {
+        let parsed = LocalApiConfiguration::parse(&document4().to_string())
+            .expect("valid four database document");
+        assert!(parsed.control_read_database.is_some());
+        assert!(parsed.holding_read_database.is_some());
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        assert!(converted.local_health);
+        assert!(converted.control_read.is_some());
+        assert!(converted.holdings[0].read_database.is_some());
+        assert!(converted.holdings[0].projection_database.is_none());
+    }
+
+    #[test]
+    fn single_read_database_document_parses() {
+        let mut document = document();
+        document["holdingReadDatabase"] = serde_json::json!({
+            "url": "postgres://erpx_local_holding_read_app:synthetic@127.0.0.1:5432/erpx_local_holding_read"
+        });
+        let parsed =
+            LocalApiConfiguration::parse(&document.to_string()).expect("valid single read");
+        assert!(parsed.control_read_database.is_none());
+        assert!(parsed.holding_read_database.is_some());
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        assert!(converted.control_read.is_none());
+        assert!(converted.holdings[0].read_database.is_some());
+    }
+
+    #[test]
+    fn read_database_aliases_are_rejected() {
+        for (field, source) in [
+            ("controlReadDatabase", "database"),
+            ("controlReadDatabase", "holdingDatabase"),
+            ("holdingReadDatabase", "holdingDatabase"),
+            ("holdingReadDatabase", "database"),
+        ] {
+            let mut document = document4();
+            document[field] = document[source].clone();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("LOCAL_DATABASES_MUST_BE_DISTINCT"),
+                "{field}={source}"
+            );
+        }
+        let mut document = document4();
+        document["holdingReadDatabase"] = document["controlReadDatabase"].clone();
+        assert_eq!(
+            LocalApiConfiguration::parse(&document.to_string()).err(),
+            Some("LOCAL_DATABASES_MUST_BE_DISTINCT")
+        );
+    }
+
+    #[test]
+    fn read_database_urls_use_exact_local_guard() {
+        for url in [
+            "postgres://erpx_local_control_read_app:synthetic@127.0.0.1:5432/erpx_dev_control_read",
+            "postgres://other_app:synthetic@127.0.0.1:5432/erpx_local_control_read",
+            "postgres://erpx_local_control_read_app:synthetic@127.0.0.1:5433/erpx_local_control_read",
+        ] {
+            let mut document = document4();
+            document["controlReadDatabase"]["url"] = url.into();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("EXACT_LOCAL_DATABASE_REQUIRED"),
+                "{url}"
+            );
+        }
     }
 
     #[test]

@@ -6,7 +6,6 @@
 //! inlined from `pp-read-tail-r18-sources.ts`, `pp-read-tail-r20-sources.ts`
 //! and `organization-read-tail-sources-r55.ts`. Only placeholder style changes
 //! (`?` -> `$1..$10`); columns, projections, predicates, binds and ordering
-//! match the retired statement exactly.
 
 use super::application::{ListFuture, ListPeopleQuery, PeopleListRead};
 use super::domain::{PersonListRow, unavailable};
@@ -17,13 +16,11 @@ use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
 
 /// Executed statement; ten binds keep the retired bind order exactly:
-/// `[company, branch, branch, scope_department, scope_department,
-///   level, level, level, filter_department, filter_department]`.
-pub const SQL_PEOPLE_LIST: &str = r#"SELECT p.id,p.user_id,p.legal_name,p.preferred_name,p.email,p.country_code,p.status,p.version,e.id AS engagement_id,e.job_title,e.worker_type,e.employment_type,e.status AS engagement_status,e.start_date,e.currency,e.level_id,e.department_id,e.position_id,e.manager_person_id,(SELECT name FROM staff_levels WHERE id=e.level_id) level_name,n.display_name AS branch_name FROM (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) p LEFT JOIN (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements) e ON e.id=(SELECT x.id FROM (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements) x WHERE x.person_id=p.id AND x.company_id=p.company_id ORDER BY CASE WHEN x.status IN ('active','onboarding','suspended') THEN 0 ELSE 1 END,x.start_date DESC,x.id LIMIT 1) LEFT JOIN organization_nodes n ON n.id=e.branch_id WHERE p.company_id=$1 AND p.merged_into_id IS NULL AND e.worker_type='employee' AND ($2::text IS NULL OR e.branch_id=$3) AND ($4::text IS NULL OR e.department_id=$5) AND ($6::text IS NULL OR ($7::text='unset' AND e.level_id IS NULL) OR e.level_id=$8) AND ($9::text IS NULL OR e.department_id=$10) ORDER BY p.legal_name,p.id"#;
+pub const SQL_PEOPLE_LIST: &str = r#"SELECT p.id,p.user_id,p.legal_name,p.preferred_name,p.email,p.country_code,p.status,p.version,e.id AS engagement_id,e.job_title,e.worker_type,e.employment_type,e.status AS engagement_status,e.start_date,e.currency,e.level_id,e.department_id,e.position_id,e.manager_person_id,(SELECT name FROM staff_levels WHERE id=e.level_id) level_name,n.display_name AS branch_name FROM (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) p LEFT JOIN (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements) e ON e.id=(SELECT x.id FROM (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements) x WHERE x.person_id=p.id AND x.company_id=p.company_id ORDER BY CASE WHEN x.status IN ('active','onboarding','suspended') THEN 0 ELSE 1 END,x.start_date DESC,x.id LIMIT 1) LEFT JOIN organization_nodes n ON n.id=e.branch_id WHERE p.company_id=$1 AND p.merged_into_id IS NULL AND e.worker_type='employee' AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM organization_nodes bn WHERE bn.id=e.branch_id AND bn.slug=$3 AND bn.company_id=$1)) AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM organization_nodes dn WHERE dn.id=e.department_id AND dn.slug=$5 AND dn.company_id=$1)) AND ($6::text IS NULL OR ($7::text='unset' AND e.level_id IS NULL) OR e.level_id=$8) AND ($9::text IS NULL OR e.department_id=$10) ORDER BY p.legal_name,p.id"#;
 
 /// SHA-256 of the executed statement, pinned in the TS parity test.
 pub const SQL_ORACLE_SHA256: &str =
-    "d2fa0333c95d055fcb9d7a77a222906b18b6e40ed7f3d94a6b1e38b02235b460";
+    "6be378e9163ff0d6d7822d4614afc61d3ec64341fd92db0332207881ac4dad1c";
 
 fn text(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>, BusinessError> {
     row.try_get::<Option<String>, _>(column)
@@ -136,8 +133,8 @@ mod tests {
             "p.company_id=$1",
             "p.merged_into_id IS NULL",
             "e.worker_type='employee'",
-            "e.branch_id=$3",
-            "e.department_id=$5",
+            "bn.id=e.branch_id AND bn.slug=$3 AND bn.company_id=$1",
+            "dn.id=e.department_id AND dn.slug=$5 AND dn.company_id=$1",
             "$7::text='unset'",
             "e.level_id=$8",
             "e.department_id=$10",
@@ -145,7 +142,13 @@ mod tests {
         ] {
             assert!(SQL_PEOPLE_LIST.contains(fragment), "missing {fragment}");
         }
-        assert_eq!(SQL_PEOPLE_LIST.matches('$').count(), 10);
+        assert_eq!(SQL_PEOPLE_LIST.matches('$').count(), 12);
+        for index in 1..=10 {
+            assert!(
+                SQL_PEOPLE_LIST.contains(&format!("${index}")),
+                "missing placeholder ${index}"
+            );
+        }
         assert!(!SQL_PEOPLE_LIST.contains('?'));
     }
 

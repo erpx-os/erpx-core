@@ -16,6 +16,8 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, sync::Arc};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
 
@@ -95,6 +97,10 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     first
         .map(|value| value.to_str().map_err(|_| invalid()))
         .transpose()
+}
+
+fn legacy_scope_present(headers: &HeaderMap, name: HeaderName) -> bool {
+    !matches!(unique_header(headers, name), Ok(None))
 }
 
 /// Only the two query keys the retired route read are accepted. A duplicate
@@ -187,13 +193,20 @@ async fn people(
         Ok(Some(value)) if valid_id(value) => value.to_owned(),
         _ => return error_response(invalid()),
     };
-    let branch = match unique_header(&headers, CONTEXT_BRANCH) {
-        Ok(value) => value.filter(|value| !value.is_empty()).map(str::to_owned),
-        Err(error) => return error_response(error),
+    if legacy_scope_present(&headers, CONTEXT_BRANCH)
+        || legacy_scope_present(&headers, CONTEXT_DEPARTMENT)
+    {
+        return error_response(invalid());
+    }
+    let branch = match unique_header(&headers, WORKSPACE_BRANCH) {
+        Ok(Some(value)) if valid_slug(value) => Some(value.to_owned()),
+        Ok(None) => None,
+        _ => return error_response(invalid()),
     };
-    let department = match unique_header(&headers, CONTEXT_DEPARTMENT) {
-        Ok(value) => value.filter(|value| !value.is_empty()).map(str::to_owned),
-        Err(error) => return error_response(error),
+    let department = match unique_header(&headers, WORKSPACE_DEPARTMENT) {
+        Ok(Some(value)) if valid_slug(value) => Some(value.to_owned()),
+        Ok(None) => None,
+        _ => return error_response(invalid()),
     };
     let raw = request.uri().query();
     let level = match query_value(raw, "levelId") {
@@ -330,8 +343,8 @@ mod tests {
         let get = |host: &str, slug: &str, company: &str, query: &str| {
             format!(
                 "GET /api/v1/holdings/{slug}/people-payroll/people-list{query} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
-                 x-erpx-context-company: {company}\r\nx-erpx-context-branch: branch-1\r\n\
-                 x-erpx-context-department: dept-1\r\n\r\n"
+                 x-erpx-context-company: {company}\r\nx-erpx-workspace-branch: bangkok-branch\r\n\
+                 x-erpx-workspace-department: engineering\r\n\r\n"
             )
         };
         let ok = http(
@@ -348,8 +361,8 @@ mod tests {
         assert_eq!(ok.1["data"][0]["id"], json!("person-1"));
         let bound = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(bound.company, "acme-co");
-        assert_eq!(bound.branch.as_deref(), Some("branch-1"));
-        assert_eq!(bound.department.as_deref(), Some("dept-1"));
+        assert_eq!(bound.branch.as_deref(), Some("bangkok-branch"));
+        assert_eq!(bound.department.as_deref(), Some("engineering"));
         assert_eq!(bound.level.as_deref(), Some("unset"));
         assert_eq!(bound.filter_department.as_deref(), Some("dept-2"));
 
@@ -385,6 +398,34 @@ mod tests {
             .0,
             422
         );
+        assert_eq!(
+            http(
+                addr,
+                "GET /api/v1/holdings/acme/people-payroll/people-list HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-branch: branch-1\r\n\r\n".into()
+            )
+            .await
+            .0,
+            422
+        );
+        assert_eq!(
+            http(
+                addr,
+                "GET /api/v1/holdings/acme/people-payroll/people-list HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\nx-erpx-workspace-branch: bangkok-branch\r\nx-erpx-workspace-branch: other-branch\r\n\r\n".into()
+            )
+            .await
+            .0,
+            422
+        );
+        assert_eq!(
+            http(
+                addr,
+                "GET /api/v1/holdings/acme/people-payroll/people-list HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\nx-erpx-workspace-branch: Bad Branch!\r\n\r\n".into()
+            )
+            .await
+            .0,
+            422
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
         server.abort();
 
         let failing: Arc<dyn PeopleListRead> = Arc::new(Probe {

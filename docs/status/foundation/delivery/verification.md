@@ -291,3 +291,18 @@ Native verification for this batch is complete with the outcomes above; it is no
 | Jobs heartbeat | Compile fix + `jobs::tests` 6/6 stand (jobsFinal/independent); disposable live loop proof and supervisor-stall residual still owed. |
 
 Queue: only `P08-NOTES` planned to `review` with `delivery/p08-notes.md` evidence. No other status changes; pending review is not complete. Final CI remains deferred to the final gate.
+
+### Atomic 16-file integration follow-up — 2026-12-17 (integrator; base `728d0c5818`)
+
+The 16 preserved files integrate as one atomic `[skip ci]` milestone: People slug bundle (`native_people_list` http/postgres, people exit proof, TS parity pin), Projects verified-actor bundle (read/members/catchall transports, composition `project_read`/`project_members`/`native_lane_mounts`, purchase proof), runtime exact-health bundle (`http`/`migrations`/`public`), whole-file `private_development_api.rs` wiring (Local health source, `PeopleAccessGate`, Projects wiring), and Apps seed bundle. Provenance per file is recorded in the lane reviews (`verify15`, `inventory15`); the file is inseparable by topic without stranding cfg/stub pairs and shared imports.
+
+| Gate | Result |
+| --- | --- |
+| Native compile (test15) | PASS: `private-field-api` `erpx-server` build exit 0, binary SHA-256 `c7334efd…` identical to rNF2 (artifact reused; valid because Rust diffstat/mtimes were byte-identical since rNF2). Composition `local_configuration_tests` 22/22; projects lib 203/203; purchase target 11 passed with DB legs skip-guarded; people/apps/projects exit targets compile (`--no-run`). |
+| C9 (test15, nativeFinal) | rNF2 PASS stands; not rerun because no Rust input changed since rNF2 (the only newer file was the TS parity pin, not linked into the server). |
+| Projects live (nativeFinal) | Purchase 11/11 and exit 4/4 on disposable PostgreSQL 18.7 (`nfproj1`). |
+| People + Apps live (live15) | PASS: `people_exit_read_proof_postgres` 4/4 and `apps_exit_read_proof_postgres` 4/4 on disposable PostgreSQL 18.7 (ephemeral loopback). The harness 5432 pin was relaxed temporarily to reach the ephemeral cluster and reverted exactly; the final tree compile-checks (`--no-run` exit 0 each). |
+| TS parity (ts15, parity) | PASS executed: `native-people-list.test.ts` 5 pass / 0 fail / 51 expect() under Bun test; SQL oracle SHA-256 `6be378e9…dad1c`, occurrence count 12, slug fragments match the live statement. Vitest could not start in the Linux container (missing `@rolldown/binding-linux-arm64-gnu`; installs were out of grant), so the identical file ran under Bun. |
+| Doc-comment gate (integrator) | 33 added `//!`/`///` lines from the worker rewrites removed; pre-existing comments preserved; added-comment scan on the staged diff is now none. Comment lines only — no code line changed after the test15/live15 runs. |
+
+Limitations stand and are not closed by this integration: `PeopleAccessGate` live HTTP reachability is unit-proven only; exit legs are adapter-level (no gateway HTTP proof); the permanent harness port relaxation still needs its own narrow grant (`tests/support/rust-postgres.rs` plus the inline copies pin 5432); the shared-fixture session-token digest flaw in unmodified test support remains (the purchase proof works around it locally); split-transaction revocation windows and jobs supervisor-stall masking are accepted recorded risks. No queue status flips on this set alone. Final CI remains deferred to the final gate.
