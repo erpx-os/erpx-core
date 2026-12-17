@@ -102,34 +102,6 @@ pub fn exception_rows(page: &ExceptionPage) -> Vec<Row> {
     page.items.iter().map(exception_row).collect()
 }
 
-pub fn find_job<'a>(page: &'a JobPage, id: &str) -> Option<&'a Job> {
-    page.items.iter().find(|job| job.id == id)
-}
-
-pub fn find_exception<'a>(page: &'a ExceptionPage, id: &str) -> Option<&'a Exception> {
-    page.items.iter().find(|exc| exc.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_job(page: &JobPage, id: &str) -> Pick {
-    match find_job(page, id) {
-        Some(job) => Pick::Show(job.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_exception(page: &ExceptionPage, id: &str) -> Pick {
-    match find_exception(page, id) {
-        Some(exc) => Pick::Show(exc.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 pub fn actions_for(job: &Job) -> Vec<DispatchAction> {
     let mut out = Vec::new();
     if DispatchAction::Schedule.allows(&job.status) {

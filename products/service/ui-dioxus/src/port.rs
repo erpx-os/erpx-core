@@ -579,12 +579,16 @@ impl<T: Transport> HttpServicePort<T> {
         if exception.id != id {
             return Err(ServiceError::Unavailable("exception id mismatch".into()));
         }
-        let owner_id = req_text(raw, "owner_id").filter(|value| !value.is_empty());
-        let policy_id = req_text(raw, "policy_id").filter(|value| !value.is_empty());
+        let owner_id = req_text(raw, "owner_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
+        let policy_id = req_text(raw, "policy_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
         Ok(Some(ExceptionDetail {
             exception,
-            owner_id,
-            policy_id,
+            owner_id: Some(owner_id),
+            policy_id: Some(policy_id),
             can_write,
             can_review,
             history: rows_of(&data, "history")?,
@@ -1737,7 +1741,7 @@ mod tests {
     }
 
     fn exception_body_text() -> &'static str {
-        r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#
+        r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#
     }
 
     #[test]
@@ -1894,6 +1898,7 @@ mod tests {
         assert!(detail.can_write);
         assert!(!detail.can_review);
         assert_eq!(detail.owner_id.as_deref(), Some("user1"));
+        assert_eq!(detail.policy_id.as_deref(), Some("pol1"));
         assert_eq!(detail.history.len(), 1);
         assert_eq!(detail.source["title"], "Compressor fault");
         assert_eq!(detail.exception.status, "acknowledged");

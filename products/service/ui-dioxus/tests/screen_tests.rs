@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -7,10 +8,7 @@ use erpx_service_product_ui::port::{
     DispatchRoster, Exception, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job,
     JobDetail, JobPage, OpenContext, Person, Policy, ServiceError, ServicePort,
 };
-use erpx_service_product_ui::screens::{
-    Pick, error_line, exception_rows, find_exception, find_job, job_rows, pick_exception, pick_job,
-    retryable, stamp,
-};
+use erpx_service_product_ui::screens::{error_line, exception_rows, job_rows, retryable, stamp};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -266,7 +264,7 @@ impl ServicePort for Mock {
 }
 
 #[test]
-fn mock_list_then_record_selection() {
+fn mock_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_jobs()).expect("job page");
     let rows = job_rows(&page);
@@ -275,17 +273,20 @@ fn mock_list_then_record_selection() {
     assert_eq!(rows[0].sub, "Plant 2 · tech1");
     assert_eq!(rows[0].tag, "open");
     assert_eq!(rows[1].title, "");
-    assert_eq!(pick_job(&page, "job2"), Pick::Show("job2".to_owned()));
-    assert_eq!(pick_job(&page, "gone"), Pick::Missing("gone".to_owned()));
     let found = run(mock.get_job("job1")).expect("job read");
     assert_eq!(found.map(|job| job.site), Some("Plant 2".to_owned()));
+    let second = run(mock.get_job_detail("job2")).expect("job detail read");
+    assert_eq!(second.map(|detail| detail.job.id), Some("job2".to_owned()));
     let absent = run(mock.get_job("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_job(&page, "job1").is_some());
+    assert_eq!(
+        run(mock.get_job_detail("gone")).expect("missing detail"),
+        None
+    );
 }
 
 #[test]
-fn mock_exception_list_then_record_selection() {
+fn mock_exception_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_exceptions()).expect("exception page");
     let rows = exception_rows(&page);
@@ -293,14 +294,18 @@ fn mock_exception_list_then_record_selection() {
     assert_eq!(rows[0].title, "Visit overdue");
     assert_eq!(rows[0].sub, "No visit recorded · field_service · open");
     assert_eq!(rows[0].tag, "high");
-    assert_eq!(pick_exception(&page, "exc1"), Pick::Show("exc1".to_owned()));
-    assert_eq!(
-        pick_exception(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_exception(&page, "exc1").is_some());
     let found = run(mock.get_exception("exc1")).expect("exception read");
     assert_eq!(found.map(|exc| exc.source_id), Some("job1".to_owned()));
+    let detail = run(mock.get_exception_detail("exc1")).expect("exception detail read");
+    assert_eq!(
+        detail.map(|detail| detail.exception.id),
+        Some("exc1".to_owned())
+    );
+    assert_eq!(run(mock.get_exception("nope")).expect("missing read"), None);
+    assert_eq!(
+        run(mock.get_exception_detail("nope")).expect("missing detail"),
+        None
+    );
 }
 
 #[test]
@@ -309,11 +314,16 @@ fn empty_pages_have_no_rows() {
     let exceptions = ExceptionPage { items: Vec::new() };
     assert!(job_rows(&jobs).is_empty());
     assert!(exception_rows(&exceptions).is_empty());
-    assert_eq!(pick_job(&jobs, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(
-        pick_exception(&exceptions, "x"),
-        Pick::Missing("x".to_owned())
-    );
+    let mock = Mock {
+        jobs: Vec::new(),
+        exceptions: Vec::new(),
+        people: Vec::new(),
+        policies: Vec::new(),
+        can_write: false,
+        fail: None,
+    };
+    assert_eq!(run(mock.get_job("x")).expect("missing read"), None);
+    assert_eq!(run(mock.get_exception("x")).expect("missing read"), None);
 }
 
 #[test]
@@ -466,7 +476,7 @@ fn http_get_job_parse_detail() {
 fn http_get_exception_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2},"source":{"kind":"field_service_order","id":"job1"},"history":[],"canWrite":true,"canReview":false},"context":{}}"#,
+        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"},"source":{"kind":"field_service_order","id":"job1"},"history":[],"canWrite":true,"canReview":false},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_exception("exc1")).expect("exception");
@@ -699,11 +709,11 @@ fn http_get_job_malformed_is_unavailable() {
 
 #[test]
 fn http_get_exception_malformed_is_unavailable() {
-    let row = r#"{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}"#;
+    let row = r#"{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"}"#;
     let cases = [
         r#"{"data":{}}"#.to_owned(),
         format!(
-            r#"{{"data":{{"row":{{"id":"other","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}},"history":[],"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":true,"canReview":false}}}}"#
+            r#"{{"data":{{"row":{{"id":"other","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"}},"history":[],"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":true,"canReview":false}}}}"#
         ),
         format!(
             r#"{{"data":{{"row":{row},"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":true,"canReview":false}}}}"#
@@ -1069,4 +1079,303 @@ fn http_detail_empty_id_stays_local() {
         ServiceError::Invalid("exception id is required".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[derive(Clone)]
+struct Map {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    by: Arc<HashMap<String, (u16, String)>>,
+    down: Arc<Option<String>>,
+}
+
+impl Map {
+    fn new(pairs: &[(&str, u16, &str)]) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            by: Arc::new(
+                pairs
+                    .iter()
+                    .map(|(url, status, body)| ((*url).to_owned(), (*status, (*body).to_owned())))
+                    .collect(),
+            ),
+            down: Arc::new(None),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            by: Arc::new(HashMap::new()),
+            down: Arc::new(Some(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Map {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if let Some(message) = self.down.as_ref() {
+            return Err(message.clone());
+        }
+        match self.by.get(url) {
+            Some((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            None => Ok(TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_owned(),
+            }),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+fn http_map(map: Map) -> HttpServicePort<Map> {
+    HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        map,
+    )
+    .with_context(ctx())
+}
+
+fn api(suffix: &str) -> String {
+    format!("http://127.0.0.1:4100/api/v1/holdings/acme/field-service{suffix}")
+}
+
+const JOB_DETAIL: &str = r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
+const JOB_LIST: &str = r#"{"data":{"orders":[{"id":"job-other","version":1,"status":"open","technician_id":"tech9","scheduled_at":null,"issue":"یخچال خراب","site":"Depot","exception_reason":null}]},"context":{}}"#;
+const EXC_DETAIL: &str = r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1"},"canWrite":true,"canReview":false},"context":{}}"#;
+const EXC_LIST: &str = r#"{"data":{"exceptions":[{"id":"exc-other","title":"Other visit","issue":"Other issue","area":"field_service","priority":"normal","status":"open","source_id":"job9","version":1}]},"context":{}}"#;
+
+fn job_read(port: &HttpServicePort<Map>, detail: bool) -> Result<Option<String>, ServiceError> {
+    if detail {
+        run(port.get_job_detail("job1")).map(|found| found.map(|item| item.job.id))
+    } else {
+        run(port.get_job("job1")).map(|found| found.map(|item| item.id))
+    }
+}
+
+fn exc_read(port: &HttpServicePort<Map>, detail: bool) -> Result<Option<String>, ServiceError> {
+    if detail {
+        run(port.get_exception_detail("exc1")).map(|found| found.map(|item| item.exception.id))
+    } else {
+        run(port.get_exception("exc1")).map(|found| found.map(|item| item.id))
+    }
+}
+
+#[test]
+fn http_by_id_job_detail_is_not_bounded_list() {
+    let detail_url = api("/orders/job1/detail");
+    let list_url = api("/workspace");
+    let map = Map::new(&[
+        (list_url.as_str(), 200, JOB_LIST),
+        (detail_url.as_str(), 200, JOB_DETAIL),
+    ]);
+    let port = http_map(map.clone());
+    let page = run(port.list_jobs()).expect("job page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "job-other");
+    let detail = run(port.get_job_detail("job1"))
+        .expect("job detail read")
+        .expect("some detail");
+    assert_eq!(detail.job.id, "job1");
+    assert_eq!(detail.job.issue, "Compressor fault");
+    let calls = map.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, list_url);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[1].1, detail_url);
+    for detail in [true, false] {
+        let solo = Map::new(&[(detail_url.as_str(), 200, JOB_DETAIL)]);
+        let port = http_map(solo.clone());
+        assert_eq!(
+            job_read(&port, detail).expect("solo by-id read"),
+            Some("job1".to_owned())
+        );
+        let calls = solo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[0].1, detail_url);
+    }
+}
+
+#[test]
+fn http_by_id_exception_detail_is_not_bounded_list() {
+    let detail_url = api("/operations/exc1");
+    let list_url = api("/operations");
+    let map = Map::new(&[
+        (list_url.as_str(), 200, EXC_LIST),
+        (detail_url.as_str(), 200, EXC_DETAIL),
+    ]);
+    let port = http_map(map.clone());
+    let page = run(port.list_exceptions()).expect("exception page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "exc-other");
+    let detail = run(port.get_exception_detail("exc1"))
+        .expect("exception detail read")
+        .expect("some detail");
+    assert_eq!(detail.exception.id, "exc1");
+    assert_eq!(detail.owner_id.as_deref(), Some("user1"));
+    assert_eq!(detail.policy_id.as_deref(), Some("pol1"));
+    let calls = map.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, list_url);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[1].1, detail_url);
+    for detail in [true, false] {
+        let solo = Map::new(&[(detail_url.as_str(), 200, EXC_DETAIL)]);
+        let port = http_map(solo.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect("solo by-id read"),
+            Some("exc1".to_owned())
+        );
+        let calls = solo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[0].1, detail_url);
+    }
+}
+
+#[test]
+fn http_by_id_reads_preserve_not_found_denied_and_transport() {
+    let job_url = api("/orders/job1/detail");
+    let job_not_found = r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Service order not found in this scope."}}"#;
+    let exc_not_found = r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found in this scope."}}"#;
+    let generic = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+    let denied = r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#;
+    for detail in [true, false] {
+        let map = Map::new(&[(job_url.as_str(), 404, job_not_found)]);
+        let port = http_map(map.clone());
+        assert_eq!(job_read(&port, detail).expect("job not found read"), None);
+        let calls = map.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, job_url);
+        let map = Map::new(&[(job_url.as_str(), 404, generic)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            job_read(&port, detail).expect_err("generic job 404 must fail"),
+            ServiceError::NotFound
+        );
+        assert_eq!(map.calls().len(), 1);
+        assert_eq!(map.calls()[0].1, job_url);
+        let map = Map::new(&[(job_url.as_str(), 404, exc_not_found)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            job_read(&port, detail).expect_err("foreign job code must fail"),
+            ServiceError::NotFound
+        );
+        assert_eq!(map.calls().len(), 1);
+        let map = Map::new(&[(job_url.as_str(), 403, denied)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            job_read(&port, detail).expect_err("denied job read must fail"),
+            ServiceError::Unauthorized
+        );
+        assert_eq!(map.calls().len(), 1);
+        assert_eq!(map.calls()[0].1, job_url);
+        let map = Map::down("connection refused");
+        let port = http_map(map.clone());
+        assert_eq!(
+            job_read(&port, detail).expect_err("transport job read must fail"),
+            ServiceError::Unavailable("connection refused".to_owned())
+        );
+        let calls = map.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, job_url);
+    }
+    let exc_url = api("/operations/exc1");
+    for detail in [true, false] {
+        let map = Map::new(&[(exc_url.as_str(), 404, exc_not_found)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect("exception not found read"),
+            None
+        );
+        let calls = map.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, exc_url);
+        let map = Map::new(&[(exc_url.as_str(), 404, generic)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect_err("generic exception 404 must fail"),
+            ServiceError::NotFound
+        );
+        assert_eq!(map.calls().len(), 1);
+        assert_eq!(map.calls()[0].1, exc_url);
+        let map = Map::new(&[(exc_url.as_str(), 404, job_not_found)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect_err("foreign exception code must fail"),
+            ServiceError::NotFound
+        );
+        assert_eq!(map.calls().len(), 1);
+        let map = Map::new(&[(exc_url.as_str(), 403, denied)]);
+        let port = http_map(map.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect_err("denied exception read must fail"),
+            ServiceError::Unauthorized
+        );
+        assert_eq!(map.calls().len(), 1);
+        assert_eq!(map.calls()[0].1, exc_url);
+        let map = Map::down("connection refused");
+        let port = http_map(map.clone());
+        assert_eq!(
+            exc_read(&port, detail).expect_err("transport exception read must fail"),
+            ServiceError::Unavailable("connection refused".to_owned())
+        );
+        let calls = map.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, exc_url);
+    }
+}
+
+#[test]
+fn http_get_exception_missing_owner_or_policy_is_unavailable() {
+    let cases = [
+        EXC_DETAIL.replace(",\"owner_id\":\"user1\"", ""),
+        EXC_DETAIL.replace(",\"policy_id\":\"pol1\"", ""),
+        EXC_DETAIL.replace("\"owner_id\":\"user1\"", "\"owner_id\":null"),
+        EXC_DETAIL.replace("\"policy_id\":\"pol1\"", "\"policy_id\":null"),
+        EXC_DETAIL.replace("\"owner_id\":\"user1\"", "\"owner_id\":\"\""),
+        EXC_DETAIL.replace("\"policy_id\":\"pol1\"", "\"policy_id\":7"),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_exception_detail("exc1"))
+            .expect_err("malformed exception detail must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_exception("exc1")).expect_err("malformed exception must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
 }
