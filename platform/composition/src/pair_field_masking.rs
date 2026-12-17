@@ -4,9 +4,14 @@ use erpx_identity_access_server::public::field_sharing::{
     field_not_registered, field_not_shareable, field_policy_not_effective,
     field_publication_invalid, field_purpose_denied,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use crate::pair_command_transport::{
+    PairCommandEnvelopeWire, envelope_from_wire, envelope_wire,
+};
+use erpx_catalog::{RingSeal, SealKey, SealPort, VerifyingKey};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 pub const MASKED_VALUE: i64 = 0;
+pub const SEAL_DOMAIN: &[u8] = b"erpx-pair-envelope-v1";
 
 pub fn mask_fields(
     registry: &PublicationRegistry,
@@ -82,6 +87,93 @@ pub fn mask_intent(
     masked.fields = fields;
     masked.validate()?;
     Ok(masked)
+}
+
+pub fn seal_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PAIR_ENVELOPE_SEAL_INVALID",
+        "The sealed pair envelope is invalid.",
+    )
+}
+
+fn canonical_wire(wire: &PairCommandEnvelopeWire) -> Result<Vec<u8>, BusinessError> {
+    let mut bare = wire.clone();
+    bare.seal = None;
+    serde_json::to_vec(&bare).map_err(|_| seal_invalid())
+}
+
+pub fn seal_envelope(
+    registry: &PublicationRegistry,
+    envelope: &CommandEnvelope,
+    now: i64,
+    key: &SealKey,
+) -> Result<PairCommandEnvelopeWire, BusinessError> {
+    let masked = mask_envelope(registry, envelope, now)?;
+    let mut wire = envelope_wire(&masked);
+    let bytes = canonical_wire(&wire)?;
+    let signature = RingSeal
+        .sign(key, SEAL_DOMAIN, &bytes)
+        .map_err(|_| seal_invalid())?;
+    wire.seal = Some(hex::encode(signature));
+    Ok(wire)
+}
+
+pub fn verify_sealed_envelope(
+    wire: &PairCommandEnvelopeWire,
+    verifying: &VerifyingKey,
+) -> Result<CommandEnvelope, BusinessError> {
+    let seal = wire.seal.as_ref().ok_or_else(seal_invalid)?;
+    let signature = hex::decode(seal).map_err(|_| seal_invalid())?;
+    if signature.len() != 64 {
+        return Err(seal_invalid());
+    }
+    let bytes = canonical_wire(wire)?;
+    RingSeal
+        .verify(verifying, SEAL_DOMAIN, &bytes, &signature)
+        .map_err(|_| seal_invalid())?;
+    let envelope = envelope_from_wire(wire)?;
+    envelope.validate()?;
+    if envelope
+        .fields
+        .iter()
+        .any(|field| field.masked && field.value != MASKED_VALUE)
+    {
+        return Err(seal_invalid());
+    }
+    let recomputed = command_payload_hash(
+        &envelope.pair_id,
+        &envelope.package_id,
+        &envelope.kind,
+        &envelope.purpose,
+        &envelope.fields,
+    )?;
+    if recomputed != envelope.payload_hash {
+        return Err(seal_invalid());
+    }
+    Ok(envelope)
+}
+
+pub fn verify_masked_envelope(
+    registry: &PublicationRegistry,
+    envelope: &CommandEnvelope,
+    now: i64,
+) -> Result<(), BusinessError> {
+    envelope.validate()?;
+    if envelope.fields.is_empty() {
+        return Err(field_not_registered());
+    }
+    for field in &envelope.fields {
+        let entry = registry_entry(registry, &field.key, &envelope.purpose, now)?;
+        let shareable_masked = entry.sharing == SharingDisposition::ShareableMasked;
+        if field.masked != shareable_masked {
+            return Err(field_publication_invalid());
+        }
+        if field.masked && field.value != MASKED_VALUE {
+            return Err(field_publication_invalid());
+        }
+    }
+    Ok(())
 }
 
 fn registry_entry(
@@ -480,5 +572,94 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+    }
+
+    fn sender_key() -> erpx_catalog::SealKey {
+        RingSeal.from_seed(&[7u8; 32]).unwrap()
+    }
+
+    #[test]
+    fn sealed_wire_masks_raw_and_verifies_round_trip() {
+        let source = envelope(pair_fields());
+        let key = sender_key();
+        let wire = seal_envelope(&pair_registry(), &source, 200, &key).unwrap();
+        let seal = wire.seal.clone().unwrap();
+        assert_eq!(seal.len(), 128);
+        let body = serde_json::to_string(&wire).unwrap();
+        assert!(!body.contains(&RAW.to_string()), "{body}");
+        assert!(body.contains(&SHARED.to_string()), "{body}");
+        assert!(body.contains("\"value\":0,\"masked\":true"), "{body}");
+        let admitted = verify_sealed_envelope(&wire, &key.verifying_key()).unwrap();
+        assert_eq!(admitted.fields[0].value, SHARED);
+        assert!(!admitted.fields[0].masked);
+        assert_eq!(admitted.fields[1].value, MASKED_VALUE);
+        assert!(admitted.fields[1].masked);
+        assert_eq!(admitted, mask_envelope(&pair_registry(), &source, 200).unwrap());
+        let again = seal_envelope(&pair_registry(), &source, 200, &key).unwrap();
+        assert_eq!(again, wire);
+    }
+
+    #[test]
+    fn sealed_wire_rejects_tamper_wrong_key_and_unsigned() {
+        let key = sender_key();
+        let mut wire = seal_envelope(&pair_registry(), &envelope(pair_fields()), 200, &key).unwrap();
+        let mut tampered = wire.clone();
+        tampered.fields[0].value = SHARED + 1;
+        let error = verify_sealed_envelope(&tampered, &key.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        let attacker = RingSeal.from_seed(&[8u8; 32]).unwrap();
+        let error = verify_sealed_envelope(&wire, &attacker.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        wire.seal = None;
+        let error = verify_sealed_envelope(&wire, &key.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        let mut forged = seal_envelope(&pair_registry(), &envelope(pair_fields()), 200, &key).unwrap();
+        let seal = forged.seal.clone().unwrap();
+        let mut bytes = hex::decode(&seal).unwrap();
+        bytes[0] ^= 1;
+        forged.seal = Some(hex::encode(bytes));
+        let error = verify_sealed_envelope(&forged, &key.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn sealed_wire_rejects_signed_plaintext_masked_value() {
+        let key = sender_key();
+        let mut wire = crate::pair_command_transport::envelope_wire(&envelope(pair_fields()));
+        let bytes = canonical_wire(&wire).unwrap();
+        wire.seal = Some(hex::encode(
+            RingSeal.sign(&key, SEAL_DOMAIN, &bytes).unwrap(),
+        ));
+        let error = verify_sealed_envelope(&wire, &key.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn seal_step_denies_unregistered_without_raw_in_error() {
+        let registry = registry(vec![entry(
+            "lead.contact_name",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error = seal_envelope(
+            &registry,
+            &envelope(vec![field("lead.contact_detail", RAW, true)]),
+            200,
+            &sender_key(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn masked_envelope_admission_accepts_zero_and_rejects_raw() {
+        let masked = mask_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap();
+        verify_masked_envelope(&pair_registry(), &masked, 200).unwrap();
+        let error = verify_masked_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
     }
 }

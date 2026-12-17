@@ -1,10 +1,12 @@
 pub mod http;
+pub mod outbox;
 pub mod wire;
 
 pub use http::{
     CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, Transport,
     TransportResponse,
 };
+pub use outbox::{Draft, Entry, Fact, MemStore, Outbox, Plan, Queued, State, Store};
 
 #[cfg(target_arch = "wasm32")]
 pub use http::Browser;

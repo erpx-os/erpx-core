@@ -10,7 +10,8 @@ use erpx_identity_access_server::public::field_sharing::{
     DetachSuccessorProof, DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
     DetachWorkKind, FieldSharingError, FieldSharingKey, InstallationPair, InstallationPairRepository,
     PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
-    PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
+    PgFieldSharing, ProjectedField, PublicationRegistry, ReceiptOutcome, TransportReply,
+    admit_field_write, admits,
     command_payload_hash, cross_company_forbidden, decide_field_sharing,
     detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
     fingerprint_mismatch, project_publication, transport_command_not_found, transport_invalid,
@@ -22,6 +23,7 @@ use erpx_identity_access_server::public::field_sharing_replay::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
+use erpx_catalog::SealKey;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, UserId};
 use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
@@ -383,6 +385,8 @@ pub struct PairCommandEnvelopeWire {
     pub grant_revision: String,
     pub prepared_at: i64,
     pub fields: Vec<PairCommandFieldWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -422,6 +426,7 @@ pub fn envelope_wire(envelope: &CommandEnvelope) -> PairCommandEnvelopeWire {
                 masked: field.masked,
             })
             .collect(),
+        seal: None,
     }
 }
 
@@ -2304,10 +2309,16 @@ async fn peer_request(
     Ok((status, bytes))
 }
 
+pub struct PairEnvelopeSealant {
+    pub registries: BTreeMap<String, PublicationRegistry>,
+    pub key: SealKey,
+}
+
 pub struct HttpPairCommandTransport {
     peers: BTreeMap<String, PairPeerDestination>,
     identity: Option<PairInstallationIdentity>,
     known: BTreeMap<String, String>,
+    sealant: Option<PairEnvelopeSealant>,
 }
 
 impl HttpPairCommandTransport {
@@ -2332,7 +2343,13 @@ impl HttpPairCommandTransport {
             peers,
             identity,
             known: BTreeMap::new(),
+            sealant: None,
         }
+    }
+
+    pub fn with_seal(mut self, sealant: PairEnvelopeSealant) -> Self {
+        self.sealant = Some(sealant);
+        self
     }
 
     pub fn validated(
@@ -2362,7 +2379,30 @@ impl PairCommandTransport for HttpPairCommandTransport {
             destination.validate().map_err(FieldSharingError::from)?;
             let url = peer_url(&destination.base_url, &pair_id, None)?;
             let base_url = format!("{}/commands", url.trim_end_matches('/'));
-            let wire = envelope_wire(envelope);
+            let wire = match &self.sealant {
+                Some(sealant) => {
+                    let registry = sealant
+                        .registries
+                        .get(&pair_id)
+                        .ok_or_else(|| -> FieldSharingError { field_not_registered().into() })?;
+                    crate::pair_field_masking::seal_envelope(
+                        registry,
+                        envelope,
+                        now_millis(),
+                        &sealant.key,
+                    )
+                    .map_err(FieldSharingError::from)?
+                }
+                None => {
+                    if envelope.fields.iter().any(|field| {
+                        field.masked
+                            && field.value != crate::pair_field_masking::MASKED_VALUE
+                    }) {
+                        return Err(transport_invalid().into());
+                    }
+                    envelope_wire(envelope)
+                }
+            };
             self.known
                 .insert(envelope.command_id.clone(), pair_id.clone());
             let (status, bytes) = peer_request(
@@ -2455,6 +2495,11 @@ async fn execute_pair_command(
         Ok(envelope) => envelope,
         Err(error) => return error_response(error),
     };
+    if envelope.fields.iter().any(|field| {
+        field.masked && field.value != crate::pair_field_masking::MASKED_VALUE
+    }) {
+        return error_response(transport_invalid());
+    }
     let sender = match PairSenderIdentity::from_headers(&headers) {
         Ok(sender) => sender,
         Err(error) => return error_response(error),

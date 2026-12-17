@@ -4114,19 +4114,6 @@ mod tests {
         commits: Mutex<Vec<(String, String, String, i64)>>,
     }
 
-    impl EnrollReceipt {
-        fn seeded(key: &str, fingerprint: &str) -> Self {
-            Self {
-                stored: Mutex::new(Some((
-                    key.to_owned(),
-                    fingerprint.to_owned(),
-                    "{\"enrolled\":true}".to_owned(),
-                ))),
-                ..Self::default()
-            }
-        }
-    }
-
     impl PortalEnrollReceipt for EnrollReceipt {
         fn lookup<'a>(
             &'a self,
