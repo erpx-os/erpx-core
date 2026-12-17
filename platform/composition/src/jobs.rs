@@ -53,6 +53,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabaseBinding, DatabaseManifest, DatabasePool, MigrationTrack, PoolLimits,
     attest_outbox_holding, connect_pool, load_migrations,
 };
+use erpx_platform_runtime_server::public::{
+    EnvHealthSource, HEALTH_FRESH_MILLIS, HealthSource, PreviewRaw, ScannerRaw,
+};
 use erpx_platform_shared_server::public::Clock;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -62,6 +65,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 const CYCLE: Duration = Duration::from_secs(10);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Configuration {
     control: DatabasePool,
@@ -202,14 +206,129 @@ fn worker_report<E: std::fmt::Display>(
     }
 }
 
+fn wrap_scanner(raw: ScannerRaw, expected: &str) -> Value {
+    let matches = !raw.ready
+        || raw
+            .engine
+            .as_deref()
+            .is_some_and(|engine| engine.starts_with(&format!("ClamAV {expected}/")));
+    let kept = raw.error.clone().filter(|error| {
+        ["CLAMD_", "CLAMAV_", "ERPX_CLAMD_"]
+            .iter()
+            .any(|prefix| error.starts_with(prefix))
+    });
+    let error = if !matches {
+        Some("CLAMAV_ENGINE_VERSION_MISMATCH".to_owned())
+    } else if kept.is_some() {
+        kept
+    } else if raw.error.is_some() {
+        Some("CLAMD_UNAVAILABLE".to_owned())
+    } else {
+        None
+    };
+    json!({
+        "enabled": raw.enabled,
+        "ready": raw.ready && matches,
+        "engine": raw.engine,
+        "definitionUpdatedAt": raw.definition_updated_at,
+        "error": error,
+    })
+}
+
+fn wrap_preview(raw: PreviewRaw) -> Value {
+    let kept = raw.error.clone().filter(|error| {
+        error.starts_with("ERPX_HEIF_")
+            || error.starts_with("ERPX_PDFTOPPM_")
+            || error.starts_with("ERPX_FILES_PREVIEW_")
+    });
+    let error = if kept.is_some() {
+        kept
+    } else if raw.error.is_some() {
+        Some("ATTACHMENT_PREVIEW_TOOLS_UNAVAILABLE".to_owned())
+    } else {
+        None
+    };
+    json!({"ready": raw.ready, "error": error})
+}
+
+fn attachment_details(
+    scanner: ScannerRaw,
+    preview: PreviewRaw,
+    expected: &str,
+    frozen: bool,
+) -> Value {
+    let scanner = wrap_scanner(scanner, expected);
+    let preview = wrap_preview(preview);
+    let ready = scanner["enabled"].as_bool() == Some(true)
+        && scanner["ready"].as_bool() == Some(true)
+        && preview["ready"].as_bool() == Some(true);
+    json!({
+        "ready": ready,
+        "scanner": scanner,
+        "preview": preview,
+        "uploadFrozen": frozen,
+    })
+}
+
+async fn write_heartbeat(
+    control: &DatabasePool,
+    clock: &Arc<dyn Clock + Send + Sync>,
+) -> Result<(), &'static str> {
+    match tokio::time::timeout(HEARTBEAT_TIMEOUT, write_heartbeat_inner(control, clock)).await {
+        Ok(result) => result,
+        Err(_) => Err("JOBS_HEARTBEAT_TIMEOUT"),
+    }
+}
+
+async fn write_heartbeat_inner(
+    control: &DatabasePool,
+    clock: &Arc<dyn Clock + Send + Sync>,
+) -> Result<(), &'static str> {
+    let source = EnvHealthSource::default();
+    let (scanner, preview) = source.app_probes().await;
+    let details = json!({
+        "attachments": attachment_details(
+            scanner,
+            preview,
+            &source.expected_clamav_version(),
+            source.upload_frozen(),
+        ),
+    })
+    .to_string();
+    let now = clock.now().get();
+    if now < 0 {
+        return Err("JOBS_HEARTBEAT_CLOCK_INVALID");
+    }
+    sqlx::query(
+        "INSERT INTO runtime_health(service,heartbeat_at,details_json) VALUES($1,$2,$3) ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,details_json=excluded.details_json",
+    )
+    .bind("jobs")
+    .bind(now)
+    .bind(details)
+    .execute(control.raw())
+    .await
+    .map_err(|_| "JOBS_HEARTBEAT_WRITE_FAILED")?;
+    Ok(())
+}
+
 async fn run_worker_cycle(
     path: &Path,
     config: &Configuration,
     clock: &Arc<dyn Clock + Send + Sync>,
     request_ai: bool,
     executive_generation: bool,
+    cycle_heartbeat: bool,
 ) -> Vec<Value> {
     let mut reports = Vec::new();
+    if cycle_heartbeat {
+        reports.push(worker_report(
+            "jobs-heartbeat",
+            None,
+            write_heartbeat(&config.control, clock)
+                .await
+                .map(|_| "ok".to_owned()),
+        ));
+    }
     for holding in &config.holdings {
         let holding_id = &holding.holding_id;
         if !config.beta.contains(holding_id) {
@@ -307,7 +426,7 @@ pub async fn run_once_file(path: &Path) -> Result<String, &'static str> {
     let report =
         workflow_projection_worker::run_workflow_projection_once(config.holdings.clone(), clock)
             .await?;
-    let workers = run_worker_cycle(path, &config, &worker_clock, true, true).await;
+    let workers = run_worker_cycle(path, &config, &worker_clock, true, true, true).await;
     config.close().await;
     Ok(json!({"supervisor": pass_json(&report), "workers": workers}).to_string())
 }
@@ -352,20 +471,156 @@ pub async fn run_loop_file(
         tokio::select! {
             _ = &mut shutdown => {
                 let _ = stop.send(true);
-                break supervisor.await.map_err(|_| "JOBS_SUPERVISOR_PANICKED")?;
+                break supervisor
+                    .await
+                    .map_err(|_| "JOBS_SUPERVISOR_PANICKED")
+                    .and_then(|result| result);
             }
             result = &mut supervisor => {
-                break result.map_err(|_| "JOBS_SUPERVISOR_PANICKED")?;
+                break result
+                    .map_err(|_| "JOBS_SUPERVISOR_PANICKED")
+                    .and_then(|result| result);
             }
             _ = ticker.tick() => {
                 // The AI drains poll the provider on the retained 120s cadence;
                 // directory reconciliation stays on every 10s tick.
                 let ai_due = ticks % 12 == 0;
-                let _ = run_worker_cycle(path, &config, &worker_clock, ai_due, ai_due).await;
+                let _ =
+                    run_worker_cycle(path, &config, &worker_clock, ai_due, ai_due, true).await;
                 ticks = ticks.wrapping_add(1);
             }
         }
     };
     config.close().await;
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        HEALTH_FRESH_MILLIS, HEARTBEAT_TIMEOUT, PreviewRaw, ScannerRaw, attachment_details,
+    };
+
+    fn scanner(ready: bool, engine: Option<&str>, error: Option<&str>) -> ScannerRaw {
+        ScannerRaw {
+            enabled: true,
+            ready,
+            engine: engine.map(str::to_owned),
+            definition_updated_at: Some(1_700_000_000_000),
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn preview(ready: bool, error: Option<&str>) -> PreviewRaw {
+        PreviewRaw {
+            ready,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn ready_only_when_scanner_and_preview_ready() {
+        let ok = scanner(true, Some("ClamAV 1.5.4/30421"), None);
+        let details = attachment_details(ok.clone(), preview(true, None), "1.5.4", true);
+        assert_eq!(details["ready"], true);
+        assert_eq!(details["uploadFrozen"], true);
+        assert_eq!(details["scanner"]["enabled"], true);
+        assert_eq!(details["scanner"]["ready"], true);
+        assert_eq!(
+            details["scanner"]["definitionUpdatedAt"],
+            1_700_000_000_000_i64
+        );
+        assert_eq!(details["scanner"]["error"], serde_json::Value::Null);
+        assert_eq!(details["preview"]["ready"], true);
+        let thawed = attachment_details(ok, preview(true, None), "1.5.4", false);
+        assert_eq!(thawed["ready"], true);
+        assert_eq!(thawed["uploadFrozen"], false);
+    }
+
+    #[test]
+    fn scanner_or_preview_down_is_not_ready() {
+        let down = scanner(false, None, Some("CLAMD_TIMEOUT"));
+        let details = attachment_details(down, preview(true, None), "1.5.4", false);
+        assert_eq!(details["ready"], false);
+        assert_eq!(details["scanner"]["ready"], false);
+        assert_eq!(details["scanner"]["error"], "CLAMD_TIMEOUT");
+        let ok = scanner(true, Some("ClamAV 1.5.4/30421"), None);
+        let details = attachment_details(ok, preview(false, Some("boom")), "1.5.4", false);
+        assert_eq!(details["ready"], false);
+        assert_eq!(details["preview"]["ready"], false);
+        assert_eq!(
+            details["preview"]["error"],
+            "ATTACHMENT_PREVIEW_TOOLS_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn disabled_scanner_is_not_ready() {
+        let mut raw = scanner(true, Some("ClamAV 1.5.4/30421"), None);
+        raw.enabled = false;
+        let details = attachment_details(raw, preview(true, None), "1.5.4", false);
+        assert_eq!(details["scanner"]["enabled"], false);
+        assert_eq!(details["scanner"]["ready"], true);
+        assert_eq!(details["ready"], false);
+    }
+
+    #[test]
+    fn engine_mismatch_fails_closed() {
+        let stale = scanner(true, Some("ClamAV 9.9.9/1"), None);
+        let details = attachment_details(stale, preview(true, None), "1.5.4", false);
+        assert_eq!(details["scanner"]["ready"], false);
+        assert_eq!(
+            details["scanner"]["error"],
+            "CLAMAV_ENGINE_VERSION_MISMATCH"
+        );
+        assert_eq!(details["ready"], false);
+        let silent = scanner(true, None, None);
+        let details = attachment_details(silent, preview(true, None), "1.5.4", false);
+        assert_eq!(details["scanner"]["ready"], false);
+        assert_eq!(
+            details["scanner"]["error"],
+            "CLAMAV_ENGINE_VERSION_MISMATCH"
+        );
+        assert_eq!(details["ready"], false);
+    }
+
+    #[test]
+    fn errors_are_bounded_without_paths() {
+        let leaky = scanner(
+            false,
+            None,
+            Some("connect /private/secret/clamd.sock failed"),
+        );
+        let details = attachment_details(leaky, preview(true, None), "1.5.4", false);
+        assert_eq!(details["scanner"]["error"], "CLAMD_UNAVAILABLE");
+        let ok = scanner(true, Some("ClamAV 1.5.4/30421"), None);
+        let details = attachment_details(
+            ok,
+            preview(false, Some("/opt/homebrew/bin/pdftoppm missing")),
+            "1.5.4",
+            false,
+        );
+        assert_eq!(
+            details["preview"]["error"],
+            "ATTACHMENT_PREVIEW_TOOLS_UNAVAILABLE"
+        );
+        let ok = scanner(true, Some("ClamAV 1.5.4/30421"), None);
+        let details = attachment_details(
+            ok,
+            preview(false, Some("ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED")),
+            "1.5.4",
+            false,
+        );
+        assert_eq!(
+            details["preview"]["error"],
+            "ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn heartbeat_write_is_bounded_inside_freshness_window() {
+        assert_eq!(HEALTH_FRESH_MILLIS, 45_000);
+        assert_eq!(HEARTBEAT_TIMEOUT, std::time::Duration::from_secs(20));
+        assert!(HEARTBEAT_TIMEOUT < std::time::Duration::from_millis(HEALTH_FRESH_MILLIS as u64));
+    }
 }
