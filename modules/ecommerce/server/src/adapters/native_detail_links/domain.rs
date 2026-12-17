@@ -31,7 +31,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -57,11 +57,11 @@ fn project_row(value: Value) -> Result<LinkRow, BusinessError> {
     if object.len() > MAX_KEY_LEN
         || !matches!(object.get("id"), Some(Value::String(_)))
         || !matches!(object.get("checkout_id"), Some(Value::String(_)))
-        || object.keys().any(|key| key.len() > MAX_KEY_LEN)
+        || object.keys().any(|key| key.chars().count() > MAX_KEY_LEN)
         || object
             .values()
             .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
-        || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
+        || serde_json::to_string(object).is_ok_and(|text| text.chars().count() > MAX_JSON_LEN)
     {
         return Err(invalid(
             "ECOMMERCE_DETAIL_LINKS_RESPONSE_INVALID",

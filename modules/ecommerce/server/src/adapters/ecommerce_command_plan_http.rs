@@ -81,7 +81,7 @@ impl EcommerceCommandPlanHttpState {
             let host = target.host.split(':').next().unwrap_or_default().to_owned();
             if host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

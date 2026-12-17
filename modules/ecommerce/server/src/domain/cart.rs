@@ -28,9 +28,9 @@ fn valid_version(value: i64) -> bool {
     value >= 1
 }
 
-/// Retained currency rule: exactly three UTF-16 units, upper-cased.
+/// Retained currency rule: exactly three code points, upper-cased.
 fn valid_cart_currency(value: &str) -> Option<String> {
-    if value.encode_utf16().count() != 3 {
+    if value.chars().count() != 3 {
         return None;
     }
     let currency = value.to_ascii_uppercase();
@@ -49,7 +49,7 @@ pub fn quantity_milli(value: &str) -> Option<i64> {
     let whole = parts.next().unwrap_or_default();
     let fraction = match parts.next() {
         Some(fraction)
-            if (1..=3).contains(&fraction.len())
+            if (1..=3).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit()) =>
         {
             fraction
@@ -65,7 +65,7 @@ pub fn quantity_milli(value: &str) -> Option<i64> {
     }
     let whole = whole.trim_start_matches('0');
     let whole = if whole.is_empty() { "0" } else { whole };
-    if whole.len() > 16 {
+    if whole.chars().count() > 16 {
         return None;
     }
     let whole_milli = whole.parse::<i64>().ok()?.checked_mul(1000)?;
@@ -73,7 +73,7 @@ pub fn quantity_milli(value: &str) -> Option<i64> {
         0
     } else {
         let digits = fraction.parse::<i64>().ok()?;
-        match fraction.len() {
+        match fraction.chars().count() {
             3 => digits,
             2 => digits * 10,
             _ => digits * 100,

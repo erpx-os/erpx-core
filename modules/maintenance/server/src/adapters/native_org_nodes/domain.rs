@@ -22,7 +22,7 @@ pub const ORG_NODES_SQL: &str = "SELECT id,kind,display_name,branch_id \
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -106,6 +106,8 @@ mod tests {
     #[test]
     fn ids_are_bounded_and_scope_is_closed() {
         assert!(valid_id("node-acme"));
+        assert!(valid_id(&"a".repeat(200)));
+        assert!(!valid_id(&"a".repeat(201)));
         assert!(!valid_id(""));
         assert!(!valid_id("x/y"));
         let holding = NodeScope::new("company-1", None, None).unwrap();

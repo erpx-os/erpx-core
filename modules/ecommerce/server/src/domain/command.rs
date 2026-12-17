@@ -125,7 +125,7 @@ pub fn cp_text(value: &str, limit: usize) -> bool {
 }
 
 /// UTF-16 code-unit length retained for source reviewer/title and receipt
-/// status fields. Channel names and Zod command inputs use [`chars_len`].
+/// status fields, mirroring the retained TypeScript `.length` catalog read.
 pub(crate) fn utf16_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
@@ -135,15 +135,15 @@ pub fn valid_text(value: &str, limit: usize) -> bool {
 }
 
 pub fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 pub fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub fn valid_configuration(value: &str) -> bool {
-    if value.len() > CONFIGURATION_LIMIT {
+    if value.chars().count() > CONFIGURATION_LIMIT {
         return false;
     }
     serde_json::from_str::<Value>(value).is_ok_and(|parsed| parsed.is_object())
@@ -153,7 +153,7 @@ pub fn valid_configuration(value: &str) -> bool {
 /// `{id,status,version}` object; status and version are validated by the
 /// application against the command transition.
 pub fn parse_receipt_result(value: &str) -> Result<EcommerceReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -214,4 +214,34 @@ pub fn command_identity<T: Serialize>(
         input,
     })
     .expect("the Ecommerce command identity always serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_cp_text(&"é".repeat(40), 40));
+        assert!(!valid_cp_text(&"é".repeat(41), 40));
+        assert!(valid_cp_text(&"😀".repeat(40), 40));
+        assert!(!valid_cp_text(&"😀".repeat(41), 40));
+        assert!(!valid_cp_text("", 40));
+        assert!(valid_text(&"é".repeat(40), 40));
+        assert!(!valid_text(&"é".repeat(41), 40));
+        assert!(valid_text(&"😀".repeat(20), 40));
+        assert!(!valid_text(&"😀".repeat(21), 40));
+        assert!(!valid_text("a\u{0001}b", 40));
+    }
+
+    #[test]
+    fn configuration_bound_counts_unicode_scalars() {
+        let fitting = format!("{{\"k\":\"{}\"}}", "é".repeat(CONFIGURATION_LIMIT - 8));
+        assert!(fitting.chars().count() <= CONFIGURATION_LIMIT);
+        assert!(fitting.len() > CONFIGURATION_LIMIT);
+        assert!(valid_configuration(&fitting));
+        let oversized = format!("{{\"k\":\"{}\"}}", "é".repeat(CONFIGURATION_LIMIT - 7));
+        assert!(oversized.chars().count() > CONFIGURATION_LIMIT);
+        assert!(!valid_configuration(&oversized));
+    }
 }

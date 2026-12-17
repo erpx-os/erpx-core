@@ -196,10 +196,10 @@ fn valid_title(value: &str) -> Option<String> {
         .then(|| title.to_owned())
 }
 
-/// Retained `listingSchema` currency rule: exactly three UTF-16 units, then
+/// Retained `listingSchema` currency rule: exactly three code points, then
 /// upper-cased into the owner `[A-Z]{3}` currency form.
 fn valid_listing_currency(value: &str) -> Option<String> {
-    if value.encode_utf16().count() != 3 {
+    if value.chars().count() != 3 {
         return None;
     }
     let currency = value.to_ascii_uppercase();
@@ -213,7 +213,7 @@ fn minor_price(value: &str) -> Option<i64> {
     let whole = parts.next().unwrap_or_default();
     let fraction = match parts.next() {
         Some(fraction)
-            if (1..=2).contains(&fraction.len())
+            if (1..=2).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit()) =>
         {
             fraction
@@ -229,14 +229,14 @@ fn minor_price(value: &str) -> Option<i64> {
     }
     let whole = whole.trim_start_matches('0');
     let whole = if whole.is_empty() { "0" } else { whole };
-    if whole.len() > 16 {
+    if whole.chars().count() > 16 {
         return None;
     }
     let fraction = if fraction.is_empty() {
         0
     } else {
         let digits = fraction.parse::<i64>().ok()?;
-        match fraction.len() {
+        match fraction.chars().count() {
             2 => digits,
             1 => digits * 10,
             _ => return None,

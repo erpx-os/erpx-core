@@ -246,7 +246,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -500,7 +500,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     }
     let millis = |value: Option<String>| -> Result<i64, BusinessError> {
         let value = value.ok_or_else(invalid)?;
-        if value.is_empty() || value.len() > 20 {
+        if value.is_empty() || value.chars().count() > 20 {
             return Err(invalid());
         }
         let bytes = value.as_bytes();
@@ -512,7 +512,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     };
     let bounded_id = |value: Option<String>| -> Result<String, BusinessError> {
         let value = value.ok_or_else(invalid)?;
-        if value.is_empty() || value.len() > 200 {
+        if value.is_empty() || value.chars().count() > 200 {
             return Err(invalid());
         }
         Ok(value)
@@ -522,7 +522,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     let limit = {
         let value = limit.ok_or_else(invalid)?;
         if value.is_empty()
-            || value.len() > 3
+            || value.chars().count() > 3
             || !value.bytes().all(|byte| byte.is_ascii_digit())
         {
             return Err(invalid());
@@ -534,7 +534,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
         value
     };
     let text = text.ok_or_else(invalid)?;
-    if text.len() > 200 {
+    if text.chars().count() > 200 {
         return Err(invalid());
     }
     let cursor = match (cursor_ended_at, cursor_id) {
@@ -1149,6 +1149,43 @@ mod tests {
                 "unbounded query accepted: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn downtime_query_counts_text_bounds_in_unicode_scalars() {
+        fn pct(value: &str) -> String {
+            value.bytes().map(|byte| format!("%{byte:02X}")).collect()
+        }
+        let request = |query: &str| {
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/holdings/acme/maintenance/downtime-evidence?{query}"
+                ))
+                .body(erpx_platform_runtime_server::public::http_support::Body::empty())
+                .unwrap()
+        };
+        let thai_200 = pct(&"ก".repeat(200));
+        let parsed = downtime_query(&request(&format!(
+            "from=0&to=1&query={thai_200}&limit=1"
+        )))
+        .unwrap();
+        assert_eq!(parsed.query.chars().count(), 200);
+        assert!(downtime_query(&request(&format!(
+            "from=0&to=1&query={}&limit=1",
+            pct(&"ก".repeat(201))
+        )))
+        .is_err());
+        let emoji_200 = pct(&"😀".repeat(200));
+        let parsed = downtime_query(&request(&format!(
+            "from=0&to=1&query=&limit=1&recordId={emoji_200}"
+        )))
+        .unwrap();
+        assert_eq!(parsed.record_id.unwrap().chars().count(), 200);
+        assert!(downtime_query(&request(&format!(
+            "from=0&to=1&query=&limit=1&recordId={}",
+            pct(&"😀".repeat(201))
+        )))
+        .is_err());
     }
 
     #[tokio::test]

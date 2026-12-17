@@ -19,7 +19,7 @@ pub fn valid_target_type(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -72,6 +72,8 @@ mod tests {
         assert!(valid_target_type(TARGET_MAINTENANCE_WORK));
         assert!(!valid_target_type("finance_journal"));
         assert!(valid_id("work-order-1"));
+        assert!(valid_id(&"a".repeat(200)));
+        assert!(!valid_id(&"a".repeat(201)));
         assert!(!valid_id(""));
         assert!(!valid_id("x/y"));
     }

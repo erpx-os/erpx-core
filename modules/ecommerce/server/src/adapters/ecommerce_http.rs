@@ -160,7 +160,7 @@ impl EcommerceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -403,11 +403,11 @@ pub(crate) fn valid_command(value: &Value) -> bool {
             && object
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty() && id.len() <= 200)
+                .is_some_and(|id| !id.is_empty() && id.chars().count() <= 200)
             && object
                 .get("status")
                 .and_then(Value::as_str)
-                .is_some_and(|status| !status.is_empty() && status.len() <= 40)
+                .is_some_and(|status| !status.is_empty() && status.chars().count() <= 40)
             && object
                 .get("version")
                 .and_then(Value::as_i64)

@@ -72,7 +72,7 @@ impl CreateChannel {
         }
         let configuration_json =
             serde_json::to_string(&self.configuration).map_err(|_| request_invalid())?;
-        if configuration_json.len() > CONFIGURATION_LIMIT
+        if configuration_json.chars().count() > CONFIGURATION_LIMIT
             || !valid_configuration(&configuration_json)
         {
             return Err(request_invalid());

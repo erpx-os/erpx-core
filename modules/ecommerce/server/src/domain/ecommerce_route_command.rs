@@ -80,7 +80,7 @@ fn transition_invalid(message: &'static str) -> BusinessError {
 }
 
 fn identifier(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn identifier_field<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -101,7 +101,7 @@ fn required_text<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str
     input
         .get(key)
         .and_then(Value::as_str)
-        .filter(|value| value.len() <= 2000 && !js_trim(value).is_empty())
+        .filter(|value| value.chars().count() <= 2000 && !js_trim(value).is_empty())
 }
 
 fn copy_keys(input: &Map<String, Value>, keys: &[&str]) -> Value {
@@ -152,17 +152,19 @@ fn listing_command<'a>(
     let title = input
         .get("title")
         .and_then(Value::as_str)
-        .filter(|value| value.len() <= 200 && !js_trim(value).is_empty())
+        .filter(|value| value.chars().count() <= 200 && !js_trim(value).is_empty())
         .ok_or_else(bridge_invalid)?;
     let currency = input
         .get("currency")
         .and_then(Value::as_str)
-        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .filter(|value| {
+            value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
         .ok_or_else(bridge_invalid)?;
     let price = input
         .get("price")
         .and_then(Value::as_str)
-        .filter(|value| value.len() <= 40 && !js_trim(value).is_empty())
+        .filter(|value| value.chars().count() <= 40 && !js_trim(value).is_empty())
         .ok_or_else(bridge_invalid)?;
     let mut body = Map::new();
     body.insert("channelId".into(), Value::String(channel_id.to_owned()));
@@ -471,6 +473,42 @@ mod tests {
         assert_eq!(
             ecommerce_route_command(&bad_date).unwrap_err().code,
             "ECOMMERCE_REQUEST_INVALID"
+        );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let create = |title: String| {
+            json!({
+                "entity": "listing", "channelId": "channel-1", "productId": "product-1",
+                "title": title, "currency": "usd", "price": "12.50"
+            })
+        };
+        assert!(matches!(
+            ecommerce_route_command(&create("é".repeat(200))),
+            Ok(EcommerceRouteCommand::ListingCreate { .. })
+        ));
+        assert_eq!(
+            ecommerce_route_command(&create("é".repeat(201)))
+                .unwrap_err()
+                .code,
+            "NATIVE_ECOMMERCE_LISTING_REQUEST_INVALID"
+        );
+        let review = |reason: String| {
+            json!({
+                "entity": "listing", "id": "listing-1", "action": "publish",
+                "expectedVersion": 1, "reason": reason
+            })
+        };
+        assert!(matches!(
+            ecommerce_route_command(&review("😀".repeat(2000))),
+            Ok(EcommerceRouteCommand::ListingReview { .. })
+        ));
+        assert_eq!(
+            ecommerce_route_command(&review("😀".repeat(2001)))
+                .unwrap_err()
+                .code,
+            "NATIVE_ECOMMERCE_LISTING_REQUEST_INVALID"
         );
     }
 

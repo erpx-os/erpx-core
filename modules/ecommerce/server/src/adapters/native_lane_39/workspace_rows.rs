@@ -59,6 +59,7 @@ pub async fn read_workspace_rows(
     scope: WorkspaceScope<'_>,
 ) -> Result<Value, BusinessError> {
     validate_scope(&scope)?;
+    let company_id = scope.company_id;
     let rows = reader.rows(scope).await.map_err(|error| {
         if error.kind == FailureKind::InvalidInput {
             error
@@ -72,29 +73,39 @@ pub async fn read_workspace_rows(
     let listings = rows
         .listings
         .into_iter()
-        .map(json_row)
+        .map(|row| json_row(row, company_id))
         .collect::<Result<Vec<_>, _>>()?;
     let checkouts = rows
         .checkouts
         .into_iter()
-        .map(json_row)
+        .map(|row| json_row(row, company_id))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(serde_json::json!({ "listings": listings, "checkouts": checkouts }))
 }
 
-fn json_row(value: Value) -> Result<Value, BusinessError> {
+fn json_row(value: Value, company_id: &str) -> Result<Value, BusinessError> {
     let object = value.as_object().ok_or_else(invalid)?;
     let mut bounded = Map::new();
     for (key, item) in object {
-        if key.len() > 64 || !matches!(item, Value::String(_) | Value::Number(_) | Value::Null) {
+        if key.chars().count() > 64
+            || !matches!(item, Value::String(_) | Value::Number(_) | Value::Null)
+        {
             return Err(invalid());
         }
         bounded.insert(key.clone(), item.clone());
     }
-    if !matches!(object.get("id"), Some(Value::String(_)))
-        || !matches!(object.get("company_id"), Some(Value::String(_)))
-    {
+    if !matches!(object.get("id"), Some(Value::String(_))) {
         return Err(invalid());
+    }
+    match object.get("company_id") {
+        Some(Value::String(found)) if found == company_id => {}
+        Some(_) => return Err(invalid()),
+        None => {
+            bounded.insert(
+                "company_id".to_owned(),
+                Value::String(company_id.to_owned()),
+            );
+        }
     }
     Ok(Value::Object(bounded))
 }
@@ -258,6 +269,79 @@ mod tests {
         }
         let error = read_workspace_rows(
             &Drift,
+            WorkspaceScope {
+                company_id: "co-1",
+                branch_id: None,
+                department_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "ECOMMERCE_WORKSPACE_ROW_RESPONSE_INVALID");
+    }
+
+    #[tokio::test]
+    async fn handler_attests_scope_company_on_rows_without_it() {
+        struct Bare;
+        impl WorkspaceRowRead for Bare {
+            fn rows<'a>(&'a self, _: WorkspaceScope<'a>) -> WorkspaceRowFuture<'a, WorkspaceRows> {
+                Box::pin(async {
+                    Ok(WorkspaceRows {
+                        listings: vec![serde_json::json!({
+                            "id": "l-1", "channel_id": "c-1", "status": "published",
+                            "product_name": "Tea", "channel_name": "Web"
+                        })],
+                        checkouts: vec![serde_json::json!({
+                            "id": "x-1", "cart_id": "cart-1", "status": "confirmed",
+                            "number": "SO-1", "order_state": "approved"
+                        })],
+                    })
+                })
+            }
+        }
+        let value = read_workspace_rows(
+            &Bare,
+            WorkspaceScope {
+                company_id: "co-1",
+                branch_id: None,
+                department_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            value["listings"][0]["company_id"],
+            serde_json::json!("co-1")
+        );
+        assert_eq!(
+            value["listings"][0]["product_name"],
+            serde_json::json!("Tea")
+        );
+        assert_eq!(
+            value["checkouts"][0]["company_id"],
+            serde_json::json!("co-1")
+        );
+        assert_eq!(
+            value["checkouts"][0]["order_state"],
+            serde_json::json!("approved")
+        );
+    }
+
+    #[tokio::test]
+    async fn handler_refuses_rows_for_another_company() {
+        struct Foreign;
+        impl WorkspaceRowRead for Foreign {
+            fn rows<'a>(&'a self, _: WorkspaceScope<'a>) -> WorkspaceRowFuture<'a, WorkspaceRows> {
+                Box::pin(async {
+                    Ok(WorkspaceRows {
+                        listings: vec![serde_json::json!({"id": "l-1", "company_id": "co-2"})],
+                        checkouts: vec![],
+                    })
+                })
+            }
+        }
+        let error = read_workspace_rows(
+            &Foreign,
             WorkspaceScope {
                 company_id: "co-1",
                 branch_id: None,

@@ -49,7 +49,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -151,7 +151,7 @@ fn wire(value: &serde_json::Value) -> Result<&str, BusinessError> {
         .get("checkoutId")
         .and_then(|value| value.as_str())
         .ok_or_else(invalid)?;
-    if !valid_id(checkout) || checkout.len() > MAX_ID_LEN {
+    if !valid_id(checkout) || checkout.chars().count() > MAX_ID_LEN {
         return Err(invalid());
     }
     Ok(checkout)
