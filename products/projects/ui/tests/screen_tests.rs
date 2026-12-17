@@ -4,12 +4,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_projects_product_ui::port::{
-    DecideCost, Fut, HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage,
-    ProjectsError, ProjectsPort, SaveProject, Wbs, save_command_key,
+    CostAllocation, CostSource, CostSourcePage, CreateCost, CreateCostReceipt, DecideCost, Fut,
+    HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage, ProjectsError, ProjectsPort,
+    SaveProject, Wbs, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
-    Pick, day_text, error_line, find_milestone, find_project, first_project_id, milestone_rows,
-    pick_milestone, pick_project, project_rows, retryable,
+    Pick, cost_source_rows, create_cost_draft, create_cost_key, day_text, error_line,
+    find_cost_source, find_milestone, find_project, first_project_id, milestone_rows,
+    pick_cost_source, pick_milestone, pick_project, project_rows, retryable, revise_cost_draft,
+    revise_cost_key,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -141,9 +144,28 @@ fn sample_milestone(id: &str, title: &str) -> Milestone {
     }
 }
 
+fn sample_source() -> CostSource {
+    CostSource {
+        source_line_id: "line-1".to_owned(),
+        journal_id: "journal-1".to_owned(),
+        journal_number: "JV-7".to_owned(),
+        entry_date: "2026-01-10".to_owned(),
+        currency: "THB".to_owned(),
+        account_id: "acct-1".to_owned(),
+        account_code: "5100".to_owned(),
+        account_name: "Site costs".to_owned(),
+        description: "Materials".to_owned(),
+        debit_minor: "15000".to_owned(),
+        remaining_minor: "9000".to_owned(),
+        debit: "150".to_owned(),
+        remaining: "90".to_owned(),
+    }
+}
+
 struct Mock {
     projects: Vec<Project>,
     milestones: Vec<Milestone>,
+    sources: Vec<CostSource>,
     fail: Option<ProjectsError>,
 }
 
@@ -155,6 +177,7 @@ impl Mock {
                 sample_project("project-2", "Beta"),
             ],
             milestones: vec![sample_milestone("ms-1", "Foundation")],
+            sources: vec![sample_source()],
             fail: None,
         }
     }
@@ -197,6 +220,47 @@ impl ProjectsPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(page),
+            }
+        })
+    }
+
+    fn list_cost_sources<'a>(&'a self, project_id: &'a str) -> Fut<'a, CostSourcePage> {
+        let items = if project_id == "project-1" {
+            self.sources.clone()
+        } else {
+            Vec::new()
+        };
+        let page = CostSourcePage { items };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn create_cost_allocation<'a>(
+        &'a self,
+        input: &'a CreateCost,
+    ) -> Fut<'a, CreateCostReceipt> {
+        let receipt = match (&input.expected_id, input.expected_version) {
+            (Some(id), Some(version)) => CreateCostReceipt {
+                id: id.clone(),
+                version: version + 1,
+                state: "draft".to_owned(),
+            },
+            _ => CreateCostReceipt {
+                id: format!("project-cost-{}", input.key),
+                version: 1,
+                state: "draft".to_owned(),
+            },
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
             }
         })
     }
@@ -1077,4 +1141,133 @@ fn http_decide_cost_posts_and_reads_receipt() {
         ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_cost_source_list_then_allocate_and_revise() {
+    let mock = Mock::sample();
+    let page = run(mock.list_cost_sources("project-1")).expect("source page");
+    let rows = cost_source_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "90 · THB");
+    assert_eq!(rows[0].sub, "JV-7 · 2026-01-10 · 5100");
+    assert_eq!(
+        pick_cost_source(&page, "line-1"),
+        Pick::Show("line-1".to_owned())
+    );
+    assert_eq!(
+        pick_cost_source(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = find_cost_source(&page, "line-1").expect("picked source");
+    let key = create_cost_key("0123456789abcdef0123456789abcdef");
+    let draft = create_cost_draft("project-1", found, "90", &key).expect("draft");
+    let receipt = run(mock.create_cost_allocation(&draft)).expect("create receipt");
+    assert_eq!(receipt.id, format!("project-cost-{key}"));
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.state, "draft");
+    let own = CostAllocation {
+        id: "alloc-1".to_owned(),
+        project_id: "project-1".to_owned(),
+        journal_line_id: "line-1".to_owned(),
+        amount: "150.00".to_owned(),
+        currency: "THB".to_owned(),
+        state: "rejected".to_owned(),
+        version: 2,
+        created_by: "user-1".to_owned(),
+        approved_by: String::new(),
+        rejection_reason: "Amount does not match the journal".to_owned(),
+        entry_date: "2026-01-10".to_owned(),
+        journal_number: "JV-7".to_owned(),
+        account_code: "5100".to_owned(),
+        account_name: "Site costs".to_owned(),
+        can_review: false,
+        is_creator: true,
+    };
+    let revise_key = revise_cost_key("0123456789abcdef0123456789abcdef", 2);
+    let revise = revise_cost_draft("project-1", &own, "45.50", &revise_key).expect("revise");
+    let revised = run(mock.create_cost_allocation(&revise)).expect("revise receipt");
+    assert_eq!(revised.id, "alloc-1");
+    assert_eq!(revised.version, 3);
+    assert_eq!(revised.state, "draft");
+    let mut down = Mock::sample();
+    down.fail = Some(ProjectsError::Unavailable("down".to_owned()));
+    let err = run(down.create_cost_allocation(&draft)).expect_err("create must fail");
+    assert_eq!(err, ProjectsError::Unavailable("down".to_owned()));
+    let err = run(down.list_cost_sources("project-1")).expect_err("list must fail");
+    assert_eq!(err, ProjectsError::Unavailable("down".to_owned()));
+}
+
+#[test]
+fn http_list_cost_sources_down_never_empty() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_cost_sources("project-1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"PROJECT_ACTUALS_LANE27_UNAVAILABLE","message":"The native Projects actuals service is unavailable."}}"#,
+    ));
+    let err = run(port.list_cost_sources("project-1")).expect_err("server error must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("The native Projects actuals service is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_create_cost_sends_context_and_idempotency_once() {
+    let input = CreateCost {
+        project_id: "project-1".to_owned(),
+        source_line_id: "line-1".to_owned(),
+        amount: "90".to_owned(),
+        expected_version: None,
+        expected_id: None,
+        key: "proj-cost-new-0123456789abcdef0123456789abcdef".to_owned(),
+    };
+    let body = format!(
+        "{{\"data\":{{\"id\":\"project-cost-{}\",\"version\":1,\"state\":\"draft\"}}}}",
+        input.key
+    );
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port: HttpProjectsPort<Rec> = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("content-type".to_owned(), "text/plain".to_owned()),
+            ("idempotency-key".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let receipt = run(port.create_cost_allocation(&input)).expect("receipt");
+    assert_eq!(receipt.id, format!("project-cost-{}", input.key));
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.state, "draft");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""projectId":"project-1""#));
+    assert!(calls[0].0.contains(r#""sourceLineId":"line-1""#));
+    assert!(calls[0].0.contains(r#""amount":"90""#));
+    assert!(!calls[0].0.contains("expectedVersion"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    let keys = calls[0]
+        .2
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+        .count();
+    assert_eq!(keys, 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(input.key.as_str())
+    );
 }

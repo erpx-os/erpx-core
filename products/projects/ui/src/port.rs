@@ -226,6 +226,45 @@ pub struct DecideCostReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostSource {
+    pub source_line_id: String,
+    pub journal_id: String,
+    pub journal_number: String,
+    pub entry_date: String,
+    pub currency: String,
+    pub account_id: String,
+    pub account_code: String,
+    pub account_name: String,
+    pub description: String,
+    pub debit_minor: String,
+    pub remaining_minor: String,
+    pub debit: String,
+    pub remaining: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostSourcePage {
+    pub items: Vec<CostSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateCost {
+    pub project_id: String,
+    pub source_line_id: String,
+    pub amount: String,
+    pub expected_version: Option<i64>,
+    pub expected_id: Option<String>,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateCostReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     Forbidden(String),
@@ -339,6 +378,23 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "cost decision is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn list_cost_sources<'a>(&'a self, _project_id: &'a str) -> Fut<'a, CostSourcePage> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "cost source list is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn create_cost_allocation<'a>(
+        &'a self,
+        _input: &'a CreateCost,
+    ) -> Fut<'a, CreateCostReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "cost allocation create is unavailable".to_owned(),
             ))
         })
     }
@@ -651,6 +707,74 @@ fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
         account_name: req_text(row, "account_name", "cost allocation")?,
         can_review: req_bool(row, "can_review", "cost allocation")?,
         is_creator: req_bool(row, "is_creator", "cost allocation")?,
+    })
+}
+
+fn minor_of(row: &Value, key: &str, kind: &str) -> Result<i64, ProjectsError> {
+    let found = req_text(row, key, kind)?;
+    if found.is_empty() || !found.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed(kind));
+    }
+    found.parse::<i64>().map_err(|_| malformed(kind))
+}
+
+pub fn amount_minor_of(value: &str) -> Option<i64> {
+    let found = js_trim(value);
+    let (whole, fraction) = match found.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (found, None),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.is_some_and(|fraction| {
+            fraction.is_empty()
+                || fraction.len() > 2
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let whole: i128 = whole.parse().ok()?;
+    let fraction: i128 = match fraction {
+        Some("") | None => 0,
+        Some("0") => 0,
+        Some("00") => 0,
+        Some(value) if value.len() == 1 => value.parse::<i128>().ok()? * 10,
+        Some(value) => value.parse().ok()?,
+    };
+    let minor = whole.checked_mul(100)?.checked_add(fraction)?;
+    (0..=i64::MAX as i128).contains(&minor).then_some(minor as i64)
+}
+
+fn cost_source_of(row: &Value) -> Result<CostSource, ProjectsError> {
+    let entry_date = req_text(row, "entry_date", "cost source")?;
+    if !valid_day(&entry_date) {
+        return Err(malformed("cost source"));
+    }
+    let debit_minor = minor_of(row, "debit_minor", "cost source")?;
+    let remaining_minor = minor_of(row, "remaining_minor", "cost source")?;
+    let debit = req_text(row, "debit", "cost source")?;
+    let remaining = req_text(row, "remaining", "cost source")?;
+    if remaining_minor > debit_minor
+        || amount_minor_of(&debit) != Some(debit_minor)
+        || amount_minor_of(&remaining) != Some(remaining_minor)
+    {
+        return Err(malformed("cost source"));
+    }
+    Ok(CostSource {
+        source_line_id: req_nonempty(row, "source_line_id", "cost source")?,
+        journal_id: req_nonempty(row, "journal_id", "cost source")?,
+        journal_number: req_text(row, "journal_number", "cost source")?,
+        entry_date,
+        currency: req_nonempty(row, "currency", "cost source")?,
+        account_id: req_nonempty(row, "account_id", "cost source")?,
+        account_code: req_text(row, "account_code", "cost source")?,
+        account_name: req_text(row, "account_name", "cost source")?,
+        description: req_text(row, "description", "cost source")?,
+        debit_minor: req_text(row, "debit_minor", "cost source")?,
+        remaining_minor: req_text(row, "remaining_minor", "cost source")?,
+        debit,
+        remaining,
     })
 }
 
@@ -1339,6 +1463,68 @@ fn decide_cost_receipt_of(
     Ok(DecideCostReceipt { id, version, state })
 }
 
+pub fn validate_create_cost(input: &CreateCost) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) || !bare_id(&input.source_line_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the posted expense lines and try again.".to_owned(),
+        ));
+    }
+    match amount_minor_of(&input.amount) {
+        Some(minor) if minor > 0 => {}
+        _ => {
+            return Err(ProjectsError::Invalid(
+                "Enter an amount greater than zero with up to two decimals.".to_owned(),
+            ));
+        }
+    }
+    match (&input.expected_id, input.expected_version) {
+        (Some(id), Some(version)) if bare_id(id) && version >= 1 => {}
+        (None, None) => {}
+        _ => {
+            return Err(ProjectsError::Invalid(
+                "Reload the cost allocation and try again.".to_owned(),
+            ));
+        }
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the cost allocations and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn create_cost_body(input: &CreateCost) -> String {
+    let mut body = serde_json::json!({
+        "projectId": input.project_id,
+        "sourceLineId": input.source_line_id,
+        "amount": js_trim(&input.amount),
+    });
+    if let Some(version) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(version);
+    }
+    body.to_string()
+}
+
+fn create_cost_receipt_of(
+    data: &Value,
+    input: &CreateCost,
+) -> Result<CreateCostReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "cost allocation create")?;
+    let version = req_num(data, "version", "cost allocation create")?;
+    let state = req_text(data, "state", "cost allocation create")?;
+    let shape_ok = match (&input.expected_id, input.expected_version) {
+        (Some(want_id), Some(want_version)) => {
+            id == *want_id && version == want_version.checked_add(1).unwrap_or(-1)
+        }
+        _ => id == format!("project-cost-{}", input.key) && version == 1,
+    };
+    if !shape_ok || state != "draft" {
+        return Err(malformed("cost allocation create"));
+    }
+    Ok(CreateCostReceipt { id, version, state })
+}
+
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
@@ -1574,6 +1760,45 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.post(&suffix, &decide_cost_body(input), &input.key)?;
             let data = data_of(&reply.body)?;
             decide_cost_receipt_of(&data, input)
+        })
+    }
+
+    fn list_cost_sources<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, CostSourcePage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/cost-sources", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "cost source")?
+                .iter()
+                .map(cost_source_of)
+                .collect::<Result<Vec<CostSource>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items
+                .iter()
+                .any(|found| !seen.insert(found.source_line_id.clone()))
+            {
+                return Err(malformed("cost source"));
+            }
+            Ok(CostSourcePage { items })
+        })
+    }
+
+    fn create_cost_allocation<'a>(
+        &'a self,
+        input: &'a CreateCost,
+    ) -> Fut<'a, CreateCostReceipt> {
+        Box::pin(async move {
+            validate_create_cost(input)?;
+            let suffix = format!("/{}/cost-allocations", escape(&input.project_id));
+            let reply = self.post(&suffix, &create_cost_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            create_cost_receipt_of(&data, input)
         })
     }
 
@@ -2832,6 +3057,286 @@ mod tests {
             err,
             ProjectsError::Invalid("Reload the cost allocation and try again.".to_owned())
         );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    const SOURCE_JSON: &str = r#"{"source_line_id":"line-1","journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","account_id":"acct-1","account_code":"5100","account_name":"Site costs","description":"Materials","debit_minor":"15000","remaining_minor":"9000","debit":"150","remaining":"90"}"#;
+
+    fn sample_create_cost() -> CreateCost {
+        CreateCost {
+            project_id: "project-1".to_owned(),
+            source_line_id: "line-1".to_owned(),
+            amount: "90".to_owned(),
+            expected_version: None,
+            expected_id: None,
+            key: "proj-cost-new-0123456789abcdef0123456789abcdef".to_owned(),
+        }
+    }
+
+    fn bad_source() -> ProjectsError {
+        ProjectsError::Unavailable("malformed cost source row in projects response".to_owned())
+    }
+
+    fn rec(status: u16, body: &str) -> Rec {
+        Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status,
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn list_cost_sources_reads_rows_in_wire_order() {
+        let second = SOURCE_JSON
+            .replace("line-1", "line-2")
+            .replace("JV-7", "JV-8")
+            .replace(r#""remaining_minor":"9000""#, r#""remaining_minor":"2000""#)
+            .replace(r#""remaining":"90""#, r#""remaining":"20""#);
+        let body = format!(r#"{{"data":[{SOURCE_JSON},{second}]}}"#);
+        let holder = rec(200, &body);
+        let log = holder.log.clone();
+        let page = run(http(holder).list_cost_sources("project-1")).expect("source page");
+        assert_eq!(page.items.len(), 2);
+        let first = &page.items[0];
+        assert_eq!(first.source_line_id, "line-1");
+        assert_eq!(first.journal_number, "JV-7");
+        assert_eq!(first.entry_date, "2026-01-10");
+        assert_eq!(first.currency, "THB");
+        assert_eq!(first.account_code, "5100");
+        assert_eq!(first.debit_minor, "15000");
+        assert_eq!(first.remaining_minor, "9000");
+        assert_eq!(first.debit, "150");
+        assert_eq!(first.remaining, "90");
+        assert_eq!(page.items[1].source_line_id, "line-2");
+        assert_eq!(page.items[1].remaining, "20");
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(
+            seen[0],
+            "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-sources"
+        );
+    }
+
+    #[test]
+    fn list_cost_sources_rejects_malformed_rows() {
+        let cases: Vec<String> = vec![
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON.replace(r#""remaining_minor":"9000","#, "")
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON
+                    .replace(r#""remaining_minor":"9000""#, r#""remaining_minor":"15001""#)
+                    .replace(r#""remaining":"90""#, r#""remaining":"150.01""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON.replace(r#""debit":"150""#, r#""debit":"151""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON.replace(r#""entry_date":"2026-01-10""#, r#""entry_date":"2026-02-30""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON.replace(r#""debit_minor":"15000""#, r#""debit_minor":"150.00""#)
+            ),
+            format!(r#"{{"data":[{SOURCE_JSON},{SOURCE_JSON}]}}"#),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                SOURCE_JSON.replace(r#""source_line_id":"line-1","#, "")
+            ),
+        ];
+        for body in cases {
+            let err = run(http(rec(200, &body)).list_cost_sources("project-1"))
+                .expect_err("must fail");
+            assert_eq!(err, bad_source(), "{body}");
+        }
+        let err = run(http(rec(200, "{}")).list_cost_sources("")).expect_err("empty id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+    }
+
+    #[test]
+    fn list_cost_sources_denied_and_absent_project() {
+        let err = run(http(rec(
+            403,
+            r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required for project cost actuals."}}"#,
+        ))
+        .list_cost_sources("project-1"))
+        .expect_err("denied must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Forbidden(
+                "The finance permission is required for project cost actuals.".to_owned()
+            )
+        );
+        let err = run(http(rec(
+            404,
+            r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+        ))
+        .list_cost_sources("gone"))
+        .expect_err("absent project must fail");
+        assert_eq!(err, ProjectsError::NotFound);
+        let err = run(http(rec(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+        .list_cost_sources("gone"))
+        .expect_err("generic 404 must fail");
+        assert_eq!(err, ProjectsError::Unavailable("Not found.".to_owned()));
+    }
+
+    #[test]
+    fn create_cost_posts_and_reads_strict_receipt() {
+        let key = "proj-cost-new-0123456789abcdef0123456789abcdef";
+        let body = format!(
+            r#"{{"data":{{"id":"project-cost-{key}","version":1,"state":"draft"}}}}"#
+        );
+        let holder = rec(200, &body);
+        let log = holder.log.clone();
+        let receipt = run(http(holder).create_cost_allocation(&sample_create_cost()))
+            .expect("create receipt");
+        assert_eq!(
+            receipt,
+            CreateCostReceipt {
+                id: format!("project-cost-{key}"),
+                version: 1,
+                state: "draft".to_owned(),
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations | "
+            ),
+            "{}",
+            seen[0]
+        );
+        for fragment in [
+            r#""projectId":"project-1""#,
+            r#""sourceLineId":"line-1""#,
+            r#""amount":"90""#,
+            &format!("idempotency-key:{key}"),
+        ] {
+            assert!(seen[0].contains(fragment), "{}", seen[0]);
+        }
+        assert!(!seen[0].contains("expectedVersion"), "{}", seen[0]);
+        for body in [
+            r#"{"data":{"id":"project-cost-proj-cost-new-0123456789abcdef0123456789abcdef","version":1,"state":"approved"}}"#.to_owned(),
+            r#"{"data":{"id":"project-cost-proj-cost-new-0123456789abcdef0123456789abcdef","version":2,"state":"draft"}}"#.to_owned(),
+            r#"{"data":{"id":"alloc-9","version":1,"state":"draft"}}"#.to_owned(),
+            r#"{"data":{"version":1,"state":"draft"}}"#.to_owned(),
+        ] {
+            let err = run(http(rec(200, &body)).create_cost_allocation(&sample_create_cost()))
+                .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed cost allocation create row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+        let denied = run(http(rec(
+            403,
+            r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required to allocate project costs."}}"#,
+        ))
+        .create_cost_allocation(&sample_create_cost()))
+        .expect_err("denied must fail");
+        assert_eq!(
+            denied,
+            ProjectsError::Forbidden(
+                "The finance permission is required to allocate project costs.".to_owned()
+            )
+        );
+        let stale = run(http(rec(
+            409,
+            r#"{"error":{"code":"PROJECT_COST_ALLOCATION_STALE","message":"This expense line changed. Reload and try again."}}"#,
+        ))
+        .create_cost_allocation(&sample_create_cost()))
+        .expect_err("stale must fail");
+        assert_eq!(
+            stale,
+            ProjectsError::Conflict(
+                "This expense line changed. Reload and try again.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn create_cost_revise_posts_expected_version() {
+        let mut input = sample_create_cost();
+        input.amount = "45.50".to_owned();
+        input.expected_version = Some(2);
+        input.expected_id = Some("alloc-1".to_owned());
+        input.key = "proj-cost-revise-0123456789abcdef0123456789abcdef-v2".to_owned();
+        let holder = rec(200, r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#);
+        let log = holder.log.clone();
+        let receipt = run(http(holder).create_cost_allocation(&input)).expect("revise receipt");
+        assert_eq!(
+            receipt,
+            CreateCostReceipt {
+                id: "alloc-1".to_owned(),
+                version: 3,
+                state: "draft".to_owned(),
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert!(seen[0].contains(r#""expectedVersion":2"#), "{}", seen[0]);
+        assert!(seen[0].contains(r#""amount":"45.50""#), "{}", seen[0]);
+        let err = run(http(rec(
+            200,
+            r#"{"data":{"id":"alloc-1","version":2,"state":"draft"}}"#,
+        ))
+        .create_cost_allocation(&input))
+        .expect_err("stale version must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed cost allocation create row in projects response".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn create_cost_validates_before_any_request() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let check = |input: &CreateCost, want: &str| {
+            let err = run(http(Rec {
+                log: log.clone(),
+                status: 200,
+                body: "{}".to_owned(),
+            })
+            .create_cost_allocation(input))
+            .expect_err("must fail locally");
+            assert_eq!(err, ProjectsError::Invalid(want.to_owned()));
+        };
+        let amount_msg = "Enter an amount greater than zero with up to two decimals.";
+        let mut bad = sample_create_cost();
+        bad.amount = "0".to_owned();
+        check(&bad, amount_msg);
+        let mut bad = sample_create_cost();
+        bad.amount = "1.005".to_owned();
+        check(&bad, amount_msg);
+        let mut bad = sample_create_cost();
+        bad.amount = "-5".to_owned();
+        check(&bad, amount_msg);
+        let mut bad = sample_create_cost();
+        bad.amount = "nine".to_owned();
+        check(&bad, amount_msg);
+        let mut bad = sample_create_cost();
+        bad.source_line_id = "a/b".to_owned();
+        check(&bad, "Reload the posted expense lines and try again.");
+        let mut bad = sample_create_cost();
+        bad.expected_id = Some("alloc-1".to_owned());
+        check(&bad, "Reload the cost allocation and try again.");
+        let mut bad = sample_create_cost();
+        bad.key = "short".to_owned();
+        check(&bad, "Reload the cost allocations and try again.");
         assert!(log.lock().expect("log lock").is_empty());
     }
 }

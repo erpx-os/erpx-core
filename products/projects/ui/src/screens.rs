@@ -3,10 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CostAllocation, CostAllocationPage, CreateMilestone, DecideCost, DecideWorkLog, MemberPage,
-    Milestone, MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError, ProjectsPort,
-    ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, Wbs, WorkLog, WorkLogPage,
-    js_trim,
+    CostAllocation, CostAllocationPage, CostSource, CostSourcePage, CreateCost, CreateMilestone,
+    DecideCost, DecideWorkLog, MemberPage, Milestone, MilestonePage, Project, ProjectMember,
+    ProjectPage, ProjectsError, ProjectsPort, ReviseMilestone, SaveProject, SaveWorkLog,
+    TransitionMilestone, Wbs, WorkLog, WorkLogPage, amount_minor_of, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -402,6 +402,132 @@ pub fn cost_decide_draft(
         action: action.to_owned(),
         expected_version: alloc.version,
         reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn cost_source_row(source: &CostSource) -> Row {
+    let remaining = join_bits(&[&source.remaining, &source.currency]);
+    Row {
+        id: source.source_line_id.clone(),
+        title: if remaining.is_empty() {
+            source.journal_number.clone()
+        } else {
+            remaining
+        },
+        sub: join_bits(&[
+            &source.journal_number,
+            &source.entry_date,
+            &source.account_code,
+        ]),
+    }
+}
+
+pub fn cost_source_rows(page: &CostSourcePage) -> Vec<Row> {
+    page.items.iter().map(cost_source_row).collect()
+}
+
+pub fn find_cost_source<'a>(page: &'a CostSourcePage, id: &str) -> Option<&'a CostSource> {
+    page.items
+        .iter()
+        .find(|source| source.source_line_id == id)
+}
+
+pub fn pick_cost_source(page: &CostSourcePage, id: &str) -> Pick {
+    match find_cost_source(page, id) {
+        Some(source) => Pick::Show(source.source_line_id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn source_remaining_minor(source: &CostSource) -> Option<i64> {
+    let found = &source.remaining_minor;
+    if found.is_empty() || !found.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    found.parse::<i64>().ok()
+}
+
+pub fn source_allocatable(source: &CostSource) -> bool {
+    source_remaining_minor(source).is_some_and(|minor| minor > 0)
+}
+
+pub fn cost_revisable(alloc: &CostAllocation) -> bool {
+    alloc.is_creator && alloc.state == "rejected" && alloc.version >= 1
+}
+
+fn cost_amount_minor(text: &str) -> Result<i64, String> {
+    match amount_minor_of(text) {
+        Some(minor) if minor > 0 => Ok(minor),
+        _ => Err("Enter an amount greater than zero with up to two decimals.".to_owned()),
+    }
+}
+
+pub fn create_cost_key(nonce: &str) -> String {
+    format!("proj-cost-new-{nonce}")
+}
+
+pub fn create_cost_draft(
+    project_id: &str,
+    source: &CostSource,
+    amount_text: &str,
+    key: &str,
+) -> Result<CreateCost, String> {
+    if project_id.is_empty() {
+        return Err("Reload the project and try again.".to_owned());
+    }
+    let Some(remaining) = source_remaining_minor(source) else {
+        return Err("Reload the posted expense lines and try again.".to_owned());
+    };
+    if remaining <= 0 {
+        return Err("This expense line is fully allocated.".to_owned());
+    }
+    let amount = cost_amount_minor(amount_text)?;
+    if amount > remaining {
+        return Err("Enter an amount no greater than the remaining balance.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the cost allocations and try again.".to_owned());
+    }
+    Ok(CreateCost {
+        project_id: project_id.to_owned(),
+        source_line_id: source.source_line_id.clone(),
+        amount: js_trim(amount_text).to_owned(),
+        expected_version: None,
+        expected_id: None,
+        key: key.to_owned(),
+    })
+}
+
+pub fn revise_cost_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-cost-revise-{nonce}-v{expected_version}")
+}
+
+pub fn revise_cost_draft(
+    project_id: &str,
+    alloc: &CostAllocation,
+    amount_text: &str,
+    key: &str,
+) -> Result<CreateCost, String> {
+    if project_id.is_empty() || !cost_revisable(alloc) {
+        return Err("Reload the cost allocation and try again.".to_owned());
+    }
+    cost_amount_minor(amount_text)?;
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the cost allocations and try again.".to_owned());
+    }
+    Ok(CreateCost {
+        project_id: project_id.to_owned(),
+        source_line_id: alloc.journal_line_id.clone(),
+        amount: js_trim(amount_text).to_owned(),
+        expected_version: Some(alloc.version),
+        expected_id: Some(alloc.id.clone()),
         key: key.to_owned(),
     })
 }
@@ -916,6 +1042,21 @@ fn cost_allocation_detail(alloc: &CostAllocation) -> Element {
             div { class: "proj-field", dt { "Journal" } dd { "{alloc.journal_number}" } }
             div { class: "proj-field", dt { "Entry date" } dd { "{alloc.entry_date}" } }
             div { class: "proj-field", dt { "Account" } dd { "{join_bits(&[&alloc.account_code, &alloc.account_name])}" } }
+        }
+    }
+}
+
+fn cost_source_detail(source: &CostSource) -> Element {
+    let debit = join_bits(&[&source.debit, &source.currency]);
+    let remaining = join_bits(&[&source.remaining, &source.currency]);
+    rsx! {
+        dl { class: "proj-fields",
+            div { class: "proj-field", dt { "Journal" } dd { "{source.journal_number}" } }
+            div { class: "proj-field", dt { "Entry date" } dd { "{source.entry_date}" } }
+            div { class: "proj-field", dt { "Account" } dd { "{join_bits(&[&source.account_code, &source.account_name])}" } }
+            div { class: "proj-field", dt { "Description" } dd { "{source.description}" } }
+            div { class: "proj-field", dt { "Debit" } dd { "{debit}" } }
+            div { class: "proj-field", dt { "Remaining" } dd { "{remaining}" } }
         }
     }
 }
@@ -2330,6 +2471,292 @@ fn CostDecide(
 }
 
 #[component]
+fn CostCreatePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    source: CostSource,
+    on_saved: Callback<()>,
+) -> Element {
+    CostCreate(port.0, project_id, project_state, source, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn CostCreate(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    source: CostSource,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut amount = use_signal(|| source.remaining.clone());
+    let mut intent = use_signal(|| None::<CreateCost>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.create_cost_allocation(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let amount_now = amount.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let allocatable = source_allocatable(&source);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen || !allocatable;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let seed_amount = source.remaining.clone();
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        amount.set(seed_amount.clone());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let source_id = source.source_line_id.clone();
+    let draft_project = project_id.clone();
+    let draft_source = source.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Allocate posted cost",
+            h3 { class: "proj-h3", "Allocate posted cost" }
+            p { class: "proj-muted", "Remaining {source.remaining} {source.currency} · The draft goes to a finance reviewer. The server re-checks finance permission, project state and the remaining balance." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before allocating costs." }
+            }
+            if !allocatable {
+                p { class: "proj-muted", role: "status", "This expense line is fully allocated." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Cost allocated" }
+                    p { class: "proj-muted", "Allocation {done.id} is {done.state} (version {done.version}). Reload to review cost allocations." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload cost allocations"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload cost allocations"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "cost-new-amount-{source_id}", "Amount ({source.currency})" }
+                input {
+                    id: "cost-new-amount-{source_id}",
+                    class: "proj-input",
+                    value: "{amount_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| amount.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = create_cost_key(&nonce);
+                                match create_cost_draft(
+                                    &draft_project,
+                                    &draft_source,
+                                    &amount.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Allocating…" } else { "Allocate cost" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CostRevisePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    alloc: CostAllocation,
+    on_saved: Callback<()>,
+) -> Element {
+    CostRevise(port.0, project_id, project_state, alloc, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn CostRevise(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    alloc: CostAllocation,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut amount = use_signal(|| alloc.amount.clone());
+    let mut intent = use_signal(|| None::<CreateCost>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.create_cost_allocation(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let amount_now = amount.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let seed_amount = alloc.amount.clone();
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        amount.set(seed_amount.clone());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let alloc_id = alloc.id.clone();
+    let draft_project = project_id.clone();
+    let draft_alloc = alloc.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Revise cost allocation",
+            h3 { class: "proj-h3", "Revise rejected allocation" }
+            p { class: "proj-muted", "Amount {alloc.amount} {alloc.currency} · Version {alloc.version} · Only your own rejected allocation can be revised. The server re-checks state, version and the remaining balance." }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before revising costs." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Cost allocation revised" }
+                    p { class: "proj-muted", "Allocation {done.id} is {done.state} (version {done.version}). Reload to review cost allocations." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload cost allocations"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload cost allocations"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "cost-revise-amount-{alloc_id}", "Amount ({alloc.currency})" }
+                input {
+                    id: "cost-revise-amount-{alloc_id}",
+                    class: "proj-input",
+                    value: "{amount_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| amount.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = revise_cost_key(&nonce, draft_alloc.version);
+                                match revise_cost_draft(
+                                    &draft_project,
+                                    &draft_alloc,
+                                    &amount.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Revising…" } else { "Revise allocation" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn WorkLogRevisePanel(
     port: EditorPort,
     project_id: String,
@@ -2511,12 +2938,28 @@ fn Actuals(
             }
         }
     });
+    let third = port.clone();
+    let want_sources = project_id.clone();
+    let sources = use_resource(move || {
+        let p = third.clone();
+        let want_sources = want_sources.clone();
+        async move {
+            if want_sources.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_cost_sources(&want_sources).await
+            }
+        }
+    });
     let mut picked_log = use_signal(|| None::<String>);
     let mut picked_cost = use_signal(|| None::<String>);
+    let mut picked_source = use_signal(|| None::<String>);
     let got_logs = logs.read();
     let got_costs = costs.read();
+    let got_sources = sources.read();
     let want_log = picked_log.read().clone();
     let want_cost = picked_cost.read().clone();
+    let want_source = picked_source.read().clone();
     let retry_logs = Callback::new(move |_: ()| {
         let mut r = logs;
         r.restart();
@@ -2525,11 +2968,17 @@ fn Actuals(
         let mut r = costs;
         r.restart();
     });
+    let retry_sources = Callback::new(move |_: ()| {
+        let mut r = sources;
+        r.restart();
+    });
     let reload_actuals = Callback::new(move |_: ()| {
         let mut l = logs;
         l.restart();
         let mut c = costs;
         c.restart();
+        let mut s = sources;
+        s.restart();
         on_saved.call(());
     });
     rsx! {
@@ -2630,9 +3079,64 @@ fn Actuals(
                                         alloc: alloc.clone(),
                                         on_saved: reload_actuals,
                                     }
+                                    if cost_revisable(alloc) {
+                                        CostRevisePanel {
+                                            port: EditorPort(port.clone()),
+                                            project_id: project_id.clone(),
+                                            project_state: project_state.clone(),
+                                            alloc: alloc.clone(),
+                                            on_saved: reload_actuals,
+                                        }
+                                    }
                                 }
                             },
                             None => not_found("Cost allocation not found"),
+                        }
+                    }
+                },
+            }
+            h3 { class: "proj-h3", "Posted expense lines" }
+            p { class: "proj-muted", "Posted finance expense lines with an unallocated balance. Allocating needs the finance write permission; the server refuses without it." }
+            match view((*got_sources).as_ref()) {
+                View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry_sources),
+                View::Ready(page) => rsx! {
+                    if page.items.is_empty() {
+                        div { class: "proj-empty",
+                            p { class: "proj-empty-title", "No posted expense lines" }
+                            p { class: "proj-muted", "Posted expense lines with a remaining balance will appear here." }
+                        }
+                    }
+                    div { class: "proj-rows",
+                        for row in cost_source_rows(page) {
+                            button {
+                                key: "{row.id}",
+                                class: if want_source.as_ref() == Some(&row.id) { "proj-row proj-row-active" } else { "proj-row" },
+                                aria_pressed: if want_source.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked_source.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "proj-row-title", "{row.title}" }
+                                    span { class: "proj-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(id) = &want_source {
+                        match find_cost_source(page, id) {
+                            Some(source) => rsx! {
+                                div { key: "source-{source.source_line_id}",
+                                    {cost_source_detail(source)}
+                                    CostCreatePanel {
+                                        key: "cost-new-{source.source_line_id}",
+                                        port: EditorPort(port.clone()),
+                                        project_id: project_id.clone(),
+                                        project_state: project_state.clone(),
+                                        source: source.clone(),
+                                        on_saved: reload_actuals,
+                                    }
+                                }
+                            },
+                            None => not_found("Posted expense line not found"),
                         }
                     }
                 },
@@ -4409,6 +4913,128 @@ mod tests {
                 &key,
             )
             .expect_err("missing project"),
+            "Reload the cost allocation and try again."
+        );
+    }
+
+    fn source(remaining_minor: &str, remaining: &str) -> CostSource {
+        CostSource {
+            source_line_id: "line-1".to_owned(),
+            journal_id: "journal-1".to_owned(),
+            journal_number: "JV-7".to_owned(),
+            entry_date: "2026-01-10".to_owned(),
+            currency: "THB".to_owned(),
+            account_id: "acct-1".to_owned(),
+            account_code: "5100".to_owned(),
+            account_name: "Site costs".to_owned(),
+            description: "Materials".to_owned(),
+            debit_minor: "15000".to_owned(),
+            remaining_minor: remaining_minor.to_owned(),
+            debit: "150".to_owned(),
+            remaining: remaining.to_owned(),
+        }
+    }
+
+    #[test]
+    fn cost_source_rows_and_selection() {
+        let page = CostSourcePage {
+            items: vec![source("9000", "90")],
+        };
+        let rows = cost_source_rows(&page);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "90 · THB");
+        assert_eq!(rows[0].sub, "JV-7 · 2026-01-10 · 5100");
+        assert_eq!(
+            pick_cost_source(&page, "line-1"),
+            Pick::Show("line-1".to_owned())
+        );
+        assert_eq!(
+            pick_cost_source(&page, "gone"),
+            Pick::Missing("gone".to_owned())
+        );
+        assert!(find_cost_source(&page, "line-1").is_some());
+        assert!(find_cost_source(&page, "gone").is_none());
+        let empty = CostSourcePage { items: Vec::new() };
+        assert!(cost_source_rows(&empty).is_empty());
+        assert!(source_allocatable(&source("9000", "90")));
+        assert!(!source_allocatable(&source("0", "0")));
+        assert_eq!(source_remaining_minor(&source("9000", "90")), Some(9000));
+        assert_eq!(source_remaining_minor(&source("nine", "90")), None);
+    }
+
+    #[test]
+    fn create_cost_draft_caps_at_remaining_and_validates() {
+        let key = create_cost_key("0123456789abcdef0123456789abcdef");
+        let found = source("9000", "90");
+        let draft = create_cost_draft("project-1", &found, " 90 ", &key).expect("draft");
+        assert_eq!(draft.project_id, "project-1");
+        assert_eq!(draft.source_line_id, "line-1");
+        assert_eq!(draft.amount, "90");
+        assert_eq!(draft.expected_version, None);
+        assert_eq!(draft.expected_id, None);
+        assert_eq!(
+            create_cost_draft("project-1", &found, "90.01", &key).expect_err("over remaining"),
+            "Enter an amount no greater than the remaining balance."
+        );
+        assert_eq!(
+            create_cost_draft("project-1", &found, "0", &key).expect_err("zero amount"),
+            "Enter an amount greater than zero with up to two decimals."
+        );
+        assert_eq!(
+            create_cost_draft("project-1", &found, "1.005", &key).expect_err("three decimals"),
+            "Enter an amount greater than zero with up to two decimals."
+        );
+        assert_eq!(
+            create_cost_draft("project-1", &found, "abc", &key).expect_err("text amount"),
+            "Enter an amount greater than zero with up to two decimals."
+        );
+        assert_eq!(
+            create_cost_draft("project-1", &source("0", "0"), "1", &key)
+                .expect_err("fully allocated"),
+            "This expense line is fully allocated."
+        );
+        assert_eq!(
+            create_cost_draft("project-1", &found, "1", "short key").expect_err("bad key"),
+            "Reload the cost allocations and try again."
+        );
+        assert_eq!(
+            create_cost_draft("", &found, "1", &key).expect_err("missing project"),
+            "Reload the project and try again."
+        );
+    }
+
+    #[test]
+    fn revise_cost_draft_only_for_own_rejected_allocation() {
+        let key = revise_cost_key("0123456789abcdef0123456789abcdef", 2);
+        let mut own = alloc("150.00");
+        own.state = "rejected".to_owned();
+        own.is_creator = true;
+        own.can_review = false;
+        own.version = 2;
+        assert!(cost_revisable(&own));
+        let draft = revise_cost_draft("project-1", &own, " 45.50 ", &key).expect("draft");
+        assert_eq!(draft.source_line_id, "line-1");
+        assert_eq!(draft.amount, "45.50");
+        assert_eq!(draft.expected_id, Some("alloc-1".to_owned()));
+        assert_eq!(draft.expected_version, Some(2));
+        assert_eq!(
+            revise_cost_draft("project-1", &alloc("150.00"), "1", &key)
+                .expect_err("draft state"),
+            "Reload the cost allocation and try again."
+        );
+        let mut other = own.clone();
+        other.is_creator = false;
+        assert!(!cost_revisable(&other));
+        assert_eq!(
+            revise_cost_draft("project-1", &other, "1", &key).expect_err("not creator"),
+            "Reload the cost allocation and try again."
+        );
+        assert_eq!(
+            revise_cost_draft("project-1", &own, "0", &key).expect_err("zero amount"),
+            "Enter an amount greater than zero with up to two decimals."
+        );
+        assert_eq!(
+            revise_cost_draft("", &own, "1", &key).expect_err("missing project"),
             "Reload the cost allocation and try again."
         );
     }
