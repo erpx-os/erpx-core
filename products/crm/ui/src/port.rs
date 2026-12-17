@@ -74,6 +74,9 @@ pub struct Opportunity {
     pub linked_sales: Vec<LinkedSales>,
     pub can_act: Option<bool>,
     pub can_manage: Option<bool>,
+    pub account_customer_id: Option<String>,
+    pub customers: Vec<QualifyCustomer>,
+    pub company_currency: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +101,29 @@ pub struct OpportunityReceipt {
     pub version: i64,
     pub lead_version: i64,
     pub stage: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualifyCustomer {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadQualify {
+    pub customer_id: String,
+    pub expected_value: String,
+    pub close_date: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadQualifyReceipt {
+    pub id: String,
+    pub version: i64,
+    pub opportunity_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
