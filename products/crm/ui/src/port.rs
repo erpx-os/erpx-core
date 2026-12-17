@@ -1216,6 +1216,44 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn qualify_lead<'a>(
+        &'a self,
+        lead_id: &'a str,
+        qualify: &'a LeadQualify,
+    ) -> Fut<'a, LeadQualifyReceipt> {
+        Box::pin(async move {
+            if lead_id.is_empty() {
+                return Err(CrmError::Invalid("lead id is required".into()));
+            }
+            validate_qualify(qualify)?;
+            let body = serde_json::json!({
+                "action": "qualify",
+                "expectedVersion": qualify.expected_version,
+                "customerId": qualify.customer_id.trim(),
+                "expectedValue": qualify.expected_value.trim(),
+                "closeDate": qualify.close_date.trim(),
+                "reason": qualify.reason.trim(),
+            })
+            .to_string();
+            let key = qualify_key(lead_id, qualify);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/leads/{}/changes", escape(lead_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = qualify_receipt_of(&root)?;
+            if !qualify_receipt_matches(&receipt, lead_id, qualify) {
+                return Err(CrmError::Unavailable(
+                    "mismatched lead qualify receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
     fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage> {
         Box::pin(async move {
             if lead_id.is_empty() {
@@ -1387,10 +1425,12 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityChange, ActivityCreate, ActivityReceipt, OpportunityChange, OpportunityReceipt,
-        activity_change_context_of, activity_change_key, activity_change_receipt_matches,
-        activity_create_receipt_matches, activity_key, command_key, opportunity_receipt_matches,
-        valid_command_key, validate_activity, validate_activity_change, validate_change,
+        ActivityChange, ActivityCreate, ActivityReceipt, LeadQualify, LeadQualifyReceipt,
+        OpportunityChange, OpportunityReceipt, activity_change_context_of,
+        activity_change_key, activity_change_receipt_matches, activity_create_receipt_matches,
+        activity_key, command_key, opportunity_receipt_matches, qualify_key,
+        qualify_receipt_matches, valid_command_key, valid_expected_value, validate_activity,
+        validate_activity_change, validate_change, validate_qualify,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -1682,5 +1722,84 @@ mod tests {
         assert!(validate_change(&pms).is_ok());
         pms.property_id = Some("😀".repeat(201));
         assert!(validate_change(&pms).is_err());
+    }
+
+    fn qual(intent: &str) -> LeadQualify {
+        LeadQualify {
+            customer_id: "customer-1".to_owned(),
+            expected_value: "1000.00".to_owned(),
+            close_date: "2026-11-30".to_owned(),
+            expected_version: 1,
+            reason: "Reviewed customer".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn qualify_key_stable_per_intent_and_distinct_for_new_intent() {
+        let first = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let repeat = qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(qualify_key("lead-1", &first), qualify_key("lead-1", &replay));
+        assert_ne!(qualify_key("lead-1", &first), qualify_key("lead-1", &repeat));
+        let key = qualify_key("lead-1", &first);
+        assert!((8..=180).contains(&key.len()));
+        assert!(valid_command_key(&key));
+        let mut padded = first.clone();
+        padded.customer_id = "  customer-1  ".to_owned();
+        padded.reason = "  Reviewed customer  ".to_owned();
+        assert_eq!(qualify_key("lead-1", &padded), key);
+    }
+
+    #[test]
+    fn qualify_validate_rejects_bad_fields() {
+        assert!(validate_qualify(&qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).is_ok());
+        assert!(validate_qualify(&qual("")).is_err());
+        assert!(validate_qualify(&qual("abc")).is_err());
+        let mut value = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        value.expected_value = "1.234".to_owned();
+        assert!(validate_qualify(&value).is_err());
+        let mut date = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        date.close_date = "2026-02-30".to_owned();
+        assert!(validate_qualify(&date).is_err());
+        let mut version = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        version.expected_version = 0;
+        assert!(validate_qualify(&version).is_err());
+        let mut customer = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        customer.customer_id = " ".to_owned();
+        assert!(validate_qualify(&customer).is_err());
+    }
+
+    #[test]
+    fn expected_value_matches_server_bounds() {
+        assert!(valid_expected_value("0"));
+        assert!(valid_expected_value("1000.00"));
+        assert!(valid_expected_value("123456789012.99"));
+        assert!(!valid_expected_value(""));
+        assert!(!valid_expected_value("abc"));
+        assert!(!valid_expected_value("1."));
+        assert!(!valid_expected_value(".5"));
+        assert!(!valid_expected_value("1.234"));
+        assert!(!valid_expected_value("1234567890123"));
+        assert!(!valid_expected_value("1,000.00"));
+        assert!(!valid_expected_value("-1.00"));
+    }
+
+    #[test]
+    fn qualify_receipt_matches_only_bound_lead_version_and_opportunity() {
+        let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadQualifyReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            opportunity_id: "opportunity-1".to_owned(),
+        };
+        assert!(qualify_receipt_matches(&receipt, "lead-1", &qualify));
+        assert!(!qualify_receipt_matches(&receipt, "lead-2", &qualify));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 3;
+        assert!(!qualify_receipt_matches(&wrong_version, "lead-1", &qualify));
+        let mut blank_opportunity = receipt.clone();
+        blank_opportunity.opportunity_id = String::new();
+        assert!(!qualify_receipt_matches(&blank_opportunity, "lead-1", &qualify));
     }
 }

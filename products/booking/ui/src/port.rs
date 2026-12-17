@@ -435,6 +435,9 @@ impl std::error::Error for BookingError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BookingError>> + Send + 'a>>;
 
+pub const RECOVERY_MESSAGE: &str =
+    "If these details match a booking, an access link will be emailed to you";
+
 fn bad() -> BookingError {
     BookingError::Unavailable("invalid booking response".into())
 }
@@ -615,6 +618,18 @@ pub fn validate_guest(guest: &Guest) -> Result<Guest, BookingError> {
         return Err(invalid("Enter a valid guest phone."));
     }
     Ok(guest)
+}
+
+pub fn validate_recover(number: &str, email: &str) -> Result<(String, String), BookingError> {
+    let number = trimmed(number);
+    if number.is_empty() || number.chars().count() > 100 {
+        return Err(invalid("Enter the confirmation number."));
+    }
+    let email = trimmed(email);
+    if email.is_empty() || email.chars().count() > 254 || !email.contains('@') {
+        return Err(invalid("Enter the booking email address."));
+    }
+    Ok((number, email.to_lowercase()))
 }
 
 pub fn check_room(room: &RoomChoice) -> Result<(), BookingError> {
@@ -1290,6 +1305,7 @@ pub trait BookingPort: Send + Sync {
         token: &'a str,
         document_id: &'a str,
     ) -> Fut<'a, Option<GuestDocument>>;
+    fn recover<'a>(&'a self, number: &'a str, email: &'a str) -> Fut<'a, String>;
     fn quote<'a>(
         &'a self,
         property_id: &'a str,
@@ -1585,6 +1601,21 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 return Ok(None);
             };
             Ok(Some(document_of(&data_of(&reply.body)?)?))
+        })
+    }
+
+    fn recover<'a>(&'a self, number: &'a str, email: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            let (number, email) = validate_recover(number, email)?;
+            let body = serde_json::json!({ "number": number, "email": email });
+            let reply = self
+                .post("recover", &body.to_string(), None, None, None)?
+                .ok_or_else(bad)?;
+            let message = text_of(&data_of(&reply.body)?, "message").ok_or_else(bad)?;
+            if message != RECOVERY_MESSAGE {
+                return Err(bad());
+            }
+            Ok(message.to_owned())
         })
     }
 

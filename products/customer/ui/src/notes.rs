@@ -306,3 +306,250 @@ pub(crate) fn note_result_of(data: &Value) -> Result<NoteResult, CustomerError> 
     }
     Ok(result)
 }
+
+pub fn note_body_error(body: &str) -> Option<String> {
+    if bounded_note_text(body) {
+        None
+    } else {
+        Some("Record a contact summary between 3 and 4000 characters.".to_owned())
+    }
+}
+
+pub fn note_change_error(body: &str, reason: &str) -> Option<String> {
+    if bounded_note_text(body) && bounded_note_text(reason) {
+        None
+    } else {
+        Some("Record a summary and reason between 3 and 4000 characters.".to_owned())
+    }
+}
+
+pub fn channel_label(channel: &str) -> &str {
+    match channel {
+        "phone" => "Phone",
+        "email" => "Email",
+        "meeting" => "Meeting",
+        "other" => "Other",
+        _ => channel,
+    }
+}
+
+pub fn create_note_body(input: &NoteCreateInput) -> Result<String, CustomerError> {
+    let invalid = |message: &str| CustomerError::Invalid(message.to_owned());
+    if input.order_id.is_some() == input.customer_id.is_some() {
+        return Err(invalid("Choose exactly one order or customer source."));
+    }
+    let source = input.order_id.as_deref().or(input.customer_id.as_deref()).unwrap_or_default();
+    if !valid_id(source) {
+        return Err(invalid("Choose an available source."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the Customer 360 record before recording a note.",
+        ));
+    }
+    if !NOTE_CHANNELS.contains(&input.channel.as_str()) {
+        return Err(invalid("Choose an available contact channel."));
+    }
+    if !(0..=MAX_SAFE).contains(&input.occurred_at) {
+        return Err(invalid("Record a contact that already happened."));
+    }
+    if !bounded_note_text(&input.body) {
+        return Err(invalid(
+            "Record a contact summary between 3 and 4000 characters.",
+        ));
+    }
+    let mut body = serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "channel": input.channel,
+        "occurredAt": input.occurred_at,
+        "body": input.body,
+    });
+    if let Some(customer_id) = &input.customer_id {
+        body["customerId"] = Value::String(customer_id.clone());
+    }
+    if let Some(order_id) = &input.order_id {
+        body["orderId"] = Value::String(order_id.clone());
+    }
+    Ok(body.to_string())
+}
+
+pub fn change_note_body(input: &NoteChangeInput) -> Result<String, CustomerError> {
+    let invalid = |message: &str| CustomerError::Invalid(message.to_owned());
+    if !valid_id(&input.id) {
+        return Err(invalid("Choose an available contact note."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the contact note before changing it."));
+    }
+    if !NOTE_ACTIONS.contains(&input.action.as_str()) {
+        return Err(invalid("Choose correct or archive."));
+    }
+    if !bounded_note_text(&input.body) || !bounded_note_text(&input.reason) {
+        return Err(invalid(
+            "Record a summary and reason between 3 and 4000 characters.",
+        ));
+    }
+    Ok(serde_json::json!({
+        "id": input.id,
+        "expectedVersion": input.expected_version,
+        "action": input.action,
+        "body": input.body,
+        "reason": input.reason,
+    })
+    .to_string())
+}
+
+fn leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let yoe = shifted - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn occurred_ms(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if !matches!(bytes.len(), 16 | 19)
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || (bytes.len() == 19 && bytes[16] != b':')
+    {
+        return None;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if !matches!(index, 4 | 7 | 10 | 13 | 16) && !byte.is_ascii_digit() {
+            return None;
+        }
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: i64 = text[5..7].parse().ok()?;
+    let day: i64 = text[8..10].parse().ok()?;
+    let hour: i64 = text[11..13].parse().ok()?;
+    let minute: i64 = text[14..16].parse().ok()?;
+    let second: i64 = if bytes.len() == 19 {
+        text[17..19].parse().ok()?
+    } else {
+        0
+    };
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let month_days = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day < 1 || day > month_days[(month - 1) as usize] {
+        return None;
+    }
+    let ms = ((days_from_civil(year, month, day) * 24 + hour) * 60 + minute) * 60_000
+        + second * 1000;
+    ((0..=MAX_SAFE).contains(&ms)).then_some(ms)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteCreateIntent {
+    pub input: NoteCreateInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteCreateView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(NoteResult),
+    Failed(CustomerError),
+}
+
+pub fn note_create_view_for(
+    can_create: bool,
+    intent: Option<&NoteCreateIntent>,
+    result: Option<&Result<Option<NoteResult>, CustomerError>>,
+) -> NoteCreateView {
+    if let Some(intent) = intent {
+        let _ = intent;
+        return match result {
+            None => NoteCreateView::Sending,
+            Some(Ok(Some(outcome))) => NoteCreateView::Recorded(outcome.clone()),
+            Some(Ok(None)) => NoteCreateView::Sending,
+            Some(Err(error)) => NoteCreateView::Failed(error.clone()),
+        };
+    }
+    if can_create {
+        NoteCreateView::Ready
+    } else {
+        NoteCreateView::Hidden
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteChangeIntent {
+    pub input: NoteChangeInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteChangeView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(NoteResult),
+    Failed(CustomerError),
+}
+
+pub fn note_change_view_for(
+    note: &NoteRow,
+    open: bool,
+    intent: Option<&NoteChangeIntent>,
+    result: Option<&Result<Option<NoteResult>, CustomerError>>,
+) -> NoteChangeView {
+    if let Some(intent) = intent {
+        if intent.input.id == note.id && intent.input.expected_version == note.version {
+            return match result {
+                None => NoteChangeView::Sending,
+                Some(Ok(Some(outcome))) => {
+                    if outcome.id == note.id {
+                        NoteChangeView::Recorded(outcome.clone())
+                    } else {
+                        NoteChangeView::Failed(bad_result())
+                    }
+                }
+                Some(Ok(None)) => NoteChangeView::Sending,
+                Some(Err(error)) => NoteChangeView::Failed(error.clone()),
+            };
+        }
+        return NoteChangeView::Hidden;
+    }
+    if note.can_change && open {
+        NoteChangeView::Ready
+    } else {
+        NoteChangeView::Hidden
+    }
+}
+
+pub fn note_create_key() -> Option<String> {
+    mint_key("note")
+}
+
+pub fn note_change_key() -> Option<String> {
+    mint_key("chg")
+}
