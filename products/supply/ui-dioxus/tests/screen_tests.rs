@@ -6,14 +6,17 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
     Availability, Bill, BillAccount, BillDetail, BillPage, CountProductOption, CountStockOption,
     CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine, PromiseOrder, Rfq,
-    RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail, StockCountOptions,
-    SupplyError, SupplyPort,
+    RfqActInput, RfqCreateInput, RfqCreateLine, RfqCurrentOffer, RfqDetail, RfqDetailLine,
+    RfqOfferInput, RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
+    StockCountDetail, StockCountOptions, SupplyError, SupplyPort,
 };
 use erpx_supply_product_ui::screens::{
     CountSaveLineDraft, bill_rows, count_input, count_problems, count_ready, count_save_input,
-    count_save_problems, count_save_ready, create_input, create_problems, decide_input,
-    decide_problems, decide_ready, error_line, money, next_count_status, promise_input,
-    promise_problems, promise_ready, retryable, rfq_rows, stock_row,
+    count_save_problems, count_save_ready, create_input, create_problems, current_offer_options,
+    decide_input, decide_problems, decide_ready, error_line, money, next_count_status,
+    promise_input, promise_problems, promise_ready, retryable, rfq_actions, rfq_offer_input,
+    rfq_offer_line_label, rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input,
+    rfq_transition_problems, stock_row, supplier_options, tax_bps_of,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -78,6 +81,26 @@ impl Transport for Rec {
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
             url.to_owned(),
             headers.to_vec(),
         ));
@@ -927,6 +950,29 @@ fn trait_detail_defaults_do_not_fabricate() {
         run(mock.get_promise_detail("ord1")).expect_err("default must fail"),
         SupplyError::Unavailable("supplier promises are not supported by this port".to_owned())
     );
+    assert_eq!(
+        run(mock.get_rfq_detail("rfq1")).expect_err("default must fail"),
+        SupplyError::Unavailable(
+            "quotation request details are not supported by this port".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.list_rfq_suppliers()).expect_err("default must fail"),
+        SupplyError::Unavailable("quotation suppliers are not supported by this port".to_owned())
+    );
+    let transition = RfqActInput::Transition(RfqTransitionInput {
+        action: "cancel".to_owned(),
+        expected_version: 1,
+        offer_id: None,
+        reason: "No longer needed".to_owned(),
+    });
+    assert_eq!(
+        run(mock.act_rfq("rfq1", &transition, "supply-rfq-testkey1"))
+            .expect_err("default must fail"),
+        SupplyError::Unavailable(
+            "acting on quotation requests is not supported by this port".to_owned()
+        )
+    );
 }
 
 #[test]
@@ -1533,4 +1579,592 @@ fn stock_row_uses_server_available_quantity() {
     let row = stock_row(&item);
     assert_eq!(row.tag, "1.234 pcs");
     assert_eq!(row.title, "Chairs");
+}
+
+fn sample_rfq_detail() -> RfqDetail {
+    RfqDetail {
+        rfq: Rfq {
+            id: "rfq1".to_owned(),
+            title: "Office chairs".to_owned(),
+            status: "collecting".to_owned(),
+            currency: "THB".to_owned(),
+            needed_date: "2027-02-01".to_owned(),
+        },
+        version: 3,
+        selected_offer_id: None,
+        source_blocked: false,
+        can_prepare: true,
+        can_approve: false,
+        can_cancel: Some(true),
+        lines: vec![
+            RfqDetailLine {
+                id: "line1".to_owned(),
+                product_id: "prod1".to_owned(),
+                description: "Office chair".to_owned(),
+                unit: "pcs".to_owned(),
+                quantity_milli: 12_500,
+            },
+            RfqDetailLine {
+                id: "line2".to_owned(),
+                product_id: "prod2".to_owned(),
+                description: "Standing desk".to_owned(),
+                unit: "pcs".to_owned(),
+                quantity_milli: 4_000,
+            },
+        ],
+        current: vec![RfqCurrentOffer {
+            id: "offer1".to_owned(),
+            supplier_name: "Acme Supply".to_owned(),
+            reference: "Q-100".to_owned(),
+            valid_until: "2027-03-01".to_owned(),
+        }],
+    }
+}
+
+const RFQ_DETAIL_BODY: &str = r#"{"data":{"rfq":{"id":"rfq1","title":"Office chairs","status":"collecting","currency":"THB","needed_date":"2027-02-01","warehouse_id":"wh1","version":3,"selected_offer_id":null},"lines":[{"id":"line1","rfq_id":"rfq1","product_id":"prod1","description":"Office chair","unit":"pcs","quantity_milli":12500,"ordinal":0},{"id":"line2","rfq_id":"rfq1","product_id":"prod2","description":"Standing desk","unit":"pcs","quantity_milli":4000,"ordinal":1}],"offers":[],"offerLines":[],"events":[],"current":[{"id":"offer1","rfq_id":"rfq1","supplier_id":"sup1","supplier_name":"Acme Supply","reference":"Q-100","valid_until":"2027-03-01","rfq_version":2}],"sourceBlocked":false,"canPrepare":true,"canApprove":false,"canCancel":true,"currentRequestVersion":null}}"#;
+
+#[test]
+fn http_get_rfq_detail_parse_and_url() {
+    let rec = Rec::new(200, RFQ_DETAIL_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_rfq_detail("rfq1")).expect("rfq detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.rfq.id, "rfq1");
+    assert_eq!(detail.rfq.status, "collecting");
+    assert_eq!(detail.version, 3);
+    assert_eq!(detail.selected_offer_id, None);
+    assert!(!detail.source_blocked);
+    assert!(detail.can_prepare);
+    assert!(!detail.can_approve);
+    assert_eq!(detail.can_cancel, Some(true));
+    assert_eq!(detail.lines.len(), 2);
+    assert_eq!(detail.lines[0].id, "line1");
+    assert_eq!(detail.lines[0].description, "Office chair");
+    assert_eq!(detail.lines[0].quantity_milli, 12_500);
+    assert_eq!(detail.current.len(), 1);
+    assert_eq!(detail.current[0].id, "offer1");
+    assert_eq!(detail.current[0].supplier_name, "Acme Supply");
+    assert_eq!(detail.current[0].valid_until, "2027-03-01");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_rfq_detail_not_found_and_denied_stay_distinct() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"RFQ_NOT_FOUND","message":"Quotation request not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_rfq_detail("rfq9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"OTHER_MISSING","message":"Nothing here."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_rfq_detail("rfq9")).expect_err("generic 404 stays an error"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_rfq_detail("rfq1")).expect_err("must be unauthorized"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_rfq_detail("rfq1")).expect_err("must be forbidden"),
+        SupplyError::Forbidden
+    );
+}
+
+#[test]
+fn http_rfq_detail_malformed_is_unavailable() {
+    let bodies = [
+        RFQ_DETAIL_BODY.replace(r#""canPrepare":true,"#, ""),
+        RFQ_DETAIL_BODY.replace(r#""canApprove":false,"#, ""),
+        RFQ_DETAIL_BODY.replace(r#""warehouse_id":"wh1","version":3,"#, r#""warehouse_id":"wh1","#),
+        RFQ_DETAIL_BODY.replace(r#""selected_offer_id":null"#, r#""selected_offer_id":42"#),
+        RFQ_DETAIL_BODY.replace(r#""quantity_milli":12500"#, r#""quantity_milli":0"#),
+        RFQ_DETAIL_BODY.replace(r#""valid_until":"2027-03-01""#, r#""valid_until":"soon""#),
+        RFQ_DETAIL_BODY.replace(r#""rfq":{"id":"rfq1""#, r#""rfq":{"id":"rfqX""#),
+        RFQ_DETAIL_BODY.replace(r#""canCancel":true"#, r#""canCancel":"yes""#),
+        RFQ_DETAIL_BODY.replace(r#""sourceBlocked":false"#, r#""sourceBlocked":"no""#),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_rfq_detail("rfq1")).expect_err("malformed detail");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_list_rfq_suppliers_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[{"id":"sup1","name":"Acme Supply"},{"id":"sup2","name":"Beta Trading"}],"currency":"THB"}}"#,
+    );
+    let port = http(rec.clone());
+    let options = run(port.list_rfq_suppliers()).expect("suppliers");
+    assert_eq!(options.currency, "THB");
+    assert_eq!(options.items.len(), 2);
+    assert_eq!(options.items[0].id, "sup1");
+    assert_eq!(options.items[0].name, "Acme Supply");
+    assert_eq!(options.items[1].id, "sup2");
+    assert_eq!(options.items[1].name, "Beta Trading");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs"
+    );
+}
+
+#[test]
+fn http_list_rfq_suppliers_malformed_is_unavailable() {
+    let bodies = [
+        r#"{"data":{"currency":"THB"}}"#,
+        r#"{"data":{"suppliers":[]}}"#,
+        r#"{"data":{"suppliers":[{"id":"sup1"}],"currency":"THB"}}"#,
+        r#"{"data":{"suppliers":[{"id":"","name":"Acme"}],"currency":"THB"}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_rfq_suppliers()).expect_err("malformed suppliers");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_act_rfq_offer_success_shape_receipt_and_confirmation() {
+    let detail = sample_rfq_detail();
+    assert!(rfq_offer_ready(&detail));
+    let tuples = vec![
+        ("line1".to_owned(), "12.50".to_owned(), 700_i64),
+        ("line2".to_owned(), "300".to_owned(), 0_i64),
+    ];
+    assert!(rfq_offer_problems(
+        &detail,
+        "sup1",
+        "Quote Q-100",
+        "Supplier terms attached",
+        "2027-02-10",
+        "2027-03-01",
+        &tuples,
+    )
+    .is_empty());
+    let input = RfqActInput::Offer(rfq_offer_input(
+        3,
+        "sup1",
+        "Quote Q-100",
+        "Supplier terms attached",
+        "2027-02-10",
+        "2027-03-01",
+        &tuples,
+    ));
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-7";
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"rfq1","version":4,"status":"collecting"}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.act_rfq("rfq1", &input, key)).expect("offer recorded");
+    assert_eq!(receipt.id, "rfq1");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.status, "collecting");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["action"], "offer");
+    assert_eq!(body["expectedVersion"], 3);
+    assert_eq!(body["supplierId"], "sup1");
+    assert_eq!(body["reference"], "Quote Q-100");
+    assert_eq!(body["evidence"], "Supplier terms attached");
+    assert_eq!(body["arrivalDate"], "2027-02-10");
+    assert_eq!(body["validUntil"], "2027-03-01");
+    assert_eq!(body["attachmentSetIds"], serde_json::json!([]));
+    assert_eq!(body["lines"][0]["lineId"], "line1");
+    assert_eq!(body["lines"][0]["price"], "12.50");
+    assert_eq!(body["lines"][0]["taxBps"], 700);
+    assert_eq!(body["lines"][1]["lineId"], "line2");
+    assert_eq!(body["lines"][1]["price"], "300");
+    assert_eq!(body["lines"][1]["taxBps"], 0);
+    let confirmation = format!(
+        "Request updated — {} (version {}).",
+        receipt.status, receipt.version
+    );
+    assert_eq!(confirmation, "Request updated — collecting (version 4).");
+}
+
+#[test]
+fn http_act_rfq_transitions_success_shape_receipt_and_confirmation() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-9";
+    let cases: Vec<(RfqTransitionInput, &str, Option<&str>)> = vec![
+        (
+            RfqTransitionInput {
+                action: "submit".to_owned(),
+                expected_version: 3,
+                offer_id: Some("offer1".to_owned()),
+                reason: "Ready for award review.".to_owned(),
+            },
+            "review",
+            Some("offer1"),
+        ),
+        (
+            RfqTransitionInput {
+                action: "approve".to_owned(),
+                expected_version: 3,
+                offer_id: None,
+                reason: "Verified against competing offers.".to_owned(),
+            },
+            "approved",
+            None,
+        ),
+        (
+            RfqTransitionInput {
+                action: "return".to_owned(),
+                expected_version: 3,
+                offer_id: None,
+                reason: "Quote expired, collect again.".to_owned(),
+            },
+            "collecting",
+            None,
+        ),
+        (
+            RfqTransitionInput {
+                action: "cancel".to_owned(),
+                expected_version: 3,
+                offer_id: None,
+                reason: "No longer needed this quarter.".to_owned(),
+            },
+            "cancelled",
+            None,
+        ),
+    ];
+    for (transition, want_status, want_offer) in cases {
+        let body = format!(
+            r#"{{"data":{{"id":"rfq1","version":4,"status":"{want_status}"}}}}"#
+        );
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let input = RfqActInput::Transition(transition.clone());
+        let receipt = run(port.act_rfq("rfq1", &input, key)).expect("transition recorded");
+        assert_eq!(receipt.id, "rfq1");
+        assert_eq!(receipt.version, 4);
+        assert_eq!(receipt.status, want_status);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+        );
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+        let sent = posted_body(&calls[0]);
+        assert_eq!(sent["action"], transition.action);
+        assert_eq!(sent["expectedVersion"], 3);
+        assert_eq!(sent["reason"], transition.reason);
+        match want_offer {
+            Some(offer) => assert_eq!(sent["offerId"], offer),
+            None => assert_eq!(sent.get("offerId"), None),
+        }
+        let confirmation = format!(
+            "Request updated — {} (version {}).",
+            receipt.status, receipt.version
+        );
+        assert_eq!(
+            confirmation,
+            format!("Request updated — {want_status} (version 4).")
+        );
+    }
+}
+
+#[test]
+fn http_act_rfq_receipt_mismatch_is_unavailable() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-3";
+    let input = RfqActInput::Transition(rfq_transition_input(
+        "submit",
+        3,
+        "offer1",
+        "Ready for award review.",
+    ));
+    let bodies = [
+        r#"{"data":{"id":"rfq1","version":4,"status":"approved"}}"#,
+        r#"{"data":{"id":"rfq1","version":5,"status":"review"}}"#,
+        r#"{"data":{"id":"rfqX","version":4,"status":"review"}}"#,
+        r#"{"data":{"id":"rfq1","version":4}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.act_rfq("rfq1", &input, key)).expect_err("mismatched receipt");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "expected Unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_act_rfq_denied_conflict_and_transport_stay_errors() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-5";
+    let input = RfqActInput::Transition(rfq_transition_input(
+        "cancel",
+        3,
+        "",
+        "No longer needed this quarter.",
+    ));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.act_rfq("rfq1", &input, key)).expect_err("must be unauthorized"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    assert_eq!(
+        run(port.act_rfq("rfq1", &input, key)).expect_err("must be forbidden"),
+        SupplyError::Forbidden
+    );
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"RFQ_LOCKED","message":"Return the award to collection first."}}"#,
+    ));
+    assert_eq!(
+        run(port.act_rfq("rfq1", &input, key)).expect_err("conflict stays invalid"),
+        SupplyError::Invalid("Return the award to collection first.".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.act_rfq("rfq1", &input, key)).expect_err("transport stays unavailable"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_act_rfq_validation_stays_local() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
+    let offer_line = |line_id: &str, price: &str, tax_bps: i64| RfqOfferLineInput {
+        line_id: line_id.to_owned(),
+        price: price.to_owned(),
+        tax_bps,
+    };
+    let offer = |mutate: &dyn Fn(&mut RfqOfferInput)| {
+        let mut input = RfqOfferInput {
+            expected_version: 3,
+            supplier_id: "sup1".to_owned(),
+            reference: "Quote Q-100".to_owned(),
+            evidence: "Supplier terms attached".to_owned(),
+            arrival_date: "2027-02-10".to_owned(),
+            valid_until: "2027-03-01".to_owned(),
+            lines: vec![offer_line("line1", "12.50", 700)],
+        };
+        mutate(&mut input);
+        RfqActInput::Offer(input)
+    };
+    let transition = |mutate: &dyn Fn(&mut RfqTransitionInput)| {
+        let mut input = RfqTransitionInput {
+            action: "cancel".to_owned(),
+            expected_version: 3,
+            offer_id: None,
+            reason: "No longer needed this quarter.".to_owned(),
+        };
+        mutate(&mut input);
+        RfqActInput::Transition(input)
+    };
+    let cases: Vec<(RfqActInput, &str)> = vec![
+        (offer(&|input| input.supplier_id.clear()), key),
+        (offer(&|input| input.reference = "ab".to_owned()), key),
+        (offer(&|input| input.evidence = "ab".to_owned()), key),
+        (offer(&|input| input.arrival_date = "2027-13-01".to_owned()), key),
+        (offer(&|input| input.valid_until = "01/02/2027".to_owned()), key),
+        (offer(&|input| input.lines.clear()), key),
+        (
+            offer(&|input| {
+                input.lines = vec![
+                    offer_line("line1", "12.50", 700),
+                    offer_line("line1", "9", 0),
+                ];
+            }),
+            key,
+        ),
+        (offer(&|input| input.lines[0].line_id.clear()), key),
+        (offer(&|input| input.lines[0].price = "1.234".to_owned()), key),
+        (offer(&|input| input.lines[0].tax_bps = -1), key),
+        (offer(&|input| input.lines[0].tax_bps = 10_001), key),
+        (offer(&|input| input.expected_version = 0), key),
+        (transition(&|input| input.action = "award".to_owned()), key),
+        (transition(&|input| input.reason = "ab".to_owned()), key),
+        (
+            transition(&|input| input.offer_id = Some(String::new())),
+            key,
+        ),
+        (transition(&|input| input.expected_version = 0), key),
+        (transition(&|_| {}), "x"),
+    ];
+    for (input, case_key) in cases {
+        let rec = Rec::new(200, r#"{"data":{"id":"rfq1","version":4,"status":"cancelled"}}"#);
+        let port = http(rec.clone());
+        let err = run(port.act_rfq("rfq1", &input, case_key)).expect_err("must stay local");
+        assert!(
+            matches!(err, SupplyError::Invalid(_)),
+            "expected Invalid, got {err:?} for {input:?}"
+        );
+        assert!(rec.calls().is_empty(), "no transport call for {input:?}");
+    }
+    let rec = Rec::new(200, r#"{"data":{"id":"rfq1","version":4,"status":"cancelled"}}"#);
+    let port = http(rec.clone());
+    let ok = RfqActInput::Transition(rfq_transition_input(
+        "cancel",
+        3,
+        "",
+        "No longer needed this quarter.",
+    ));
+    let err = run(port.act_rfq("", &ok, key)).expect_err("empty id stays local");
+    assert!(matches!(err, SupplyError::Invalid(_)));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn rfq_act_screen_helpers_mirror_server_rules() {
+    let detail = sample_rfq_detail();
+    let values = |item: &RfqDetail| rfq_actions(item).iter().map(|(value, _)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values(&detail), vec!["submit", "cancel"]);
+    let mut no_current = sample_rfq_detail();
+    no_current.current.clear();
+    assert_eq!(values(&no_current), vec!["cancel"]);
+    let mut review = sample_rfq_detail();
+    review.rfq.status = "review".to_owned();
+    review.can_approve = true;
+    assert_eq!(values(&review), vec!["approve", "return", "cancel"]);
+    let mut review_denied = sample_rfq_detail();
+    review_denied.rfq.status = "review".to_owned();
+    assert_eq!(values(&review_denied), vec!["cancel"]);
+    let mut approved = sample_rfq_detail();
+    approved.rfq.status = "approved".to_owned();
+    approved.can_approve = true;
+    assert_eq!(values(&approved), vec!["return", "cancel"]);
+    let mut ordered = sample_rfq_detail();
+    ordered.rfq.status = "ordered".to_owned();
+    assert!(values(&ordered).is_empty());
+    let mut no_cancel = sample_rfq_detail();
+    no_cancel.can_cancel = Some(false);
+    assert_eq!(values(&no_cancel), vec!["submit"]);
+    assert!(rfq_offer_ready(&detail));
+    let mut blocked = sample_rfq_detail();
+    blocked.source_blocked = true;
+    assert!(!rfq_offer_ready(&blocked));
+    let mut no_prepare = sample_rfq_detail();
+    no_prepare.can_prepare = false;
+    assert!(!rfq_offer_ready(&no_prepare));
+    assert_eq!(tax_bps_of("7"), Some(700));
+    assert_eq!(tax_bps_of("7.25"), Some(725));
+    assert_eq!(tax_bps_of("0"), Some(0));
+    assert_eq!(tax_bps_of("100"), Some(10_000));
+    assert_eq!(tax_bps_of("100.01"), None);
+    assert_eq!(tax_bps_of("1.234"), None);
+    assert_eq!(tax_bps_of(""), None);
+    assert_eq!(tax_bps_of("abc"), None);
+    assert!(rfq_transition_problems(&detail, "submit", "offer1", "Ready for award review.").is_empty());
+    assert!(rfq_transition_problems(&detail, "submit", "offer9", "Ready for award review.")
+        .iter()
+        .any(|problem| problem.contains("current supplier offer")));
+    assert!(rfq_transition_problems(&detail, "submit", "", "Ready for award review.")
+        .iter()
+        .any(|problem| problem.contains("current supplier offer")));
+    assert!(rfq_transition_problems(&detail, "approve", "", "Verified against competing offers.")
+        .iter()
+        .any(|problem| problem.contains("available action")));
+    assert!(rfq_transition_problems(&detail, "cancel", "", "ab")
+        .iter()
+        .any(|problem| problem.contains("Reason needs")));
+    let mut stale = sample_rfq_detail();
+    stale.version = 0;
+    assert!(rfq_transition_problems(&stale, "cancel", "", "No longer needed this quarter.")
+        .iter()
+        .any(|problem| problem.contains("Refresh the request")));
+    let tuples = vec![
+        ("line1".to_owned(), "12.50".to_owned(), 700_i64),
+        ("line2".to_owned(), "300".to_owned(), 0_i64),
+    ];
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &tuples).is_empty());
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &tuples[..1])
+        .iter()
+        .any(|problem| problem.contains("exactly once")));
+    let mut dup = tuples.clone();
+    dup[1] = dup[0].clone();
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &dup)
+        .iter()
+        .any(|problem| problem.contains("exactly once")));
+    let mut foreign = tuples.clone();
+    foreign[1].0 = "line9".to_owned();
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &foreign)
+        .iter()
+        .any(|problem| problem.contains("exactly once")));
+    let mut bad_price = tuples.clone();
+    bad_price[0].1 = "1.234".to_owned();
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &bad_price)
+        .iter()
+        .any(|problem| problem.contains("Offer price")));
+    let mut bad_tax = tuples.clone();
+    bad_tax[0].2 = 10_001;
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &bad_tax)
+        .iter()
+        .any(|problem| problem.contains("Offer tax")));
+    assert!(rfq_offer_problems(&detail, "", "Quote Q-100", "Supplier terms attached", "2027-02-10", "2027-03-01", &tuples)
+        .iter()
+        .any(|problem| problem.contains("Choose a supplier")));
+    assert!(rfq_offer_problems(&detail, "sup1", "Quote Q-100", "Supplier terms attached", "2027-02-30", "2027-03-01", &tuples)
+        .iter()
+        .any(|problem| problem.contains("arrival date")));
+    assert_eq!(
+        supplier_options(&[
+            RfqSupplierOption { id: "sup1".to_owned(), name: "Acme Supply".to_owned() },
+            RfqSupplierOption { id: "sup2".to_owned(), name: String::new() },
+        ]),
+        vec![
+            ("sup1".to_owned(), "Acme Supply".to_owned()),
+            ("sup2".to_owned(), "sup2".to_owned()),
+        ]
+    );
+    assert_eq!(
+        current_offer_options(&detail),
+        vec![("offer1".to_owned(), "Acme Supply · Q-100".to_owned())]
+    );
+    assert_eq!(detail.lines[0].id, "line1");
+    assert_eq!(rfq_offer_line_label(&detail.lines[0]), "Office chair · 12.5 pcs");
+    let built = rfq_offer_input(3, " sup1 ", " Quote Q-100 ", " Supplier terms attached ", "2027-02-10", "2027-03-01", &tuples);
+    assert_eq!(built.supplier_id, "sup1");
+    assert_eq!(built.reference, "Quote Q-100");
+    assert_eq!(built.lines[0].tax_bps, 700);
+    let transition = rfq_transition_input(" submit ", 3, " offer1 ", " Ready for award review. ");
+    assert_eq!(transition.action, "submit");
+    assert_eq!(transition.offer_id.as_deref(), Some("offer1"));
+    assert_eq!(transition.reason, "Ready for award review.");
 }

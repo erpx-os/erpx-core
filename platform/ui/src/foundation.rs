@@ -1358,6 +1358,7 @@ impl Live {
         }
         match method {
             "GET" => erpx_client::Browser.get(url, headers),
+            "PATCH" => erpx_client::Browser.patch(url, headers, body.unwrap_or_default()),
             _ => erpx_client::Browser.post(url, headers, body.unwrap_or_default()),
         }
     }
@@ -1380,6 +1381,15 @@ impl erpx_client::Transport for Live {
         body: &str,
     ) -> Result<erpx_client::TransportResponse, String> {
         self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
     }
 }
 
@@ -1998,6 +2008,15 @@ impl erpx_client::Transport for Live {
         body: &str,
     ) -> Result<erpx_client::TransportResponse, String> {
         self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
     }
 }
 
@@ -6615,6 +6634,20 @@ mod tests {
             let mut queue = self.post.borrow_mut();
             if queue.is_empty() {
                 return Err("no canned POST response".into());
+            }
+            queue.remove(0)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.calls.borrow_mut().push(format!("PATCH {url}"));
+            let mut queue = self.post.borrow_mut();
+            if queue.is_empty() {
+                return Err("no canned PATCH response".into());
             }
             queue.remove(0)
         }

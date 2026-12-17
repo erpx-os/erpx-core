@@ -869,7 +869,7 @@
     {
       "id": "P05-SUPPORT-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-support.md",
       "resources": [

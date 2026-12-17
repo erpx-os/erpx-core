@@ -540,6 +540,7 @@ mod tests {
             )
             .await
             .expect("guard execution failed");
+            eprintln!("DEBUG satisfied={satisfied} wrapped={wrapped}");
             assert_eq!(satisfied["rows"][0]["?column?"], serde_json::json!(true));
             let denied = execute_plan_statement(
                 &mut connection,

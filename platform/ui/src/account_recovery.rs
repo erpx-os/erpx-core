@@ -1014,6 +1014,25 @@ mod tests {
                 body: self.body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            if self.fail {
+                return Err("offline".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
     }
 
     fn port(status: u16, body: &str) -> (HttpAccountRecovery<Fake>, Seen) {
