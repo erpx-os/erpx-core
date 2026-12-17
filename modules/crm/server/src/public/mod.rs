@@ -19,6 +19,7 @@ pub mod crm_work;
 pub mod crm_work_http;
 pub mod field_publication;
 pub mod guest_history;
+pub mod identities;
 pub mod intake;
 pub mod leads_http;
 pub mod leads_intake_http;

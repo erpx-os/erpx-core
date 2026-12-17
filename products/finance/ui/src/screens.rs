@@ -114,6 +114,38 @@ pub fn journal_rows(page: &JournalPage) -> Vec<Row> {
     page.items.iter().map(journal_row).collect()
 }
 
+pub fn merge_invoices(base: &[Invoice], extra: &[Invoice], incoming: &[Invoice]) -> Vec<Invoice> {
+    let mut seen: Vec<String> = base
+        .iter()
+        .chain(extra.iter())
+        .map(|item| item.id.clone())
+        .collect();
+    let mut merged = extra.to_vec();
+    for item in incoming {
+        if !seen.contains(&item.id) {
+            seen.push(item.id.clone());
+            merged.push(item.clone());
+        }
+    }
+    merged
+}
+
+pub fn merge_journals(base: &[Journal], extra: &[Journal], incoming: &[Journal]) -> Vec<Journal> {
+    let mut seen: Vec<String> = base
+        .iter()
+        .chain(extra.iter())
+        .map(|item| item.id.clone())
+        .collect();
+    let mut merged = extra.to_vec();
+    for item in incoming {
+        if !seen.contains(&item.id) {
+            seen.push(item.id.clone());
+            merged.push(item.clone());
+        }
+    }
+    merged
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -4413,16 +4445,117 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             }
         }
     });
+    let mut page_cursor = use_signal(|| None::<String>);
+    let mut cursor_ready = use_signal(|| false);
+    let mut more_items = use_signal(Vec::<Invoice>::new);
+    let mut more_req = use_signal(|| None::<String>);
+    let mut more_tick = use_signal(|| 0u64);
+    let mut more_error = use_signal(|| None::<FinanceError>);
+    use_effect(move || {
+        if *cursor_ready.read() {
+            return;
+        }
+        if let Some(Ok(page)) = &*list.read() {
+            let next = page.next_cursor.clone();
+            page_cursor.set(next);
+            cursor_ready.set(true);
+        }
+    });
+    let more_port = port.clone();
+    let more_res = use_resource(move || {
+        let p = more_port.clone();
+        async move {
+            let _run = more_tick.read();
+            match more_req.read().clone() {
+                Some(cursor) => Some((cursor.clone(), p.list_invoices(Some(&cursor)).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = more_req.read().clone() else {
+            return;
+        };
+        let outcome = (*more_res.read()).clone().flatten();
+        let Some((came_cursor, result)) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        more_req.set(None);
+        match result {
+            Ok(page) => {
+                let base = match &*list.read() {
+                    Some(Ok(first_page)) => first_page.items.clone(),
+                    _ => Vec::new(),
+                };
+                let merged = merge_invoices(&base, &more_items.read().clone(), &page.items);
+                more_items.set(merged);
+                page_cursor.set(page.next_cursor);
+                more_error.set(None);
+            }
+            Err(error) => {
+                more_error.set(Some(error));
+            }
+        }
+    });
     let got = list.read();
+    let more_now = more_items.read().clone();
     let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (invoice_rows(page), None),
+        View::Ready(page) => {
+            let mut merged = invoice_rows(page);
+            merged.extend(more_now.iter().map(invoice_row));
+            (merged, None)
+        }
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let cursor_now = page_cursor.read().clone();
+    let more_busy = more_req.read().is_some();
+    let more_error_now = more_error.read().clone();
+    let reset_more = Callback::new(move |_: ()| {
+        more_items.set(Vec::new());
+        more_req.set(None);
+        more_error.set(None);
+        page_cursor.set(None);
+        cursor_ready.set(false);
+    });
+    let load_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let mut cursor = page_cursor.read().clone();
+        if cursor.is_none() {
+            if let Some(Ok(page)) = &*list.read() {
+                cursor = page.next_cursor.clone();
+            }
+        }
+        let Some(cursor) = cursor else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
+    let retry_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let Some(cursor) = page_cursor.read().clone() else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
     let retry_list = Callback::new(move |_: ()| {
+        reset_more.call(());
         let mut r = list;
         r.restart();
     });
@@ -4431,6 +4564,7 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         r.restart();
     });
     let refreshed = Callback::new(move |_: ()| {
+        reset_more.call(());
         let mut r = record;
         r.restart();
         let mut l = list;
@@ -4468,6 +4602,19 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                             span { class: "fin-row-amount", "{row.amount}" }
                         }
                     }
+                }
+                if !waiting && list_error.is_none() && cursor_now.is_some() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: more_busy,
+                            onclick: move |_| load_more.call(()),
+                            if more_busy { "Loading…" } else { "Load more" }
+                        }
+                    }
+                }
+                if let Some(error) = &more_error_now {
+                    {fail_block(error, retry_more)}
                 }
             }
             if let Some(id) = &want {
@@ -4554,16 +4701,117 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             }
         }
     });
+    let mut page_cursor = use_signal(|| None::<String>);
+    let mut cursor_ready = use_signal(|| false);
+    let mut more_items = use_signal(Vec::<Journal>::new);
+    let mut more_req = use_signal(|| None::<String>);
+    let mut more_tick = use_signal(|| 0u64);
+    let mut more_error = use_signal(|| None::<FinanceError>);
+    use_effect(move || {
+        if *cursor_ready.read() {
+            return;
+        }
+        if let Some(Ok(page)) = &*list.read() {
+            let next = page.next_cursor.clone();
+            page_cursor.set(next);
+            cursor_ready.set(true);
+        }
+    });
+    let more_port = port.clone();
+    let more_res = use_resource(move || {
+        let p = more_port.clone();
+        async move {
+            let _run = more_tick.read();
+            match more_req.read().clone() {
+                Some(cursor) => Some((cursor.clone(), p.list_journals(Some(&cursor)).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = more_req.read().clone() else {
+            return;
+        };
+        let outcome = (*more_res.read()).clone().flatten();
+        let Some((came_cursor, result)) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        more_req.set(None);
+        match result {
+            Ok(page) => {
+                let base = match &*list.read() {
+                    Some(Ok(first_page)) => first_page.items.clone(),
+                    _ => Vec::new(),
+                };
+                let merged = merge_journals(&base, &more_items.read().clone(), &page.items);
+                more_items.set(merged);
+                page_cursor.set(page.next_cursor);
+                more_error.set(None);
+            }
+            Err(error) => {
+                more_error.set(Some(error));
+            }
+        }
+    });
     let got = list.read();
+    let more_now = more_items.read().clone();
     let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (journal_rows(page), None),
+        View::Ready(page) => {
+            let mut merged = journal_rows(page);
+            merged.extend(more_now.iter().map(journal_row));
+            (merged, None)
+        }
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let cursor_now = page_cursor.read().clone();
+    let more_busy = more_req.read().is_some();
+    let more_error_now = more_error.read().clone();
+    let reset_more = Callback::new(move |_: ()| {
+        more_items.set(Vec::new());
+        more_req.set(None);
+        more_error.set(None);
+        page_cursor.set(None);
+        cursor_ready.set(false);
+    });
+    let load_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let mut cursor = page_cursor.read().clone();
+        if cursor.is_none() {
+            if let Some(Ok(page)) = &*list.read() {
+                cursor = page.next_cursor.clone();
+            }
+        }
+        let Some(cursor) = cursor else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
+    let retry_more = Callback::new(move |_: ()| {
+        if more_req.read().is_some() {
+            return;
+        }
+        let Some(cursor) = page_cursor.read().clone() else {
+            return;
+        };
+        more_error.set(None);
+        more_req.set(Some(cursor));
+        let next_tick = more_tick.read().saturating_add(1);
+        more_tick.set(next_tick);
+    });
     let retry_list = Callback::new(move |_: ()| {
+        reset_more.call(());
         let mut r = list;
         r.restart();
     });
@@ -4572,11 +4820,13 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         r.restart();
     });
     let fresh_list = Callback::new(move |id: String| {
+        reset_more.call(());
         picked.set(Some(id));
         let mut l = list;
         l.restart();
     });
     let refreshed = Callback::new(move |_: ()| {
+        reset_more.call(());
         let mut r = record;
         r.restart();
         let mut l = list;
@@ -4614,6 +4864,19 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                             span { class: "fin-row-amount", "{row.amount}" }
                         }
                     }
+                }
+                if !waiting && list_error.is_none() && cursor_now.is_some() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: more_busy,
+                            onclick: move |_| load_more.call(()),
+                            if more_busy { "Loading…" } else { "Load more" }
+                        }
+                    }
+                }
+                if let Some(error) = &more_error_now {
+                    {fail_block(error, retry_more)}
                 }
             }
             JournalCreateView { port: CreatePort(port.clone()), done: fresh_list }
@@ -4891,6 +5154,98 @@ mod review_tests {
             source_type: source.to_owned(),
             access: full_access(),
         }
+    }
+
+    #[test]
+    fn viewer_cannot_write_or_approve() {
+        let mut invoice = inv_detail("draft", 3, "receivable", "standalone");
+        invoice.access = viewer_access();
+        assert!(!can_void(&invoice));
+        assert!(void_note(&invoice)
+            .expect("permission note")
+            .contains("finance.write"));
+        let mut writer_invoice = inv_detail("draft", 3, "receivable", "standalone");
+        writer_invoice.access.approve = false;
+        assert!(can_void(&writer_invoice));
+
+        let mut draft = full_detail("draft", "manual", None, false, 2, balanced_lines());
+        draft.access = viewer_access();
+        assert!(!can_correct(&draft));
+        assert!(correct_note(&draft)
+            .expect("permission note")
+            .contains("finance.write"));
+        assert!(!can_post(&draft));
+        assert_eq!(
+            build_post(&draft).expect_err("viewer cannot post"),
+            "Your role can view this journal but cannot post it. Posting needs the finance.write and finance.approve permissions."
+        );
+
+        let mut write_only = full_detail("draft", "manual", None, false, 2, balanced_lines());
+        write_only.access.approve = false;
+        assert!(can_correct(&write_only));
+        assert!(!can_post(&write_only));
+        assert!(post_note(&write_only)
+            .expect("permission note")
+            .contains("finance.approve"));
+
+        let mut posted = full_detail("posted", "manual", None, false, 2, balanced_lines());
+        posted.access = viewer_access();
+        assert!(!can_reverse(&posted));
+        assert!(reverse_note(&posted)
+            .expect("permission note")
+            .contains("finance.write"));
+        let periods = vec![PeriodRef {
+            id: "period-1".to_owned(),
+            name: "Jan".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            state: "open".to_owned(),
+        }];
+        assert!(build_reverse(&posted, &periods, "period-1", "2026-01-20", "").is_err());
+
+        assert!(create_perm_note(&viewer_access()).is_some());
+        assert!(create_perm_note(&Access::none()).is_some());
+        assert_eq!(create_perm_note(&full_access()), None);
+
+        let txn = bank_txn("unmatched", 2, -5000);
+        assert!(!can_reconcile(&viewer_access(), &txn));
+        assert!(can_reconcile(&full_access(), &txn));
+        assert!(reconcile_perm_note(&viewer_access()).is_some());
+        assert_eq!(reconcile_perm_note(&full_access()), None);
+    }
+
+    #[test]
+    fn page_merge_dedupes_by_id() {
+        let inv = |id: &str| Invoice {
+            id: id.to_owned(),
+            number: id.to_owned(),
+            counterparty: String::new(),
+            total_minor: 0,
+            currency: "THB".to_owned(),
+            state: "draft".to_owned(),
+        };
+        let merged = merge_invoices(
+            &[inv("a"), inv("b")],
+            &[inv("c")],
+            &[inv("b"), inv("d"), inv("d")],
+        );
+        assert_eq!(
+            merged.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            vec!["c", "d"]
+        );
+        let jou = |id: &str| Journal {
+            id: id.to_owned(),
+            number: id.to_owned(),
+            memo: String::new(),
+            total_minor: 0,
+            currency: "THB".to_owned(),
+            state: "draft".to_owned(),
+        };
+        let merged = merge_journals(&[jou("a")], &[], &[jou("a"), jou("b")]);
+        assert_eq!(
+            merged.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            vec!["b"]
+        );
     }
 
     #[test]
@@ -5467,17 +5822,31 @@ mod review_tests {
     fn build_reconcile_requires_exact_candidate_and_proof() {
         let txn = bank_txn("unmatched", 2, -5000);
         let payment = candidate("payment", "released", 6000, 1000, "THB", Some("bank-1"));
-        let draft = build_reconcile(&txn, &[payment.clone()], "pay1", " Statement S-1 checked ")
-            .expect("draft");
+        let draft = build_reconcile(
+            &full_access(),
+            &txn,
+            &[payment.clone()],
+            "pay1",
+            " Statement S-1 checked ",
+        )
+        .expect("draft");
         assert_eq!(draft.transaction_id, "bt1");
         assert_eq!(draft.expected_version, 2);
         assert_eq!(draft.matched_id, "pay1");
         assert_eq!(draft.proof, "Statement S-1 checked");
-        assert!(build_reconcile(&txn, &[payment.clone()], "pay1", "  ").is_err());
-        assert!(build_reconcile(&txn, &[payment.clone()], "other", "evidence").is_err());
-        assert!(build_reconcile(&txn, &[payment.clone()], "", "evidence").is_err());
+        assert!(build_reconcile(&full_access(), &txn, &[payment.clone()], "pay1", "  ").is_err());
+        assert!(
+            build_reconcile(&full_access(), &txn, &[payment.clone()], "other", "evidence")
+                .is_err()
+        );
+        assert!(build_reconcile(&full_access(), &txn, &[payment.clone()], "", "evidence").is_err());
         let matched = bank_txn("matched", 2, -5000);
-        assert!(build_reconcile(&matched, &[payment], "pay1", "evidence").is_err());
+        assert!(build_reconcile(&full_access(), &matched, &[payment], "pay1", "evidence").is_err());
+        assert_eq!(
+            build_reconcile(&viewer_access(), &txn, &[candidate("payment", "released", 6000, 1000, "THB", Some("bank-1"))], "pay1", "evidence")
+                .expect_err("viewer cannot reconcile"),
+            "Your role can view bank rows but cannot match them. Matching needs the finance.write and finance.approve permissions."
+        );
     }
 
     #[test]

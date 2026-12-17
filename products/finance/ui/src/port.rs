@@ -1886,6 +1886,33 @@ mod detail_tests {
     }
 
     #[test]
+    fn access_parses_envelope_permissions_exactly() {
+        let full = access_of_body(
+            r#"{"data":{},"context":{"role":"accountant","permissions":["finance.read","finance.write","finance.approve","other.read"]}}"#,
+        )
+        .expect("access");
+        assert!(full.read && full.write && full.approve && full.can_approve());
+        assert_eq!(full.role.as_deref(), Some("accountant"));
+        let viewer = access_of_body(
+            r#"{"data":{},"context":{"role":"viewer","permissions":["finance.read"]}}"#,
+        )
+        .expect("access");
+        assert!(viewer.read && !viewer.write && !viewer.can_approve());
+        let padded = access_of_body(
+            r#"{"data":{},"context":{"permissions":["finance.read "]}}"#,
+        )
+        .expect("access");
+        assert!(!padded.read);
+        assert_eq!(access_of_body(r#"{"data":{},"context":{}}"#), None);
+        assert_eq!(
+            access_of_body(r#"{"data":{},"context":{"permissions":"finance.read"}}"#),
+            None
+        );
+        assert_eq!(access_of_body(r#"{"data":{}}"#), None);
+        assert_eq!(access_of_body("not json"), None);
+    }
+
+    #[test]
     fn parses_lines_totals_and_balance() {
         let body = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"account_id":"cash","code":"1000","name":"Cash","description":"In","debit_minor":10000,"credit_minor":0},{"account_id":"sales","code":"4000","name":"Sales","description":"","debit_minor":0,"credit_minor":10000}]},"context":{}}"#;
         let detail = journal_detail_of(&data(body), "j1").expect("detail");
@@ -1997,6 +2024,15 @@ mod detail_tests {
                 body: self.body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
     }
 
     fn run<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -2065,6 +2101,15 @@ mod detail_tests {
                 body: r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#
                     .to_owned(),
             })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
         }
     }
 
@@ -2345,6 +2390,15 @@ mod detail_tests {
             _body: &str,
         ) -> Result<TransportResponse, String> {
             Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
         }
     }
 
@@ -3048,6 +3102,15 @@ mod detail_tests {
             _body: &str,
         ) -> Result<TransportResponse, String> {
             Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
         }
     }
 

@@ -1,8 +1,9 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
-use erpx_client::wire::{error_code, error_message, escape};
+use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -44,6 +45,56 @@ pub struct Session {
 
 pub const INVOCATION_LIMIT: usize = 50;
 pub const SESSION_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub read: bool,
+    pub manage: bool,
+    pub role: Option<String>,
+}
+
+impl Access {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn can_manage(&self) -> bool {
+        self.manage
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionAction {
+    Hold,
+    ReleaseHold,
+    Expire,
+}
+
+impl SessionAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::ReleaseHold => "release-hold",
+            Self::Expire => "expire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "hold" => Some(Self::Hold),
+            "release-hold" => Some(Self::ReleaseHold),
+            "expire" => Some(Self::Expire),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionChange {
+    pub id: String,
+    pub version: i64,
+    pub action: SessionAction,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceWorkspace {
@@ -166,6 +217,7 @@ pub enum AdminError {
     Unauthorized,
     Forbidden,
     NotFound,
+    Conflict(String),
     Invalid(String),
     Unavailable(String),
 }
@@ -176,6 +228,7 @@ impl fmt::Display for AdminError {
             Self::Unauthorized => write!(f, "unauthorized"),
             Self::Forbidden => write!(f, "forbidden"),
             Self::NotFound => write!(f, "not found"),
+            Self::Conflict(message) => write!(f, "conflict: {message}"),
             Self::Invalid(message) => write!(f, "invalid: {message}"),
             Self::Unavailable(message) => write!(f, "unavailable: {message}"),
         }
@@ -220,6 +273,25 @@ pub trait AdminPort: Send + Sync {
             ))
         })
     }
+
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move { Ok(Access::none()) })
+    }
+
+    fn change_session<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: SessionAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, SessionChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "session change is not available in this workspace.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -237,6 +309,7 @@ pub struct HttpAdminPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+    seen: Mutex<Option<Access>>,
 }
 
 impl<T: Transport> HttpAdminPort<T> {
@@ -252,6 +325,7 @@ impl<T: Transport> HttpAdminPort<T> {
             headers,
             context: None,
             transport,
+            seen: Mutex::new(None),
         }
     }
 
@@ -313,6 +387,7 @@ impl<T: Transport> HttpAdminPort<T> {
             .get(&self.url(suffix), &self.send_headers())
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
+            self.capture_access(&reply.body);
             return Ok(reply);
         }
         let status = reply.status;
@@ -336,6 +411,14 @@ impl<T: Transport> HttpAdminPort<T> {
                 ..
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
             Err(error) => Err(error.into_error()),
+        }
+    }
+
+    fn capture_access(&self, body: &str) {
+        if let Some(access) = access_of_body(body) {
+            if let Ok(mut slot) = self.seen.lock() {
+                *slot = Some(access);
+            }
         }
     }
 
@@ -371,6 +454,7 @@ impl FetchError {
                 401 => AdminError::Unauthorized,
                 403 => AdminError::Forbidden,
                 404 => AdminError::NotFound,
+                409 => AdminError::Conflict(message),
                 400 | 422 => AdminError::Invalid(message),
                 _ => AdminError::Unavailable(message),
             },
@@ -440,6 +524,129 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             workspace_of(&data)
         })
     }
+
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move {
+            Ok(self
+                .seen
+                .lock()
+                .map(|slot| slot.clone().unwrap_or_default())
+                .unwrap_or_default())
+        })
+    }
+
+    fn change_session<'a>(
+        &'a self,
+        id: &'a str,
+        action: SessionAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SessionChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("session id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(AdminError::Invalid(
+                    "session version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=3000).contains(&reason.encode_utf16().count()) {
+                return Err(AdminError::Invalid(
+                    "Provide a session change reason.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let mut headers: Vec<(String, String)> = self
+                .send_headers()
+                .into_iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"))
+                .collect();
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+            let body = serde_json::json!({
+                "entity": "session",
+                "id": id,
+                "action": action.as_str(),
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let url = format!(
+                "{}/api/v1/holdings/{}/agents",
+                self.base,
+                escape(&self.slug)
+            );
+            let reply = self
+                .transport
+                .post(&url, &headers, &body)
+                .map_err(FetchError::Transport)
+                .map_err(|error| error.into_error())?;
+            if !(200..300).contains(&reply.status) {
+                let status = reply.status;
+                return Err(FetchError::Http {
+                    status,
+                    code: error_code(&reply.body),
+                    message: error_message(&reply.body)
+                        .unwrap_or_else(|| format!("http {status}")),
+                }
+                .into_error());
+            }
+            self.capture_access(&reply.body);
+            let data = data_of(&reply.body)?;
+            session_change_of(&data, id, action, expected_version)
+        })
+    }
+}
+
+fn access_of_body(body: &str) -> Option<Access> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let context = root.get("context")?;
+    let permissions = context.get("permissions")?.as_array()?;
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    Some(Access {
+        read: has("records.read"),
+        manage: has("ai.manage"),
+        role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
+    })
+}
+
+fn session_change_of(
+    data: &Value,
+    id: &str,
+    action: SessionAction,
+    expected_version: i64,
+) -> Result<SessionChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed session change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable("session change id mismatch".into()));
+    }
+    let got_action = req_text(data, "action", 32)
+        .and_then(|value| SessionAction::parse(&value))
+        .ok_or_else(malformed)?;
+    if got_action != action {
+        return Err(AdminError::Unavailable(
+            "session change action mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "session change version mismatch".into(),
+        ));
+    }
+    Ok(SessionChange {
+        id: got_id,
+        version,
+        action: got_action,
+    })
 }
 
 fn data_of(body: &str) -> Result<Value, AdminError> {

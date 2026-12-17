@@ -4,7 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_finance_product_ui::port::{
-    FinanceError, FinancePort, Fut, HttpFinancePort, Invoice, InvoicePage, Journal, JournalPage,
+    Access, FinanceError, FinancePort, Fut, HttpFinancePort, Invoice, InvoicePage, Journal,
+    JournalPage,
 };
 use erpx_finance_product_ui::screens::{
     error_line, invoice_rows, journal_rows, money, retryable,
@@ -77,6 +78,15 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 #[derive(Clone)]
@@ -129,6 +139,15 @@ impl Transport for Seq {
             headers.to_vec(),
         ));
         Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
     }
 }
 
@@ -432,6 +451,52 @@ fn http_get_invoice_found_by_id_workspace() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices/inv1/workspace"
     );
+}
+
+#[test]
+fn http_envelope_context_carries_field_access() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{"role":"viewer","permissions":["finance.read"]}}"#,
+    );
+    let port = http(rec);
+    let fresh = run(HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        Rec::new(200, "{}"),
+    )
+    .access())
+    .expect("fresh access");
+    assert_eq!(fresh, Access::none());
+    let page = run(port.list_invoices(None)).expect("page");
+    assert!(page.access.read);
+    assert!(!page.access.can_write());
+    assert_eq!(page.access.role.as_deref(), Some("viewer"));
+    let seen = run(port.access()).expect("cached access");
+    assert_eq!(seen, page.access);
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB","version":2,"chart_id":"c1","period_id":"p1","entry_date":"2026-01-15","source_type":"manual","is_opening":0,"fx_rate_micros":1000000},"lines":[{"account_id":"a1","debit_minor":100},{"account_id":"a2","debit_minor":0,"credit_minor":100}],"history":[]},"context":{"role":"accountant","permissions":["finance.read","finance.write"]}}"#,
+    );
+    let port = http(rec);
+    let detail = run(port.get_journal_detail("j1"))
+        .expect("journal")
+        .expect("some journal");
+    assert!(detail.access.can_write());
+    assert!(!detail.access.can_approve());
+    assert_eq!(detail.access.role.as_deref(), Some("accountant"));
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"invoice":{"id":"inv1","invoice_number":"INV-1","status":"draft","total_minor":500,"currency":"THB","party_name":"Acme","version":3,"kind":"receivable","source_type":"standalone"}},"context":{"permissions":["finance.read","finance.write","finance.approve"]}}"#,
+    );
+    let port = http(rec);
+    let detail = run(port.get_invoice_detail("inv1"))
+        .expect("invoice")
+        .expect("some invoice");
+    assert!(detail.access.can_approve());
 }
 
 #[test]

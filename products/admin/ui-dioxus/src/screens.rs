@@ -2,7 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{AdminError, AdminPort, EvidenceWorkspace, Invocation, Session};
+use erpx_client::wire::command_key as wire_command_key;
+
+use crate::port::{
+    Access, AdminError, AdminPort, EvidenceWorkspace, Invocation, Session, SessionAction,
+    SessionChange,
+};
 
 const CSS: &str = include_str!("admin.css");
 const SIGN_IN_TEXT: &str =
@@ -38,6 +43,7 @@ pub fn error_line(error: &AdminError) -> String {
                 .to_owned()
         }
         AdminError::NotFound => "That record was not found.".to_owned(),
+        AdminError::Conflict(message) => message.clone(),
         AdminError::Unavailable(message) => message.clone(),
         AdminError::Invalid(message) => message.clone(),
     }
@@ -46,7 +52,10 @@ pub fn error_line(error: &AdminError) -> String {
 pub fn retryable(error: &AdminError) -> bool {
     matches!(
         error,
-        AdminError::Unauthorized | AdminError::Forbidden | AdminError::Unavailable(_)
+        AdminError::Unauthorized
+            | AdminError::Forbidden
+            | AdminError::Conflict(_)
+            | AdminError::Unavailable(_)
     )
 }
 
@@ -80,6 +89,52 @@ fn token_text(row: &Invocation) -> String {
         (None, Some(output)) => format!("{output} tok"),
         (None, None) => String::new(),
     }
+}
+
+pub fn session_reason_ready(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().encode_utf16().count())
+}
+
+pub fn session_action_note(
+    access: &Access,
+    row: &Session,
+    action: SessionAction,
+) -> Option<String> {
+    if !access.can_manage() {
+        return Some(
+            "Your role can view sessions but cannot change them. Session changes need the ai.manage permission."
+                .to_owned(),
+        );
+    }
+    match action {
+        SessionAction::Hold if row.legal_hold => {
+            Some("This session already has a legal hold.".to_owned())
+        }
+        SessionAction::ReleaseHold if !row.legal_hold => {
+            Some("This session does not have a legal hold to release.".to_owned())
+        }
+        SessionAction::Expire if row.effective_status == "expired" => {
+            Some("This session has already expired.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn session_action_key(
+    id: &str,
+    action: SessionAction,
+    expected_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-agent-session",
+        &[
+            id,
+            action.as_str(),
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
 }
 
 pub fn workspace_rows(workspace: &EvidenceWorkspace) -> (Vec<Row>, Vec<Row>) {
@@ -274,6 +329,15 @@ pub fn InvocationRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     }
 }
 
+#[derive(Clone)]
+struct SessionDraft {
+    id: String,
+    action: SessionAction,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
@@ -281,13 +345,136 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_session(&want).await }
+        async move {
+            let row = p.get_session(&want).await?;
+            let access = p.access().await;
+            Ok((row, access))
+        }
     });
+    let mut reason = use_signal(String::new);
+    let mut draft = use_signal(|| None::<SessionDraft>);
+    let mut receipt = use_signal(|| None::<SessionChange>);
+    let mut failed = use_signal(|| None::<String>);
+    let mut applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_session(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error_line(error))),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.action.as_str(),
+                    change.version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(line) => {
+                failed.set(Some(line));
+                draft.set(None);
+            }
+        }
+    });
+    let submit = |action: SessionAction| {
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        let reason = reason;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !session_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), access))) => Some((row.clone(), access.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, access)) = held else {
+                return;
+            };
+            if session_action_note(&access, &row, action).is_some() {
+                return;
+            }
+            let key = session_action_key(&row.id, action, row.version, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(SessionDraft {
+                id: row.id.clone(),
+                action,
+                expected_version: row.version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_hold = submit(SessionAction::Hold);
+    let on_release = submit(SessionAction::ReleaseHold);
+    let on_expire = submit(SessionAction::Expire);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -296,8 +483,71 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(row)) => session_view(row),
-                    View::Ready(None) => not_found("Agent session not found"),
+                    View::Ready((Some(row), access)) => {
+                        let ready = session_reason_ready(&reason_now);
+                        let hold_note = session_action_note(access, row, SessionAction::Hold);
+                        let release_note = session_action_note(access, row, SessionAction::ReleaseHold);
+                        let expire_note = session_action_note(access, row, SessionAction::Expire);
+                        let mut notes: Vec<String> = Vec::new();
+                        for note in [&hold_note, &release_note, &expire_note] {
+                            if let Some(note) = note {
+                                if !notes.contains(note) {
+                                    notes.push(note.clone());
+                                }
+                            }
+                        }
+                        rsx! {
+                            {session_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-session-reason", "Reason" }
+                                input {
+                                    id: "ad-session-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                for note in &notes {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !ready || hold_note.is_some(),
+                                        onclick: on_hold,
+                                        "Place legal hold"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || release_note.is_some(),
+                                        onclick: on_release,
+                                        "Release hold"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || expire_note.is_some(),
+                                        onclick: on_expire,
+                                        "Expire session"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(line) = &failed_now {
+                                    p { class: "ad-error", role: "alert", "{line}" }
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Session {change.action.as_str()} saved — version {change.version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Agent session not found"),
                 }
             }
         }

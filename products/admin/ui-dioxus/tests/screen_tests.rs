@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    AdminError, AdminPort, EvidenceWorkspace, Fut, HttpAdminPort, Invocation, KINDS,
-    RecordDetail, RecordKind, Session,
+    Access, AdminError, AdminPort, EvidenceWorkspace, Fut, HttpAdminPort, Invocation, KINDS,
+    RecordDetail, RecordKind, Session, SessionAction, SessionChange,
 };
 use erpx_admin_product_ui::screens::{
-    error_line, invocation_row, replay_held, retryable, session_row, workspace_rows,
+    error_line, invocation_row, replay_held, retryable, session_action_key, session_action_note,
+    session_reason_ready, session_row, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -29,6 +30,7 @@ type Call = (String, String, Vec<(String, String)>);
 struct Rec {
     log: Arc<Mutex<Vec<Call>>>,
     reply: Arc<Result<(u16, String), String>>,
+    post: Arc<Result<(u16, String), String>>,
 }
 
 impl Rec {
@@ -36,6 +38,7 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            post: Arc::new(Err("post is not used by reads".to_owned())),
         }
     }
 
@@ -43,6 +46,23 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            post: Arc::new(Err("post is not used by reads".to_owned())),
+        }
+    }
+
+    fn posting(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err("get is not used by session changes".to_owned())),
+            post: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn post_down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err("get is not used by session changes".to_owned())),
+            post: Arc::new(Err(message.to_owned())),
         }
     }
 
@@ -78,7 +98,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.post.as_ref() {
+            Ok((status, reply)) => Ok(TransportResponse {
+                status: *status,
+                body: reply.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn patch(
@@ -823,4 +849,452 @@ fn workspace_rows_map_both_lists_and_empty_workspace() {
     let (invocations, sessions) = workspace_rows(&empty);
     assert!(invocations.is_empty());
     assert!(sessions.is_empty());
+}
+
+const CHANGE_BODY: &str = r#"{"data":{"id":"s-1","version":4,"action":"hold"}}"#;
+
+const CONFLICT_BODY: &str =
+    r#"{"error":{"code":"CONFLICT","message":"Use the current session version."}}"#;
+
+fn manage_access() -> Access {
+    Access {
+        read: true,
+        manage: true,
+        role: Some("holding_owner".to_owned()),
+    }
+}
+
+#[test]
+fn http_change_session_posts_session_entity_and_parses_reply() {
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "  legal review  ",
+        "session-key-1",
+    ))
+    .expect("session change");
+    assert_eq!(
+        got,
+        SessionChange {
+            id: "s-1".into(),
+            version: 4,
+            action: SessionAction::Hold,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"session""#), "{sent}");
+    assert!(sent.contains(r#""id":"s-1""#), "{sent}");
+    assert!(sent.contains(r#""action":"hold""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":3"#), "{sent}");
+    assert!(sent.contains(r#""reason":"legal review""#), "{sent}");
+    assert!(!sent.contains("  legal review  "), "{sent}");
+    let headers = &calls[0].2;
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "session-key-1")
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1")
+    );
+}
+
+#[test]
+fn http_change_session_serializes_release_hold_and_expire() {
+    for (action, wire) in [
+        (SessionAction::ReleaseHold, "release-hold"),
+        (SessionAction::Expire, "expire"),
+    ] {
+        assert_eq!(SessionAction::parse(wire), Some(action));
+        let body = format!(r#"{{"data":{{"id":"s-1","version":4,"action":"{wire}"}}}}"#);
+        let rec = Rec::posting(200, &body);
+        let port = http(rec.clone());
+        let got = run(port.change_session(
+            "s-1",
+            action,
+            3,
+            "legal review",
+            "session-key-1",
+        ))
+        .expect("session change");
+        assert_eq!(got.action, action);
+        assert_eq!(got.version, 4);
+        let sent = rec.calls()[0].0.clone();
+        assert!(sent.contains(&format!(r#""action":"{wire}""#)), "{sent}");
+    }
+    assert_eq!(SessionAction::parse("bogus"), None);
+}
+
+#[test]
+fn http_change_session_validation_fails_without_transport() {
+    let cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            3,
+            "legal review",
+            "session-key-1",
+            AdminError::Invalid("session id is required".into()),
+        ),
+        (
+            "s-1",
+            0,
+            "legal review",
+            "session-key-1",
+            AdminError::Invalid("session version must be positive".into()),
+        ),
+        (
+            "s-1",
+            3,
+            "ab",
+            "session-key-1",
+            AdminError::Invalid("Provide a session change reason.".into()),
+        ),
+        (
+            "s-1",
+            3,
+            "legal review",
+            "short",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+        (
+            "s-1",
+            3,
+            "legal review",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, reason, key, want) in cases {
+        let rec = Rec::posting(200, CHANGE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_session(id, SessionAction::Hold, version, reason, key))
+            .expect_err("invalid change must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let long_reason = "a".repeat(3001);
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = http(rec.clone());
+    let err = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        &long_reason,
+        "session-key-1",
+    ))
+    .expect_err("overlong reason must fail");
+    assert_eq!(
+        err,
+        AdminError::Invalid("Provide a session change reason.".into())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    let err = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "legal review",
+        "session-key-1",
+    ))
+    .expect_err("empty slug must fail");
+    assert_eq!(err, AdminError::Invalid("holding slug is required".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn session_reason_units_count_utf16_like_the_server() {
+    assert!(session_reason_ready("a\u{1F525}"));
+    assert!(!session_reason_ready("\u{1F525}"));
+    assert!(!session_reason_ready("éé"));
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "a\u{1F525}",
+        "session-key-1",
+    ))
+    .expect("three-unit reason must post");
+    assert_eq!(got.version, 4);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = http(rec.clone());
+    let err = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "\u{1F525}",
+        "session-key-1",
+    ))
+    .expect_err("two-unit reason must fail");
+    assert_eq!(
+        err,
+        AdminError::Invalid("Provide a session change reason.".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_session_errors_are_typed_not_success() {
+    let port = http(Rec::posting(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
+    ));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("unauthenticated must fail"),
+        AdminError::Unauthorized
+    );
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(404, GENERIC_404_BODY));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("missing must fail"),
+        AdminError::NotFound
+    );
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("stale version must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let port = http(Rec::posting(
+        422,
+        r#"{"error":{"code":"VALIDATION_FAILED","message":"Provide a session change reason."}}"#,
+    ));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("invalid must fail"),
+        AdminError::Invalid("Provide a session change reason.".into())
+    );
+    let rec = Rec::post_down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("transport must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_change_session_mismatch_replies_are_unavailable() {
+    let wrong_id = r#"{"data":{"id":"s-9","version":4,"action":"hold"}}"#;
+    let port = http(Rec::posting(200, wrong_id));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("session change id mismatch".into())
+    );
+    let wrong_action = r#"{"data":{"id":"s-1","version":4,"action":"expire"}}"#;
+    let port = http(Rec::posting(200, wrong_action));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("action mismatch must fail"),
+        AdminError::Unavailable("session change action mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"s-1","version":9,"action":"hold"}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("session change version mismatch".into())
+    );
+    let short = r#"{"data":{"id":"s-1"}}"#;
+    let port = http(Rec::posting(200, short));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("short reply must fail"),
+        AdminError::Unavailable("malformed session change row".into())
+    );
+    let no_data = r#"{"context":{}}"#;
+    let port = http(Rec::posting(200, no_data));
+    assert_eq!(
+        run(port.change_session("s-1", SessionAction::Hold, 3, "legal review", "session-key-1"))
+            .expect_err("missing data must fail"),
+        AdminError::Unavailable("missing data envelope".into())
+    );
+    let port = http(Rec::posting(200, "not json"));
+    assert!(matches!(
+        run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "legal review",
+            "session-key-1"
+        ))
+        .expect_err("malformed json must fail"),
+        AdminError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_access_is_captured_from_the_context_envelope() {
+    let port = http(Rec::new(200, SESSION_BODY));
+    assert_eq!(run(port.access()).expect("access"), Access::none());
+    let _ = run(port.get_session("s-1")).expect("session read");
+    assert_eq!(
+        run(port.access()).expect("access"),
+        Access::none(),
+        "empty context grants nothing"
+    );
+    let managed = SESSION_BODY.replace(
+        r#""context":{}"#,
+        r#""context":{"permissions":["records.read","ai.manage"],"role":"holding_owner"}"#,
+    );
+    assert_ne!(managed, SESSION_BODY);
+    let port = http(Rec::new(200, &managed));
+    let _ = run(port.get_session("s-1")).expect("session read");
+    assert_eq!(run(port.access()).expect("access"), manage_access());
+    let viewer = SESSION_BODY.replace(
+        r#""context":{}"#,
+        r#""context":{"permissions":["records.read"],"role":"viewer"}"#,
+    );
+    let port = http(Rec::new(200, &viewer));
+    let _ = run(port.get_session("s-1")).expect("session read");
+    assert_eq!(
+        run(port.access()).expect("access"),
+        Access {
+            read: true,
+            manage: false,
+            role: Some("viewer".to_owned()),
+        }
+    );
+}
+
+#[test]
+fn mock_session_change_and_access_fail_closed() {
+    let err = run(Mock.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "legal review",
+        "session-key-1",
+    ))
+    .expect_err("mock change must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("session change is not available in this workspace.".into())
+    );
+    assert_eq!(run(Mock.access()).expect("access"), Access::none());
+}
+
+#[test]
+fn session_action_notes_gate_by_role_and_state() {
+    let perm = "Your role can view sessions but cannot change them. Session changes need the ai.manage permission.";
+    let active = sample_session();
+    for action in [
+        SessionAction::Hold,
+        SessionAction::ReleaseHold,
+        SessionAction::Expire,
+    ] {
+        assert_eq!(
+            session_action_note(&Access::none(), &active, action).as_deref(),
+            Some(perm)
+        );
+        assert_eq!(
+            session_action_note(
+                &Access {
+                    read: true,
+                    manage: false,
+                    role: Some("viewer".to_owned()),
+                },
+                &active,
+                action,
+            )
+            .as_deref(),
+            Some(perm)
+        );
+    }
+    let manage = manage_access();
+    assert_eq!(session_action_note(&manage, &active, SessionAction::Hold), None);
+    assert_eq!(
+        session_action_note(&manage, &active, SessionAction::ReleaseHold).as_deref(),
+        Some("This session does not have a legal hold to release.")
+    );
+    assert_eq!(session_action_note(&manage, &active, SessionAction::Expire), None);
+    let mut held = sample_session();
+    held.legal_hold = true;
+    held.hold_reason = Some("legal review".into());
+    assert_eq!(
+        session_action_note(&manage, &held, SessionAction::Hold).as_deref(),
+        Some("This session already has a legal hold.")
+    );
+    assert_eq!(
+        session_action_note(&manage, &held, SessionAction::ReleaseHold),
+        None
+    );
+    let mut expired = sample_session();
+    expired.status = "expired".into();
+    expired.effective_status = "expired".into();
+    assert_eq!(
+        session_action_note(&manage, &expired, SessionAction::Expire).as_deref(),
+        Some("This session has already expired.")
+    );
+}
+
+#[test]
+fn session_reason_ready_and_action_key_are_deterministic() {
+    assert!(!session_reason_ready(""));
+    assert!(!session_reason_ready("ab"));
+    assert!(session_reason_ready("abc"));
+    assert!(session_reason_ready("  abc  "));
+    assert!(session_reason_ready(&"a".repeat(3000)));
+    assert!(!session_reason_ready(&"a".repeat(3001)));
+    let key = session_action_key("s-1", SessionAction::Hold, 3, "legal review");
+    assert_eq!(
+        key,
+        session_action_key("s-1", SessionAction::Hold, 3, "  legal review  ")
+    );
+    assert_ne!(
+        key,
+        session_action_key("s-1", SessionAction::Expire, 3, "legal review")
+    );
+    assert_ne!(
+        key,
+        session_action_key("s-1", SessionAction::Hold, 4, "legal review")
+    );
+    assert_ne!(
+        key,
+        session_action_key("s-2", SessionAction::Hold, 3, "legal review")
+    );
+    assert_ne!(
+        key,
+        session_action_key("s-1", SessionAction::Hold, 3, "other reason")
+    );
+    assert_eq!(key.len(), 72);
+    assert!(key.starts_with("erpx-v1-"));
+    assert!(erpx_client::wire::valid_command_key(&key));
+}
+
+#[test]
+fn conflict_error_line_and_retryable() {
+    let error = AdminError::Conflict("Use the current session version.".into());
+    assert_eq!(
+        error_line(&error),
+        "Use the current session version."
+    );
+    assert!(retryable(&error));
+    assert_eq!(
+        error.to_string(),
+        "conflict: Use the current session version."
+    );
 }

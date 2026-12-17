@@ -23,6 +23,8 @@ pub mod crm_work;
 pub mod crm_work_http;
 pub mod guest_history_http;
 pub mod guest_history_postgres;
+pub mod identities_http;
+pub mod identities_postgres;
 pub mod intake;
 pub mod leads_http;
 pub mod leads_intake_http;

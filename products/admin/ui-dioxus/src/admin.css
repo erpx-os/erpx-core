@@ -24,3 +24,11 @@
 .ad-row-amount{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--ui-muted,#586577)}
 @media (prefers-reduced-motion:reduce){.ad-root *{transition:none!important;animation:none!important}}
 @media (max-width:640px){.ad-root{padding:16px 12px 40px}.ad-title{font-size:24px}.ad-field{flex-direction:column;gap:2px}.ad-field dd{text-align:left}}
+.ad-actions{margin-top:16px;border-top:1px solid var(--ui-line,#dce2e9);padding-top:16px}
+.ad-label{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+.ad-input{width:100%;min-height:var(--ui-control-height,44px);box-sizing:border-box;background:var(--ui-card,#fff);color:var(--ui-ink-strong,#182534);border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:var(--ui-radius-md,9px);padding:10px 12px;font:inherit;font-size:14px}
+.ad-input:focus-visible{outline:2px solid var(--ui-brand,#2f69f5);outline-offset:2px}
+.ad-input:disabled{opacity:.6}
+.ad-action-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.ad-btn:disabled{opacity:.5;cursor:not-allowed}
+.ad-btn-ghost:disabled:hover{background:none}
