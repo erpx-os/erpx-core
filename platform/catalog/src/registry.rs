@@ -51,6 +51,10 @@ struct Record {
     #[serde(default)]
     active_seal: Option<Seal>,
     #[serde(default)]
+    last_active: Option<Manifest>,
+    #[serde(default)]
+    last_active_seal: Option<Seal>,
+    #[serde(default)]
     history_seals: Vec<Option<Seal>>,
 }
 
@@ -118,11 +122,23 @@ impl Registry {
                     "snapshot seal without active product {product}"
                 )));
             }
+            if record.last_active.is_none() && record.last_active_seal.is_some() {
+                return Err(Error::InvalidManifest(format!(
+                    "snapshot seal without last active product {product}"
+                )));
+            }
             if let Some(active) = &record.active {
                 active.validate()?;
                 check_product(product, active)?;
                 if let Some(seal) = &record.active_seal {
                     check_seal(seal, active)?;
+                }
+            }
+            if let Some(last_active) = &record.last_active {
+                last_active.validate()?;
+                check_product(product, last_active)?;
+                if let Some(seal) = &record.last_active_seal {
+                    check_seal(seal, last_active)?;
                 }
             }
             if record.history_seals.len() > record.history.len() {
@@ -181,9 +197,14 @@ impl Registry {
                 let receipt = receipt.clone();
                 let seal = seal_for(&manifest, signer);
                 if let Some(record) = self.products.get_mut(&manifest.product_id) {
-                    record.staged_seal = Some(seal.clone());
+                    if record.staged == manifest {
+                        record.staged_seal = Some(seal.clone());
+                    }
                     if record.active.as_ref() == Some(&manifest) {
-                        record.active_seal = Some(seal);
+                        record.active_seal = Some(seal.clone());
+                    }
+                    if record.last_active.as_ref() == Some(&manifest) {
+                        record.last_active_seal = Some(seal);
                     }
                 }
                 return Ok(receipt);
@@ -217,6 +238,8 @@ impl Registry {
                         history: Vec::new(),
                         staged_seal: Some(seal),
                         active_seal: None,
+                        last_active: None,
+                        last_active_seal: None,
                         history_seals: Vec::new(),
                     },
                 );
@@ -239,6 +262,14 @@ impl Registry {
         let signer = self.check(trust, &staged)?;
         let seal = seal_for(&staged, signer);
         self.gate_enable(product_id, &staged)?;
+        let predecessor = match self.products.get(product_id) {
+            Some(record) if record.active.is_none() => record
+                .last_active
+                .clone()
+                .filter(|manifest| manifest != &staged)
+                .map(|manifest| (manifest, record.last_active_seal.clone())),
+            _ => None,
+        };
         let record = self
             .products
             .get_mut(product_id)
@@ -246,6 +277,8 @@ impl Registry {
         if record.active.as_ref() == Some(&staged) {
             record.staged_seal = Some(seal.clone());
             record.active_seal = Some(seal);
+            record.last_active = None;
+            record.last_active_seal = None;
             return Ok(staged);
         }
         normalize_history_seals(record);
@@ -254,7 +287,12 @@ impl Registry {
         if let Some(previous) = record.active.take() {
             record.history.push(previous);
             record.history_seals.push(active_seal);
+        } else if let Some((previous, previous_seal)) = predecessor {
+            record.history.push(previous);
+            record.history_seals.push(previous_seal);
         }
+        record.last_active = None;
+        record.last_active_seal = None;
         record.active = Some(staged.clone());
         record.active_seal = Some(seal);
         Ok(staged)
@@ -265,8 +303,10 @@ impl Registry {
             .products
             .get_mut(product_id)
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
-        record.active = None;
-        record.active_seal = None;
+        if record.active.is_some() {
+            record.last_active = record.active.take();
+            record.last_active_seal = record.active_seal.take();
+        }
         Ok(())
     }
 
@@ -286,8 +326,10 @@ impl Registry {
             Ok(signer) => signer,
             Err(error) => {
                 if let Some(record) = self.products.get_mut(product_id) {
-                    record.active = None;
-                    record.active_seal = None;
+                    if record.active.is_some() {
+                        record.last_active = record.active.take();
+                        record.last_active_seal = record.active_seal.take();
+                    }
                 }
                 return Err(error);
             }
@@ -360,8 +402,12 @@ impl Registry {
         if enabled {
             record.active = Some(previous.clone());
             record.active_seal = Some(seal);
+            record.last_active = None;
+            record.last_active_seal = None;
         } else {
             record.active_seal = None;
+            record.last_active = Some(previous.clone());
+            record.last_active_seal = Some(seal);
         }
         Ok(previous)
     }
@@ -504,7 +550,13 @@ impl Registry {
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
         let decision = match &record.active {
             Some(active) => staged.decide_change(active, self.host_api_major, false),
-            None => staged.decide_install(self.host_api_major),
+            None => match &record.last_active {
+                Some(previous) => staged.decide_change(previous, self.host_api_major, false),
+                None => match record.history.last() {
+                    Some(previous) => staged.decide_change(previous, self.host_api_major, false),
+                    None => staged.decide_install(self.host_api_major),
+                },
+            },
         };
         gate(decision)
     }
@@ -516,7 +568,10 @@ impl Registry {
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
         let decision = match &record.active {
             Some(active) => previous.decide_change(active, self.host_api_major, true),
-            None => previous.decide_install(self.host_api_major),
+            None => {
+                let predecessor = record.last_active.as_ref().unwrap_or(&record.staged);
+                previous.decide_change(predecessor, self.host_api_major, true)
+            }
         };
         gate(decision)
     }
@@ -528,6 +583,9 @@ impl Registry {
         let mut known: Vec<&Manifest> = record.history.iter().collect();
         if let Some(active) = &record.active {
             known.push(active);
+        }
+        if let Some(last_active) = &record.last_active {
+            known.push(last_active);
         }
         known.push(&record.staged);
         for existing in known {
@@ -1000,5 +1058,296 @@ mod tests {
             Err(Error::UnknownPermission("kitchen.write".to_string()))
         );
         assert!(!registry.visible(&product(), &granted, None));
+    }
+
+    #[test]
+    fn rollback_restores_predecessor_after_disable_and_staged_upgrade() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        registry.disable(&product()).unwrap();
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        let rolled_back = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(rolled_back.version, Version::new(1, 4, 0));
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn staged_activation_after_disable_denies_incompatible_predecessor() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        registry.disable(&product()).unwrap();
+        registry.products.get_mut(&product()).unwrap().staged =
+            manifest(Version::new(1, 5, 0), 2, true, 'b');
+        assert_eq!(
+            registry.enable(&AnyTrust, &product()),
+            Err(Error::ChangeDenied(
+                ChangeRejection::IncompatibleApiMajors {
+                    host_api_major: 3,
+                    consumer: 3,
+                    provider: 2,
+                }
+            ))
+        );
+        assert_eq!(registry.active_version(&product()), None);
+        registry.products.get_mut(&product()).unwrap().staged =
+            manifest(Version::new(1, 6, 0), 3, true, 'c');
+        registry.enable(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 6, 0))
+        );
+        let rolled_back = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(rolled_back.version, Version::new(1, 4, 0));
+    }
+
+    #[test]
+    fn rollback_while_disabled_denies_downgrade_across_api_major() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 2, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        registry.disable(&product()).unwrap();
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()),
+            Err(Error::ChangeDenied(
+                ChangeRejection::DowngradeAcrossApiMajor {
+                    installed: 3,
+                    candidate: 2,
+                }
+            ))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        registry.enable(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()),
+            Err(Error::ChangeDenied(
+                ChangeRejection::DowngradeAcrossApiMajor {
+                    installed: 3,
+                    candidate: 2,
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn reactivation_after_disable_keeps_existing_rollback_chain() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        registry.disable(&product()).unwrap();
+        registry.enable(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        let rolled_back = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(rolled_back.version, Version::new(1, 4, 0));
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()),
+            Err(Error::NothingToRollBack(product()))
+        );
+    }
+
+    #[test]
+    fn rollback_while_disabled_steps_back_and_reactivates_previous_release() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        registry.disable(&product()).unwrap();
+        let stepped = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(stepped.version, Version::new(1, 4, 0));
+        assert_eq!(registry.active_version(&product()), None);
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        registry.enable(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()),
+            Err(Error::NothingToRollBack(product()))
+        );
+    }
+
+    #[test]
+    fn activation_after_disabled_rollback_denies_downgrade_below_stepped_back_release() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        registry.disable(&product()).unwrap();
+        let stepped = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(stepped.version, Version::new(1, 4, 0));
+        registry.products.get_mut(&product()).unwrap().staged =
+            manifest(Version::new(1, 3, 5), 3, true, 'd');
+        assert_eq!(
+            registry.enable(&AnyTrust, &product()),
+            Err(Error::ChangeDenied(
+                ChangeRejection::DowngradeNotConfirmed {
+                    installed: Version::new(1, 4, 0),
+                    candidate: Version::new(1, 3, 5),
+                }
+            ))
+        );
+        assert_eq!(registry.active_version(&product()), None);
+    }
+
+    #[test]
+    fn staged_upgrade_after_disabled_rollback_keeps_rollback_chain() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        registry.disable(&product()).unwrap();
+        registry.rollback(&AnyTrust, &product()).unwrap();
+        enabled(
+            &mut registry,
+            "install-4",
+            manifest(Version::new(1, 4, 5), 3, true, 'd'),
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 5))
+        );
+        let first = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(first.version, Version::new(1, 4, 0));
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        let second = registry.rollback(&AnyTrust, &product()).unwrap();
+        assert_eq!(second.version, Version::new(1, 3, 0));
+    }
+
+    #[test]
+    fn activation_after_revalidate_failure_denies_downgrade_below_failed_release() {
+        struct Revoke15;
+        impl TrustPort for Revoke15 {
+            fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+                if manifest.version == Version::new(1, 5, 0) {
+                    return Err(TrustError::Revoked);
+                }
+                AnyTrust.verify(manifest)
+            }
+        }
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        assert_eq!(
+            registry.revalidate(&Revoke15, &product()),
+            Err(Error::Trust(TrustError::Revoked))
+        );
+        assert_eq!(registry.active_version(&product()), None);
+        registry.products.get_mut(&product()).unwrap().staged =
+            manifest(Version::new(1, 4, 5), 3, true, 'd');
+        assert_eq!(
+            registry.enable(&AnyTrust, &product()),
+            Err(Error::ChangeDenied(
+                ChangeRejection::DowngradeNotConfirmed {
+                    installed: Version::new(1, 5, 0),
+                    candidate: Version::new(1, 4, 5),
+                }
+            ))
+        );
+        assert_eq!(registry.active_version(&product()), None);
+        registry.products.get_mut(&product()).unwrap().staged =
+            manifest(Version::new(1, 5, 0), 3, true, 'c');
+        assert_eq!(
+            registry.enable(&Revoke15, &product()),
+            Err(Error::Trust(TrustError::Revoked))
+        );
     }
 }
