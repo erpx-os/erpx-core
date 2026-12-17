@@ -1,0 +1,681 @@
+use erpx_identity_access_server::public::field_sharing::{
+    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandIntent, CommandReceipt,
+    CommandStatus, CommandTransportOutcome, DecidePair, FieldAccess, FieldAccessGrant, FieldClass,
+    FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId,
+    InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection, PairFuture,
+    PairState, PgFieldSharing, ProjectedField, ProposePair, ReceiptOutcome, SharingDisposition,
+    TransportReply, apply_pair_app_grant_batch, command_payload_hash, decide_installation_pair,
+    pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
+    verify_pair_command,
+};
+use erpx_identity_access_server::public::permission_catalog::{
+    PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
+    TransactionOptions, connect_pool, load_migrations, migrate_database,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, HoldingId, RecordId, UserId};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
+use std::{
+    str::FromStr,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+fn revision() -> String {
+    "a".repeat(64)
+}
+
+fn fingerprint() -> String {
+    "b".repeat(64)
+}
+
+fn pair_id() -> RecordId {
+    RecordId::new("pair-1").unwrap()
+}
+
+fn propose() -> ProposePair {
+    ProposePair {
+        id: pair_id(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        initiator_company_id: CompanyId::new("company-1").unwrap(),
+        peer_company_id: CompanyId::new("company-1").unwrap(),
+        initiator_installation_id: InstallationId::new("install-a").unwrap(),
+        peer_installation_id: InstallationId::new("install-b").unwrap(),
+        peer_fingerprint: fingerprint(),
+        confirmed_fingerprint: fingerprint(),
+        agreement_ref: "agreement-1".to_owned(),
+        grant_revision: revision(),
+        initiator_person_id: "person-initiator".to_owned(),
+        initiator_user_id: UserId::new("user-initiator").unwrap(),
+        proposed_at: 100,
+        effective_at: None,
+        expires_at: Some(1_000_000),
+    }
+}
+
+fn decide() -> DecidePair {
+    DecidePair {
+        approver_person_id: "person-peer".to_owned(),
+        approver_user_id: UserId::new("user-peer").unwrap(),
+        peer_fingerprint: fingerprint(),
+        peer_grant_revision: revision(),
+        expected_version: 1,
+    }
+}
+
+fn catalog() -> PermissionCatalog {
+    let permission = |id: &str| PermissionMetadata {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        module: "pos".to_owned(),
+        roles: Vec::new(),
+        conditions: Vec::new(),
+        risk: "normal".to_owned(),
+        availability: PermissionAvailability::Live,
+        namespace: PermissionNamespace::Customer,
+        permitted_scopes: None,
+        identity_based: false,
+    };
+    PermissionCatalog::new(vec![permission("pos.read")]).unwrap()
+}
+
+fn business_code(error: &FieldSharingError) -> &'static str {
+    match error {
+        PgTransactionError::Business(error) => error.code,
+        PgTransactionError::Persistence(error) => panic!("unexpected persistence failure: {error}"),
+    }
+}
+
+fn cmd_key(field_id: &str) -> FieldSharingKey {
+    FieldSharingKey {
+        app_id: "pos".to_owned(),
+        module_id: "pos".to_owned(),
+        record_type: "room_charge".to_owned(),
+        field_id: field_id.to_owned(),
+    }
+}
+
+fn policy(field_id: &str) -> FieldSharingPolicy {
+    FieldSharingPolicy {
+        pair_id: pair_id(),
+        app_id: "pos".to_owned(),
+        module_id: "pos".to_owned(),
+        record_type: "room_charge".to_owned(),
+        field_id: field_id.to_owned(),
+        sharing: SharingDisposition::Shareable,
+        purpose: "charge".to_owned(),
+        approver_person_id: "person-peer".to_owned(),
+        effective_at: 150,
+        grant_revision: revision(),
+        version: 1,
+        field_class: Some(FieldClass::Normal),
+        fresh_until: Some(2_000_000),
+    }
+}
+
+fn accesses() -> Vec<FieldAccessGrant> {
+    vec![
+        FieldAccessGrant {
+            key: cmd_key("room_charge.amount"),
+            access: FieldAccess {
+                disposition: FieldDisposition::Ranged {
+                    min: 0,
+                    max: 100_000,
+                },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            },
+        },
+        FieldAccessGrant {
+            key: cmd_key("room_charge.locked"),
+            access: FieldAccess {
+                disposition: FieldDisposition::Locked,
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            },
+        },
+    ]
+}
+
+fn cmd_input(command_id: &str, field_id: &str, amount: i64) -> CommandInput {
+    CommandInput {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        package_id: "pos".to_owned(),
+        kind: "charge_to_room".to_owned(),
+        purpose: "charge".to_owned(),
+        fields: vec![(cmd_key(field_id), amount)],
+    }
+}
+
+fn cmd_fields(field_id: &str, amount: i64) -> Vec<ProjectedField<i64>> {
+    vec![ProjectedField {
+        key: cmd_key(field_id),
+        value: amount,
+        masked: false,
+    }]
+}
+
+fn expected_intent(
+    command_id: &str,
+    amount: i64,
+    prepared_at: i64,
+    sent_at: Option<i64>,
+) -> CommandIntent {
+    let fields = cmd_fields("room_charge.amount", amount);
+    CommandIntent {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        package_id: "pos".to_owned(),
+        kind: "charge_to_room".to_owned(),
+        purpose: "charge".to_owned(),
+        payload_hash: command_payload_hash(&pair_id(), "pos", "charge_to_room", "charge", &fields)
+            .unwrap(),
+        grant_revision: revision(),
+        prepared_at,
+        sent_at,
+        fields,
+    }
+}
+
+#[derive(Default)]
+struct FakeTransport {
+    sent: Vec<CommandEnvelope>,
+    dest: Vec<CommandReceipt>,
+    lookups: usize,
+    lose_receipt: bool,
+}
+
+impl FakeTransport {
+    fn record(&mut self, envelope: &CommandEnvelope) -> CommandReceipt {
+        let receipt = CommandReceipt {
+            command_id: envelope.command_id.clone(),
+            pair_id: envelope.pair_id.clone(),
+            package_id: envelope.package_id.clone(),
+            kind: envelope.kind.clone(),
+            payload_hash: envelope.payload_hash.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: envelope.prepared_at + 50,
+            checked_at: envelope.prepared_at + 50,
+        };
+        self.dest.push(receipt.clone());
+        receipt
+    }
+}
+
+impl PairCommandTransport for FakeTransport {
+    type Error = FieldSharingError;
+
+    fn send<'a>(
+        &'a mut self,
+        envelope: &'a CommandEnvelope,
+    ) -> PairFuture<'a, TransportReply, Self::Error> {
+        Box::pin(async move {
+            self.sent.push(envelope.clone());
+            if let Some(existing) = self
+                .dest
+                .iter()
+                .find(|row| row.command_id == envelope.command_id)
+            {
+                return Ok(TransportReply::Receipt(existing.clone()));
+            }
+            let receipt = self.record(envelope);
+            if self.lose_receipt {
+                Ok(TransportReply::Unknown)
+            } else {
+                Ok(TransportReply::Receipt(receipt))
+            }
+        })
+    }
+
+    fn lookup_receipt<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+        Box::pin(async move {
+            self.lookups += 1;
+            Ok(self
+                .dest
+                .iter()
+                .find(|row| row.command_id == command_id)
+                .cloned())
+        })
+    }
+}
+
+async fn migrate(pool: &DatabasePool) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let files = load_migrations(root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+        .await
+        .unwrap();
+}
+
+async fn run_propose(
+    pool: &DatabasePool,
+    input: ProposePair,
+) -> Result<InstallationPair, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let input = input.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    propose_installation_pair(&mut repository, input).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_decide(
+    pool: &DatabasePool,
+    input: DecidePair,
+) -> Result<InstallationPair, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let input = input.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    decide_installation_pair(&mut repository, "pair-1", &input, 200).await
+                })
+            },
+        )
+        .await
+}
+
+async fn seed_grant(pool: &DatabasePool) {
+    let empty = pair_app_grant_revision(&pair_id(), &[]).unwrap();
+    let batch = AppGrantBatch {
+        pair_id: pair_id(),
+        expected_revision: empty,
+        changes: vec![AppGrantChange::Upsert {
+            package_id: "pos".to_owned(),
+            directions: vec![PairDirection::Transact],
+            permission_ids: vec!["pos.read".to_owned()],
+            expected_version: 0,
+        }],
+        idempotency_key: "cmd-grant-key-0001".to_owned(),
+    };
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let batch = batch.clone();
+            Box::pin(async move {
+                let catalog = catalog();
+                let mut repository = PgFieldSharing::new(connection);
+                apply_pair_app_grant_batch(&mut repository, &catalog, &batch).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn seed_policies(pool: &DatabasePool) {
+    let policies = vec![policy("room_charge.amount"), policy("room_charge.locked")];
+    let grants = accesses();
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let policies = policies.clone();
+            let grants = grants.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository
+                    .save_field_sharing_policies(&policies, &grants)
+                    .await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn run_prepare(
+    pool: &DatabasePool,
+    transport: &mut FakeTransport,
+    input: CommandInput,
+    now: i64,
+) -> Result<CommandTransportOutcome, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<CommandTransportOutcome, BusinessError, FakeTransport, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                let input = input.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    prepare_and_send_pair_command(&mut repository, transport, &input, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_verify(
+    pool: &DatabasePool,
+    transport: &mut FakeTransport,
+    command_id: &str,
+    now: i64,
+) -> Result<CommandTransportOutcome, FieldSharingError> {
+    let command_id = command_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<CommandTransportOutcome, BusinessError, FakeTransport, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                let command_id = command_id.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    verify_pair_command(&mut repository, transport, &command_id, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn load_intent(pool: &DatabasePool, command_id: &str) -> Option<CommandIntent> {
+    let command_id = command_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<CommandIntent>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let command_id = command_id.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.load_command_intent(&command_id).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn load_receipt(pool: &DatabasePool, command_id: &str) -> Option<CommandReceipt> {
+    let command_id = command_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<CommandReceipt>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let command_id = command_id.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.load_command_receipt(&command_id).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn save_intent(pool: &DatabasePool, intent: CommandIntent) {
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let intent = intent.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_intent(&intent).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+fn with_database<F, Fut>(test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    sqlx::test_block_on(async move {
+        let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
+            .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
+        let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
+        assert_eq!(admin_options.get_host(), "127.0.0.1");
+        assert_eq!(admin_options.get_port(), 5432);
+        assert_eq!(admin_options.get_database(), Some("postgres"));
+        assert_eq!(admin_options.get_username(), "erpx_test_admin");
+        let mut admin = PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
+        let token = format!(
+            "{}{}{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_DATABASE.fetch_add(1, Ordering::SeqCst)
+        );
+        let name = format!("erpx_dev_rust_fieldcmd_{token}");
+        let lease = format!("erpx-rust-field-sharing-command-test:{token}");
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let config = DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+        let pool = connect_pool(
+            &config,
+            PoolLimits {
+                max_connections: 2,
+                acquire_timeout: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+        test(pool.clone()).await;
+        pool.close().await;
+        let ownership = sqlx::query(
+            "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
+        )
+        .bind(&name)
+        .fetch_one(&mut admin)
+        .await
+        .unwrap();
+        assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
+        assert_eq!(ownership.get::<String, _>("lease"), lease);
+        for attempt in 0..30 {
+            match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+                .execute(&mut admin)
+                .await
+            {
+                Ok(_) => break,
+                Err(error)
+                    if error.as_database_error().and_then(|e| e.code()).as_deref()
+                        == Some("55006")
+                        && attempt < 29 =>
+                {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(error) => panic!(
+                    "owned test database cleanup failed (SQLSTATE {:?})",
+                    error.as_database_error().and_then(|e| e.code())
+                ),
+            }
+        }
+    });
+}
+
+#[test]
+fn pair_command_persists_intent_and_receipt_across_restarts() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let proposed = run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+
+            seed_grant(&pool).await;
+            seed_policies(&pool).await;
+
+            let mut transport = FakeTransport::default();
+            let first = run_prepare(
+                &pool,
+                &mut transport,
+                cmd_input("cmd-0001", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.status, CommandStatus::Confirmed);
+            assert_eq!(transport.sent.len(), 1);
+            assert_eq!(
+                transport.sent[0].fields,
+                cmd_fields("room_charge.amount", 1500)
+            );
+            assert_eq!(transport.sent[0].payload_hash, first.payload_hash);
+
+            let expected_first = expected_intent("cmd-0001", 1500, 200, Some(200));
+            assert_eq!(first.payload_hash, expected_first.payload_hash);
+            assert_eq!(
+                load_intent(&pool, "cmd-0001").await,
+                Some(expected_first.clone())
+            );
+            let first_receipt = load_receipt(&pool, "cmd-0001").await.unwrap();
+            assert_eq!(first_receipt.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(first_receipt.payload_hash, expected_first.payload_hash);
+            assert_eq!(first_receipt.pair_id, pair_id());
+            assert_eq!(first_receipt.package_id, "pos");
+            assert_eq!(first_receipt.kind, "charge_to_room");
+            assert_eq!(first_receipt.recorded_at, 250);
+            assert_eq!(first_receipt.checked_at, 250);
+
+            let mut restamped = expected_first.clone();
+            restamped.sent_at = Some(999);
+            save_intent(&pool, restamped).await;
+            assert_eq!(
+                load_intent(&pool, "cmd-0001").await,
+                Some(expected_first.clone())
+            );
+
+            let duplicate = run_prepare(
+                &pool,
+                &mut transport,
+                cmd_input("cmd-0001", "room_charge.amount", 1500),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(duplicate.status, CommandStatus::Confirmed);
+            assert_eq!(duplicate.payload_hash, first.payload_hash);
+            assert_eq!(transport.sent.len(), 1);
+            assert_eq!(
+                load_intent(&pool, "cmd-0001").await,
+                Some(expected_first.clone())
+            );
+
+            let conflicted = run_prepare(
+                &pool,
+                &mut transport,
+                cmd_input("cmd-0001", "room_charge.amount", 1400),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(conflicted.status, CommandStatus::Conflicted);
+            assert_eq!(conflicted.payload_hash, first.payload_hash);
+            assert_eq!(
+                conflicted.receipt.as_ref().unwrap().payload_hash,
+                first.payload_hash
+            );
+            assert_eq!(transport.sent.len(), 1);
+            assert_eq!(transport.dest.len(), 1);
+            assert_eq!(
+                load_intent(&pool, "cmd-0001").await,
+                Some(expected_first.clone())
+            );
+            assert_eq!(
+                load_receipt(&pool, "cmd-0001").await.unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+
+            let locked_error = run_prepare(
+                &pool,
+                &mut transport,
+                cmd_input("cmd-0002", "room_charge.locked", 1500),
+                500,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(business_code(&locked_error), "FIELD_SHARING_LOCKED");
+            assert_eq!(transport.sent.len(), 1);
+            assert_eq!(load_intent(&pool, "cmd-0002").await, None);
+            let locked_count = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1",
+            )
+            .bind("cmd-0002")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(locked_count, 0);
+
+            transport.lose_receipt = true;
+            let awaiting = run_prepare(
+                &pool,
+                &mut transport,
+                cmd_input("cmd-0003", "room_charge.amount", 1600),
+                600,
+            )
+            .await
+            .unwrap();
+            assert_eq!(awaiting.status, CommandStatus::AwaitingOutcome);
+            assert!(awaiting.receipt.is_none());
+            assert_eq!(transport.sent.len(), 2);
+            assert_eq!(
+                load_intent(&pool, "cmd-0003").await,
+                Some(expected_intent("cmd-0003", 1600, 600, Some(600)))
+            );
+            assert_eq!(load_receipt(&pool, "cmd-0003").await, None);
+
+            transport.lose_receipt = false;
+            let lookups_before = transport.lookups;
+            let verified = run_verify(&pool, &mut transport, "cmd-0003", 700)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed);
+            assert_eq!(transport.sent.len(), 2);
+            assert_eq!(transport.lookups, lookups_before + 1);
+            assert_eq!(transport.dest.len(), 2);
+            let verified_receipt = load_receipt(&pool, "cmd-0003").await.unwrap();
+            assert_eq!(verified_receipt.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(verified_receipt.payload_hash, awaiting.payload_hash);
+            assert_eq!(verified_receipt.recorded_at, 650);
+            assert_eq!(verified_receipt.checked_at, 700);
+
+            let reverified = run_verify(&pool, &mut transport, "cmd-0003", 800)
+                .await
+                .unwrap();
+            assert_eq!(reverified.status, CommandStatus::Confirmed);
+            assert_eq!(transport.sent.len(), 2);
+            assert_eq!(transport.lookups, lookups_before + 1);
+
+            let stored = run_verify(&pool, &mut transport, "cmd-0001", 900)
+                .await
+                .unwrap();
+            assert_eq!(stored.status, CommandStatus::Confirmed);
+            assert_eq!(stored.payload_hash, first.payload_hash);
+            assert_eq!(transport.sent.len(), 2);
+            assert_eq!(transport.lookups, lookups_before + 1);
+        })
+    });
+}

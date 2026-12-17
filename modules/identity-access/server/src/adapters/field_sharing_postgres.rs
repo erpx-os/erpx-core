@@ -1,22 +1,22 @@
 use crate::application::field_sharing::{
-    AppGrantBatchReceipt, InstallationPairRepository, PairAppGrantRepository, PairFuture,
+    AppGrantBatchReceipt, InstallationPairRepository, PairAppGrantRepository,
+    PairCommandRepository, PairFuture,
 };
 use crate::domain::field_sharing::{
-    AppGrantBatchOutcome, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
-    FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
-    PairAppGrantState, PairDirection, PairState, PublicationRegistry, PublishedField,
-    SharingDisposition, SnapshotFreshness, app_grant_invalid, field_policy_invalid,
-    pair_revision_stale,
+    AppGrantBatchOutcome, CommandIntent, CommandReceipt, FieldAccess, FieldAccessGrant, FieldClass,
+    FieldDisposition, FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair,
+    PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
+    PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness, app_grant_invalid,
+    field_policy_invalid, pair_revision_stale, transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, Row};
 
 pub type FieldSharingError = PgTransactionError<BusinessError>;
-
 
 fn stored_invalid() -> FieldSharingError {
     BusinessError::new(
@@ -27,10 +27,7 @@ fn stored_invalid() -> FieldSharingError {
     .into()
 }
 
-fn record_id(
-    row: &sqlx::postgres::PgRow,
-    column: &str,
-) -> Result<RecordId, FieldSharingError> {
+fn record_id(row: &sqlx::postgres::PgRow, column: &str) -> Result<RecordId, FieldSharingError> {
     RecordId::new(row.try_get::<String, _>(column)?).map_err(|_| stored_invalid())
 }
 
@@ -50,8 +47,10 @@ fn map_pair(row: &sqlx::postgres::PgRow) -> Result<InstallationPair, FieldSharin
             row.try_get::<String, _>("initiator_installation_id")?,
         )
         .map_err(|_| stored_invalid())?,
-        peer_installation_id: InstallationId::new(row.try_get::<String, _>("peer_installation_id")?)
-            .map_err(|_| stored_invalid())?,
+        peer_installation_id: InstallationId::new(
+            row.try_get::<String, _>("peer_installation_id")?,
+        )
+        .map_err(|_| stored_invalid())?,
         peer_fingerprint: row.try_get("peer_fingerprint")?,
         agreement_ref: row.try_get("agreement_ref")?,
         grant_revision: row.try_get("grant_revision")?,
@@ -133,6 +132,68 @@ fn map_access(row: &sqlx::postgres::PgRow) -> Result<FieldAccessGrant, FieldShar
     })
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+struct StoredField {
+    app_id: String,
+    module_id: String,
+    record_type: String,
+    field_id: String,
+    value: i64,
+    masked: bool,
+}
+
+fn map_intent(row: &sqlx::postgres::PgRow) -> Result<CommandIntent, FieldSharingError> {
+    let stored: Vec<StoredField> =
+        serde_json::from_value(row.try_get::<serde_json::Value, _>("fields")?)
+            .map_err(|_| stored_invalid())?;
+    let intent = CommandIntent {
+        command_id: row.try_get("command_id")?,
+        pair_id: record_id(row, "pair_id")?,
+        company_id: CompanyId::new(row.try_get::<String, _>("company_id")?)
+            .map_err(|_| stored_invalid())?,
+        package_id: row.try_get("package_id")?,
+        kind: row.try_get("kind")?,
+        purpose: row.try_get("purpose")?,
+        payload_hash: row.try_get("payload_hash")?,
+        grant_revision: row.try_get("grant_revision")?,
+        prepared_at: row.try_get("prepared_at")?,
+        sent_at: row.try_get("sent_at")?,
+        fields: stored
+            .into_iter()
+            .map(|field| ProjectedField {
+                key: FieldSharingKey {
+                    app_id: field.app_id,
+                    module_id: field.module_id,
+                    record_type: field.record_type,
+                    field_id: field.field_id,
+                },
+                value: field.value,
+                masked: field.masked,
+            })
+            .collect(),
+    };
+    intent.validate().map_err(|_| stored_invalid())?;
+    Ok(intent)
+}
+
+fn map_receipt(row: &sqlx::postgres::PgRow) -> Result<CommandReceipt, FieldSharingError> {
+    let outcome =
+        ReceiptOutcome::parse(&row.try_get::<String, _>("outcome")?).ok_or_else(stored_invalid)?;
+    let receipt = CommandReceipt {
+        command_id: row.try_get("command_id")?,
+        pair_id: record_id(row, "pair_id")?,
+        package_id: row.try_get("package_id")?,
+        kind: row.try_get("kind")?,
+        payload_hash: row.try_get("payload_hash")?,
+        outcome,
+        reason: row.try_get("reason")?,
+        recorded_at: row.try_get("recorded_at")?,
+        checked_at: row.try_get("checked_at")?,
+    };
+    receipt.validate().map_err(|_| stored_invalid())?;
+    Ok(receipt)
+}
+
 pub struct PgFieldSharing<'c> {
     connection: &'c mut PgConnection,
 }
@@ -196,9 +257,8 @@ impl<'c> PgFieldSharing<'c> {
             if !class.is_publishable() {
                 continue;
             }
-            let sharing =
-                SharingDisposition::parse(&row.try_get::<String, _>("sharing")?)
-                    .ok_or_else(stored_invalid)?;
+            let sharing = SharingDisposition::parse(&row.try_get::<String, _>("sharing")?)
+                .ok_or_else(stored_invalid)?;
             if sharing == SharingDisposition::NotShareable {
                 continue;
             }
@@ -363,9 +423,7 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             let mut policies = Vec::with_capacity(rows.len());
             for row in &rows {
                 let field_class = match row.try_get::<Option<String>, _>("field_class")? {
-                    Some(value) => Some(
-                        FieldClass::parse(&value).ok_or_else(stored_invalid)?,
-                    ),
+                    Some(value) => Some(FieldClass::parse(&value).ok_or_else(stored_invalid)?),
                     None => None,
                 };
                 policies.push(FieldSharingPolicy {
@@ -429,7 +487,11 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             .bind(&pair.initiator_person_id)
             .bind(pair.initiator_user_id.as_str())
             .bind(&pair.peer_approver_person_id)
-            .bind(pair.peer_approver_user_id.as_ref().map(|value| value.as_str()))
+            .bind(
+                pair.peer_approver_user_id
+                    .as_ref()
+                    .map(|value| value.as_str()),
+            )
             .bind(pair.proposed_at)
             .bind(pair.effective_at)
             .bind(pair.expires_at)
@@ -490,8 +552,11 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             self.ready().await?;
             for grant in grants {
                 grant.validate()?;
-                let directions: Vec<&str> =
-                    grant.directions.iter().map(|value| value.as_str()).collect();
+                let directions: Vec<&str> = grant
+                    .directions
+                    .iter()
+                    .map(|value| value.as_str())
+                    .collect();
                 sqlx::query(
                     "INSERT INTO installation_pair_app_grants(pair_id,package_id,directions,\
                      permission_ids,grant_revision,state,version,created_at,updated_at) \
@@ -538,8 +603,9 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
-            let stored: StoredOutcome = serde_json::from_value(row.try_get::<serde_json::Value, _>("grants")?)
-                .map_err(|_| stored_invalid())?;
+            let stored: StoredOutcome =
+                serde_json::from_value(row.try_get::<serde_json::Value, _>("grants")?)
+                    .map_err(|_| stored_invalid())?;
             Ok(Some(AppGrantBatchReceipt {
                 key: key.to_owned(),
                 digest: row.try_get("digest")?,
@@ -557,7 +623,12 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
     ) -> PairFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let Some(pair_id) = receipt.outcome.grants.first().map(|grant| grant.pair_id.as_str()) else {
+            let Some(pair_id) = receipt
+                .outcome
+                .grants
+                .first()
+                .map(|grant| grant.pair_id.as_str())
+            else {
                 return Err(app_grant_invalid().into());
             };
             let payload = serde_json::json!({
@@ -576,6 +647,192 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             .bind(pair_id)
             .bind(&receipt.outcome.revision)
             .bind(grants)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+}
+
+impl PairCommandRepository for PgFieldSharing<'_> {
+    type Error = FieldSharingError;
+
+    fn load_pair<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+        Box::pin(
+            async move { <Self as InstallationPairRepository>::load_pair(self, pair_id).await },
+        )
+    }
+
+    fn load_app_grants<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<PairAppGrant>, Self::Error> {
+        Box::pin(
+            async move { <Self as PairAppGrantRepository>::load_app_grants(self, pair_id).await },
+        )
+    }
+
+    fn load_policies<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+        Box::pin(
+            async move { <Self as InstallationPairRepository>::load_policies(self, pair_id).await },
+        )
+    }
+
+    fn load_publication_registry<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Option<PublicationRegistry>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let Some(pair) = Self::fetch_pair(&mut *self.connection, pair_id, false).await? else {
+                return Ok(None);
+            };
+            let captured_at = pair.effective_at.unwrap_or(pair.proposed_at);
+            let freshness = SnapshotFreshness {
+                source_installation_id: pair.initiator_installation_id.clone(),
+                version: 1,
+                captured_at,
+                fresh_until: i64::MAX,
+                digest: pair.grant_revision.clone(),
+            };
+            Ok(Some(
+                Self::load_publication_registry(
+                    self,
+                    &pair,
+                    &pair.initiator_installation_id.clone(),
+                    &pair.peer_installation_id.clone(),
+                    freshness,
+                )
+                .await?,
+            ))
+        })
+    }
+
+    fn load_field_access<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldAccessGrant>, Self::Error> {
+        Box::pin(async move { self.load_field_accesses(pair_id).await })
+    }
+
+    fn load_command_intent<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<CommandIntent>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,company_id,package_id,kind,purpose,payload_hash,\
+                 grant_revision,prepared_at,sent_at,fields \
+                 FROM installation_pair_commands WHERE command_id=$1",
+            )
+            .bind(command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.as_ref().map(map_intent).transpose()
+        })
+    }
+
+    fn save_command_intent<'a>(
+        &'a mut self,
+        intent: &'a CommandIntent,
+    ) -> PairFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            intent.validate()?;
+            let fields: Vec<StoredField> = intent
+                .fields
+                .iter()
+                .map(|field| StoredField {
+                    app_id: field.key.app_id.clone(),
+                    module_id: field.key.module_id.clone(),
+                    record_type: field.key.record_type.clone(),
+                    field_id: field.key.field_id.clone(),
+                    value: field.value,
+                    masked: field.masked,
+                })
+                .collect();
+            let fields_json = serde_json::to_string(&fields).map_err(|_| transport_invalid())?;
+            sqlx::query(
+                "INSERT INTO installation_pair_commands(command_id,pair_id,company_id,\
+                 package_id,kind,purpose,payload_hash,grant_revision,prepared_at,sent_at,fields) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) \
+                 ON CONFLICT(command_id) DO NOTHING",
+            )
+            .bind(&intent.command_id)
+            .bind(intent.pair_id.as_str())
+            .bind(intent.company_id.as_str())
+            .bind(&intent.package_id)
+            .bind(&intent.kind)
+            .bind(&intent.purpose)
+            .bind(&intent.payload_hash)
+            .bind(&intent.grant_revision)
+            .bind(intent.prepared_at)
+            .bind(intent.sent_at)
+            .bind(fields_json)
+            .execute(&mut *self.connection)
+            .await?;
+            if let Some(sent_at) = intent.sent_at {
+                sqlx::query(
+                    "UPDATE installation_pair_commands SET sent_at=$1 \
+                     WHERE command_id=$2 AND payload_hash=$3 AND sent_at IS NULL",
+                )
+                .bind(sent_at)
+                .bind(&intent.command_id)
+                .bind(&intent.payload_hash)
+                .execute(&mut *self.connection)
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn load_command_receipt<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,package_id,kind,payload_hash,outcome,reason,\
+                 recorded_at,checked_at FROM installation_pair_command_receipts \
+                 WHERE command_id=$1",
+            )
+            .bind(command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.as_ref().map(map_receipt).transpose()
+        })
+    }
+
+    fn save_command_receipt<'a>(
+        &'a mut self,
+        receipt: &'a CommandReceipt,
+    ) -> PairFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            receipt.validate()?;
+            sqlx::query(
+                "INSERT INTO installation_pair_command_receipts(command_id,pair_id,package_id,\
+                 kind,payload_hash,outcome,reason,recorded_at,checked_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) \
+                 ON CONFLICT(command_id) DO NOTHING",
+            )
+            .bind(&receipt.command_id)
+            .bind(receipt.pair_id.as_str())
+            .bind(&receipt.package_id)
+            .bind(&receipt.kind)
+            .bind(&receipt.payload_hash)
+            .bind(receipt.outcome.as_str())
+            .bind(&receipt.reason)
+            .bind(receipt.recorded_at)
+            .bind(receipt.checked_at)
             .execute(&mut *self.connection)
             .await?;
             Ok(())
