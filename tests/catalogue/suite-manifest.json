@@ -192256,6 +192256,65 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "assets.rust-assets-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "assets",
+      "modules": [
+        "assets"
+      ],
+      "files": [
+        "tests/integration/assets/rust-assets-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "ASSETS EXIT step-4 live read proof: asset register list/detail and maintenance work list/detail reads return seeded rows for scoped actors, deny no-permission, wrong-module and expired contexts with the ports' real codes, report missing and foreign records as ASSET_NOT_FOUND / MAINTENANCE_WORK_NOT_FOUND, and re-read equal after live updates."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "assets_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "assets"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/assets-server",
+        "@erpx/maintenance-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
