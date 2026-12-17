@@ -63,13 +63,13 @@ pub fn unavailable() -> BusinessError {
 
 pub fn bounded(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
 }
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -89,7 +89,7 @@ pub fn valid_origin(value: &str) -> bool {
             .bytes()
             .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
         && port.is_none_or(|p| {
-            (1..=5).contains(&p.len())
+            (1..=5).contains(&p.chars().count())
                 && p.bytes().all(|b| b.is_ascii_digit())
                 && p.parse::<u16>().is_ok_and(|v| v > 0)
         })

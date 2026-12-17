@@ -199,7 +199,7 @@ pub fn encode_menu_cursor(menu_id: &str) -> String {
 }
 
 pub fn decode_menu_cursor(token: &str) -> Result<String, BusinessError> {
-    if token.is_empty() || token.len() > 512 {
+    if token.is_empty() || token.chars().count() > 512 {
         return Err(menu_cursor_invalid());
     }
     let decoded = URL_SAFE_NO_PAD
@@ -207,7 +207,7 @@ pub fn decode_menu_cursor(token: &str) -> Result<String, BusinessError> {
         .map_err(|_| menu_cursor_invalid())?;
     let text = std::str::from_utf8(&decoded).map_err(|_| menu_cursor_invalid())?;
     let menu_id = text.strip_prefix("v1:").ok_or_else(menu_cursor_invalid)?;
-    if menu_id.trim().is_empty() || menu_id.len() > 180 || menu_id.chars().any(char::is_control) {
+    if menu_id.trim().is_empty() || menu_id.chars().count() > 180 || menu_id.chars().any(char::is_control) {
         return Err(menu_cursor_invalid());
     }
     Ok(menu_id.to_owned())
@@ -425,13 +425,13 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
     input: &MenuGenerationInput,
 ) -> Result<MenuGenerationRecord, S::Error> {
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
     };
     if !bounded(&input.holding_id, 180)
         || !bounded(&input.company_id, 180)
         || !bounded(&input.request_id, 180)
         || input.instruction.trim().is_empty()
-        || input.instruction.len() > 4000
+        || input.instruction.chars().count() > 4000
         || input.source.company_id != input.company_id
     {
         return Err(
@@ -770,7 +770,7 @@ fn submission_invalid(message: &'static str) -> BusinessError {
 
 fn authorized_field_name(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.as_bytes()[0].is_ascii_lowercase()
         && value
             .bytes()
@@ -782,7 +782,7 @@ pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
     input: &MenuSubmissionInput,
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
     };
     if !bounded(&input.menu_id, 180) || !bounded(&input.company_id, 180) {
         return Err(submission_invalid(
@@ -862,7 +862,7 @@ pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
     if actor_id.is_empty() {
         return Err(submission_unauthenticated().into());
     }
-    if actor_id.len() > 180 || actor_id.chars().any(char::is_control) {
+    if actor_id.chars().count() > 180 || actor_id.chars().any(char::is_control) {
         return Err(submission_invalid(
             "Provide a bounded supplementary menu submission actor.",
         )

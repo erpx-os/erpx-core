@@ -31,7 +31,7 @@ pub async fn execute_owner_write<P: OwnerWritePort>(
     key: &str,
 ) -> Result<Value, P::Error> {
     validate(command.kind, command.values.len()).map_err(P::Error::from)?;
-    if key.is_empty() || key.len() > 180 {
+    if key.is_empty() || key.chars().count() > 180 {
         return Err(BusinessError::invalid(
             "COMMAND_KEY_REQUIRED",
             "Use a valid Idempotency-Key for this action.",

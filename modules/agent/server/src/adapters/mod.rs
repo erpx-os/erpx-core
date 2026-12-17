@@ -27,3 +27,4 @@ pub mod supplementary_menu_postgres;
 pub mod supplementary_menu_http;
 pub mod menu_generation;
 pub mod menu_generation_http;
+pub mod plan_execute;

@@ -71,7 +71,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -90,7 +90,7 @@ fn origin_host(value: &str) -> Option<&str> {
         return None;
     }
     if port.is_some_and(|port| {
-        !(1..=5).contains(&port.len())
+        !(1..=5).contains(&port.chars().count())
             || !port.bytes().all(|byte| byte.is_ascii_digit())
             || port.parse::<u16>().is_err()
     }) {
@@ -150,7 +150,7 @@ fn parse_body(value: &Value) -> Result<(&str, &str), BusinessError> {
         return Err(invalid());
     }
     let path = object.get("path").and_then(Value::as_str).ok_or_else(invalid)?;
-    if path.is_empty() || path.len() > 1500 {
+    if path.is_empty() || path.chars().count() > 1500 {
         return Err(invalid());
     }
     let mode = match object.get("mode") {
@@ -214,11 +214,11 @@ pub fn assistant_view_router_for_holdings(
     let mut holding_ids = BTreeSet::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || target.host != origin_host(&target.origin).unwrap_or("")
             || !valid_slug(&target.holding_slug)
             || target.holding_id.is_empty()
-            || target.holding_id.len() > 200
+            || target.holding_id.chars().count() > 200
             || !origin_host(&target.origin).is_some()
             || !holding_ids.insert(target.holding_id.clone())
             || map

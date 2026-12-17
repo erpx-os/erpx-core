@@ -8,7 +8,7 @@ pub(crate) const MAX_FIELD_NAME_LEN: usize = 64;
 
 pub(crate) fn field_name(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_FIELD_NAME_LEN
+        && value.chars().count() <= MAX_FIELD_NAME_LEN
         && value.as_bytes()[0].is_ascii_lowercase()
         && value
             .bytes()

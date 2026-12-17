@@ -69,10 +69,10 @@ fn fit_text(value: String, field: &MenuField) -> String {
     if let Some(rule) = &field.validation {
         if let Some(max) = rule.max_length {
             let max = max.max(0) as usize;
-            if value.len() > max {
+            if value.chars().count() > max {
                 let mut fitted = String::with_capacity(max);
                 for character in value.chars() {
-                    if fitted.len() + character.len_utf8() > max {
+                    if fitted.chars().count() >= max {
                         break;
                     }
                     fitted.push(character);
@@ -82,7 +82,7 @@ fn fit_text(value: String, field: &MenuField) -> String {
         }
         if let Some(min) = rule.min_length {
             let min = min.max(0) as usize;
-            while value.len() < min {
+            while value.chars().count() < min {
                 value.push('x');
             }
         }

@@ -77,7 +77,7 @@ fn text(values: &[Value], index: usize, max: usize) -> Result<&str, BusinessErro
     values
         .get(index)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= max)
+        .filter(|value| !value.is_empty() && value.chars().count() <= max)
         .ok_or_else(|| BusinessError::invalid("AGENT_OWNER_WRITE_INVALID", "Invalid workflow ledger value."))
 }
 
@@ -93,7 +93,7 @@ async fn write_workflow_commit(
     let operation = text(command.values, 0, 180)?;
     let record_id = text(command.values, 1, 200)?;
     let request_hash = text(command.values, 2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(BusinessError::invalid("AGENT_OWNER_WRITE_INVALID", "Invalid replay fingerprint.").into());
     }
     let result_json = text(command.values, 3, 64 * 1024)?;

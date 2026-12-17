@@ -1,0 +1,361 @@
+use crate::adapters::owner_write_http::{
+    AgentPlanExecutePort, AgentPlanExecuteRequest, OwnerWriteFuture,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
+use sqlx::postgres::{PgArguments, PgConnection};
+use sqlx::{Arguments, Column, PgPool, Row, TypeInfo};
+
+pub const MAX_ROWS: usize = 500;
+
+pub fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "AGENT_PLAN_EXECUTE_INVALID",
+        "Use one executable planned Agent statement.",
+    )
+}
+
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "AGENT_PLAN_EXECUTE_UNAVAILABLE",
+        "The Agent plan execution is unavailable.",
+    )
+}
+
+pub fn head(sql: &str) -> &str {
+    sql.trim_start()
+}
+
+pub fn returns_rows(sql: &str) -> bool {
+    let sql = head(sql);
+    sql.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
+        || sql
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
+}
+
+pub fn is_lock(sql: &str) -> bool {
+    head(sql)
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lock"))
+}
+
+pub fn pg_sql(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut bind = 0usize;
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                out.push(character);
+                while let Some(next) = chars.next() {
+                    out.push(next);
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            out.push(chars.next().unwrap());
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            '?' => {
+                bind += 1;
+                out.push('$');
+                out.push_str(&bind.to_string());
+            }
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
+pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+    let mut arguments = PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| invalid())?,
+            Value::Bool(flag) => arguments.add(*flag).map_err(|_| invalid())?,
+            Value::Number(number) => {
+                if let Some(int) = number.as_i64() {
+                    arguments.add(int).map_err(|_| invalid())?;
+                } else if let Some(int) = number.as_u64() {
+                    arguments.add(int as i64).map_err(|_| invalid())?;
+                } else {
+                    arguments
+                        .add(number.as_f64().unwrap_or(0.0))
+                        .map_err(|_| invalid())?;
+                }
+            }
+            Value::String(text) => arguments.add(text.clone()).map_err(|_| invalid())?,
+            other => arguments.add(other.to_string()).map_err(|_| invalid())?,
+        }
+    }
+    Ok(arguments)
+}
+
+fn cell(
+    row: &sqlx::postgres::PgRow,
+    column: &sqlx::postgres::PgColumn,
+) -> Result<Value, BusinessError> {
+    let name = column.name();
+    match column.type_info().name() {
+        "BOOL" => Ok(row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null)),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null)),
+        "INT8" => Ok(row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            match raw {
+                None => Ok(Value::Null),
+                Some(v) => serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+            }
+        }
+        "JSON" | "JSONB" => Ok(row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(Value::Null)),
+        _ => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(int)) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::from(int));
+            }
+            if let Ok(None::<i64>) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(float)) = row.try_get::<Option<f64>, _>(name) {
+                return serde_json::Number::from_f64(float)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable);
+            }
+            if let Ok(None::<f64>) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(flag)) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::from(flag));
+            }
+            if let Ok(None::<bool>) = row.try_get::<Option<bool>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(value) = row.try_get::<Option<Value>, _>(name) {
+                return Ok(value.unwrap_or(Value::Null));
+            }
+            Err(unavailable())
+        }
+    }
+}
+
+pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for column in row.columns() {
+        let name = column.name();
+        let value = cell(row, column)?;
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+pub async fn execute_plan_statement(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    if !returns_rows(sql) && !is_lock(sql) {
+        return Err(invalid());
+    }
+    let arguments = bind_values(values)?;
+    let sql = pg_sql(sql);
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    if rows.len() > MAX_ROWS {
+        return Err(unavailable());
+    }
+    let rows = rows
+        .iter()
+        .map(row_to_json)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(serde_json::json!({"rows": rows}))
+}
+
+pub async fn execute_plan_pool(
+    pool: &PgPool,
+    sql: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
+    execute_plan_statement(&mut connection, sql, values).await
+}
+
+fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub struct PgAgentPlanExecutor {
+    pool: DatabasePool,
+}
+
+impl PgAgentPlanExecutor {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn execute(&self, kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
+        let sql = crate::adapters::native_read_sql::read_statement(kind)
+            .map(|statement| statement.sql)
+            .or_else(|| crate::adapters::native_lock_sql::lock_statement(kind).map(|lock| lock.sql))
+            .ok_or_else(invalid)?;
+        let expected = crate::adapters::native_read_sql::read_statement(kind)
+            .map(|statement| statement.bind_count)
+            .or_else(|| {
+                crate::adapters::native_lock_sql::lock_statement(kind).map(|lock| lock.bind_count)
+            })
+            .ok_or_else(invalid)?;
+        if values.len() != expected {
+            return Err(invalid());
+        }
+        let values = values.to_vec();
+        PgUnitOfWork::new(self.pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let values = values.clone();
+                Box::pin(async move {
+                    execute_plan_statement(connection, sql, &values)
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(persistence)
+    }
+}
+
+impl AgentPlanExecutePort for PgAgentPlanExecutor {
+    fn execute_plan<'a>(&'a self, request: AgentPlanExecuteRequest<'a>) -> OwnerWriteFuture<'a> {
+        Box::pin(async move {
+            let value = self.execute(request.kind, request.values).await?;
+            Ok(value["rows"].clone())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pg_sql_numbers_only_unquoted_placeholders() {
+        assert_eq!(
+            pg_sql("SELECT '?' , ?::text, \"a?b\", (?,?)"),
+            "SELECT '?' , $1::text, \"a?b\", ($2,$3)"
+        );
+        assert_eq!(pg_sql("SELECT 'it''s ?', ?"), "SELECT 'it''s ?', $1");
+        assert_eq!(pg_sql("LOCK TABLE t"), "LOCK TABLE t");
+        assert_eq!(pg_sql("SELECT 1"), "SELECT 1");
+    }
+
+    #[test]
+    fn classification_accepts_reads_and_locks_only() {
+        assert!(returns_rows("SELECT * FROM ai_connections"));
+        assert!(returns_rows("  select id FROM t"));
+        assert!(returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
+        assert!(!returns_rows("EXISTS(SELECT 1 FROM t)"));
+        assert!(!returns_rows("NOT EXISTS(SELECT 1 FROM t)"));
+        assert!(!returns_rows("(SELECT count(*) FROM t)<20"));
+        assert!(!returns_rows("COALESCE((SELECT version FROM t),0)=?"));
+        assert!(is_lock("LOCK TABLE ai_company_settings"));
+        assert!(!is_lock("SELECT pg_advisory_xact_lock(hashtext(?))"));
+        assert!(returns_rows("SELECT pg_advisory_xact_lock(hashtext(?))"));
+    }
+
+    #[test]
+    fn bind_values_accept_scalars_and_encode_composite_as_json_text() {
+        assert!(
+            bind_values(&[
+                Value::Null,
+                Value::Bool(true),
+                json!(42),
+                json!(-7),
+                json!(1.5),
+                json!("h001"),
+            ])
+            .is_ok()
+        );
+        let arguments = bind_values(&[json!({"a": 1})]).unwrap();
+        assert_eq!(arguments.len(), 1);
+    }
+
+    #[test]
+    fn registry_statements_convert_with_exact_arity() {
+        let mut reads = 0usize;
+        let mut guards = 0usize;
+        for kind in [
+            crate::adapters::native_read_sql::AG_RD_AI_CONNECTION,
+            crate::adapters::native_read_sql::AG_RD_POLICY_CANDIDATES,
+            crate::adapters::native_read_sql::AG_GUARD_DEFAULT_POLICY,
+            crate::adapters::native_read_sql::AG_RD_EXECUTIVE_INVOCATION_ROWS_QUERY_CURSOR,
+            crate::adapters::native_read_sql::AG_RD_HOSPITALITY_WORKSPACE_TURNS,
+        ] {
+            let statement = crate::adapters::native_read_sql::read_statement(kind).unwrap();
+            let converted = pg_sql(statement.sql);
+            let binds = converted.matches('$').count();
+            assert_eq!(binds, statement.bind_count, "{kind}");
+            if returns_rows(statement.sql) {
+                reads += 1;
+            } else {
+                guards += 1;
+            }
+        }
+        assert_eq!(reads, 4);
+        assert_eq!(guards, 1);
+        for kind in [
+            crate::adapters::native_lock_sql::AG_LOCK_PRIVATE_SESSION,
+            crate::adapters::native_lock_sql::AG_LOCK_PROVIDER_SOURCES,
+            crate::adapters::native_lock_sql::AG_LOCK_GATEWAY_HOLDING,
+        ] {
+            let lock = crate::adapters::native_lock_sql::lock_statement(kind).unwrap();
+            assert_eq!(
+                pg_sql(lock.sql).matches('$').count(),
+                lock.bind_count,
+                "{kind}"
+            );
+        }
+    }
+}

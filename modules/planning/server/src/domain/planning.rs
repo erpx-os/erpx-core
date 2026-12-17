@@ -358,7 +358,7 @@ pub(crate) fn signed(value: i64) -> bool {
 
 pub(crate) fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 10
+    value.chars().count() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
@@ -649,5 +649,15 @@ mod tests {
         assert!(!text("Assembly cell\u{00a0}", 160));
         assert!(!text("Assembly\u{0007}cell", 160));
         assert!(text(&"ก".repeat(3_000), 3_000));
+    }
+
+    #[test]
+    fn date_bounds_count_unicode_scalars() {
+        assert!(valid_date("2026-01-31"));
+        assert!(!valid_date("2026-1-31"));
+        assert!(!valid_date(&"ก".repeat(10)));
+        assert!(!valid_date("2026-01-0é"));
+        assert!(!valid_date("é026-01-01"));
+        assert!(!valid_date("2026-é1-01"));
     }
 }

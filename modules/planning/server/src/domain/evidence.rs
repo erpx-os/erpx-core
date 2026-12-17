@@ -231,7 +231,7 @@ fn date_ordinal(value: &str) -> Option<i64> {
 }
 
 pub fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -434,6 +434,16 @@ mod tests {
         assert!(input(&"😀".repeat(100)).into_query().is_ok());
         assert!(input(&"😀".repeat(101)).into_query().is_err());
         assert_eq!(input(&" ".repeat(50)).into_query().unwrap().query, "");
+    }
+
+    #[test]
+    fn date_bounds_count_unicode_scalars() {
+        assert!(valid_date("2026-01-31"));
+        assert!(!valid_date("2026-02-30"));
+        assert!(!valid_date(&"ก".repeat(10)));
+        assert!(!valid_date("2026-01-0é"));
+        assert!(!valid_date("é026-01-01"));
+        assert!(!valid_date("2026-é1-01"));
     }
 
     #[test]

@@ -31,12 +31,12 @@ fn unapproved_field() -> BusinessError {
 }
 
 fn bounded(value: &str, max: usize) -> bool {
-    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 fn identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_NAME_LEN
+        && value.chars().count() <= MAX_NAME_LEN
         && value.as_bytes()[0].is_ascii_lowercase()
         && value
             .bytes()
@@ -45,7 +45,7 @@ fn identifier(value: &str) -> bool {
 
 fn binding(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_BINDING_LEN
+        && value.chars().count() <= MAX_BINDING_LEN
         && value.as_bytes()[0].is_ascii_lowercase()
         && !matches!(value.chars().next_back(), Some('.' | '_' | '-'))
         && !value.contains("..")
@@ -477,7 +477,7 @@ fn length_ok(field: &MenuField, value: &str) -> bool {
     let Some(rule) = &field.validation else {
         return true;
     };
-    let len = value.len() as i64;
+    let len = value.chars().count() as i64;
     !(rule.min_length.is_some_and(|min| len < min) || rule.max_length.is_some_and(|max| len > max))
 }
 
@@ -493,7 +493,7 @@ fn typed_value(field: &MenuField, value: &Value) -> Result<MenuSubmissionValue, 
     match field.kind {
         MenuFieldKind::Text => {
             let text = value.as_str().ok_or_else(type_mismatch)?;
-            if text.len() > MAX_SUBMISSION_TEXT_LEN
+            if text.chars().count() > MAX_SUBMISSION_TEXT_LEN
                 || text.chars().any(|character| {
                     character.is_control() && character != '\n' && character != '\t'
                 })

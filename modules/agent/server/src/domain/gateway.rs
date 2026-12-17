@@ -173,7 +173,7 @@ pub fn currency_valid(currency: &str) -> bool {
 }
 
 pub fn digest_valid(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    digest.chars().count() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

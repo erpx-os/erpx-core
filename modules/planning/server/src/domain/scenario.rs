@@ -350,7 +350,7 @@ pub fn parse_quantity_milli(value: &str) -> Option<i64> {
     let fraction = match fraction {
         Some(fraction) => {
             if fraction.is_empty()
-                || fraction.len() > 3
+                || fraction.chars().count() > 3
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return None;
@@ -666,5 +666,14 @@ mod tests {
         assert!(validated_reason(&"😀".repeat(3_000)).is_ok());
         assert!(validated_reason("bad\u{0007}reason").is_err());
         assert_eq!(validated_reason("  abc  ").unwrap(), "abc");
+    }
+
+    #[test]
+    fn quantity_fraction_bounds_count_unicode_scalars() {
+        assert_eq!(parse_quantity_milli("12.345"), Some(12345));
+        assert_eq!(parse_quantity_milli("12.3456"), None);
+        assert_eq!(parse_quantity_milli("12.1ก"), None);
+        assert_eq!(parse_quantity_milli("12.กก"), None);
+        assert_eq!(parse_quantity_milli("12.😀😀😀"), None);
     }
 }

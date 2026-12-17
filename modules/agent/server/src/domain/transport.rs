@@ -157,7 +157,7 @@ pub fn billable_units(value: &Value) -> BTreeMap<String, i64> {
                 return;
             }
             let valid = !key.is_empty()
-                && key.len() <= 61
+                && key.chars().count() <= 61
                 && key.as_bytes()[0].is_ascii_alphabetic()
                 && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
             if !valid {

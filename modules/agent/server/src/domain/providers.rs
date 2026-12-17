@@ -184,7 +184,7 @@ impl ImageMode {
 /// provider endpoint suffixes, then removed one trailing slash.
 pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() > 500 || !value.starts_with("https://") {
+    if value.chars().count() > 500 || !value.starts_with("https://") {
         return Err(validation(
             "AI_URL_INVALID",
             "Enter the provider's HTTPS base URL.",
@@ -250,7 +250,7 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
 
 pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() > 500 || !value.starts_with("http://") {
+    if value.chars().count() > 500 || !value.starts_with("http://") {
         return Err(validation(
             "AI_URL_INVALID",
             "Enter the local provider's HTTP loopback base URL.",
@@ -273,9 +273,9 @@ pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let valid_port = |port: &str| -> bool {
         !port.is_empty()
-            && port.len() <= 5
+            && port.chars().count() <= 5
             && port.bytes().all(|byte| byte.is_ascii_digit())
-            && !(port.len() > 1 && port.starts_with('0'))
+            && !(port.chars().count() > 1 && port.starts_with('0'))
             && port
                 .parse::<u32>()
                 .is_ok_and(|value| (1..=65535).contains(&value))
@@ -430,7 +430,7 @@ impl AiConnectionInput {
         };
         let api_key = match root.get("apiKey") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= 8000 => Some(value.clone()),
+            Some(Value::String(value)) if value.chars().count() <= 8000 => Some(value.clone()),
             _ => {
                 return Err(validation("AI_REQUEST_INVALID", "Enter a bounded API key."));
             }
@@ -750,7 +750,7 @@ impl AiDiscoveryInput {
         };
         let api_key = match root.get("apiKey") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= 8000 => {
+            Some(Value::String(value)) if value.chars().count() <= 8000 => {
                 Some(value.trim().to_owned()).filter(|value| !value.is_empty())
             }
             _ => {
@@ -759,7 +759,7 @@ impl AiDiscoveryInput {
         };
         let connection_id = match root.get("connectionId") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= 180 && !value.is_empty() => {
+            Some(Value::String(value)) if value.chars().count() <= 180 && !value.is_empty() => {
                 Some(value.clone())
             }
             _ => {

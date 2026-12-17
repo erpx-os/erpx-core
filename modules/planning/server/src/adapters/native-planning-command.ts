@@ -44,7 +44,7 @@ const unavailable = (message = 'The native Planning command is unavailable.'): n
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string =>
   text(value, 200) && /^[A-Za-z0-9_.:-]+$/.test(String(value)) && String(value).length > 0;
 const hostId = (value: unknown): value is string =>

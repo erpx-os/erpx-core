@@ -100,7 +100,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             );
         }
         let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
         };
         if !bounded(actor_id, 180) || !bounded(idempotency_key, 200) {
             return Err(BusinessError::invalid(
@@ -303,7 +303,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
     ) -> Result<Vec<MenuDefinition>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
         let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
         };
         if !bounded(company_id, 180)
             || !(1..=100).contains(&limit)

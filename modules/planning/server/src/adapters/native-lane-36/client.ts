@@ -36,7 +36,7 @@ const fail = (
 const record = (value: unknown): value is Row =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string => text(value, 200) && value.length > 0;
 const hostId = (value: unknown): value is string =>
   text(value, 512) && value.length > 0 && !/[\s/?#@]/.test(String(value));
@@ -105,7 +105,7 @@ export type NativePlanningPlan = Readonly<{ sql: string; values: readonly unknow
 
 const planValue = (value: unknown): boolean =>
   value === null
-  || (typeof value === 'string' && new TextEncoder().encode(value).length <= 4096)
+  || (typeof value === 'string' && [...value].length <= 4096)
   || (typeof value === 'number' && Number.isSafeInteger(value))
   || typeof value === 'boolean';
 

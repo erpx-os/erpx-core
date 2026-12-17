@@ -300,7 +300,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -309,7 +309,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -816,7 +816,7 @@ async fn pending_review(
     let headers = request.headers().clone();
     let result = async {
         let target = target(&state, &headers, &slug)?;
-        if menu_id.is_empty() || menu_id.len() > 180 || menu_id.chars().any(char::is_control) {
+        if menu_id.is_empty() || menu_id.chars().count() > 180 || menu_id.chars().any(char::is_control) {
             return Err(invalid());
         }
         let found = target
@@ -842,7 +842,7 @@ async fn pending_review(
 }
 
 fn valid_menu_id(menu_id: &str) -> bool {
-    !menu_id.is_empty() && menu_id.len() <= 180 && !menu_id.chars().any(char::is_control)
+    !menu_id.is_empty() && menu_id.chars().count() <= 180 && !menu_id.chars().any(char::is_control)
 }
 
 async fn published(
@@ -881,7 +881,7 @@ fn parse_list_cursor(query: Option<&str>) -> Result<Option<String>, BusinessErro
     let Some(raw) = query else {
         return Ok(None);
     };
-    if raw.is_empty() || raw.len() > 512 {
+    if raw.is_empty() || raw.chars().count() > 512 {
         return Err(invalid());
     }
     let mut cursor = None;

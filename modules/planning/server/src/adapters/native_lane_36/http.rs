@@ -155,18 +155,19 @@ impl LaneState {
         }
     }
 
-    /// Resolve one registered caller-unit read, guard or version-step plan. The
-    /// route returns only owner-authored SQL and the caller's validated
-    /// positional values; it never opens a connection, executes the plan or
-    /// accepts caller SQL.
-    pub fn read_plan(&self, headers: &HeaderMap, holding_slug: &str, body: &[u8]) -> Response {
-        match self.plan_inner(headers, holding_slug, body) {
+    pub async fn read_plan(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        body: &[u8],
+    ) -> Response {
+        match self.plan_inner(headers, holding_slug, body).await {
             Ok(value) => bounded(value),
             Err(error) => error_response(error),
         }
     }
 
-    fn plan_inner(
+    async fn plan_inner(
         &self,
         headers: &HeaderMap,
         holding_slug: &str,
@@ -175,12 +176,10 @@ impl LaneState {
         let host = unique_header(headers, header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
-        if !self
+        let reader = self
             .readers
-            .contains_key(&(host.to_owned(), holding_slug.to_owned()))
-        {
-            return Err(missing());
-        }
+            .get(&(host.to_owned(), holding_slug.to_owned()))
+            .ok_or_else(missing)?;
         let parsed: serde_json::Value = serde_json::from_slice(body).map_err(|_| plan_invalid())?;
         let object = parsed.as_object().ok_or_else(plan_invalid)?;
         if object.len() != 2 {
@@ -209,9 +208,28 @@ impl LaneState {
                 _ => return Err(plan_invalid()),
             }
         }
-        Ok(serde_json::json!({
-            "data": {"statements": [{"sql": plan.sql, "values": values}]}
-        }))
+        let executed = application::handle_plan(
+            reader.as_ref(),
+            application::LanePlanRequest {
+                host,
+                holding_slug,
+                headers,
+                kind,
+                sql: plan.sql,
+                values,
+            },
+        )
+        .await?;
+        let mut data = serde_json::json!({
+            "kind": kind,
+            "statements": [{"sql": plan.sql, "values": values}],
+        });
+        if let (Some(object), Some(target)) = (executed.as_object(), data.as_object_mut()) {
+            for (key, value) in object {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(serde_json::json!({"data": data}))
     }
 
     async fn read_inner(
@@ -416,7 +434,7 @@ async fn plan(
         Ok(bytes) => bytes,
         Err(_) => return error_response(plan_invalid()),
     };
-    state.read_plan(&parts.headers, &slug, &bytes)
+    state.read_plan(&parts.headers, &slug, &bytes).await
 }
 
 #[cfg(test)]
@@ -425,7 +443,17 @@ mod tests {
     use erpx_platform_shared_server::public::BusinessError as Error;
     use serde_json::json;
 
-    struct Fake;
+    struct Fake {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+    }
 
     impl application::LaneRead for Fake {
         fn read<'a>(
@@ -441,17 +469,50 @@ mod tests {
                 })]))
             })
         }
+
+        fn execute_plan<'a>(
+            &'a self,
+            request: application::LanePlanRequest<'a>,
+        ) -> application::LaneReadFuture<'a, Value> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.kind,
+                request.sql,
+                serde_json::to_string(request.values).unwrap()
+            ));
+            let sql = request.sql.to_owned();
+            Box::pin(async move {
+                if sql.starts_with("UPDATE") {
+                    Ok(json!({"affected": 1}))
+                } else if sql.starts_with("SELECT") || sql.starts_with("WITH") {
+                    Ok(json!({"rows": [{"id": "plan-row"}]}))
+                } else {
+                    Ok(json!({"value": true}))
+                }
+            })
+        }
     }
 
     fn state() -> LaneState {
-        state_with_readers(vec![(
-            LaneTarget {
-                host: "acme.example.com".to_owned(),
-                holding_slug: "acme".to_owned(),
-            },
-            Arc::new(Fake) as Arc<dyn application::LaneRead>,
-        )])
-        .unwrap()
+        fake_state().0
+    }
+
+    fn fake_state() -> (LaneState, Arc<std::sync::Mutex<Vec<String>>>) {
+        let fake = Fake::new();
+        let seen = fake.seen.clone();
+        (
+            state_with_readers(vec![(
+                LaneTarget {
+                    host: "acme.example.com".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                },
+                Arc::new(fake) as Arc<dyn application::LaneRead>,
+            )])
+            .unwrap(),
+            seen,
+        )
     }
 
     fn headers(company: &str) -> HeaderMap {
@@ -488,7 +549,7 @@ mod tests {
     async fn plan_route_resolves_only_registered_kinds_and_exact_bind_counts() {
         let state = state();
         let body = br#"{"kind":"resources.guard-resource-version","values":["resource","company-1","branch-1",2]}"#;
-        let response = state.read_plan(&headers("company-1"), "acme", body);
+        let response = state.read_plan(&headers("company-1"), "acme", body).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
             response.into_body(),
@@ -503,12 +564,15 @@ mod tests {
             "EXISTS(SELECT 1 FROM production_resources WHERE id=? AND company_id=? AND branch_id=? AND version=?)"
         );
         assert_eq!(statement["values"].as_array().unwrap().len(), 4);
+        assert_eq!(value["data"]["kind"], "resources.guard-resource-version");
+        assert_eq!(value["data"]["value"], true);
 
         let wrong_count =
             br#"{"kind":"resources.guard-resource-version","values":["resource","company-1"]}"#;
         assert_eq!(
             state
                 .read_plan(&headers("company-1"), "acme", wrong_count)
+                .await
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
@@ -516,6 +580,7 @@ mod tests {
         assert_eq!(
             state
                 .read_plan(&headers("company-1"), "acme", unknown)
+                .await
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
@@ -524,11 +589,12 @@ mod tests {
         assert_eq!(
             state
                 .read_plan(&headers("company-1"), "other", wrong_target)
+                .await
                 .status(),
             StatusCode::NOT_FOUND
         );
         let guard = br#"{"kind":"attachments.planning-scenario-version-guard","values":["scenario-1","company-1",2]}"#;
-        let response = state.read_plan(&headers("company-1"), "acme", guard);
+        let response = state.read_plan(&headers("company-1"), "acme", guard).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
             response.into_body(),
@@ -541,8 +607,11 @@ mod tests {
             value["data"]["statements"][0]["sql"],
             "EXISTS(SELECT 1 FROM planning_scenarios WHERE id=? AND company_id=? AND version=?)"
         );
+        assert_eq!(value["data"]["value"], true);
         let package = br#"{"kind":"package.obligations","values":["company-1",true]}"#;
-        let response = state.read_plan(&headers("company-1"), "acme", package);
+        let response = state
+            .read_plan(&headers("company-1"), "acme", package)
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
             response.into_body(),
@@ -552,6 +621,98 @@ mod tests {
         .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["data"]["statements"][0]["values"][1], true);
+        assert_eq!(value["data"]["rows"][0]["id"], "plan-row");
+        let step =
+            br#"{"kind":"attachments.planning-scenario-version-step","values":["now-1","scenario-1",2]}"#;
+        let response = state.read_plan(&headers("company-1"), "acme", step).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            8192,
+        )
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["data"]["affected"], 1);
+    }
+
+    #[tokio::test]
+    async fn plan_route_executes_with_full_payload_through_the_reader() {
+        let (state, seen) = fake_state();
+        let body = br#"{"kind":"resources.guard-resource-version","values":["resource-1","company-1","branch-1",2]}"#;
+        let response = state.read_plan(&headers("company-1"), "acme", body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                "acme.example.com|acme|resources.guard-resource-version|EXISTS(SELECT 1 FROM production_resources WHERE id=? AND company_id=? AND branch_id=? AND version=?)|[\"resource-1\",\"company-1\",\"branch-1\",2]"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_execution_never_precedes_target_or_kind_checks() {
+        let (state, seen) = fake_state();
+        let valid = br#"{"kind":"resources.guard-resource-version","values":["r","c","b",1]}"#;
+        assert_eq!(
+            state
+                .read_plan(&headers("company-1"), "other", valid)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        let unknown = br#"{"kind":"bogus.read","values":[]}"#;
+        assert_eq!(
+            state
+                .read_plan(&headers("company-1"), "acme", unknown)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        let wrong_count = br#"{"kind":"resources.guard-resource-version","values":["r","c"]}"#;
+        assert_eq!(
+            state
+                .read_plan(&headers("company-1"), "acme", wrong_count)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        let composite =
+            br#"{"kind":"resources.guard-resource-version","values":[{"x":1},"c","b",1]}"#;
+        assert_eq!(
+            state
+                .read_plan(&headers("company-1"), "acme", composite)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_execute_default_fails_closed_without_a_mounted_reader() {
+        let state = state_with_readers(vec![(
+            LaneTarget {
+                host: "acme.example.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+            },
+            Arc::new(Marked("acme-pool")) as Arc<dyn application::LaneRead>,
+        )])
+        .unwrap();
+        let body = br#"{"kind":"resources.guard-resource-version","values":["r","c","b",1]}"#;
+        let response = state.read_plan(&headers("company-1"), "acme", body).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            4096,
+        )
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"]["code"], "PLANNING_LANE36_PLAN_UNAVAILABLE");
     }
 
     #[tokio::test]
@@ -723,7 +884,7 @@ mod tests {
                             host: target.host.clone(),
                             holding_slug: target.holding_slug.clone(),
                         },
-                        Arc::new(Fake) as Arc<dyn application::LaneRead>,
+                        Arc::new(Fake::new()) as Arc<dyn application::LaneRead>,
                     )
                 })
                 .collect(),
@@ -863,29 +1024,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn plan_values_count_unicode_scalars() {
+    #[tokio::test]
+    async fn plan_values_count_unicode_scalars() {
         let state = state();
         let at_limit = serde_json::json!({
             "kind": "resources.guard-resource-version",
             "values": ["resource", "ก".repeat(4096), "branch-1", 2],
         })
         .to_string();
-        let response = state.read_plan(&headers("company-1"), "acme", at_limit.as_bytes());
+        let response = state
+            .read_plan(&headers("company-1"), "acme", at_limit.as_bytes())
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         let over_limit = serde_json::json!({
             "kind": "resources.guard-resource-version",
             "values": ["resource", "ก".repeat(4097), "branch-1", 2],
         })
         .to_string();
-        let response = state.read_plan(&headers("company-1"), "acme", over_limit.as_bytes());
+        let response = state
+            .read_plan(&headers("company-1"), "acme", over_limit.as_bytes())
+            .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[test]
     fn state_trait_is_object_safe() {
         fn assert_object_safe(_: &dyn application::LaneRead) {}
-        assert_object_safe(&Fake);
+        assert_object_safe(&Fake::new());
         fn assert_future(_: application::LaneReadFuture<'_, ()>) {}
         let _ = assert_future;
     }

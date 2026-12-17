@@ -10,7 +10,7 @@ fn validation(message: &'static str) -> BusinessError {
 const MAX_SAFE_SATANG: i64 = 9_007_199_254_740_991;
 
 fn bounded_id(value: &str, max: usize) -> bool {
-    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 fn cost_plus_conflict(code: &'static str, message: &'static str) -> BusinessError {
@@ -200,7 +200,7 @@ impl QuotaReservation {
 
     pub fn validate(&self) -> Result<(), BusinessError> {
         let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
         };
         if !bounded(&self.request_id, 180)
             || !bounded(&self.usage_id, 180)
@@ -272,16 +272,16 @@ pub struct QuotaFinish {
 impl QuotaFinish {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.request_id.trim().is_empty()
-            || self.request_id.len() > 180
+            || self.request_id.chars().count() > 180
             || self.company_id.trim().is_empty()
-            || self.company_id.len() > 180
+            || self.company_id.chars().count() > 180
             || self.input_tokens < 0
             || self.output_tokens < 0
             || self.now < 0
             || self
                 .units
                 .iter()
-                .any(|(key, value)| key.is_empty() || key.len() > 80 || *value < 0)
+                .any(|(key, value)| key.is_empty() || key.chars().count() > 80 || *value < 0)
         {
             return Err(validation("Provide valid AI quota completion facts."));
         }

@@ -65,7 +65,7 @@ fn bounded(value: serde_json::Value) -> Response {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -105,7 +105,7 @@ fn configure(
     let mut targets = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_slug(&target.holding_slug)
             || targets
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
