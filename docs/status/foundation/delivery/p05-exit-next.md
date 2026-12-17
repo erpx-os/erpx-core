@@ -394,7 +394,7 @@ Owner column: filled on 52 of 168 rows (11 pre-existing: `projects` 4, `platform
 
 ### 8.6 Verification and remaining debt
 
-Commands run after the register and generator edits, verbatim: `python3 scripts/docs/foundation-trace.py` reported `wrote 4 files, 1681 cases to /Users/fluke/Desktop/Work/erpx/docs/status/foundation/trace`; `python3 scripts/docs/foundation-trace.py --check` reported `trace check ok: 1681 cases, 427 alias groups`; `python3 scripts/docs/foundation-progress.py` reported `141 tasks, handoff and collision checks passed`. Unknown-value behaviour was exercised directly on `bg_disposition`: `candidate_only`, `candidate_needs_owner_review`, empty and `bogus` each raise `ValueError: Unknown background assessment: …`, while the four §8.1 values pass through. Cell diff against HEAD: all 1513 route rows in [cases.csv](../trace/cases.csv) are unchanged (0 rows, routes register untouched); the 168 background rows differ only in `candidate_disposition`; [background-candidates.csv](../inventory/background-candidates.csv) differs only in `assessment` (168 rows) and `owner` (41 rows), with `source_id`/`source_path` order, `delivery_guarantee`, `test_id`, row count (168 + header) and LF line endings preserved; [summary.json](../trace/summary.json) differs only in `by_candidate_disposition` and the `background-candidates.csv` input digest; `aliases.csv` and the trace `README.md` are byte-identical. Remaining step-3 debt after this addendum: `owner_reviewed_job` 70 file rows (34 TS replacement, 36 RS proof including the 23-row composition owner decision and the 1-row runtime/legal owner split) plus `still_needs_review` 72 rows in the four §8.5 groups. §4 step 2 is dispositioned, not retired: no row above is verified, signed off or deletable on this evidence.
+Commands run after the register and generator edits, verbatim: `python3 scripts/docs/foundation-trace.py` reported `wrote 4 files, 1681 cases to docs/status/foundation/trace`; `python3 scripts/docs/foundation-trace.py --check` reported `trace check ok: 1681 cases, 427 alias groups`; `python3 scripts/docs/foundation-progress.py` reported `141 tasks, handoff and collision checks passed`. Unknown-value behaviour was exercised directly on `bg_disposition`: `candidate_only`, `candidate_needs_owner_review`, empty and `bogus` each raise `ValueError: Unknown background assessment: …`, while the four §8.1 values pass through. Cell diff against HEAD: all 1513 route rows in [cases.csv](../trace/cases.csv) are unchanged (0 rows, routes register untouched); the 168 background rows differ only in `candidate_disposition`; [background-candidates.csv](../inventory/background-candidates.csv) differs only in `assessment` (168 rows) and `owner` (41 rows), with `source_id`/`source_path` order, `delivery_guarantee`, `test_id`, row count (168 + header) and LF line endings preserved; [summary.json](../trace/summary.json) differs only in `by_candidate_disposition` and the `background-candidates.csv` input digest; `aliases.csv` and the trace `README.md` are byte-identical. Remaining step-3 debt after this addendum: `owner_reviewed_job` 70 file rows (34 TS replacement, 36 RS proof including the 23-row composition owner decision and the 1-row runtime/legal owner split) plus `still_needs_review` 72 rows in the four §8.5 groups. §4 step 2 is dispositioned, not retired: no row above is verified, signed off or deletable on this evidence.
 
 ## 9. EXIT step-4 first-family live read proof: POS (2026-12-17)
 
@@ -1178,3 +1178,43 @@ Asserted legs with real codes: allowed scoped reads, denied `LEARNING_PERMISSION
 ### 26.1 Step-4 standing after this batch
 
 All 18 families now have step-4 proofs authored: 13 live-proven in dest lanes (pos, finance, crm, sales, people, supply, support, legal, manufacturing, projects, service, recruit, pms) and 5 compile-proven here with live runs pending a dest-capable environment (apps, assets, customer, it, learn). No case_id is flipped verified anywhere (1,681 rows still `not_verified`); steps 5–7 and RUNTIME→DEPS→BUILD→VERIFY remain blocked on live proof plus the generator's per-case wiring (lead step, unchanged).
+
+
+## 27. Step-4 validation across all 18 families and step-5 consumer census (2026-12-17, P05 worker)
+
+Validation at HEAD `70f30863dc4801a700a0d11fe44b29b7dacb2876` by read-only counts only (no build, no database, no service): section presence in this document, verbatim run blocks, test-file existence, composition `[[test]]` registration, suite-manifest entry, and [cases.csv](../trace/cases.csv) owner counts. An ignored local reproducer script (not tracked) re-runs these counts.
+
+Counted at HEAD: 18 of 18 sections (§9–§26), 18 of 18 test files under `tests/integration/*/rust-*-exit-read-proof-postgres.test.rs`, 18 of 18 `*_exit_read_proof_postgres` registrations in [platform/composition/Cargo.toml](../../../../platform/composition/Cargo.toml), and 18 of 18 `*-exit-read-proof-*` entries in [suite-manifest.json](../../../../tests/catalogue/suite-manifest.json), each entry `cargo.targets` value quoted as a `[[test]]` name in `platform/composition/Cargo.toml` (asserted by the reproducer). [cases.csv](../trace/cases.csv) at HEAD: 1681 rows, `verification_status=not_verified` 1681, `signoff_status=pending_owner_review` 1681, `rust_crates_proposed=unassigned_pending_review` 173 (by `review_owner_proposed`: `core-review` 119, `platform-composition_pending_review` 24, `customer` 19, `account` 10, `platform-runtime_pending_review` 1) — no step-4 lane flipped any case, as each section states.
+
+| Family | § | Owner cases counted | Evidence class at HEAD |
+| --- | ---: | ---: | --- |
+| POS | 9 | 153 | live, verbatim green run in section |
+| FINANCE | 10 | 275 | live, verbatim green run in section |
+| CRM | 11 | 6 | live-after-fix: verbatim run FAILED 3/4 (§11.3); §11.6 lead update claims root fix and 4/4 dest re-run in prose only (no verbatim re-run block) |
+| SALES | 12 | 87 | live, verbatim green run in section |
+| PEOPLE | 13 | 111 (+55 `people-payroll`) | live, verbatim green run in section |
+| SUPPLY | 14 | 81 (+1 `inventory`) | live, verbatim green run in section |
+| SUPPORT | 15 | 35 | live, verbatim green run in section |
+| LEGAL | 16 | 85 | live, verbatim green run in section |
+| MANUFACTURING | 17 | 31 | live, verbatim green run in section |
+| PROJECTS | 18 | 30 (+4 `lane_projects`) | live-after-fix: verbatim run FAILED 3/4 (§18.3); §18.6 lead update claims root fix and 4/4 dest re-run in prose only (no verbatim re-run block) |
+| SERVICE | 19 | 24 (+1 `field-service`) | live, verbatim green run in section |
+| RECRUIT | 20 | 23 (+2 `talent`) | live, verbatim green run in section |
+| PMS | 21 | 233 | live, verbatim green run in section |
+| APPS | 22 | 87 | COMPILE-PROVEN, LIVE-PENDING; no live run recorded |
+| ASSETS | 23 | 28 | COMPILE-PROVEN, LIVE-PENDING; no live run recorded |
+| CUSTOMER | 24 | 26 | COMPILE-PROVEN, LIVE-PENDING; no live run recorded |
+| IT | 25 | 55 | COMPILE-PROVEN, LIVE-PENDING; no live run recorded |
+| LEARN | 26 | 25 (+2 `learning`) | COMPILE-PROVEN, LIVE-PENDING; no live run recorded |
+
+Standing, corrected: 11 families clean-live by verbatim block, 2 live-after-fix by lead prose (§11.6, §18.6), 5 compile-proven with live runs pending. §26.1's "13 live-proven" holds only if the §11.6/§18.6 prose re-runs are accepted without verbatim output; the lead should append those verbatim blocks. Every family remains adapter-level only: no gateway HTTP proof, no per-case `test_id` wiring, 0 of 1681 cases verified.
+
+The family table sums to 1460 of 1681 cases; the residual 221 are non-family owners (`core-review` 119, `platform-composition_pending_review` 24, `account` 17, `workflow` 17, `identity-access` 9, `billing` 8, `platform-runtime_pending_review` 8, `collaboration` 7, `organization` 4, `files` 3, `operations` 3, `platform-administration` 1, `records` 1).
+
+Queue at HEAD (counted, differs from §4's stale text): `P04-READY` is `review` (not `planned`); all 36 `P05-*-04`/`-05` tasks are `review`; `P05-EXIT-NEXT-MAP` is `in_progress` and `RUNTIME`/`DEPS`/`BUILD`/`VERIFY` are `planned`. This lane edited no queue state.
+
+### 27.1 Step-5 proof executed (consumer census; no retirement)
+
+§4 step 5 (`P05-EXIT-NEXT-RUNTIME`) may delete the Next/React runtime only when steps 1–4 cover all 21 apps, and §5 G10 requires a consumer search, not only the 1513-row count. The safe pre-P04-READY part of step 5 is that census, executed here at HEAD over the root `package.json` workspace globs (same scope as §3.1): 121 manifests searched; `next` in 71, `react` in 69, `react-dom` in 25 — identical to §3.1, so no manifest drift since the map. All 21 `apps/*/package.json` Next hosts exist. `@erpx/platform-workplace` is depended on by 55 manifests (21 `apps/*`, 23 `modules/*/ui|server`, `platform/front`, `platform/runtime/ui`, `platform/shared/ui`, 8 `products/*/ui`), so the §4 step-5 "0 remaining consumers" condition is false by 55. The TypeScript jobs chain (§3.2) is fully present: `scripts/local/jobs.ts`, `scripts/local/dev-jobs.ts`, `platform/runtime/server/src/adapters/runtime/jobs.ts`.
+
+Verdict: step-5 retirement is NOT executable. Its preconditions fail on counted evidence: 5 families live-pending, 0 of 1681 cases verified, 173 cases still `unassigned_pending_review` in `rust_crates_proposed` (`core-review` 119, `platform-composition_pending_review` 24, `customer` 19, `account` 10, `platform-runtime_pending_review` 1; §1.4 original 253 pre-dates the 80 §7 assignments), 55 workplace consumers, and `P04-READY` still `review` rather than certified. Nothing was removed. Executable next steps, in order: (1) dest-lane live runs for the latest five using the exact commands already recorded in §22.1–§26 (expected apps 4, assets 4, customer 3, it 3; learn: no count stated in §26), with verbatim output appended; (2) verbatim re-run blocks for the §11.6 and §18.6 fixes; (3) lead per-case generator wiring (G11); (4) only then re-run this census toward the step-5 zero-consumer condition.

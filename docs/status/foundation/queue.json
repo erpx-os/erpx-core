@@ -297,13 +297,14 @@
     },
     {
       "id": "P08-UPGRADE",
-      "title": "Rehearse install, upgrade to N and N\u22121, restore, and data verification",
+      "title": "Rehearse install, upgrade to N and N−1, restore, and data verification",
       "status": "planned"
     },
     {
       "id": "P08-NOTES",
       "title": "Prepare release notes, install guide, known issues, and issue reporting",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p08-notes.md"
     },
     {
       "id": "P08-RELEASE",

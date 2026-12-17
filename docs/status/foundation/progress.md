@@ -13,7 +13,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P05 | 18/95 | 0 | 0 | 1 | 72 | 4 |
 | P06 | 0/5 | 0 | 0 | 1 | 1 | 3 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
-| P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
+| P08 | 0/4 | 0 | 0 | 0 | 2 | 2 |
 
 ## M00
 
@@ -183,5 +183,5 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 - [ ] P08-MATRIX · [review](delivery/p08-matrix.md) · Build a readiness matrix by app, version, operating system, and install mode
 - [ ] P08-UPGRADE · planned · Rehearse install, upgrade to N and N−1, restore, and data verification
-- [ ] P08-NOTES · planned · Prepare release notes, install guide, known issues, and issue reporting
+- [ ] P08-NOTES · [review](delivery/p08-notes.md) · Prepare release notes, install guide, known issues, and issue reporting
 - [ ] P08-RELEASE · planned · Separate release approval from development completion
