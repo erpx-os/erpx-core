@@ -191848,6 +191848,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "legal.rust-legal-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "legal",
+      "modules": [
+        "legal"
+      ],
+      "files": [
+        "tests/integration/legal/rust-legal-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Legal EXIT step-4 live read proof: register list (contract, matter and request kinds), record detail and document export reads return seeded rows for scoped actors, deny foreign-company, confidential non-member, requester-scope and empty-permission contexts with the ports' real codes, report missing records as LEGAL_NOT_FOUND, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "legal_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "legal"
+      ],
+      "packages": [
+        "@erpx/legal-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }

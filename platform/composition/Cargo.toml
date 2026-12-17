@@ -767,6 +767,11 @@ path = "../../tests/integration/support/rust-support-exit-read-proof-postgres.te
 required-features = ["existing-business"]
 
 [[test]]
+name = "legal_exit_read_proof_postgres"
+path = "../../tests/integration/legal/rust-legal-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
