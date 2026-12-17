@@ -192140,6 +192140,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "pms.rust-pms-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "pms",
+      "modules": [
+        "pms"
+      ],
+      "files": [
+        "tests/integration/pms/rust-pms-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "PMS EXIT step-4 live read proof: room-board (rooms and housekeeping sections) and front-desk queue reads return seeded rows for scoped actors, deny foreign-company, empty-permission, wrong-module, expired and unentitled contexts with the ports' real codes, report missing selections honestly as absence from the 200 payload, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "pms_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "pms"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/pms-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
