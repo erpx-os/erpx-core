@@ -398,11 +398,11 @@ fn validate_invoices(
                 || invoice
                     .hosted_url
                     .as_ref()
-                    .is_some_and(|value| value.len() > 2048)
+                    .is_some_and(|value| value.chars().count() > 2048)
                 || invoice
                     .pdf_url
                     .as_ref()
-                    .is_some_and(|value| value.len() > 2048)
+                    .is_some_and(|value| value.chars().count() > 2048)
                 || invoice.due_at.is_some_and(|value| value < 0)
                 || invoice
                     .payment_state
@@ -456,7 +456,7 @@ fn validate_jobs(jobs: &[BillingJobView]) -> Result<(), BusinessError> {
                 || job
                     .last_error
                     .as_ref()
-                    .is_some_and(|value| value.len() > 4000)
+                    .is_some_and(|value| value.chars().count() > 4000)
         })
     {
         return Err(source_invalid());
@@ -509,4 +509,56 @@ pub fn validate_workspace(
     validate_jobs(&workspace.jobs)?;
     validate_legacy(&workspace.legacy)?;
     Ok(workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn period() -> BillingPeriodView {
+        BillingPeriodView {
+            id: "period-1".into(),
+            month: "2026-11".into(),
+            start_at: 1,
+            end_at: 2,
+            plan_id: "platform_usage".into(),
+            plan_revision: 1,
+            support_satang: 0,
+            costs_complete: true,
+            closed_at: None,
+        }
+    }
+
+    fn invoice(hosted_url: String) -> BillingInvoiceView {
+        BillingInvoiceView {
+            id: "invoice-1".into(),
+            period_id: "period-1".into(),
+            kind: "main".into(),
+            status: "draft".into(),
+            total_satang: 0,
+            lines_json: "[]".into(),
+            stripe_id: None,
+            hosted_url: Some(hosted_url),
+            pdf_url: None,
+            due_at: None,
+            payment_state: None,
+            created_at: 1,
+            original_invoice_id: None,
+        }
+    }
+
+    #[test]
+    fn url_and_last_error_bounds_count_unicode_scalars() {
+        assert!(validate_invoices(&[invoice("ก".repeat(2048))], &[period()]).is_ok());
+        assert!(validate_invoices(&[invoice("😀".repeat(2048))], &[period()]).is_ok());
+        assert!(validate_invoices(&[invoice("ก".repeat(2049))], &[period()]).is_err());
+        let job = |last_error: String| BillingJobView {
+            id: "job-1".into(),
+            state: "pending".into(),
+            last_error: Some(last_error),
+        };
+        assert!(validate_jobs(&[job("😀".repeat(4000))]).is_ok());
+        assert!(validate_jobs(&[job("ก".repeat(4000))]).is_ok());
+        assert!(validate_jobs(&[job("ก".repeat(4001))]).is_err());
+    }
 }

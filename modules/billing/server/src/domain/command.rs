@@ -199,7 +199,7 @@ pub fn cost_frozen() -> BusinessError {
 }
 
 pub fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Zod v4 string limits count Unicode scalar values (code points).

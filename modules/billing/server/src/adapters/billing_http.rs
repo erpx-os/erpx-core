@@ -257,7 +257,7 @@ impl BillingHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -345,7 +345,7 @@ impl BillingHttpState {
                     .strip_prefix("holdingId=")
                     .ok_or_else(request_invalid)?;
                 if id.is_empty()
-                    || id.len() > 64
+                    || id.chars().count() > 64
                     || !id.bytes().all(|byte| {
                         byte.is_ascii_lowercase()
                             || byte.is_ascii_digit()

@@ -40,5 +40,6 @@ pub mod target_rollout;
 pub mod target_rollout_http;
 pub mod workspace;
 pub mod native_lane_38;
+pub mod owner_write_execute;
 pub mod native_r3_platform_billing_target { pub use crate::adapters::native_r3_platform_billing_target::*; }
 pub mod platform_accounts_http { pub use crate::adapters::platform_accounts_http::*; }

@@ -58,7 +58,7 @@ pub fn unavailable() -> BusinessError {
 /// token may be bound as the owner `WHERE a.holding_id=$1` predicate.
 pub fn valid_holding(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -124,7 +124,7 @@ pub fn invalid_evidence() -> BusinessError {
 }
 
 pub fn valid_text(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max
+    !value.is_empty() && value.chars().count() <= max
 }
 
 /// A row is accepted only when its exact key set matches the retained contract;
@@ -179,7 +179,7 @@ pub struct OverduePointInput {
 }
 
 pub fn validate_commercial_search(input: &CommercialSearchInput) -> Result<(), BusinessError> {
-    if input.query.len() > 200
+    if input.query.chars().count() > 200
         || !(1..=100).contains(&input.limit)
         || input.now <= 0
         || input
@@ -209,7 +209,7 @@ pub fn validate_commercial_point(input: &CommercialPointInput) -> Result<(), Bus
 
 pub fn validate_overdue_search(input: &OverdueSearchInput) -> Result<(), BusinessError> {
     if input.from_ms <= 0
-        || input.query.len() > 200
+        || input.query.chars().count() > 200
         || !(1..=100).contains(&input.limit)
         || input.end <= 0
         || input.now <= 0
@@ -527,5 +527,44 @@ mod tests {
             .is_err()
         );
         assert!(validate_metric_projection(&MetricProjectionInput { now: 0, ..base }).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_text(&"ก".repeat(200), 200));
+        assert!(valid_text(&"😀".repeat(200), 200));
+        assert!(!valid_text(&"ก".repeat(201), 200));
+        assert!(
+            validate_commercial_search(&CommercialSearchInput {
+                query: "ก".repeat(200),
+                source_kind: None,
+                record_id: None,
+                limit: 30,
+                now: 1_000,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_commercial_search(&CommercialSearchInput {
+                query: "😀".repeat(201),
+                source_kind: None,
+                record_id: None,
+                limit: 30,
+                now: 1_000,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_overdue_search(&OverdueSearchInput {
+                from_ms: 1_000,
+                query: "ก".repeat(200),
+                due_at: None,
+                id: None,
+                limit: 30,
+                end: 2_000,
+                now: 1_000,
+            })
+            .is_ok()
+        );
     }
 }

@@ -24,7 +24,7 @@ impl RetryJob {
                 .chars()
                 .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
             || self.job_id.as_str().is_empty()
-            || self.job_id.as_str().len() > 200
+            || self.job_id.as_str().chars().count() > 200
         {
             return Err(request_invalid());
         }
@@ -33,6 +33,29 @@ impl RetryJob {
             reason: reason.to_owned(),
             job_id: self.job_id.as_str().to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_id_bound_counts_unicode_scalars() {
+        let job = RetryJob {
+            key: CommandKey::new("billing:retry:1").unwrap(),
+            reason: "needs retry".into(),
+            job_id: RecordId::new("ก".repeat(200)).unwrap(),
+        };
+        assert!(job.validate().is_ok());
+        let mut astral = RetryJob {
+            key: CommandKey::new("billing:retry:2").unwrap(),
+            reason: "😀".repeat(1000),
+            job_id: RecordId::new("job-1").unwrap(),
+        };
+        assert!(astral.validate().is_ok());
+        astral.reason = "ก".repeat(1001);
+        assert!(astral.validate().is_err());
     }
 }
 

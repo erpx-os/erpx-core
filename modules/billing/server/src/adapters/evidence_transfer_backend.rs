@@ -160,13 +160,13 @@ impl BillingEvidenceSessionPort for HeaderBillingEvidenceSessionPort {
     ) -> BillingEvidenceTransferHttpFuture<'a, BillingActor> {
         let resolved = (|| -> Result<BillingActor, BusinessError> {
             let user = unique_header(headers, CONTEXT_USER)?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(sign_in_required)?;
             let assignment = unique_header(headers, CONTEXT_ASSIGNMENT)?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(sign_in_required)?;
             let role = unique_header(headers, PLATFORM_ROLE)?
-                .filter(|value| !value.is_empty() && value.len() <= 64)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 64)
                 .ok_or_else(sign_in_required)?;
             let expires_at = match unique_header(headers, CONTEXT_EXPIRES_AT)? {
                 Some(value) => Some(value.parse::<i64>().map_err(|_| request_invalid())?),

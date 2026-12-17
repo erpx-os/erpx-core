@@ -52,7 +52,7 @@ pub fn valid_month(value: &str) -> bool {
 pub fn valid_customer_holding(value: &str) -> bool {
     !value.is_empty()
         && value != "h003"
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })

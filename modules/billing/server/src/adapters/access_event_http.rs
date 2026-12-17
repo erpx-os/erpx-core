@@ -68,6 +68,13 @@ pub trait BillingAccessEventHttpBackend: Send + Sync {
         &'a self,
         request: BillingOwnerWriteHttpRequest<'a>,
     ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse>;
+
+    fn execute_owner_write<'a>(
+        &'a self,
+        _request: BillingOwnerWriteHttpRequest<'a>,
+    ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct BillingAccessEventHttpTarget {
@@ -141,7 +148,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -200,7 +207,7 @@ impl BillingAccessEventHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -275,7 +282,7 @@ impl BillingAccessEventHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -357,7 +364,7 @@ impl BillingAccessEventHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -371,6 +378,26 @@ impl BillingAccessEventHttpState {
             serde_json::from_slice::<BillingOwnerWriteInput>(body).map_err(|_| request_invalid())?;
         OwnerWriteKind::parse(&command.kind).map_err(|_| request_invalid())?;
         let _ = HoldingId::new(target.target.holding_slug.as_str()).map_err(|_| request_invalid())?;
+        let executed = target
+            .target
+            .backend
+            .execute_owner_write(BillingOwnerWriteHttpRequest {
+                host: target.host,
+                holding_slug: &target.target.holding_slug,
+                command: &command,
+                headers,
+                key,
+            })
+            .await?;
+        if let Some(response) = executed {
+            if !response.data.is_object() {
+                return Err(source_invalid());
+            }
+            return Ok(json_response(
+                StatusCode::OK,
+                json!({"data": response.data, "context": response.context}),
+            ));
+        }
         let response = target
             .target
             .backend
@@ -512,6 +539,46 @@ mod tests {
                     data: self.owner_data.clone(),
                     context: json!({"companyId": "acme-co"}),
                 })
+            })
+        }
+    }
+
+    struct ExecutingFake {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl BillingAccessEventHttpBackend for ExecutingFake {
+        fn append<'a>(
+            &'a self,
+            _request: BillingAccessEventHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, BillingAccessEventHttpResponse> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn owner_write<'a>(
+            &'a self,
+            _request: BillingOwnerWriteHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn execute_owner_write<'a>(
+            &'a self,
+            request: BillingOwnerWriteHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}:{}:{}:{}",
+                    request.host,
+                    request.holding_slug,
+                    request.command.kind,
+                    request.key,
+                    serde_json::to_string(&request.command.values).unwrap()
+                ));
+                Ok(Some(BillingOwnerWriteHttpResponse {
+                    data: json!({"affected": 1}),
+                    context: json!({"companyId": "acme-co"}),
+                }))
             })
         }
     }
@@ -805,6 +872,58 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             ["holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1"]
         );
+    }
+
+    #[test]
+    fn owner_write_executes_through_backend_with_full_payload() {
+        let fake = Arc::new(ExecutingFake {
+            seen: Mutex::new(Vec::new()),
+        });
+        let state = BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
+            host: "holding.erpxbrowser.test:3102".into(),
+            holding_slug: "acme".into(),
+            origin: "http://127.0.0.1:3102".into(),
+            backend: fake.clone(),
+        }])
+        .unwrap();
+        let response = block_on(state.owner_write(
+            &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
+            "acme",
+            None,
+            OWNER_BODY,
+        ));
+        assert_secured(&response);
+        let (status, body) = body_of(response);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            r#"{"context":{"companyId":"acme-co"},"data":{"affected":1}}"#
+        );
+        assert_eq!(
+            fake.seen.lock().unwrap().as_slice(),
+            ["holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1:[\"h001\"]"]
+        );
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("https://evil.test"), Some("billing:owner:1")),
+                "acme",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
+                "other",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::NOT_FOUND,
+            NOT_FOUND,
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]
