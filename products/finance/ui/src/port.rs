@@ -257,14 +257,11 @@ pub trait FinancePort: Send + Sync {
         })
     }
     fn get_invoice_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<InvoiceDetail>> {
+        let _ = id;
         Box::pin(async move {
-            let invoice = self.get_invoice(id).await?;
-            Ok(invoice.map(|invoice| InvoiceDetail {
-                invoice,
-                version: 0,
-                kind: String::new(),
-                source_type: String::new(),
-            }))
+            Err(FinanceError::Unavailable(
+                "invoice detail is not available on this connection".into(),
+            ))
         })
     }
     fn void_invoice<'a>(
@@ -2896,6 +2893,235 @@ mod detail_tests {
         );
         let error =
             run(port.post_journal("j1", 0, &post_command_key("j1", 0))).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    struct QueueFake {
+        replies: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<Result<TransportResponse, String>>>,
+        >,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Transport for QueueFake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("lock").push(url.to_owned());
+            self.replies
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err("no reply queued".into()))
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+    }
+
+    fn reply(body: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status: 200,
+            body: body.to_owned(),
+        })
+    }
+
+    fn err_reply(status: u16, code: &str, message: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status,
+            body: serde_json::json!({"error": {"code": code, "message": message}}).to_string(),
+        })
+    }
+
+    fn get_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            QueueFake {
+                replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into_iter().collect())),
+                seen: seen.clone(),
+            },
+        );
+        (port, seen)
+    }
+
+    fn invoice_row(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "invoice_number": format!("INV-{id}"),
+            "party_name": "Acme",
+            "total_minor": 500,
+            "currency": "THB",
+            "status": "draft",
+            "version": 3,
+            "kind": "receivable",
+            "source_type": "standalone"
+        })
+    }
+
+    fn invoice_page_body(rows: Vec<Value>, next: Option<&str>) -> String {
+        serde_json::json!({"data": {"items": rows, "nextCursor": next}, "context": {}}).to_string()
+    }
+
+    struct SummaryOnly;
+
+    impl FinancePort for SummaryOnly {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>> {
+            Box::pin(async move {
+                Ok(Some(Invoice {
+                    id: id.to_owned(),
+                    number: "INV-1".into(),
+                    counterparty: "Acme".into(),
+                    total_minor: 500,
+                    currency: "THB".into(),
+                    state: "draft".into(),
+                }))
+            })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn invoice_detail_default_is_unavailable_not_fabricated() {
+        let port = SummaryOnly;
+        assert!(run(port.get_invoice("inv1")).expect("summary").is_some());
+        let error = run(port.get_invoice_detail("inv1")).expect_err("detail");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable(
+                "invoice detail is not available on this connection".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn invoice_detail_derives_version_kind_and_source_from_row() {
+        let (port, seen) = get_port(vec![
+            reply(&invoice_page_body(vec![invoice_row("other")], Some("cur1"))),
+            reply(&invoice_page_body(vec![invoice_row("inv1")], None)),
+        ]);
+        let detail = run(port.get_invoice_detail("inv1"))
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.invoice.id, "inv1");
+        assert_eq!(detail.version, 3);
+        assert_eq!(detail.kind, "receivable");
+        assert_eq!(detail.source_type, "standalone");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].ends_with("/finance/invoices"));
+        assert!(calls[1].ends_with("/finance/invoices?cursor=cur1"));
+    }
+
+    #[test]
+    fn invoice_detail_not_found_after_last_page() {
+        let (port, seen) = get_port(vec![reply(&invoice_page_body(
+            vec![invoice_row("other")],
+            None,
+        ))]);
+        let detail = run(port.get_invoice_detail("inv1")).expect("read");
+        assert_eq!(detail, None);
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn invoice_detail_transport_error_is_unavailable() {
+        let (port, _seen) = get_port(vec![Err("connection refused".into())]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("transport");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("connection refused".to_owned())
+        );
+    }
+
+    #[test]
+    fn invoice_detail_forbidden_surfaces_as_forbidden() {
+        let (port, _seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("denied");
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
+    }
+
+    #[test]
+    fn invoice_detail_list_not_found_is_not_missing_invoice() {
+        let (port, _seen) = get_port(vec![err_reply(
+            404,
+            "INVOICE_NOT_FOUND",
+            "Invoice not found.",
+        )]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("missing list");
+        assert_eq!(error, FinanceError::NotFound);
+    }
+
+    #[test]
+    fn invoice_detail_malformed_row_is_unavailable() {
+        let mut row = invoice_row("inv1");
+        row.as_object_mut().expect("object").remove("version");
+        let (port, _seen) = get_port(vec![reply(&invoice_page_body(vec![row], None))]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("malformed");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("malformed invoice row".to_owned())
+        );
+    }
+
+    #[test]
+    fn invoice_detail_pagination_loop_is_unavailable() {
+        let (port, seen) = get_port(vec![
+            reply(&invoice_page_body(vec![invoice_row("other")], Some("cur1"))),
+            reply(&invoice_page_body(
+                vec![invoice_row("other2")],
+                Some("cur1"),
+            )),
+        ]);
+        let error = run(port.get_invoice_detail("inv1")).expect_err("loop");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("invoice list pagination loop".to_owned())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn invoice_detail_empty_id_is_invalid_without_transport() {
+        let (port, seen) = get_port(vec![]);
+        let error = run(port.get_invoice_detail("")).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
     }
