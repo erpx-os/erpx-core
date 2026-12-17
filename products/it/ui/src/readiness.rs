@@ -9,7 +9,7 @@ use crate::approvals::{CSS, CTX_HEADERS, fail_block, map_status};
 use crate::port::{Fut, ItError, format_millis};
 use crate::screens::error_line;
 
-const EXTRA: &str = ".rd-cap{border-top:1px solid #e6ecf2;padding:12px 8px}.rd-gates{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.rd-gate{font-size:12px;font-weight:600;background:#eef4fc;border-radius:999px;padding:4px 10px}.rd-blockers{margin:8px 0;padding-left:20px}.rd-reason{font:inherit;font-size:14px;min-height:44px;width:min(100%,560px);padding:10px 12px;border:1px solid #b9cbdf;border-radius:8px;background:#fff;color:#17202b}.rd-reason:focus-visible{outline:3px solid #1d5fb8;outline-offset:2px}.rd-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}details.rd-obs{margin-top:8px}details.rd-obs summary{cursor:pointer;font-weight:600;font-size:14px;min-height:44px;display:flex;align-items:center}";
+const EXTRA: &str = ".rd-cap{border-top:1px solid var(--ui-line,#e6ecf2);padding:12px 8px}.rd-gates{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.rd-gate{font-size:12px;font-weight:600;background:var(--ui-brand-soft,#eef4fc);border-radius:999px;padding:4px 10px}.rd-blockers{margin:8px 0;padding-left:20px}.rd-reason{font:inherit;font-size:14px;min-height:var(--ui-control-height,44px);width:min(100%,560px);padding:10px 12px;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);background:var(--ui-card,#fff);color:var(--ui-ink-strong,#17202b)}.rd-reason:focus-visible{outline:3px solid var(--ui-brand,#1d5fb8);outline-offset:2px}.rd-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}details.rd-obs{margin-top:8px}details.rd-obs summary{cursor:pointer;font-weight:600;font-size:14px;min-height:var(--ui-control-height,44px);display:flex;align-items:center}";
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
 
 pub const PILOT_MODULES: [&str; 12] = [
@@ -753,6 +753,11 @@ impl<T: Transport + Send + Sync> ReadinessPort for HttpReadiness<T> {
             if !is_pilot(&feature.id) {
                 return Err(ItError::Invalid("pilot feature is required".into()));
             }
+            if !feature.permitted {
+                return Err(ItError::Invalid(
+                    "rollout change is not permitted for this access".into(),
+                ));
+            }
             if !matches!(state, "off" | "pilot") {
                 return Err(ItError::Invalid("rollout state is invalid".into()));
             }
@@ -832,12 +837,55 @@ struct RolloutAttempt {
     key: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Readiness,
     Pilot,
     Health,
 }
+
+impl Tab {
+    fn all() -> [Tab; 3] {
+        [Tab::Readiness, Tab::Pilot, Tab::Health]
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Tab::Readiness => "it-readiness-tab-readiness",
+            Tab::Pilot => "it-readiness-tab-pilot",
+            Tab::Health => "it-readiness-tab-health",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Readiness => "Business readiness",
+            Tab::Pilot => "Pilot features",
+            Tab::Health => "Platform health",
+        }
+    }
+
+    fn step(self, forward: bool) -> Tab {
+        let all = Tab::all();
+        let at = all.iter().position(|item| *item == self).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % all.len()
+        } else if at == 0 {
+            all.len() - 1
+        } else {
+            at - 1
+        };
+        all[next]
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_tab(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_tab(_id: &str) {}
 
 fn when(millis: i64) -> String {
     if millis > 0 {
@@ -1211,7 +1259,9 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
                                 if let Some(text) = &feature.reason {
                                     p { class: "it-muted", "Last reason: {text} · {when_opt(feature.changed_at)}" }
                                 }
-                                if picked_now.as_ref() == Some(&feature.id) {
+                                if !feature.permitted {
+                                    p { class: "it-muted", "Rollout change is not permitted for your access. Ask a holding administrator if this change is required." }
+                                } else if picked_now.as_ref() == Some(&feature.id) {
                                     label { class: "it-form-label", "Reason for the change",
                                         input {
                                             class: "rd-reason",
@@ -1363,34 +1413,48 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
                 h1 { class: "it-title", "Business readiness" }
                 p { class: "it-muted", "Release acceptance, pilot feature rollout and scoped platform health for this company." }
             }
-            nav { class: "it-nav", aria_label: "Readiness views",
-                button {
-                    class: if *current == Tab::Readiness { "it-tab it-tab-active" } else { "it-tab" },
-                    aria_selected: if *current == Tab::Readiness { "true" } else { "false" },
-                    onclick: move |_| tab.set(Tab::Readiness),
-                    "Business readiness"
-                }
-                button {
-                    class: if *current == Tab::Pilot { "it-tab it-tab-active" } else { "it-tab" },
-                    aria_selected: if *current == Tab::Pilot { "true" } else { "false" },
-                    onclick: move |_| tab.set(Tab::Pilot),
-                    "Pilot features"
-                }
-                button {
-                    class: if *current == Tab::Health { "it-tab it-tab-active" } else { "it-tab" },
-                    aria_selected: if *current == Tab::Health { "true" } else { "false" },
-                    onclick: move |_| tab.set(Tab::Health),
-                    "Platform health"
+            nav { class: "it-nav", role: "tablist", aria_label: "Readiness views",
+                for item in Tab::all() {
+                    button {
+                        key: "{item.id()}",
+                        id: "{item.id()}",
+                        class: if *current == item { "it-tab it-tab-active" } else { "it-tab" },
+                        role: "tab",
+                        aria_selected: if *current == item { "true" } else { "false" },
+                        tabindex: if *current == item { "0" } else { "-1" },
+                        onclick: move |_| tab.set(item),
+                        onkeydown: move |evt| {
+                            let next = match evt.key() {
+                                Key::Named(NamedKey::ArrowRight) => Some(item.step(true)),
+                                Key::Named(NamedKey::ArrowLeft) => Some(item.step(false)),
+                                Key::Named(NamedKey::Home) => Some(Tab::Readiness),
+                                Key::Named(NamedKey::End) => Some(Tab::Health),
+                                _ => None,
+                            };
+                            if let Some(next) = next {
+                                evt.prevent_default();
+                                tab.set(next);
+                                focus_tab(next.id());
+                            }
+                        },
+                        "{item.label()}"
+                    }
                 }
             }
             if *current == Tab::Readiness {
-                {ready_tab}
+                div { role: "tabpanel", aria_labelledby: "{Tab::Readiness.id()}", class: "it-panel",
+                    {ready_tab}
+                }
             }
             if *current == Tab::Pilot {
-                {pilot_tab}
+                div { role: "tabpanel", aria_labelledby: "{Tab::Pilot.id()}", class: "it-panel",
+                    {pilot_tab}
+                }
             }
             if *current == Tab::Health {
-                {health_tab}
+                div { role: "tabpanel", aria_labelledby: "{Tab::Health.id()}", class: "it-panel",
+                    {health_tab}
+                }
             }
         }
     }
@@ -1610,6 +1674,16 @@ mod tests {
     }
 
     #[test]
+    fn tab_step_wraps_and_home_end_targets() {
+        assert_eq!(Tab::Readiness.step(true), Tab::Pilot);
+        assert_eq!(Tab::Pilot.step(true), Tab::Health);
+        assert_eq!(Tab::Health.step(true), Tab::Readiness);
+        assert_eq!(Tab::Readiness.step(false), Tab::Health);
+        assert_eq!(Tab::Health.step(false), Tab::Pilot);
+        assert_eq!(Tab::all().len(), 3);
+    }
+
+    #[test]
     fn rollout_rejects_short_reason_non_pilot_and_uncertain_post() {
         assert!(!rollout_ok("ab"));
         assert!(!rollout_ok("  ab  "));
@@ -1620,6 +1694,12 @@ mod tests {
         let err =
             run(port(rec.clone()).set_rollout(&other, "pilot", "Hotel pilot starts", "k-12345678"))
                 .expect_err("non pilot");
+        assert!(matches!(err, ItError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+        let mut denied = feature();
+        denied.permitted = false;
+        let err = run(port(rec.clone()).set_rollout(&denied, "pilot", "Hotel pilot starts", "k-12345678"))
+            .expect_err("not permitted");
         assert!(matches!(err, ItError::Invalid(_)));
         assert!(rec.calls().is_empty());
         let down = Rec::post_down("connection lost");

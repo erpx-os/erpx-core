@@ -33,7 +33,7 @@ use crate::readiness::{
 };
 use crate::usage::{UsageFut, UsageList, UsagePort, UsageReport};
 
-const CSS: &str = include_str!("it.css");
+const CSS: &str = concat!(include_str!("it.css"), include_str!("administration.css"));
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

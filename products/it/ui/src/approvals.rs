@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::port::{ItError, format_millis};
 
-pub(crate) const CSS: &str = include_str!("it.css");
+pub(crate) const CSS: &str = concat!(include_str!("it.css"), include_str!("administration.css"));
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again. Approval administration also requires the organization.manage permission in a holding-wide Company context.";
 const STALE_TEXT: &str =
     "Your work context changed while loading. Reload, then review the current approvals again.";
