@@ -150,7 +150,7 @@ fn paid_minor(ticket: &Ticket) -> i64 {
         .payments
         .iter()
         .filter(|pay| pay.state == "succeeded")
-        .map(|pay| pay.amount_minor)
+        .map(|pay| (pay.amount_minor - pay.refunded_minor).max(0))
         .sum()
 }
 
@@ -164,7 +164,7 @@ pub fn due_minor(ticket: &Ticket) -> i64 {
                 "requested" | "pending" | "succeeded" | "exception"
             )
         })
-        .map(|pay| pay.amount_minor)
+        .map(|pay| (pay.amount_minor - pay.refunded_minor).max(0))
         .sum();
     (ticket.sale.total_minor - reserved).max(0)
 }

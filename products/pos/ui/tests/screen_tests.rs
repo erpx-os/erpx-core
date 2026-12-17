@@ -4,11 +4,11 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
-    Fut, HttpPosPort, Line, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket,
+    Fut, HttpPosPort, Line, Pay, PosError, PosPort, Sale, SalePage, Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    error_line, line_editable, lookup_ready, lookup_sale_id, money, retryable, return_reason_ok,
-    sale_rows, shift_rows,
+    blockers, due_minor, error_line, line_editable, lookup_ready, lookup_sale_id, money, retryable,
+    return_reason_ok, sale_rows, shift_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1112,6 +1112,54 @@ fn css_keyboard_focus_and_reduced_motion_hold() {
     assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
     assert!(css.contains("transition:none!important"));
     assert!(css.contains("animation:none!important"));
+}
+
+#[test]
+fn http_get_ticket_parses_refunded_minor() {
+    let (port, _routed) = routed_port(vec![
+        (
+            "/pos/workspace?sale=s1",
+            Ok((
+                200,
+                r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"payment_pending","total_minor":10000,"currency":"THB","business_date":"2026-12-16","version":4},"lines":[],"payments":[{"state":"succeeded","method":"cash","amount_minor":10000,"refunded_minor":2500}],"shifts":[],"permissions":{"pos.sell":true}},"context":{}}"#,
+            )),
+        ),
+        ("/pos/front-workspace?sale=s1", Ok((200, r#"{"data":{"refunds":[]},"context":{}}"#))),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert_eq!(ticket.payments.len(), 1);
+    assert_eq!(ticket.payments[0].refunded_minor, 2500);
+    assert_eq!(due_minor(&ticket), 2500);
+}
+
+#[test]
+fn refunded_payment_reduces_paid_and_due() {
+    let (mut ticket, _line) = make_ticket("payment_pending", "delivered", true, 2);
+    ticket.payments = vec![Pay {
+        state: "succeeded".to_owned(),
+        method: "cash".to_owned(),
+        amount_minor: 10000,
+        refunded_minor: 2500,
+    }];
+    assert_eq!(due_minor(&ticket), 2500);
+    assert!(blockers(&ticket, false).contains(&"Payment is incomplete."));
+    ticket.payments[0].refunded_minor = 0;
+    assert_eq!(due_minor(&ticket), 0);
+    assert!(!blockers(&ticket, false).contains(&"Payment is incomplete."));
+}
+
+#[test]
+fn http_set_line_qty_discount_bound_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.set_line_qty("s1", 2, "l1", 2000, 100_000_000_000))
+            .expect_err("oversized discount must fail"),
+        PosError::Invalid("Review the line discount.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]

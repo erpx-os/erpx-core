@@ -50,6 +50,7 @@ pub struct Pay {
     pub state: String,
     pub method: String,
     pub amount_minor: i64,
+    pub refunded_minor: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -487,6 +488,7 @@ fn pay_of(row: &Value) -> Option<Pay> {
         state: text_of(row, &["state", "status"]),
         method: text_of(row, &["method"]),
         amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
+        refunded_minor: minor_of(row, &["refunded_minor", "refundedMinor"]),
     })
 }
 
@@ -797,7 +799,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if !(1..=999_999_999).contains(&quantity_milli) {
                 return Err(PosError::Invalid("Review the line quantity.".into()));
             }
-            if discount_minor < 0 {
+            if !(0..=99_999_999_999).contains(&discount_minor) {
                 return Err(PosError::Invalid("Review the line discount.".into()));
             }
             let body = serde_json::json!({
