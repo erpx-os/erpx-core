@@ -509,16 +509,20 @@ mod tests {
         let executor = dead_executor();
         let values = updater_command();
         let scoped = headers(&[("x-erpx-context-company", "company-1")]);
-        let statement = executor
-            .statement(request(&scoped, "", &values))
-            .await
-            .unwrap();
+        let statement = <PgWorkflowWave3Executor as WorkflowWave3Backend>::statement(
+            &executor,
+            request(&scoped, "", &values),
+        )
+        .await
+        .unwrap();
         assert!(!statement.sql.is_empty());
         let unscoped = headers(&[]);
-        let error = executor
-            .statement(request(&unscoped, "", &values))
-            .await
-            .unwrap_err();
+        let error = <PgWorkflowWave3Executor as WorkflowWave3Backend>::statement(
+            &executor,
+            request(&unscoped, "", &values),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "WORKFLOW_WAVE3_WRITE_INVALID");
     }
 
@@ -553,7 +557,9 @@ mod tests {
             values: updater_command(),
             now: 42,
         };
-        let statement = executor.statement(&command).await.unwrap();
+        let statement = <PgWorkflowWave3Executor as WorkflowWave3Port>::statement(&executor, &command)
+            .await
+            .unwrap();
         let planned = plan_workflow_wave3(&command).unwrap();
         assert_eq!(statement.sql, planned.sql);
         assert_eq!(statement.values, planned.values);
@@ -567,7 +573,9 @@ mod tests {
             values: Vec::new(),
             now: 42,
         };
-        let error = executor.statement(&command).await.unwrap_err();
+        let error = <PgWorkflowWave3Executor as WorkflowWave3Port>::statement(&executor, &command)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "WORKFLOW_WAVE3_WRITE_INVALID");
     }
 

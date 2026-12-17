@@ -100,6 +100,48 @@ pub trait ApprovalOpenGuardPort: Sync {
 
 impl ApprovalOpenGuardPort for () {}
 
+const STAFF_CONDITION: &str = r#"(SELECT COUNT(*) FROM (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id
+    WHERE iam_same_person(p.user_id,?,p.company_id) AND p.company_id=? AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active'
+    AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
+    AND EXISTS(SELECT 1 FROM assignments WHERE iam_same_person(user_id,?,company_id) AND company_id=? AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)"#;
+
+const ROLE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM assignments WHERE user_id=? AND company_id=? AND iam_role_allows(role,company_id,'workflow.'||?) AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>? AND
+    (scope_kind='holding' OR (?='hr_admin' AND ((scope_kind='branch' AND scope_node_id=?) OR (scope_kind='department' AND scope_node_id=?)))) )"#;
+
+const APPOINTED_CONDITION: &str = r#"EXISTS(SELECT 1 FROM authority_seats seat JOIN (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) person ON person.id=seat.person_id AND person.company_id=seat.company_id WHERE seat.company_id=? AND seat.kind='hr' AND seat.scope_id=seat.company_id AND seat.person_id=? AND iam_same_person(person.user_id,?,person.company_id) AND person.status='active' AND seat.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
+
+pub fn approval_open_guard_conditions(
+    company_id: &str,
+) -> Result<ApprovalGuardConditions, BusinessError> {
+    if company_id.trim().is_empty() || company_id.chars().count() > 200 {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "APPROVAL_OPEN_GUARD_UNAVAILABLE",
+            "The approval open guard conditions are unavailable.",
+        ));
+    }
+    Ok(ApprovalGuardConditions {
+        staff: STAFF_CONDITION.to_owned(),
+        role: ROLE_CONDITION.to_owned(),
+        appointed: Some(APPOINTED_CONDITION.to_owned()),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgApprovalOpenGuards;
+
+impl ApprovalOpenGuardPort for PgApprovalOpenGuards {
+    fn guard_conditions<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        company_id: &'a str,
+    ) -> PgWorkFuture<'a, ApprovalGuardConditions, BusinessError> {
+        Box::pin(async move {
+            approval_open_guard_conditions(company_id).map_err(PgTransactionError::Business)
+        })
+    }
+}
+
 fn input_invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("APPROVAL_OPEN_GUARD_INPUT_INVALID", message)
 }
@@ -572,5 +614,76 @@ mod tests {
         ));
         assert_eq!(other.kind, FailureKind::Unavailable);
         assert_eq!(other.code, "WORKFLOW_APPROVAL_UNAVAILABLE");
+    }
+
+    #[test]
+    fn registry_conditions_match_owner_pins() {
+        use sha2::{Digest, Sha256};
+        let conditions = approval_open_guard_conditions("company").unwrap();
+        let pin = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+        assert_eq!(conditions.staff.len(), 1318);
+        assert_eq!(
+            pin(&conditions.staff),
+            "d5414674831275d080e180c5eaf298a56b8adfe61fbf0d0ee3bb1a4dcbac6848"
+        );
+        assert_eq!(conditions.staff.matches('?').count(), 6);
+        assert_eq!(conditions.role.len(), 515);
+        assert_eq!(
+            pin(&conditions.role),
+            "9aef7ac64c0d34e512d61b54622d1e718a89440b8231ef0456f93b31edfd9ba8"
+        );
+        assert_eq!(conditions.role.matches('?').count(), 8);
+        let appointed = conditions.appointed.as_deref().unwrap();
+        assert_eq!(appointed.len(), 596);
+        assert_eq!(
+            pin(appointed),
+            "51bae8de4e340e435e831e877e1404939f507b314582dfac8713a7f3ada4f1c0"
+        );
+        assert_eq!(appointed.matches('?').count(), 3);
+        fn assert_port<P: ApprovalOpenGuardPort>() {}
+        assert_port::<PgApprovalOpenGuards>();
+    }
+
+    #[test]
+    fn registry_conditions_refuse_unscoped_company() {
+        for company in ["", "   "] {
+            let error = approval_open_guard_conditions(company).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "APPROVAL_OPEN_GUARD_UNAVAILABLE");
+        }
+        let long = "c".repeat(201);
+        assert_eq!(
+            approval_open_guard_conditions(&long).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_UNAVAILABLE"
+        );
+        assert!(approval_open_guard_conditions(&"c".repeat(200)).is_ok());
+    }
+
+    #[test]
+    fn registry_conditions_stage_company_fenced_guards() {
+        let steps = vec![
+            step("named", "alice", &["alice"], None),
+            step("hr_admin", "bob", &["bob"], None),
+            step(
+                "hr_admin",
+                "carol",
+                &["carol"],
+                Some("{\"appointmentKind\":\"hr\",\"appointedPersonId\":\"person-carol\"}"),
+            ),
+            step("holding_owner", "dave", &["dave"], None),
+        ];
+        let conditions = approval_open_guard_conditions("company").unwrap();
+        let statements = plan_open_approval_guards(&facts(&steps, &[]), conditions).unwrap();
+        assert_eq!(statements.len(), 7);
+        for statement in &statements {
+            assert_eq!(statement.sql.matches('?').count(), statement.values.len());
+        }
+        assert!(statements[0].sql.contains("p.company_id=?"));
+        assert_eq!(statements[0].values[3], Value::String("company".into()));
+        assert_eq!(statements[0].values[5], Value::String("company".into()));
+        assert!(statements[2].sql.contains("company_id=?"));
+        assert_eq!(statements[2].values[3], Value::String("company".into()));
+        assert!(statements[4].sql.contains("seat.company_id=?"));
+        assert_eq!(statements[4].values[2], Value::String("company".into()));
     }
 }
