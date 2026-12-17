@@ -55,6 +55,7 @@ If Compose cannot find a service, compare context, project key and checkout root
 | `Dockerfile` | Pinned Rust base plus six system packages, rustfmt, Clippy, sccache, the dev-scripts layer (Node.js, Bun, Python 3 with pip), and the web layer (wasm32 target, Dioxus CLI) |
 | `compose.yaml` | One `workspace` service, bind-mounted checkout, four segregated cache volumes |
 | `devcontainer.json` | VS Code Dev Containers entry point referencing `compose.yaml` |
+| `measure-cache.sh` | Opt-in read-only cache label, sizes, and `sccache --show-stats` snapshot helper; never builds, downloads, or prunes |
 
 Base image: `rust:1.99.1-trixie` at digest `sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`, reused verbatim from `.devcontainer/Dockerfile` so both variants start from the same tested toolchain image. The build fails unless `rustc` reports 1.99.1 and `cargo`, `rustfmt`, `cargo-clippy`, and `sccache` are executable.
 
@@ -142,6 +143,52 @@ Choose `<package>` as one backend crate whose `cargo tree` output avoids the lib
 | backend-only (this variant) | AMD64 | not measured (base only: 602,016,226 B) | 602,009,422 B (base image pull) | not measured | not measured | base unique disk 2.342 GB; foundation layers not measured |
 
 Recorded 2026-12-16 at SHA `c0d31e4e21` on macOS 27.2.1 (Apple M3 Max), Colima profile `erpx-foundation` (aarch64, Docker 29.10.2) with a clean separate checkout and fresh volumes keyed `erpx-foundation-checkout-aarch64-rust1.99.1-*`. In-container tests passed 39/39 (Catalog, Client, Edge). Strict Clippy failed at that SHA on one `collapsible_if` in `platform/catalog/src/store.rs`; the fix is in the working tree and reverified by the lead's clippy gate. AMD64 figures are base-image pull/inspect only (qemu smoke `uname -m` = x86_64; timings invalid and not taken). Fill only cells actually measured, with the exact commands above.
+
+## Cache measurement helper (opt-in, read-only)
+
+`measure-cache.sh` captures the label, directory sizes, and sccache statistics that the measurement protocol above asks for, so contributors do not retype them differently per machine. It is opt-in: with no mode it prints help and exits `0`. An explicit mode is required for any output beyond help.
+
+| Mode | Output |
+| --- | --- |
+| `label` | UTC time, `pwd`, host, `uname -m`, `dpkg` architecture when present, git HEAD, branch and dirty count, `rustc`/`cargo`/`cargo clippy`/`sccache`/`rustfmt`/`dx` versions, `SCCACHE_DIR`, `CARGO_TARGET_DIR` |
+| `sizes` | The label, then byte (`du -sb`, falling back to `du -sk`) and human (`du -sh`) sizes for target, cargo registry, cargo git, and sccache directories |
+| `snapshot` | The label and sizes, then `sccache --show-stats` when `sccache` is present |
+
+Missing directories and tools are reported as `absent`, not errors. Unknown or repeated arguments exit `2`. The helper never builds, downloads, prunes, removes volumes, edits files, or calls Docker, and it never clears the team `target/`. Paths default to `$CARGO_TARGET_DIR` or `./target`, `$CARGO_HOME/registry` and `$CARGO_HOME/git` (or `/usr/local/cargo/...`), and `$SCCACHE_DIR` or `/sccache`. Override any of them with `--target=PATH`, `--registry=PATH`, `--git-cache=PATH`, or `--sccache=PATH`, or with `ERPX_MEASURE_TARGET`, `ERPX_MEASURE_REGISTRY`, `ERPX_MEASURE_GIT`, or `ERPX_MEASURE_SCCACHE`.
+
+Restore the Docker context, `ERPX_FOUNDATION_KEY`, and `foundation_compose` function from the quickstart, then run the helper inside the running workspace:
+
+```sh
+foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh snapshot
+foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh sizes --target=/workspace/erpx/target
+foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh --help
+```
+
+Use it around the timed builds in the protocol above, at the same SHA and with the same checkout and key: `snapshot` before the first build, `snapshot` after the first build, and `snapshot` after the repeat builds. Keep each output verbatim with its result row; the label supplies the SHA, host, architecture, and tool versions the protocol requires. The helper does not time builds, trigger downloads, or perform the no-cache rebuild check, so it does not replace those protocol steps. Image and host disk figures still come from `docker image inspect erpx-foundation-rust1.99.1:local` and `docker system df -v` on the host; record compressed `.Size`, uncompressed disk use, and in-container directory sizes as separate quantities. Report backend-only, web, and service-inclusive sets separately, the first empty-cache build separately from the median of three unchanged-SHA repeats.
+
+Every platform run below uses a clean separate test checkout at a recorded SHA with initially empty volumes for its own test key. Fill only cells actually measured on that platform; an unavailable platform stays `not measured`.
+
+### Real Linux AMD64
+
+Run on a native `x86_64` Linux host, not under emulation. Confirm both views before starting: host `uname -m` prints `x86_64` and `docker info --format '{{.OSType}}/{{.Architecture}}'` prints `linux/x86_64`. A `linux/amd64` container on an ARM host (for example `--platform linux/amd64` under Colima on macOS, where `uname -m` prints `x86_64` only inside the emulated container) is QEMU emulation: label any such output emulated, and never record its timings as native AMD64 results (see the AMD64 addendum below).
+
+```sh
+export ERPX_FOUNDATION_KEY="erpx-$(pwd -P | cksum | cut -d' ' -f1)-$(uname -m)"
+foundation_compose up -d --no-recreate --pull never workspace
+foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh snapshot
+foundation_compose exec -T workspace sh -c 'cargo build --locked --timings -p erpx-catalog'
+foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh snapshot
+```
+
+Repeat the timed `erpx-catalog` build (a backend crate whose `cargo tree` avoids the libvips-dependent files server) three times on the unchanged SHA, then take a final `snapshot`. Remove only the test-key volumes after recording, and only with lead approval; the helper never removes them.
+
+### WSL 2
+
+Run every step inside the WSL 2 distro terminal, with Docker Desktop WSL 2 integration or a Docker engine in the distro as in the quickstart. Use PowerShell only to record host facts such as `wsl --version` and the distro list; do not run Compose from PowerShell or `cmd`. Put the test checkout in the WSL filesystem (for example `~/work/erpx`), not under `/mnt/c`, and record the path, because bind-mount performance differs. Inside WSL, export the key with the WSL `uname -m` (expected `x86_64` on an AMD64 Windows host), start the workspace, and run the same `snapshot` / timed-build / `snapshot` sequence as Linux AMD64. Record the distro name and `uname -a` with the label. WSL 2 results cannot be produced from a macOS host.
+
+### Mac fork tests
+
+A Mac fork test uses a separate clean clone or checkout on the Mac, never the team checkout and never a Mac native `target/` shared with the container volumes. Export `DOCKER_CONTEXT=colima-erpx-foundation` for the existing Colima profile (see the quickstart), derive `ERPX_FOUNDATION_KEY` from the fork checkout as above (`uname -m` prints `arm64` on Apple silicon), start the workspace, and run the same `snapshot` / timed-build / `snapshot` sequence. Compare against the recorded ARM64 row only at the same SHA and toolchain, and record the Colima host facts with the label. A passing helper run does not prove editor attach; Dev Containers attach remains a separate unverified check.
 
 ## Limits
 
