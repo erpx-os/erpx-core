@@ -24,3 +24,4 @@ pub mod assistant_ask_http;
 pub mod assistant_ask_postgres;
 pub mod credential;
 pub mod supplementary_menu_postgres;
+pub mod supplementary_menu_http;

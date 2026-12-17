@@ -21,3 +21,4 @@ pub mod assistant_ask;
 pub mod transport;
 pub mod credential;
 pub mod supplementary_menu;
+pub mod supplementary_menu_http;
