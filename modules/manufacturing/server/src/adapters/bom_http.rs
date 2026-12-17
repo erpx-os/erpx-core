@@ -17,6 +17,7 @@ pub struct BomHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
+    pub specification_id: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -164,24 +165,58 @@ fn target<'a>(
         .ok_or_else(missing)
 }
 
+fn parse_specification_selector(query: Option<&str>) -> Result<Option<String>, BusinessError> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let mut selector: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            return Err(request_invalid());
+        }
+        let (key, value) = pair.split_once('=').ok_or_else(request_invalid)?;
+        if key != "specification" || selector.is_some() || value.is_empty() {
+            return Err(request_invalid());
+        }
+        if !crate::domain::bom::identifier(value) {
+            return Err(request_invalid());
+        }
+        selector = Some(value.to_owned());
+    }
+    Ok(selector)
+}
+
+fn extract_specification(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+    let found = data
+        .get("specifications")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| rows.iter().find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id)))
+        .cloned()
+        .ok_or_else(missing)?;
+    Ok(serde_json::json!({"specifications": [found]}))
+}
+
 async fn read_register(
     State(state): State<Arc<BomHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        if request.uri().query().is_some() {
-            return Err(request_invalid());
-        }
+        let specification_id = parse_specification_selector(request.uri().query())?;
         let target = target(&state, request.headers(), &slug)?;
-        target
+        let mut reply = target
             .backend
             .read(BomHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: request.headers(),
+                specification_id: specification_id.as_deref(),
             })
-            .await
+            .await?;
+        if let Some(id) = specification_id.as_deref() {
+            reply.data = extract_specification(&reply.data, id)?;
+        }
+        Ok::<_, BusinessError>(reply)
     }
     .await;
     match result {
@@ -510,5 +545,42 @@ mod tests {
             "{response}"
         );
         server.abort();
+    }
+
+    #[test]
+    fn specification_selector_parses_exactly_one_bounded_id() {
+        assert_eq!(parse_specification_selector(None).unwrap(), None);
+        assert_eq!(
+            parse_specification_selector(Some("specification=spec-1")).unwrap(),
+            Some("spec-1".to_owned())
+        );
+        for query in [
+            "view=all",
+            "specification=",
+            "specification=spec-1&specification=spec-2",
+            "specification=spec-1&view=all",
+            "specification=bad\u{0001}id",
+            "",
+        ] {
+            assert!(parse_specification_selector(Some(query)).is_err(), "{query}");
+        }
+        let overlong = format!("specification={}", "x".repeat(201));
+        assert!(parse_specification_selector(Some(&overlong)).is_err());
+    }
+
+    #[test]
+    fn specification_extraction_returns_the_full_record_or_not_found() {
+        let data = serde_json::json!({
+            "specifications": [
+                {"id": "spec-1", "name": "One", "lines": [{"id": "line-1"}], "operations": []},
+                {"id": "spec-2", "name": "Two", "lines": [], "operations": []}
+            ]
+        });
+        let one = extract_specification(&data, "spec-1").unwrap();
+        assert_eq!(one["specifications"].as_array().unwrap().len(), 1);
+        assert_eq!(one["specifications"][0]["lines"][0]["id"], "line-1");
+        let error = extract_specification(&data, "spec-9").unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
     }
 }

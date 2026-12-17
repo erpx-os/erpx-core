@@ -271,31 +271,9 @@ pub trait ServicePort: Send + Sync {
     fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage>;
     fn get_exception<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Exception>>;
 
-    fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
-        let base = self.get_job(id);
-        Box::pin(async move {
-            let job = base.await?;
-            Ok(job.map(|job| JobDetail {
-                job,
-                can_edit_visit_files: false,
-                parts: Vec::new(),
-                consumptions: Vec::new(),
-                history: Vec::new(),
-                stock: Vec::new(),
-                lots: Vec::new(),
-                billing: None,
-            }))
-        })
-    }
+    fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>>;
 
-    fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
-        Box::pin(async move {
-            Ok(DispatchRoster {
-                people: Vec::new(),
-                can_write: false,
-            })
-        })
-    }
+    fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster>;
 
     #[allow(clippy::too_many_arguments)]
     fn visit_action<'a>(
@@ -361,21 +339,7 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
-    fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
-        let base = self.get_exception(id);
-        Box::pin(async move {
-            let exception = base.await?;
-            Ok(exception.map(|exception| ExceptionDetail {
-                exception,
-                owner_id: None,
-                policy_id: None,
-                can_write: false,
-                can_review: false,
-                history: Vec::new(),
-                source: Value::Null,
-            }))
-        })
-    }
+    fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>>;
 
     #[allow(clippy::too_many_arguments)]
     fn exception_action<'a>(
@@ -396,15 +360,7 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
-    fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
-        Box::pin(async move {
-            Ok(OpenContext {
-                policies: Vec::new(),
-                people: Vec::new(),
-                can_write: false,
-            })
-        })
-    }
+    fn open_context<'a>(&'a self) -> Fut<'a, OpenContext>;
 
     #[allow(clippy::too_many_arguments)]
     fn open_exception<'a>(

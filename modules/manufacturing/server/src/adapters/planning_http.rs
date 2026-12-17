@@ -20,6 +20,8 @@ pub struct PlanningHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
+    pub scenario_id: Option<&'a str>,
+    pub recommendation_id: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +135,95 @@ fn valid_data(value: &serde_json::Value) -> bool {
     })
 }
 
+fn parse_selectors(query: Option<&str>) -> Result<(Option<String>, Option<String>), BusinessError> {
+    let Some(query) = query else {
+        return Ok((None, None));
+    };
+    let mut scenario_id: Option<String> = None;
+    let mut recommendation_id: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            return Err(request_invalid());
+        }
+        let (key, value) = pair.split_once('=').ok_or_else(request_invalid)?;
+        let slot = match key {
+            "scenario" => &mut scenario_id,
+            "recommendation" => &mut recommendation_id,
+            _ => return Err(request_invalid()),
+        };
+        if slot.is_some() || value.is_empty() || !crate::domain::planning::identifier(value) {
+            return Err(request_invalid());
+        }
+        *slot = Some(value.to_owned());
+    }
+    if scenario_id.is_some() && recommendation_id.is_some() {
+        return Err(request_invalid());
+    }
+    Ok((scenario_id, recommendation_id))
+}
+
+fn row_id(row: &serde_json::Value) -> Option<&str> {
+    row.get("id").and_then(serde_json::Value::as_str)
+}
+
+fn extract_scenario(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+    let object = data.as_object().ok_or_else(missing)?;
+    let scenario = object
+        .get("scenarios")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| rows.iter().find(|row| row_id(row) == Some(id)))
+        .cloned()
+        .ok_or_else(missing)?;
+    let mut selected = object.clone();
+    selected.insert("scenarios".to_owned(), serde_json::json!([scenario]));
+    for key in ["recommendations", "allocations"] {
+        let kept: Vec<serde_json::Value> = object
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row.get("scenario_id").and_then(serde_json::Value::as_str) == Some(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        selected.insert(key.to_owned(), serde_json::Value::Array(kept));
+    }
+    Ok(serde_json::Value::Object(selected))
+}
+
+fn extract_recommendation(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+    let object = data.as_object().ok_or_else(missing)?;
+    let recommendation = object
+        .get("recommendations")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| rows.iter().find(|row| row_id(row) == Some(id)))
+        .cloned()
+        .ok_or_else(missing)?;
+    let scenario_id = recommendation
+        .get("scenario_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut selected = object.clone();
+    selected.insert(
+        "recommendations".to_owned(),
+        serde_json::json!([recommendation]),
+    );
+    let kept: Vec<serde_json::Value> = object
+        .get("scenarios")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| row_id(row) == Some(scenario_id.as_str()))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    selected.insert("scenarios".to_owned(), serde_json::Value::Array(kept));
+    Ok(serde_json::Value::Object(selected))
+}
+
 impl PlanningHttpState {
     pub fn new(targets: Vec<PlanningHttpTarget>) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
@@ -171,9 +262,7 @@ impl PlanningHttpState {
         holding_slug: &str,
         query: Option<&str>,
     ) -> Result<serde_json::Value, BusinessError> {
-        if query.is_some() {
-            return Err(request_invalid());
-        }
+        let (scenario_id, recommendation_id) = parse_selectors(query)?;
         let host = unique_header(headers, header::HOST.as_str())?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
@@ -181,16 +270,23 @@ impl PlanningHttpState {
             .targets
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
-        let response = target
+        let mut response = target
             .backend
             .read(PlanningHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers,
+                scenario_id: scenario_id.as_deref(),
+                recommendation_id: recommendation_id.as_deref(),
             })
             .await?;
         if !valid_data(&response.data) || !response.context.is_object() {
             return Err(source_invalid());
+        }
+        if let Some(id) = scenario_id.as_deref() {
+            response.data = extract_scenario(&response.data, id)?;
+        } else if let Some(id) = recommendation_id.as_deref() {
+            response.data = extract_recommendation(&response.data, id)?;
         }
         Ok(response.value())
     }
@@ -706,5 +802,68 @@ mod tests {
         );
         assert_eq!(seen.lock().unwrap().len(), seen_before);
         server.abort();
+    }
+
+    #[test]
+    fn planning_selectors_parse_exactly_one_bounded_id() {
+        assert_eq!(parse_selectors(None).unwrap(), (None, None));
+        assert_eq!(
+            parse_selectors(Some("scenario=scenario-1")).unwrap(),
+            (Some("scenario-1".to_owned()), None)
+        );
+        assert_eq!(
+            parse_selectors(Some("recommendation=rec-1")).unwrap(),
+            (None, Some("rec-1".to_owned()))
+        );
+        for query in [
+            "scenario=",
+            "scenario=scenario-1&scenario=scenario-2",
+            "scenario=scenario-1&recommendation=rec-1",
+            "view=all",
+            "scenario=bad\u{0001}id",
+            "",
+        ] {
+            assert!(parse_selectors(Some(query)).is_err(), "{query}");
+        }
+        let overlong = format!("recommendation={}", "x".repeat(201));
+        assert!(parse_selectors(Some(&overlong)).is_err());
+    }
+
+    #[test]
+    fn planning_extraction_returns_full_records_or_not_found() {
+        let data = serde_json::json!({
+            "scenarios": [
+                {"id": "scenario-1", "shortages": [{"product_id": "p"}], "context": {}},
+                {"id": "scenario-2", "shortages": [], "context": {}}
+            ],
+            "recommendations": [
+                {"id": "rec-1", "scenario_id": "scenario-1"},
+                {"id": "rec-2", "scenario_id": "scenario-2"}
+            ],
+            "resources": [],
+            "calendar": [],
+            "allocations": [
+                {"id": "alloc-1", "scenario_id": "scenario-1"},
+                {"id": "alloc-2", "scenario_id": "scenario-2"}
+            ]
+        });
+        let scenario = extract_scenario(&data, "scenario-1").unwrap();
+        assert_eq!(scenario["scenarios"].as_array().unwrap().len(), 1);
+        assert_eq!(scenario["scenarios"][0]["shortages"][0]["product_id"], "p");
+        assert_eq!(scenario["recommendations"].as_array().unwrap().len(), 1);
+        assert_eq!(scenario["recommendations"][0]["id"], "rec-1");
+        assert_eq!(scenario["allocations"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            extract_scenario(&data, "scenario-9").unwrap_err().kind,
+            FailureKind::NotFound
+        );
+        let recommendation = extract_recommendation(&data, "rec-2").unwrap();
+        assert_eq!(recommendation["recommendations"][0]["id"], "rec-2");
+        assert_eq!(recommendation["scenarios"].as_array().unwrap().len(), 1);
+        assert_eq!(recommendation["scenarios"][0]["id"], "scenario-2");
+        assert_eq!(
+            extract_recommendation(&data, "rec-9").unwrap_err().code,
+            "NOT_FOUND"
+        );
     }
 }

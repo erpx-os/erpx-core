@@ -89,3 +89,7 @@ path = "tests/rust-posting-setup-http.test.rs"
 [[test]]
 name = "manufacturing_production_order_command_http"
 path = "tests/rust-production-order-command-http.test.rs"
+
+[[test]]
+name = "manufacturing_record_reads"
+path = "tests/record_reads.rs"

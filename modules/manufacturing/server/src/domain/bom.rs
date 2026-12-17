@@ -145,6 +145,21 @@ pub(crate) fn limit_exceeded() -> BusinessError {
     )
 }
 
+pub fn specification_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "SPECIFICATION_NOT_FOUND",
+        "Specification not found.",
+    )
+}
+
+pub fn specification_id_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MANUFACTURING_BOM_REQUEST_INVALID",
+        "Use a bounded Manufacturing specification id.",
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct BomLine {
     pub id: String,

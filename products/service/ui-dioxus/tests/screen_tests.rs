@@ -4,7 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
-    Exception, ExceptionPage, Fut, HttpServicePort, Job, JobPage, ServiceError, ServicePort,
+    DispatchRoster, Exception, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job,
+    JobDetail, JobPage, OpenContext, Person, Policy, ServiceError, ServicePort,
 };
 use erpx_service_product_ui::screens::{
     Pick, error_line, exception_rows, find_exception, find_job, job_rows, pick_exception, pick_job,
@@ -83,6 +84,9 @@ impl Transport for Rec {
 struct Mock {
     jobs: Vec<Job>,
     exceptions: Vec<Exception>,
+    people: Vec<Person>,
+    policies: Vec<Policy>,
+    can_write: bool,
     fail: Option<ServiceError>,
 }
 
@@ -121,6 +125,17 @@ impl Mock {
                 source_id: "job1".to_owned(),
                 version: 2,
             }],
+            people: vec![Person {
+                id: "tech1".to_owned(),
+                name: "Tech One".to_owned(),
+            }],
+            policies: vec![Policy {
+                id: "pol1".to_owned(),
+                name: "Field response".to_owned(),
+                area: "field".to_owned(),
+                version: 2,
+            }],
+            can_write: true,
             fail: None,
         }
     }
@@ -171,6 +186,80 @@ impl ServicePort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>> {
+        let found = self.jobs.iter().find(|job| job.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.map(|job| JobDetail {
+                    job,
+                    can_edit_visit_files: false,
+                    parts: Vec::new(),
+                    consumptions: Vec::new(),
+                    history: Vec::new(),
+                    stock: Vec::new(),
+                    lots: Vec::new(),
+                    billing: None,
+                })),
+            }
+        })
+    }
+
+    fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+        let roster = DispatchRoster {
+            people: self.people.clone(),
+            can_write: self.can_write,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(roster),
+            }
+        })
+    }
+
+    fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
+        let found = self.exceptions.iter().find(|exc| exc.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.map(|exception| {
+                    let source = serde_json::json!({
+                        "kind": "field_service_order",
+                        "id": exception.source_id,
+                    });
+                    ExceptionDetail {
+                        exception,
+                        owner_id: None,
+                        policy_id: None,
+                        can_write: false,
+                        can_review: false,
+                        history: Vec::new(),
+                        source,
+                    }
+                })),
+            }
+        })
+    }
+
+    fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+        let ctx = OpenContext {
+            policies: self.policies.clone(),
+            people: self.people.clone(),
+            can_write: self.can_write,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(ctx),
             }
         })
     }
@@ -656,4 +745,328 @@ fn http_validation_errors_stay_local() {
         err,
         ServiceError::Invalid("exception id is required".to_owned())
     );
+}
+
+#[test]
+fn mock_detail_roster_and_open_context_derive_from_records() {
+    let mock = Mock::sample();
+    let detail = run(mock.get_job_detail("job1"))
+        .expect("job detail")
+        .expect("some detail");
+    assert_eq!(detail.job.id, "job1");
+    assert_eq!(detail.job.version, 3);
+    assert_eq!(
+        run(mock.get_job_detail("gone")).expect("missing detail"),
+        None
+    );
+    let exc = run(mock.get_exception_detail("exc1"))
+        .expect("exception detail")
+        .expect("some detail");
+    assert_eq!(exc.exception.source_id, "job1");
+    assert_eq!(exc.source["kind"], "field_service_order");
+    assert_eq!(
+        run(mock.get_exception_detail("gone")).expect("missing detail"),
+        None
+    );
+    let roster = run(mock.dispatch_roster()).expect("roster");
+    assert!(roster.can_write);
+    assert_eq!(roster.people.len(), 1);
+    assert_eq!(roster.people[0].name, "Tech One");
+    let ctx = run(mock.open_context()).expect("open context");
+    assert!(ctx.can_write);
+    assert_eq!(ctx.policies.len(), 1);
+    assert_eq!(ctx.policies[0].id, "pol1");
+    assert_eq!(ctx.people.len(), 1);
+}
+
+#[test]
+fn http_get_job_detail_full_fidelity() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"order":{"id":"job1","version":4,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[{"id":"stock1","product_name":"Valve","available_milli":42000}],"lots":[{"id":"lot1","lot_code":"L7"}]},"parts":[{"id":"part1","product_name":"Gasket","quantity_milli":2000}],"consumptions":[{"id":"cons1","invoice_id":"inv1"}],"history":[{"id":"hist1","action":"schedule","version":2}],"canEditVisitFiles":true,"billing":{"id":"bill1","status":"open"}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let detail = run(port.get_job_detail("job1"))
+        .expect("job detail")
+        .expect("some detail");
+    assert_eq!(detail.job.id, "job1");
+    assert_eq!(detail.job.version, 4);
+    assert_eq!(detail.job.status, "in_visit");
+    assert!(detail.can_edit_visit_files);
+    assert_eq!(detail.parts.len(), 1);
+    assert_eq!(detail.parts[0]["product_name"], "Gasket");
+    assert_eq!(detail.consumptions.len(), 1);
+    assert_eq!(detail.consumptions[0]["invoice_id"], "inv1");
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0]["action"], "schedule");
+    assert_eq!(detail.stock.len(), 1);
+    assert_eq!(detail.stock[0]["available_milli"], 42000);
+    assert_eq!(detail.lots.len(), 1);
+    assert_eq!(detail.lots[0]["lot_code"], "L7");
+    let billing = detail.billing.expect("billing");
+    assert_eq!(billing["id"], "bill1");
+    assert_eq!(billing["status"], "open");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_exception_detail_full_fidelity() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"acknowledged","source_id":"job1","version":3,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"hist1","action":"acknowledge","version":2}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault"},"canWrite":true,"canReview":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let detail = run(port.get_exception_detail("exc1"))
+        .expect("exception detail")
+        .expect("some detail");
+    assert_eq!(detail.exception.id, "exc1");
+    assert_eq!(detail.exception.status, "acknowledged");
+    assert_eq!(detail.exception.version, 3);
+    assert_eq!(detail.owner_id.as_deref(), Some("user1"));
+    assert_eq!(detail.policy_id.as_deref(), Some("pol1"));
+    assert!(detail.can_write);
+    assert!(detail.can_review);
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0]["action"], "acknowledge");
+    assert_eq!(detail.source["title"], "Compressor fault");
+    assert_eq!(detail.source["kind"], "field_service_order");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+}
+
+#[test]
+fn http_dispatch_roster_from_workspace() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"people":[{"id":"tech1","name":"Tech One"},{"id":"user1","name":"User One"}],"canWrite":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let roster = run(port.dispatch_roster()).expect("roster");
+    assert!(roster.can_write);
+    assert_eq!(roster.people.len(), 2);
+    assert_eq!(roster.people[0].id, "tech1");
+    assert_eq!(roster.people[1].name, "User One");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+    );
+}
+
+#[test]
+fn http_open_context_filters_to_published_field_policies() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"exceptions":[],"policies":[{"id":"pol1","name":"Field response","area":"field","version":2,"status":"published","source_kinds_json":"[\"field_service_order\"]"},{"id":"pol2","name":"Draft rule","area":"field","version":1,"status":"draft","source_kinds_json":"[\"field_service_order\"]"}],"people":[{"id":"user1","name":"User One"}],"canWrite":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let ctx = run(port.open_context()).expect("open context");
+    assert!(ctx.can_write);
+    assert_eq!(ctx.policies.len(), 1);
+    assert_eq!(ctx.policies[0].id, "pol1");
+    assert_eq!(ctx.policies[0].version, 2);
+    assert_eq!(ctx.people.len(), 1);
+    assert_eq!(ctx.people[0].name, "User One");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations"
+    );
+}
+
+#[test]
+fn http_detail_reads_preserve_not_found_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Service order not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_job_detail("job9")).expect("read"), None);
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found in this scope."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_job_detail("exc9")).expect_err("foreign code must fail"),
+        ServiceError::NotFound
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/exc9/detail"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_exception_detail("exc9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Service order not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_exception_detail("job9")).expect_err("foreign code must fail"),
+        ServiceError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_job_detail("job9")).expect_err("generic 404 must fail"),
+        ServiceError::NotFound
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    assert_eq!(
+        run(port.get_exception_detail("exc9")).expect_err("codeless 404 must fail"),
+        ServiceError::NotFound
+    );
+}
+
+#[test]
+fn http_detail_reads_map_transport_and_denied_errors() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_job_detail("job1")).expect_err("transport must fail"),
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_exception_detail("exc1")).expect_err("transport must fail"),
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_job_detail("job1")).expect_err("denied detail must fail"),
+        ServiceError::Unauthorized
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"OPERATIONS_READ_UNAVAILABLE","message":"The operations workspace could not be read."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_exception_detail("exc1")).expect_err("server error must fail"),
+        ServiceError::Unavailable("The operations workspace could not be read.".to_owned())
+    );
+}
+
+#[test]
+fn http_workspace_reads_map_transport_denied_and_not_found() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.dispatch_roster()).expect_err("transport must fail"),
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.open_context()).expect_err("transport must fail"),
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations"
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.dispatch_roster()).expect_err("denied roster must fail"),
+        ServiceError::Unauthorized
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.open_context()).expect_err("denied context must fail"),
+        ServiceError::Unauthorized
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.dispatch_roster()).expect_err("missing workspace must fail"),
+        ServiceError::NotFound
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"FIELD_SERVICE_READ_UNAVAILABLE","message":"The Service workspace could not be read."}}"#,
+    ));
+    assert_eq!(
+        run(port.open_context()).expect_err("server error must fail"),
+        ServiceError::Unavailable("The Service workspace could not be read.".to_owned())
+    );
+}
+
+#[test]
+fn http_open_context_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{"people":[],"canWrite":true}}"#,
+        r#"{"data":{"policies":[],"canWrite":true}}"#,
+        r#"{"data":{"policies":[],"people":[]}}"#,
+        r#"{"data":{"policies":[{"id":"pol1","name":"Field response","area":"field","version":2,"status":"published","source_kinds_json":"[\"invoice\"]"}],"people":[],"canWrite":true}}"#,
+        r#"{"data":{"policies":[],"people":[{"id":"user1"}],"canWrite":true}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.open_context()).expect_err("malformed context must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_detail_empty_id_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_job_detail("")).expect_err("empty job id must fail"),
+        ServiceError::Invalid("job id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.get_exception_detail("")).expect_err("empty exception id must fail"),
+        ServiceError::Invalid("exception id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }

@@ -390,6 +390,7 @@ pub fn line_of(row: &Value) -> String {
         "title",
         "operation",
         "invoice_id",
+        "available_milli",
         "warehouse_name",
         "status",
         "action",
@@ -3419,7 +3420,7 @@ mod tests {
         );
         assert_eq!(
             exception_actions("acknowledged", false),
-            vec![ExceptionAction::Start]
+            vec![ExceptionAction::Start, ExceptionAction::Escalate]
         );
         assert_eq!(
             exception_actions("in_progress", false),

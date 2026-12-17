@@ -85,6 +85,36 @@ pub(crate) fn limit_exceeded() -> BusinessError {
     )
 }
 
+pub fn scenario_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "PLANNING_SCENARIO_NOT_FOUND",
+        "Planning scenario not found.",
+    )
+}
+
+pub fn recommendation_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "PLANNING_RECOMMENDATION_NOT_FOUND",
+        "Planning recommendation not found.",
+    )
+}
+
+pub fn scenario_id_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PLANNING_REQUEST_INVALID",
+        "Use a bounded Planning scenario id.",
+    )
+}
+
+pub fn recommendation_id_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PLANNING_REQUEST_INVALID",
+        "Use a bounded Planning recommendation id.",
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanningShortage {
@@ -255,7 +285,7 @@ pub struct PlanningWorkspace {
     pub allocations: Vec<PlanningAllocation>,
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
@@ -416,16 +446,12 @@ fn valid_scenario(scenario: &PlanningScenario, company: &CompanyId) -> bool {
         && valid_context(&scenario.context)
 }
 
-fn valid_recommendation(
+fn valid_recommendation_row(
     recommendation: &PlanningRecommendation,
-    scenario: &PlanningScenario,
     company: &CompanyId,
 ) -> bool {
     identifier(&recommendation.id)
         && recommendation.company_id == company.as_str()
-        && recommendation.company_id == scenario.company_id
-        && recommendation.branch_id == scenario.branch_id
-        && recommendation.scenario_id == scenario.id
         && positive(recommendation.scenario_version)
         && positive(recommendation.recommended_quantity_milli)
         && nonnegative(recommendation.required_minutes)
@@ -452,6 +478,34 @@ fn valid_recommendation(
         && nonnegative(recommendation.created_at)
         && nonnegative(recommendation.updated_at)
         && recommendation.updated_at >= recommendation.created_at
+}
+
+fn valid_recommendation(
+    recommendation: &PlanningRecommendation,
+    scenario: &PlanningScenario,
+    company: &CompanyId,
+) -> bool {
+    valid_recommendation_row(recommendation, company)
+        && recommendation.company_id == scenario.company_id
+        && recommendation.branch_id == scenario.branch_id
+        && recommendation.scenario_id == scenario.id
+}
+
+pub fn validate_recommendation_row(
+    actor: &PlanningActor,
+    recommendation: &PlanningRecommendation,
+) -> Result<(), BusinessError> {
+    if !valid_recommendation_row(recommendation, &actor.company_id) {
+        return Err(source_invalid());
+    }
+    if actor
+        .branch_id
+        .as_ref()
+        .is_some_and(|branch| recommendation.branch_id != branch.as_str())
+    {
+        return Err(source_invalid());
+    }
+    Ok(())
 }
 
 fn valid_resource(resource: &PlanningResource, company: &CompanyId) -> bool {
