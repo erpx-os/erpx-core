@@ -41,7 +41,7 @@ struct Seal {
     signer: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Record {
     staged: Manifest,
     active: Option<Manifest>,
@@ -54,13 +54,15 @@ struct Record {
     history_seals: Vec<Option<Seal>>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Registry {
     host_api_major: u32,
     modules: BTreeMap<String, Version>,
     permissions: BTreeSet<String>,
     products: BTreeMap<ProductId, Record>,
     commands: BTreeMap<String, (Manifest, Receipt)>,
+    #[serde(default)]
+    generation: u64,
 }
 
 pub fn supported(host_api_major: u32, major: u32) -> bool {
@@ -82,11 +84,20 @@ impl Registry {
             permissions: BTreeSet::new(),
             products: BTreeMap::new(),
             commands: BTreeMap::new(),
+            generation: 0,
         }
     }
 
     pub fn host_api_major(&self) -> u32 {
         self.host_api_major
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn set_generation(&mut self, generation: u64) {
+        self.generation = generation;
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
@@ -887,7 +898,7 @@ mod tests {
         enabled(
             &mut registry,
             "install-1",
-            manifest(Version::new(1, 4, 0), 2, true, a),
+            manifest(Version::new(1, 4, 0), 2, true, 'a'),
         );
         assert!(
             registry
@@ -911,7 +922,7 @@ mod tests {
         enabled(
             &mut registry,
             "install-1",
-            manifest(Version::new(1, 4, 0), 3, true, a),
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
         );
         registry.host_api_major = 4;
         assert_eq!(
@@ -927,7 +938,7 @@ mod tests {
     #[test]
     fn open_still_grants_previous_major_after_core_bump() {
         let mut registry = Registry::new(3);
-        let mut current = manifest(Version::new(1, 4, 0), 3, true, a);
+        let mut current = manifest(Version::new(1, 4, 0), 3, true, 'a');
         current.requires_api_major_min = 3;
         enabled(&mut registry, "install-1", current);
         registry.host_api_major = 4;
@@ -945,7 +956,7 @@ mod tests {
         registry
             .add_module("external.example.kitchen.core", Version::new(2, 0, 0))
             .unwrap();
-        let mut with_dep = manifest(Version::new(1, 4, 0), 3, true, a);
+        let mut with_dep = manifest(Version::new(1, 4, 0), 3, true, 'a');
         with_dep.depends_on = vec![crate::manifest::Dependency {
             module: "external.example.kitchen.core".to_string(),
             min_version: Version::new(2, 0, 0),
@@ -974,7 +985,7 @@ mod tests {
     fn open_denies_when_core_permission_is_no_longer_known() {
         let mut registry = Registry::new(3);
         registry.allow_permission("kitchen.write").unwrap();
-        let mut guarded = manifest(Version::new(1, 4, 0), 3, true, a);
+        let mut guarded = manifest(Version::new(1, 4, 0), 3, true, 'a');
         guarded.permissions = vec!["kitchen.write".to_string()];
         enabled(&mut registry, "install-1", guarded);
         let granted: BTreeSet<String> = ["kitchen.write".to_string()].into_iter().collect();
