@@ -203,7 +203,7 @@ impl ProfileRepository for PgProfileCommand<'_> {
             .await?;
             Ok(row.map(|row| ProfileRow {
                 status: row.try_get("status").unwrap_or_default(),
-                version: row.try_get::<i32, _>("version").unwrap_or_default() as i64,
+                version: row.try_get::<i64, _>("version").unwrap_or_default(),
                 created_by: row.try_get("created_by").unwrap_or_default(),
             }))
         })
