@@ -4,9 +4,13 @@
 //! translated to positional `$1`/`$2`). The Company predicate is bound by the
 //! owner; no caller-supplied predicate or projection reaches this adapter.
 
-use super::application::{CommerceEntrypointRead, CommerceInvoiceRead, EntrypointReadFuture, InvoiceReadFuture};
+use super::application::{
+    BillingReadFuture, BillingTestRead, CommerceEntrypointRead, CommerceInvoiceRead,
+    EntrypointReadFuture, InvoiceReadFuture,
+};
 use super::domain::{
-    CommandTarget, EntrypointFacts, EntrypointKind, InvoiceFacts, InvoiceReadKind, SalesLine,
+    BillingEntry, BillingFacts, BillingTestReadKind, BillingTotals, CommandTarget,
+    EntrypointFacts, EntrypointKind, InvoiceFacts, InvoiceReadKind, SalesLine,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgUnitOfWork, TransactionOptions};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -221,6 +225,116 @@ impl CommerceInvoiceRead for PgCommerceInvoiceRead {
     }
 }
 
+const BILLING_ENTRY_SQL: &str = "SELECT e.entry_kind,e.amount_satang \
+    FROM billing_test_finance_entries e JOIN billing_test_finance_documents d \
+    ON d.stripe_invoice_id=e.stripe_invoice_id WHERE e.source_key=$1 AND d.company_id=$2";
+const BILLING_TOTALS_SQL: &str = "SELECT \
+    COALESCE(SUM(CASE WHEN e.entry_kind='issued' THEN e.amount_satang ELSE 0 END),0)::bigint issued,\
+    COALESCE(SUM(CASE WHEN e.entry_kind='receipt' THEN e.amount_satang ELSE 0 END),0)::bigint received,\
+    COALESCE(SUM(CASE WHEN e.entry_kind='void' THEN e.amount_satang ELSE 0 END),0)::bigint reversed,\
+    COALESCE(SUM(CASE WHEN e.entry_kind='credit' THEN e.amount_satang WHEN e.entry_kind='credit_reversal' THEN -e.amount_satang ELSE 0 END),0)::bigint credited \
+    FROM billing_test_finance_entries e JOIN billing_test_finance_documents d \
+    ON d.stripe_invoice_id=e.stripe_invoice_id WHERE e.stripe_invoice_id=$1 AND d.company_id=$2";
+
+pub const fn billing_statement_for(kind: BillingTestReadKind) -> &'static str {
+    match kind {
+        BillingTestReadKind::EntryBySourceKey => BILLING_ENTRY_SQL,
+        BillingTestReadKind::EntryTotalsByStripe => BILLING_TOTALS_SQL,
+    }
+}
+
+pub struct PgCommerceBillingTestRead {
+    pool: DatabasePool,
+}
+
+impl PgCommerceBillingTestRead {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+fn billing_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "COMMERCE_BILLING_TEST_READ_UNAVAILABLE",
+        "The native Commerce billing test read service is unavailable.",
+    )
+}
+
+impl BillingTestRead for PgCommerceBillingTestRead {
+    fn read<'a>(
+        &'a self,
+        company: &'a str,
+        kind: BillingTestReadKind,
+        id: &'a str,
+    ) -> BillingReadFuture<'a, BillingFacts> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = company.to_owned();
+        let id = id.to_owned();
+        Box::pin(async move {
+            let facts = unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company = company.clone();
+                    let id = id.clone();
+                    Box::pin(async move {
+                        let sql = billing_statement_for(kind);
+                        match kind {
+                            BillingTestReadKind::EntryBySourceKey => {
+                                let row = sqlx::query(sql)
+                                    .bind(id.as_str())
+                                    .bind(company.as_str())
+                                    .fetch_optional(&mut *connection)
+                                    .await
+                                    .map_err(|_| billing_unavailable())?;
+                                let entry = row
+                                    .map(|row| {
+                                        Ok::<BillingEntry, BusinessError>(BillingEntry {
+                                            entry_kind: row
+                                                .try_get("entry_kind")
+                                                .map_err(|_| billing_unavailable())?,
+                                            amount_satang: row
+                                                .try_get("amount_satang")
+                                                .map_err(|_| billing_unavailable())?,
+                                        })
+                                    })
+                                    .transpose()?;
+                                Ok(BillingFacts::Entry(entry))
+                            }
+                            BillingTestReadKind::EntryTotalsByStripe => {
+                                let row = sqlx::query(sql)
+                                    .bind(id.as_str())
+                                    .bind(company.as_str())
+                                    .fetch_one(&mut *connection)
+                                    .await
+                                    .map_err(|_| billing_unavailable())?;
+                                Ok(BillingFacts::Totals(BillingTotals {
+                                    issued: row.try_get("issued").map_err(|_| billing_unavailable())?,
+                                    received: row
+                                        .try_get("received")
+                                        .map_err(|_| billing_unavailable())?,
+                                    reversed: row
+                                        .try_get("reversed")
+                                        .map_err(|_| billing_unavailable())?,
+                                    credited: row
+                                        .try_get("credited")
+                                        .map_err(|_| billing_unavailable())?,
+                                }))
+                            }
+                        }
+                    })
+                })
+                .await
+                .map_err(|error| match error {
+                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error) => error,
+                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Persistence(_) => {
+                        billing_unavailable()
+                    }
+                })?;
+            Ok(facts)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +399,30 @@ mod tests {
             assert!(!statement.contains("LOCK TABLE"));
         }
         assert!(invoice_statement_for(InvoiceReadKind::InvoiceSalesLines).contains("completion_date"));
+    }
+
+    #[test]
+    fn billing_sql_oracle_is_stable_and_company_scoped() {
+        let sql = [
+            billing_statement_for(BillingTestReadKind::EntryBySourceKey),
+            billing_statement_for(BillingTestReadKind::EntryTotalsByStripe),
+        ];
+        assert_eq!(
+            sha(&sql.join("\n")),
+            "3b4318d1864d7ed0a63cd7e8653afd0c660ab508eb3a7f5eeea2757edf5f8239"
+        );
+        for statement in sql {
+            assert!(statement.starts_with("SELECT "));
+            assert!(statement.contains("d.company_id=$2"));
+            assert!(statement.contains("billing_test_finance_documents d"));
+            assert!(!statement.contains('?'));
+            assert!(!statement.contains("FOR UPDATE"));
+            assert!(!statement.contains("LOCK TABLE"));
+        }
+        let totals = billing_statement_for(BillingTestReadKind::EntryTotalsByStripe);
+        for alias in ["issued", "received", "reversed", "credited"] {
+            assert!(totals.contains(alias));
+        }
+        assert!(billing_statement_for(BillingTestReadKind::EntryBySourceKey).contains("e.source_key=$1"));
     }
 }

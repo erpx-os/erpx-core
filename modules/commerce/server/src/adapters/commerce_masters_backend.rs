@@ -630,7 +630,7 @@ mod tests {
             holding_slug: "acme",
             headers: Box::leak(Box::new(HeaderMap::new())),
             body,
-            key: key.map(|k| Box::leak(Box::new(CommandKey::new(k.to_owned()).unwrap()))),
+            key: key.map(|k| &*Box::leak(Box::new(CommandKey::new(k.to_owned()).unwrap()))),
             id,
         }
     }

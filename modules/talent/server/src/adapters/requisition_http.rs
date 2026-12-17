@@ -107,6 +107,58 @@ pub trait TalentRequisitionHttpBackend: Send + Sync {
     }
 }
 
+fn plan_response(
+    sql: String,
+    values: Vec<Value>,
+    executed: Value,
+) -> Result<TalentRequisitionHttpResponse, BusinessError> {
+    let executed = executed_data(executed)?;
+    let mut data = serde_json::json!({"statements": [{"sql": sql, "values": values}]});
+    if let Value::Object(fields) = executed
+        && let Some(map) = data.as_object_mut()
+    {
+        map.extend(fields);
+    }
+    Ok(TalentRequisitionHttpResponse {
+        data,
+        context: serde_json::json!({}),
+    })
+}
+
+pub struct PgTalentPlanBackend<B> {
+    pool: DatabasePool,
+    inner: B,
+}
+
+impl<B> PgTalentPlanBackend<B> {
+    pub fn new(pool: DatabasePool, inner: B) -> Self {
+        Self { pool, inner }
+    }
+}
+
+impl<B: TalentRequisitionHttpBackend> TalentRequisitionHttpBackend for PgTalentPlanBackend<B> {
+    fn execute<'a>(
+        &'a self,
+        request: TalentRequisitionHttpRequest<'a>,
+    ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+        self.inner.execute(request)
+    }
+
+    fn plan_execute<'a>(
+        &'a self,
+        request: TalentRequisitionPlanRequest<'a>,
+    ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+        let executor =
+            crate::adapters::plan_execute::PgTalentPlanExecutor::new(self.pool.clone());
+        Box::pin(async move {
+            let executed = executor
+                .execute(&request.kind, &request.values, request.guard, request.write)
+                .await?;
+            plan_response(request.sql, request.values, executed)
+        })
+    }
+}
+
 pub struct TalentRequisitionHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -436,18 +488,7 @@ async fn plan_read(
                     write: command.write,
                 })
                 .await?;
-            let executed = executed_data(executed)?;
-            let mut data =
-                serde_json::json!({"statements": [{"sql": sql, "values": command.values}]});
-            if let Value::Object(fields) = executed
-                && let Some(map) = data.as_object_mut()
-            {
-                map.extend(fields);
-            }
-            return Ok(TalentRequisitionHttpResponse {
-                data,
-                context: serde_json::json!({}),
-            });
+            return plan_response(sql, command.values, executed);
         }
         target
             .backend
@@ -1058,5 +1099,182 @@ mod tests {
         assert_eq!(status, 503);
         assert_eq!(reply["error"]["code"], "TALENT_COMMAND_PLAN_UNAVAILABLE");
         assert_eq!(missing_status, 404);
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        let config =
+            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx:erpx@127.0.0.1:1/erpx",
+            )
+            .unwrap();
+        erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            Default::default(),
+        )
+        .unwrap()
+    }
+
+    fn plan_request(
+        kind: &str,
+        values: Vec<Value>,
+        guard: bool,
+        write: bool,
+    ) -> TalentRequisitionPlanRequest<'static> {
+        TalentRequisitionPlanRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers: Box::leak(Box::new(HeaderMap::new())),
+            kind: kind.to_owned(),
+            values,
+            sql: "SELECT forged".to_owned(),
+            guard,
+            write,
+        }
+    }
+
+    #[test]
+    fn plan_response_merges_exactly_one_execution_shape() {
+        let rows = plan_response(
+            "SELECT * FROM talent_offers WHERE application_id=?".to_owned(),
+            vec![json!("app-1")],
+            json!({"rows": [{"id": "offer-1"}]}),
+        )
+        .unwrap()
+        .value();
+        assert_eq!(rows["data"]["statements"][0]["sql"], "SELECT * FROM talent_offers WHERE application_id=?");
+        assert_eq!(rows["data"]["statements"][0]["values"], json!(["app-1"]));
+        assert_eq!(rows["data"]["rows"], json!([{"id": "offer-1"}]));
+        assert!(rows["context"].as_object().is_some_and(|context| context.is_empty()));
+        let affected = plan_response(
+            "UPDATE talent_offers SET version=version+1".to_owned(),
+            vec![json!(1)],
+            json!({"affected": 1}),
+        )
+        .unwrap()
+        .value();
+        assert_eq!(affected["data"]["affected"], json!(1));
+        for executed in [
+            json!({"rows": [], "affected": 0}),
+            json!({}),
+            json!({"rows": [1]}),
+            json!({"affected": "one"}),
+            json!([{"rows": []}]),
+        ] {
+            let error = plan_response("SELECT 1".to_owned(), vec![], executed.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{executed} must fail closed"));
+            assert_eq!(error.code, "TALENT_COMMAND_PLAN_UNAVAILABLE", "{executed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_plan_backend_forwards_execute_to_the_inner_backend() {
+        struct Recording {
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+        impl TalentRequisitionHttpBackend for Recording {
+            fn execute<'a>(
+                &'a self,
+                _request: TalentRequisitionHttpRequest<'a>,
+            ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+                self.seen.lock().unwrap().push("execute".to_owned());
+                Box::pin(async move {
+                    Ok(TalentRequisitionHttpResponse {
+                        data: json!({"requisitions": []}),
+                        context: json!({"holding": "acme"}),
+                    })
+                })
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let backend = PgTalentPlanBackend::new(
+            lazy_pool(),
+            Recording {
+                seen: Arc::clone(&seen),
+            },
+        );
+        let headers = HeaderMap::new();
+        let reply = backend
+            .execute(TalentRequisitionHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                command: TalentRequisitionHttpCommand::Workspace,
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data, json!({"requisitions": []}));
+        assert_eq!(*seen.lock().unwrap(), vec!["execute".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn pg_plan_backend_re_resolves_kind_before_any_sql() {
+        let backend = PgTalentPlanBackend::new(lazy_pool(), Noop);
+        for (kind, values, guard, write) in [
+            ("SELECT * FROM talent_offers", vec![json!("app-1")], false, false),
+            ("talent_rd_offers_missing", vec![json!("app-1")], false, false),
+            ("talent_rd_offers", vec![], false, false),
+            ("talent_rd_offers", vec![json!("a"), json!("b")], false, false),
+            (
+                "talent_write_attachment_version_offer",
+                vec![json!(1), json!("offer-1"), json!(1)],
+                true,
+                true,
+            ),
+            ("talent_gd_hire_source", vec![json!("handoff-1")], true, false),
+        ] {
+            let error = backend
+                .plan_execute(plan_request(kind, values, guard, write))
+                .await
+                .expect_err("forged plan must fail closed before execution");
+            assert_eq!(error.code, "TALENT_REQUISITION_INVALID", "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_plan_backend_registered_kind_fails_closed_without_a_database() {
+        let backend = PgTalentPlanBackend::new(lazy_pool(), Noop);
+        let error = backend
+            .plan_execute(plan_request(
+                "talent_rd_offers",
+                vec![json!("app-1")],
+                false,
+                false,
+            ))
+            .await
+            .expect_err("unreachable pool must fail closed");
+        assert_eq!(error.code, "TALENT_COMMAND_PLAN_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn pg_plan_backend_serves_command_plan_through_the_plain_router() {
+        let backend: Arc<dyn TalentRequisitionHttpBackend> =
+            Arc::new(PgTalentPlanBackend::new(lazy_pool(), Noop));
+        let router = talent_requisition_http_router(vec![target(backend)]).unwrap();
+        let (port, server) = serve_router(router).await;
+        let forged = http(
+            port,
+            post(
+                r#"{"kind":"talent_rd_offers_missing","values":["app-1"]}"#,
+                "acme.example.test",
+            ),
+        )
+        .await;
+        let registered = http(
+            port,
+            post(
+                r#"{"kind":"talent_rd_offers","values":["app-1"]}"#,
+                "acme.example.test",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(forged.0, 422);
+        assert_eq!(forged.1["error"]["code"], "TALENT_REQUISITION_INVALID");
+        assert_eq!(registered.0, 503);
+        assert_eq!(
+            registered.1["error"]["code"],
+            "TALENT_COMMAND_PLAN_UNAVAILABLE"
+        );
     }
 }
