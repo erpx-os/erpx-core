@@ -70,7 +70,7 @@ utoipa = { workspace = true, optional = true }
 erpx-people-payroll-server = { workspace = true, optional = true }
 erpx-platform-runtime-server.workspace = true
 erpx-workflow-server = { workspace = true, optional = true }
-erpx-platform-shared-server.workspace = true
+erpx-platform-shared-server = { workspace = true, features = ["edge-identity"] }
 erpx-catalog = { workspace = true, optional = true }
 erpx-identity-access-server = { workspace = true, optional = true }
 erpx-legal-server = { workspace = true, optional = true }

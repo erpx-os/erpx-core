@@ -10,8 +10,13 @@ autotests = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+edge-identity = ["dep:ring", "dep:hex"]
+
 [dependencies]
 serde.workspace = true
+ring = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

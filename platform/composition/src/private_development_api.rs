@@ -4101,9 +4101,10 @@ pub async fn run_local_api_file(
                 let mut shutdown_rx_lan = shutdown_rx.clone();
                 let expires_at = lan.expires_at;
                 let lan_router = runtime.router().layer(axum::middleware::from_fn(
-                    move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                         let expires_at = expires_at;
                         async move {
+                            edge_identity::strip_public_identity(&mut request);
                             if lan_request_allowed(expires_at, local_unix_now()) {
                                 next.run(request).await
                             } else {
@@ -7532,6 +7533,7 @@ async fn assemble_checked(
     #[cfg(feature = "existing-business")]
     let mut project_catchall_targets = Vec::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let edge_key = edge_identity::key_from_env()?;
     let control_files = load_migrations(&root, MigrationTrack::Control)
         .await
         .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
@@ -20022,7 +20024,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         if !pms_public_booking_targets.is_empty() {
-            router = router.merge(
+            router = router.merge(edge_identity::wrap(
                 erpx_pms_server::public::public_booking_http::public_booking_router(
                     pms_public_booking_targets,
                 )
@@ -20030,7 +20032,9 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .layer(axum::middleware::map_response(
                     canonical_public_booking_response,
                 )),
-            );
+                edge_key.clone(),
+                edge_identity::Kind::Booking,
+            ));
         }
         if !pms_payment_status_targets.is_empty() {
             router = router.merge(
@@ -20258,19 +20262,25 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         #[cfg(feature = "existing-business")]
         if !marketing_public_targets.is_empty() {
-            router = router.merge(
-                erpx_marketing_server::public::public_submission::router(marketing_public_targets)
-                    .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_CONFIGURATION_INVALID")?,
-            );
+            router = router.merge(edge_identity::wrap(
+                erpx_marketing_server::public::public_submission::router(
+                    marketing_public_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_CONFIGURATION_INVALID")?,
+                edge_key.clone(),
+                edge_identity::Kind::Submission,
+            ));
         }
         #[cfg(feature = "existing-business")]
         if !marketing_public_presentation_targets.is_empty() {
-            router = router.merge(
+            router = router.merge(edge_identity::wrap(
                 erpx_marketing_server::public::public_presentation::router(
                     marketing_public_presentation_targets,
                 )
                 .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_PRESENTATION_INVALID")?,
-            );
+                edge_key.clone(),
+                edge_identity::Kind::Presentation,
+            ));
         }
         #[cfg(feature = "existing-business")]
         #[cfg(feature = "existing-business")]
@@ -29566,6 +29576,7 @@ fn group_finance_withdrawal_bindings(
 }
 
 mod detach_proof;
+mod edge_identity;
 
 #[cfg(feature = "files-scan-worker")]
 mod field_files;

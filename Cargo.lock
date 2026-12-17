@@ -2530,6 +2530,7 @@ name = "erpx-edge"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "erpx-platform-shared-server",
  "tokio",
  "tower",
  "url",
@@ -3102,6 +3103,8 @@ dependencies = [
 name = "erpx-platform-shared-server"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "ring",
  "serde",
  "serde_json",
 ]

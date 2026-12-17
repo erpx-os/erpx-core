@@ -48,6 +48,10 @@ Run repository commands, dependency installation, code generation, Rust checks, 
 
 If Compose cannot find a service, compare context, project key and checkout root with the lead. For missing dependencies check the required layer. Never fix a cache issue by pruning other projects. Public development uses synthetic data in disposable services. No private dump is part of onboarding. See [development operations](../../docs/status/foundation/contracts/operations.md) for the separate operator migration.
 
+## Optional trusted edge and development migration (opt-in only)
+
+This Foundation workspace runs no edge, no native API, and no database, and starting it provisions, migrates, and seeds nothing. The optional trusted edge is closed by default: loopback bind and upstreams only, Cloudflare trust off unless strict-parsed on, every client-supplied identity and proof header stripped, and the native gate stripping identity headers until a lead separately provisions one identical 32-byte key to both the edge and native processes through a root-only secret store. No key value or token example belongs in this repository. The full manual, including loopback Cloudflare proxy isolation preconditions and the keyed contributor-container migration opt-in (`dev-container-services.sh`, `dev-container-bootstrap.ts`, `migrate-development.ts`), is in [development operations](../../docs/status/foundation/contracts/operations.md#optional-trusted-edge-identity-closed-by-default). Reading it activates nothing.
+
 ## Contents and justification
 
 | File | Role |

@@ -1,12 +1,20 @@
 use axum::{
     Router,
     body::HttpBody,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use std::{future::Future, io, pin::Pin, sync::Arc};
+use erpx_platform_shared_server::edge_identity::EdgeKey;
+use std::{
+    future::Future,
+    io,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use url::{Host, Url};
 
@@ -352,6 +360,145 @@ pub trait Exchange: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>>;
 }
 
+const CF_CONNECTING_IP: &str = "cf-connecting-ip";
+const PUBLIC_IP_HEADER: &str = "x-erpx-public-ip";
+pub const EDGE_PROOF_HEADER: &str = "x-erpx-edge-proof";
+
+#[derive(Clone)]
+pub struct EdgeIdentity {
+    key: EdgeKey,
+    trust_cf_from_loopback: bool,
+}
+
+impl EdgeIdentity {
+    pub fn new(key: EdgeKey, trust_cf_from_loopback: bool) -> Self {
+        Self {
+            key,
+            trust_cf_from_loopback,
+        }
+    }
+
+    fn activated(&self) -> bool {
+        self.trust_cf_from_loopback
+    }
+}
+
+fn client_ip_header(name: &str) -> bool {
+    matches!(
+        name,
+        "cf-connecting-ip"
+            | "forwarded"
+            | "true-client-ip"
+            | "x-client-ip"
+            | "x-erpx-edge-proof"
+            | "x-erpx-public-ip"
+            | "x-forwarded-for"
+            | "x-real-ip"
+    )
+}
+
+fn single_cf_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let cf_name = HeaderName::from_static(CF_CONNECTING_IP);
+    let mut values = headers.get_all(&cf_name).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let value = value.to_str().ok()?;
+    value.trim().parse::<IpAddr>().ok()
+}
+
+fn registered_slug(slug: &str) -> bool {
+    HOLDINGS.iter().any(|holding| holding.slug == slug)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PublicShape {
+    Booking,
+    MarketingPublic,
+    Submission,
+    Presentation,
+    Auth,
+}
+
+fn shape_of(method: &Method, path_and_query: &str) -> Option<(PublicShape, Option<String>)> {
+    let path = path_and_query.split('?').next().unwrap_or("");
+    if path == "/api/auth" || path.starts_with("/api/auth/") {
+        return Some((PublicShape::Auth, None));
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "api", "public", "booking", slug, action] if !action.is_empty() => {
+            let slug = decoded(slug)?;
+            registered_slug(&slug).then_some((PublicShape::Booking, Some(slug)))
+        }
+        ["", "api", "public", "marketing", slug, form_id] if !form_id.is_empty() => {
+            let slug = decoded(slug)?;
+            registered_slug(&slug).then_some((PublicShape::MarketingPublic, Some(slug)))
+        }
+        [
+            "",
+            "api",
+            "v1",
+            "holdings",
+            slug,
+            "marketing",
+            "public-forms",
+            form_id,
+            "submissions",
+        ] if *method == Method::POST && !form_id.is_empty() => {
+            let slug = decoded(slug)?;
+            registered_slug(&slug).then_some((PublicShape::Submission, Some(slug)))
+        }
+        [
+            "",
+            "api",
+            "v1",
+            "holdings",
+            slug,
+            "marketing",
+            "public-forms",
+            form_id,
+            "presentation",
+        ] if *method == Method::GET && !form_id.is_empty() => {
+            let slug = decoded(slug)?;
+            registered_slug(&slug).then_some((PublicShape::Presentation, Some(slug)))
+        }
+        _ => None,
+    }
+}
+
+fn shape_ip_header(shape: PublicShape) -> Option<&'static str> {
+    match shape {
+        PublicShape::Booking | PublicShape::MarketingPublic | PublicShape::Auth => {
+            Some(CF_CONNECTING_IP)
+        }
+        PublicShape::Submission => Some(PUBLIC_IP_HEADER),
+        PublicShape::Presentation => None,
+    }
+}
+
+fn resolve_identity_ip(
+    shape: PublicShape,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    trust_cf_from_loopback: bool,
+) -> Option<IpAddr> {
+    let peer = peer?;
+    if !peer.is_loopback() {
+        return None;
+    }
+    if trust_cf_from_loopback {
+        if let Some(ip) = single_cf_ip(headers) {
+            return Some(ip);
+        }
+    }
+    match shape {
+        PublicShape::Submission | PublicShape::Presentation => None,
+        PublicShape::Booking | PublicShape::MarketingPublic | PublicShape::Auth => Some(peer),
+    }
+}
+
 fn hop(name: &str) -> bool {
     matches!(
         name,
@@ -381,7 +528,10 @@ fn filtered(headers: &HeaderMap) -> HeaderMap {
     }
     let mut result = HeaderMap::new();
     for (name, value) in headers {
-        if hop(name.as_str()) || tokens.iter().any(|token| token == name.as_str()) {
+        if hop(name.as_str())
+            || client_ip_header(name.as_str())
+            || tokens.iter().any(|token| token == name.as_str())
+        {
             continue;
         }
         result.append(name.clone(), value.clone());
@@ -644,21 +794,111 @@ impl Exchange for TcpUpstream {
     }
 }
 
-async fn forward(State(exchange): State<Arc<dyn Exchange>>, request: Request) -> Response {
+struct ForwardState {
+    exchange: Arc<dyn Exchange>,
+    identity: Option<EdgeIdentity>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn signed_proof(
+    state: &ForwardState,
+    method: &Method,
+    authority: &str,
+    path_and_query: &str,
+    shape: PublicShape,
+    slug: Option<&str>,
+    ip: IpAddr,
+) -> Option<String> {
+    let identity = state.identity.as_ref()?;
+    if !identity.activated() {
+        return None;
+    }
+    let signed_shape = match shape {
+        PublicShape::Booking => matches!(*method, Method::GET | Method::POST),
+        PublicShape::Submission => *method == Method::POST,
+        _ => false,
+    };
+    if !signed_shape {
+        return None;
+    }
+    let holding = holding_for(&exact_host(authority)?)?;
+    if slug != Some(holding.slug) {
+        return None;
+    }
+    if !public_native_shape(method, holding, path_and_query) {
+        return None;
+    }
+    Some(
+        identity
+            .key
+            .sign(method.as_str(), authority, path_and_query, ip, now_secs()),
+    )
+}
+
+async fn forward(State(state): State<Arc<ForwardState>>, request: Request) -> Response {
     let method = request.method().clone();
     let path_and_query = request
         .uri()
         .path_and_query()
         .map(|value| value.as_str().to_owned())
         .unwrap_or_else(|| "*".to_owned());
-    let headers = filtered(request.headers());
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip());
+    let authority = {
+        let hosts: Vec<_> = request.headers().get_all(header::HOST).iter().collect();
+        match hosts.as_slice() {
+            [value] => value.to_str().ok().map(ToOwned::to_owned),
+            _ => None,
+        }
+    };
+    let asserted = shape_of(&method, &path_and_query).and_then(|(shape, slug)| {
+        let trust = state
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.activated());
+        let ip = resolve_identity_ip(shape, request.headers(), peer, trust)?;
+        let name = shape_ip_header(shape)?;
+        let proof = authority.as_deref().and_then(|authority| {
+            signed_proof(
+                &state,
+                &method,
+                authority,
+                &path_and_query,
+                shape,
+                slug.as_deref(),
+                ip,
+            )
+        });
+        Some((name, ip, proof))
+    });
+    let mut headers = filtered(request.headers());
+    if let Some((name, ip, proof)) = asserted {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(&ip.to_string()).expect("validated client IP"),
+        );
+        if let Some(proof) = proof {
+            headers.insert(
+                HeaderName::from_static(EDGE_PROOF_HEADER),
+                HeaderValue::from_str(&proof).expect("edge proof"),
+            );
+        }
+    }
     let exchange_request = UpstreamRequest {
         method,
         path_and_query,
         headers,
         body: request.into_body(),
     };
-    match exchange.call(exchange_request).await {
+    match state.exchange.call(exchange_request).await {
         Ok(upstream) => {
             let mut builder = axum::http::Response::builder().status(upstream.status);
             let response_headers = filtered(&upstream.headers);
@@ -680,11 +920,19 @@ fn bad_gateway() -> Response {
     response
 }
 
-pub fn proxy(exchange: Arc<dyn Exchange>) -> Router {
+fn proxy_state(exchange: Arc<dyn Exchange>, identity: Option<EdgeIdentity>) -> Router {
     Router::new()
         .fallback(forward)
-        .with_state(exchange)
+        .with_state(Arc::new(ForwardState { exchange, identity }))
         .layer(middleware::from_fn(gate))
+}
+
+pub fn proxy(exchange: Arc<dyn Exchange>) -> Router {
+    proxy_state(exchange, None)
+}
+
+pub fn proxy_with_identity(exchange: Arc<dyn Exchange>, identity: Option<EdgeIdentity>) -> Router {
+    proxy_state(exchange, identity)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -734,7 +982,58 @@ fn selector_unsafe(path: &str) -> bool {
             .any(|segment| segment == "." || segment == "..")
 }
 
+fn public_native_shape(method: &Method, holding: &Holding, path_and_query: &str) -> bool {
+    let path = path_and_query.split('?').next().unwrap_or("");
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let slug_matches = |raw: &str| decoded(raw).is_some_and(|slug| slug == holding.slug);
+    match segments.as_slice() {
+        ["", "api", "public", "booking", slug, action]
+            if matches!(*method, Method::GET | Method::POST)
+                && !action.is_empty()
+                && slug_matches(slug) =>
+        {
+            true
+        }
+        [
+            "",
+            "api",
+            "v1",
+            "holdings",
+            slug,
+            "marketing",
+            "public-forms",
+            form_id,
+            "submissions",
+        ] if *method == Method::POST && !form_id.is_empty() && slug_matches(slug) => true,
+        [
+            "",
+            "api",
+            "v1",
+            "holdings",
+            slug,
+            "marketing",
+            "public-forms",
+            form_id,
+            "presentation",
+        ] if *method == Method::GET && !form_id.is_empty() && slug_matches(slug) => true,
+        _ => false,
+    }
+}
+
 pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Route {
+    select_route_with_identity(host, &Method::GET, path_and_query, headers, false)
+}
+
+pub fn select_route_with_identity(
+    host: &str,
+    method: &Method,
+    path_and_query: &str,
+    headers: &HeaderMap,
+    activated: bool,
+) -> Route {
     let Some(host) = exact_host(host) else {
         return Route::Fallback;
     };
@@ -744,6 +1043,9 @@ pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Ro
     let path = path_and_query.split('?').next().unwrap_or("");
     if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
         return Route::Fallback;
+    }
+    if activated && public_native_shape(method, holding, path_and_query) {
+        return Route::Native;
     }
     if path == CATALOG_VERIFY_PATH {
         return if has_product_cookie(headers) {
@@ -793,6 +1095,40 @@ fn decoded_fully(path: &str) -> Option<String> {
     if next == current { Some(current) } else { None }
 }
 
+fn decoded_tolerant(path: &str) -> Vec<u8> {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let mut current = path.as_bytes().to_vec();
+    for _ in 0..32 {
+        let mut next = Vec::with_capacity(current.len());
+        let mut index = 0;
+        while index < current.len() {
+            if current[index] == b'%' && index + 2 < current.len() {
+                if let (Some(high), Some(low)) =
+                    (hex_value(current[index + 1]), hex_value(current[index + 2]))
+                {
+                    next.push((high << 4) | low);
+                    index += 3;
+                    continue;
+                }
+            }
+            next.push(current[index]);
+            index += 1;
+        }
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
 fn web_path_unsafe(decoded_path: &str) -> bool {
     if decoded_path.contains('\\') || decoded_path.chars().any(|character| character.is_control()) {
         return true;
@@ -800,20 +1136,14 @@ fn web_path_unsafe(decoded_path: &str) -> bool {
     let segments: Vec<&str> = decoded_path.split('/').collect();
     segments.iter().enumerate().any(|(index, segment)| {
         (segment.is_empty()
-            && *index != 0
+            && index != 0
             && !(index + 1 == segments.len() && decoded_path.ends_with('/')))
             || *segment == "."
             || *segment == ".."
     })
 }
 
-pub fn select_web_route(host: &str, path_and_query: &str) -> WebRoute {
-    let Some(host) = exact_host(host) else {
-        return WebRoute::Legacy;
-    };
-    if holding_for(&host).is_none() {
-        return WebRoute::Legacy;
-    }
+fn web_route_inner(path_and_query: &str) -> WebRoute {
     let path = path_and_query.split('?').next().unwrap_or("");
     if !path.starts_with('/') {
         return WebRoute::Legacy;
@@ -863,6 +1193,68 @@ pub fn select_web_route(host: &str, path_and_query: &str) -> WebRoute {
     }
 }
 
+pub fn select_web_route(host: &str, path_and_query: &str) -> WebRoute {
+    let Some(host) = exact_host(host) else {
+        return WebRoute::Legacy;
+    };
+    if holding_for(&host).is_none() {
+        return WebRoute::Legacy;
+    }
+    web_route_inner(path_and_query)
+}
+
+pub const ACCOUNT_RECOVERY_PATHS: [&str; 2] = ["/forgot-password", "/reset-password"];
+pub const ACCOUNT_RECOVERY_BUNDLE: &str = "/blitz";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccountRecoveryRoute {
+    Page,
+    Asset(&'static str),
+    Rejected,
+    Legacy,
+}
+
+pub fn select_account_recovery_route(host: &str, path_and_query: &str) -> AccountRecoveryRoute {
+    let Some(host) = exact_host(host) else {
+        return AccountRecoveryRoute::Legacy;
+    };
+    if host != ACCOUNT_HOST {
+        return AccountRecoveryRoute::Legacy;
+    }
+    let path = path_and_query.split('?').next().unwrap_or("");
+    if ACCOUNT_RECOVERY_PATHS.contains(&path) {
+        return AccountRecoveryRoute::Page;
+    }
+    if ACCOUNT_RECOVERY_PATHS
+        .iter()
+        .any(|candidate| path.starts_with(candidate))
+    {
+        return AccountRecoveryRoute::Rejected;
+    }
+    if let Some(decoded_path) = decoded_fully(path) {
+        if ACCOUNT_RECOVERY_PATHS.contains(&decoded_path.as_str())
+            || ACCOUNT_RECOVERY_PATHS
+                .iter()
+                .any(|candidate| decoded_path.starts_with(&format!("{candidate}/")))
+        {
+            return AccountRecoveryRoute::Rejected;
+        }
+    } else {
+        let tolerant = decoded_tolerant(path);
+        if ACCOUNT_RECOVERY_PATHS
+            .iter()
+            .any(|candidate| tolerant.starts_with(candidate.as_bytes()))
+        {
+            return AccountRecoveryRoute::Rejected;
+        }
+    }
+    match web_route_inner(path_and_query) {
+        WebRoute::Bundle(prefix) => AccountRecoveryRoute::Asset(prefix),
+        WebRoute::Rejected => AccountRecoveryRoute::Rejected,
+        WebRoute::Legacy => AccountRecoveryRoute::Legacy,
+    }
+}
+
 fn web_target(path_and_query: &str, prefix: &str) -> String {
     let (path, query) = match path_and_query.split_once('?') {
         Some((path, query)) => (path, Some(query)),
@@ -878,6 +1270,27 @@ fn web_target(path_and_query: &str, prefix: &str) -> String {
     match query {
         Some(query) => format!("{prefix}/index.html?{query}"),
         None => format!("{prefix}/index.html"),
+    }
+}
+
+fn scrub_web_target(path_and_query: &str) -> String {
+    let Some((path, query)) = path_and_query.split_once('?') else {
+        return path_and_query.to_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or(pair);
+            let decoded_name = decoded(name).unwrap_or_else(|| name.to_owned());
+            !decoded_name.eq_ignore_ascii_case("token")
+                && !decoded_name.eq_ignore_ascii_case("error")
+        })
+        .collect();
+    if kept.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", kept.join("&"))
     }
 }
 
@@ -935,6 +1348,8 @@ pub struct Cutover {
     native: Arc<dyn Exchange>,
     fallback: Arc<dyn Exchange>,
     web: Option<Arc<dyn Exchange>>,
+    account_recovery: bool,
+    identity: Option<EdgeIdentity>,
 }
 
 impl Cutover {
@@ -943,6 +1358,8 @@ impl Cutover {
             native,
             fallback,
             web: None,
+            account_recovery: false,
+            identity: None,
         }
     }
 
@@ -955,6 +1372,115 @@ impl Cutover {
             native,
             fallback,
             web: Some(web),
+            account_recovery: false,
+            identity: None,
+        }
+    }
+
+    pub fn new_with_web_recovery(
+        native: Arc<dyn Exchange>,
+        fallback: Arc<dyn Exchange>,
+        web: Arc<dyn Exchange>,
+    ) -> Self {
+        Self {
+            native,
+            fallback,
+            web: Some(web),
+            account_recovery: true,
+            identity: None,
+        }
+    }
+
+    pub fn with_edge_identity(mut self, identity: Option<EdgeIdentity>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    async fn serve_web(
+        &self,
+        mut request: UpstreamRequest,
+        prefix: &str,
+        recovery_page: bool,
+    ) -> io::Result<UpstreamResponse> {
+        let Some(web) = &self.web else {
+            return self.fallback.call(request).await;
+        };
+        if !matches!(request.method, Method::GET | Method::HEAD) {
+            return Ok(web_refused(&request.method));
+        }
+        request.path_and_query = scrub_web_target(&web_target(&request.path_and_query, prefix));
+        request.headers.remove(header::COOKIE);
+        request.headers.remove(header::AUTHORIZATION);
+        request
+            .headers
+            .remove(HeaderName::from_static("x-erpx-context-proof"));
+        request
+            .headers
+            .remove(HeaderName::from_static(EDGE_PROOF_HEADER));
+        request
+            .headers
+            .remove(HeaderName::from_static(CF_CONNECTING_IP));
+        request
+            .headers
+            .remove(HeaderName::from_static(PUBLIC_IP_HEADER));
+        request.headers.remove(header::REFERER);
+        let target = request.path_and_query.clone();
+        let content_type = web_content_type(&target);
+        let no_cache = web_no_cache(&target);
+        let mut upstream = web.call(request).await?;
+        upstream.headers.remove(header::SET_COOKIE);
+        if upstream.status.is_success() {
+            if let Some(content_type) = content_type {
+                upstream
+                    .headers
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            }
+            if no_cache {
+                upstream
+                    .headers
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            }
+        }
+        if recovery_page {
+            upstream.headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            upstream.headers.insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
+            upstream.headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+        }
+        Ok(upstream)
+    }
+
+    async fn dispatch(&self, host: &str, request: UpstreamRequest) -> io::Result<UpstreamResponse> {
+        match select_web_route(host, &request.path_and_query) {
+            WebRoute::Rejected => Ok(web_refused(&request.method)),
+            WebRoute::Bundle(prefix) => match &self.web {
+                None => self.fallback.call(request).await,
+                Some(_) => self.serve_web(request, prefix, false).await,
+            },
+            WebRoute::Legacy => {
+                let route = select_route_with_identity(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                    self.identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.activated()),
+                );
+                let exchange: &Arc<dyn Exchange> = match route {
+                    Route::Native => &self.native,
+                    Route::Fallback => &self.fallback,
+                };
+                exchange.call(request).await
+            }
         }
     }
 }
@@ -962,7 +1488,7 @@ impl Cutover {
 impl Exchange for Cutover {
     fn call<'a>(
         &'a self,
-        mut request: UpstreamRequest,
+        request: UpstreamRequest,
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
         Box::pin(async move {
             let host_count = request.headers.get_all(header::HOST).iter().count();
@@ -976,58 +1502,39 @@ impl Exchange for Cutover {
             } else {
                 String::new()
             };
-            match select_web_route(&host, &request.path_and_query) {
-                WebRoute::Rejected => Ok(web_refused(&request.method)),
-                WebRoute::Bundle(prefix) => match &self.web {
-                    None => self.fallback.call(request).await,
-                    Some(web) => {
-                        if !matches!(request.method, Method::GET | Method::HEAD) {
-                            Ok(web_refused(&request.method))
-                        } else {
-                            request.path_and_query = web_target(&request.path_and_query, prefix);
-                            request.headers.remove(header::COOKIE);
-                            request.headers.remove(header::AUTHORIZATION);
-                            request
-                                .headers
-                                .remove(HeaderName::from_static("x-erpx-context-proof"));
-                            let target = request.path_and_query.clone();
-                            let content_type = web_content_type(&target);
-                            let no_cache = web_no_cache(&target);
-                            let mut upstream = web.call(request).await?;
-                            upstream.headers.remove(header::SET_COOKIE);
-                            if upstream.status.is_success() {
-                                if let Some(content_type) = content_type {
-                                    upstream.headers.insert(
-                                        header::CONTENT_TYPE,
-                                        HeaderValue::from_static(content_type),
-                                    );
-                                }
-                                if no_cache {
-                                    upstream.headers.insert(
-                                        header::CACHE_CONTROL,
-                                        HeaderValue::from_static("no-cache"),
-                                    );
-                                }
-                            }
-                            Ok(upstream)
-                        }
+            if self.account_recovery && self.web.is_some() {
+                match select_account_recovery_route(&host, &request.path_and_query) {
+                    AccountRecoveryRoute::Page => {
+                        self.serve_web(request, ACCOUNT_RECOVERY_BUNDLE, true).await
                     }
-                },
-                WebRoute::Legacy => {
-                    let route = select_route(&host, &request.path_and_query, &request.headers);
-                    let exchange: &Arc<dyn Exchange> = match route {
-                        Route::Native => &self.native,
-                        Route::Fallback => &self.fallback,
-                    };
-                    exchange.call(request).await
+                    AccountRecoveryRoute::Asset(prefix) => {
+                        self.serve_web(request, prefix, false).await
+                    }
+                    AccountRecoveryRoute::Rejected => Ok(web_refused(&request.method)),
+                    AccountRecoveryRoute::Legacy => self.dispatch(&host, request).await,
                 }
+            } else {
+                self.dispatch(&host, request).await
             }
         })
     }
 }
 
+fn proxy_cutover_router(cutover: Cutover, identity: Option<EdgeIdentity>) -> Router {
+    proxy_state(Arc::new(cutover), identity)
+}
+
 pub fn proxy_cutover(native: Arc<dyn Exchange>, fallback: Arc<dyn Exchange>) -> Router {
-    proxy(Arc::new(Cutover::new(native, fallback)))
+    proxy_cutover_with_identity(native, fallback, None)
+}
+
+pub fn proxy_cutover_with_identity(
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+    identity: Option<EdgeIdentity>,
+) -> Router {
+    let cutover = Cutover::new(native, fallback).with_edge_identity(identity.clone());
+    proxy_cutover_router(cutover, identity)
 }
 
 pub fn proxy_cutover_web(
@@ -1035,7 +1542,36 @@ pub fn proxy_cutover_web(
     fallback: Arc<dyn Exchange>,
     web: Arc<dyn Exchange>,
 ) -> Router {
-    proxy(Arc::new(Cutover::new_with_web(native, fallback, web)))
+    proxy_cutover_web_with_identity(native, fallback, web, None)
+}
+
+pub fn proxy_cutover_web_with_identity(
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+    web: Arc<dyn Exchange>,
+    identity: Option<EdgeIdentity>,
+) -> Router {
+    let cutover = Cutover::new_with_web(native, fallback, web).with_edge_identity(identity.clone());
+    proxy_cutover_router(cutover, identity)
+}
+
+pub fn proxy_cutover_web_recovery(
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+    web: Arc<dyn Exchange>,
+) -> Router {
+    proxy_cutover_web_recovery_with_identity(native, fallback, web, None)
+}
+
+pub fn proxy_cutover_web_recovery_with_identity(
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+    web: Arc<dyn Exchange>,
+    identity: Option<EdgeIdentity>,
+) -> Router {
+    let cutover =
+        Cutover::new_with_web_recovery(native, fallback, web).with_edge_identity(identity.clone());
+    proxy_cutover_router(cutover, identity)
 }
 
 pub fn router(upstream: Router) -> Router {
@@ -2436,5 +2972,967 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
         assert!(seen[0].0.is_none() && seen[0].1.is_none() && seen[0].2.is_none());
+    }
+
+    #[test]
+    fn scrub_web_target_strips_token_and_error_names() {
+        assert_eq!(
+            scrub_web_target("/blitz/index.html?token=x&error=y&tab=1"),
+            "/blitz/index.html?tab=1"
+        );
+        assert_eq!(
+            scrub_web_target("/blitz/index.html?%74oken=x&TOKEN=y&Error=z"),
+            "/blitz/index.html"
+        );
+        assert_eq!(
+            scrub_web_target("/blitz/app.js?x=1&xtoken=2"),
+            "/blitz/app.js?x=1&xtoken=2"
+        );
+        assert_eq!(scrub_web_target("/blitz/index.html"), "/blitz/index.html");
+    }
+
+    #[test]
+    fn account_recovery_route_exact_account_host_only() {
+        for path in ACCOUNT_RECOVERY_PATHS {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Page,
+                "{path}"
+            );
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, &format!("{path}?token=secret")),
+                AccountRecoveryRoute::Page,
+                "{path}"
+            );
+            for host in [HOLDINGS[0].host, RETIRED_CONSOLE_HOST, "unknown.test"] {
+                assert_eq!(
+                    select_account_recovery_route(host, path),
+                    AccountRecoveryRoute::Legacy,
+                    "{host} {path}"
+                );
+            }
+        }
+        assert_eq!(
+            decide(ACCOUNT_HOST, Method::GET, "/forgot-password", None),
+            Decision::ForwardAccount
+        );
+        assert_eq!(
+            decide(HOLDINGS[0].host, Method::GET, "/forgot-password", None),
+            Decision::ForwardHolding(&HOLDINGS[0])
+        );
+        for path in [
+            "/login",
+            "/api/auth/request-password-reset",
+            "/sso/authorize",
+        ] {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Legacy,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_recovery_route_rejects_near_miss_and_encoded() {
+        for path in [
+            "/forgot-password/",
+            "/forgot-password/extra",
+            "/forgot-passwordx",
+            "/reset-password/",
+            "/reset-password/extra",
+            "/%66orgot-password",
+            "/forgot%2dpassword",
+            "/forgot-password%2fextra",
+            "/reset-password/%2e%2e/secret",
+            "/forgot-password%zz",
+            "/%66orgot-password%zz",
+            "/%66orgot-password%2",
+            "/%66orgot-password%",
+            "/forgot%2dpassword%zz",
+            "/%72eset-password/%2ez%zz",
+            "/%2566orgot-password%zz",
+            "/forgot-password%5cextra%zz",
+        ] {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Rejected,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_account_recovery_route(ACCOUNT_HOST, "/blitz/wasm/erpx-launcher_bg.wasm"),
+            AccountRecoveryRoute::Asset("/blitz")
+        );
+        assert_eq!(
+            select_account_recovery_route(ACCOUNT_HOST, "/dom/index.html"),
+            AccountRecoveryRoute::Asset("/dom")
+        );
+        assert_eq!(
+            select_account_recovery_route(ACCOUNT_HOST, "/blitz/%2e%2e/secret"),
+            AccountRecoveryRoute::Rejected
+        );
+        assert_eq!(
+            select_account_recovery_route(ACCOUNT_HOST, "/%62litz/index.html"),
+            AccountRecoveryRoute::Legacy
+        );
+        for path in [
+            "/%zz",
+            "/login%zz",
+            "/%66orgot%zz",
+            "/forgot-pass%zzword",
+            "/api/auth/%zz",
+            "/unknown%zz",
+            "/%62litz/%zz",
+        ] {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Legacy,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_account_recovery_route(HOLDINGS[0].host, "/%66orgot-password%zz"),
+            AccountRecoveryRoute::Legacy
+        );
+    }
+
+    struct PageStub {
+        calls: Arc<AtomicUsize>,
+        paths: Arc<std::sync::Mutex<Vec<String>>>,
+        referers: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        cookies: Arc<std::sync::Mutex<Vec<bool>>>,
+    }
+
+    impl Exchange for PageStub {
+        fn call<'a>(
+            &'a self,
+            request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.paths
+                    .lock()
+                    .unwrap()
+                    .push(request.path_and_query.clone());
+                self.referers.lock().unwrap().push(
+                    request
+                        .headers
+                        .get(header::REFERER)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                );
+                self.cookies
+                    .lock()
+                    .unwrap()
+                    .push(request.headers.contains_key(header::COOKIE));
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+                headers.insert(
+                    header::SET_COOKIE,
+                    HeaderValue::from_static("web=1; Path=/"),
+                );
+                Ok(UpstreamResponse {
+                    status: StatusCode::OK,
+                    headers,
+                    body: b"web".to_vec(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn account_recovery_page_serves_bundle_with_token_safe_headers() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let web_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let web_referers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let web_cookies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web_recovery(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(PageStub {
+                calls: web_calls.clone(),
+                paths: web_paths.clone(),
+                referers: web_referers.clone(),
+                cookies: web_cookies.clone(),
+            }),
+        );
+        let request = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/reset-password?token=secret-token-1&error=x")
+            .header(header::HOST, ACCOUNT_HOST)
+            .header(header::COOKIE, "session=abc")
+            .header(header::AUTHORIZATION, "Bearer secret-token-1")
+            .header("x-erpx-context-proof", "proof-abc")
+            .header(
+                header::REFERER,
+                "https://account-dev-erpx.jesadakorn.com/reset-password?token=secret-token-1",
+            )
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"web");
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            headers[header::CACHE_CONTROL].to_str().unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            headers[header::REFERRER_POLICY].to_str().unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            headers[header::X_CONTENT_TYPE_OPTIONS].to_str().unwrap(),
+            "nosniff"
+        );
+        assert!(!headers.contains_key(header::SET_COOKIE));
+        for (_, value) in headers.iter() {
+            assert!(!value.to_str().unwrap_or("").contains("secret-token-1"));
+        }
+        assert_eq!(
+            web_paths.lock().unwrap().clone(),
+            vec!["/blitz/index.html".to_owned()]
+        );
+        assert_eq!(web_referers.lock().unwrap().clone(), vec![None]);
+        assert_eq!(web_cookies.lock().unwrap().clone(), vec![false]);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::POST,
+            ACCOUNT_HOST,
+            "/reset-password",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        assert_eq!(web_calls.load(Ordering::SeqCst), 1);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            HOLDINGS[0].host,
+            "/forgot-password",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(web_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+        let (status, headers, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/blitz/wasm/erpx-launcher_bg.wasm",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "web"));
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "application/wasm"
+        );
+        assert_eq!(headers[header::CACHE_CONTROL].to_str().unwrap(), "no-cache");
+        assert_eq!(web_calls.load(Ordering::SeqCst), 2);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/forgot-password/",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        assert_eq!(web_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+        let (status, headers, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/%66orgot-password%zz?token=secret-token-1",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        assert_eq!(
+            headers[header::CACHE_CONTROL].to_str().unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            headers[header::REFERRER_POLICY].to_str().unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            headers[header::X_CONTENT_TYPE_OPTIONS].to_str().unwrap(),
+            "nosniff"
+        );
+        assert!(
+            headers[header::HeaderName::from_static("content-security-policy")]
+                .to_str()
+                .unwrap()
+                .contains("default-src 'none'")
+        );
+        assert_eq!(web_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+        let (status, _, body) =
+            call_web(router.clone(), Method::GET, ACCOUNT_HOST, "/login", None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn account_recovery_stays_legacy_without_opt_in() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(PageStub {
+                calls: web_calls.clone(),
+                paths: Arc::new(std::sync::Mutex::new(Vec::new())),
+                referers: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cookies: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/forgot-password?token=secret-token-2",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/blitz/wasm/erpx-launcher_bg.wasm",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/%66orgot-password%zz?token=secret-token-2",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 3);
+    }
+
+    struct Recording {
+        seen: Arc<std::sync::Mutex<Vec<HeaderMap>>>,
+    }
+
+    impl Exchange for Recording {
+        fn call<'a>(
+            &'a self,
+            request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(request.headers);
+                Ok(UpstreamResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: b"recorded".to_vec(),
+                })
+            })
+        }
+    }
+
+    async fn recorded_headers(
+        router: Router,
+        seen: Arc<std::sync::Mutex<Vec<HeaderMap>>>,
+        method: Method,
+        uri: &str,
+        peer: Option<SocketAddr>,
+        headers: &[(&str, &str)],
+    ) -> HeaderMap {
+        recorded_headers_with_host(router, seen, method, uri, peer, headers, HOLDINGS[0].host).await
+    }
+
+    async fn recorded_headers_with_host(
+        router: Router,
+        seen: Arc<std::sync::Mutex<Vec<HeaderMap>>>,
+        method: Method,
+        uri: &str,
+        peer: Option<SocketAddr>,
+        headers: &[(&str, &str)],
+        host: &str,
+    ) -> HeaderMap {
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let mut request = builder.body(axum::body::Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        seen.lock().unwrap().last().unwrap().clone()
+    }
+
+    fn recording_router(seen: Arc<std::sync::Mutex<Vec<HeaderMap>>>) -> Router {
+        proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Recording { seen }),
+        )
+    }
+
+    fn test_edge_key() -> EdgeKey {
+        EdgeKey::from_hex(&"01".repeat(32)).expect("test edge key")
+    }
+
+    fn test_identity() -> EdgeIdentity {
+        EdgeIdentity::new(test_edge_key(), true)
+    }
+
+    fn identity_recording_router(seen: Arc<std::sync::Mutex<Vec<HeaderMap>>>) -> Router {
+        proxy_with_identity(Arc::new(Recording { seen }), Some(test_identity()))
+    }
+
+    const FORGED_IP_HEADERS: [&str; 6] = [
+        "cf-connecting-ip",
+        "x-forwarded-for",
+        "x-real-ip",
+        "x-erpx-public-ip",
+        "true-client-ip",
+        "forwarded",
+    ];
+
+    #[tokio::test]
+    async fn forged_booking_ip_headers_from_untrusted_peer_never_reach_upstream() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/public/booking/acme/availability",
+            Some("203.0.113.99:1234".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "198.51.100.7"),
+                ("x-forwarded-for", "198.51.100.8"),
+                ("x-real-ip", "198.51.100.9"),
+                ("x-erpx-public-ip", "198.51.100.10"),
+                ("true-client-ip", "198.51.100.11"),
+                ("forwarded", "for=198.51.100.12"),
+            ],
+        )
+        .await;
+        for name in FORGED_IP_HEADERS {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn forged_public_form_ip_without_peer_never_reaches_upstream() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            None,
+            &[
+                ("x-erpx-public-ip", "198.51.100.9"),
+                ("cf-connecting-ip", "198.51.100.7"),
+                ("x-forwarded-for", "198.51.100.8"),
+            ],
+        )
+        .await;
+        for name in FORGED_IP_HEADERS {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_form_booking_default_asserts_peer_ip_only() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/public/booking/acme/availability",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-edge-proof", "forged"),
+                ("x-forwarded-for", "198.51.100.8"),
+                ("x-erpx-public-ip", "198.51.100.9"),
+                ("x-real-ip", "198.51.100.10"),
+            ],
+        )
+        .await;
+        let values: Vec<&str> = headers
+            .get_all("cf-connecting-ip")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(values, ["127.0.0.1"]);
+        for name in [
+            "x-erpx-edge-proof",
+            "x-forwarded-for",
+            "x-erpx-public-ip",
+            "x-real-ip",
+        ] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_form_booking_activated_asserts_cf_ip_and_signed_proof() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = proxy_cutover_with_identity(
+            Arc::new(Recording { seen: seen.clone() }),
+            Arc::new(Marked {
+                body: "fallback",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Some(test_identity()),
+        );
+        let path = "/api/public/booking/acme/availability?x=1";
+        let headers = recorded_headers(
+            router,
+            seen,
+            Method::POST,
+            path,
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-edge-proof", "forged"),
+                ("x-forwarded-for", "198.51.100.8"),
+            ],
+        )
+        .await;
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "203.0.113.7");
+        assert!(!headers.contains_key("x-forwarded-for"));
+        let proof = headers[EDGE_PROOF_HEADER].to_str().unwrap();
+        assert_ne!(proof, "forged");
+        assert!(test_edge_key().verify(
+            "POST",
+            HOLDINGS[0].host,
+            path,
+            "203.0.113.7".parse().unwrap(),
+            now_secs(),
+            proof,
+        ));
+    }
+
+    #[tokio::test]
+    async fn public_form_booking_cutover_signs_raw_host_incl_port() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = proxy_cutover_with_identity(
+            Arc::new(Recording { seen: seen.clone() }),
+            Arc::new(Marked {
+                body: "fallback",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Some(test_identity()),
+        );
+        let path = "/api/public/booking/%61cme/availability?x=1";
+        let raw_host = "ACME.JESADAKORN.COM:443";
+        let headers = recorded_headers_with_host(
+            router,
+            seen,
+            Method::POST,
+            path,
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-edge-proof", "forged"),
+            ],
+            raw_host,
+        )
+        .await;
+        assert_eq!(headers[header::HOST].to_str().unwrap(), raw_host);
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "203.0.113.7");
+        let proof = headers[EDGE_PROOF_HEADER].to_str().unwrap();
+        let ip: IpAddr = headers["cf-connecting-ip"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(test_edge_key().verify("POST", raw_host, path, ip, now_secs(), proof,));
+        assert!(!test_edge_key().verify("POST", HOLDINGS[0].host, path, ip, now_secs(), proof,));
+    }
+
+    #[tokio::test]
+    async fn public_form_submission_activated_asserts_ip_and_signed_proof() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let path = "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions?x=1";
+        let headers = recorded_headers(
+            identity_recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            path,
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-public-ip", "198.51.100.9"),
+                ("x-erpx-edge-proof", "forged"),
+                ("x-forwarded-for", "198.51.100.8"),
+            ],
+        )
+        .await;
+        assert_eq!(headers["x-erpx-public-ip"].to_str().unwrap(), "203.0.113.7");
+        for name in ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+        let proof = headers[EDGE_PROOF_HEADER].to_str().unwrap();
+        assert_ne!(proof, "forged");
+        assert!(test_edge_key().verify(
+            "POST",
+            HOLDINGS[0].host,
+            path,
+            "203.0.113.7".parse().unwrap(),
+            now_secs(),
+            proof,
+        ));
+    }
+
+    #[tokio::test]
+    async fn public_form_submission_without_trusted_cf_ip_asserts_nothing() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            identity_recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("x-erpx-public-ip", "198.51.100.9"),
+                ("x-erpx-edge-proof", "forged"),
+            ],
+        )
+        .await;
+        assert!(!headers.contains_key("x-erpx-public-ip"));
+        assert!(!headers.contains_key(EDGE_PROOF_HEADER));
+    }
+
+    #[tokio::test]
+    async fn public_form_submission_default_asserts_nothing() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[("cf-connecting-ip", "203.0.113.7")],
+        )
+        .await;
+        assert!(!headers.contains_key("x-erpx-public-ip"));
+        assert!(!headers.contains_key(EDGE_PROOF_HEADER));
+    }
+
+    #[tokio::test]
+    async fn forged_duplicate_or_chained_cf_falls_back_to_loopback_peer() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = recording_router(seen.clone());
+        let peer = Some("127.0.0.1:4444".parse().unwrap());
+        let headers = recorded_headers(
+            router.clone(),
+            seen.clone(),
+            Method::POST,
+            "/api/public/booking/acme/reservations",
+            peer,
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("cf-connecting-ip", "198.51.100.2"),
+            ],
+        )
+        .await;
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "127.0.0.1");
+        let headers = recorded_headers(
+            router,
+            seen,
+            Method::POST,
+            "/api/public/booking/acme/reservations",
+            peer,
+            &[("cf-connecting-ip", "203.0.113.7, 198.51.100.2")],
+        )
+        .await;
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "127.0.0.1");
+    }
+
+    #[test]
+    fn public_shape_matches_actual_native_routes() {
+        let shape =
+            |method: Method, path: &str| shape_of(&method, path).map(|(shape, _slug)| shape);
+        assert_eq!(
+            shape(Method::POST, "/api/public/booking/acme/availability"),
+            Some(PublicShape::Booking)
+        );
+        assert_eq!(
+            shape(Method::GET, "/api/public/booking/acme/catalog"),
+            Some(PublicShape::Booking)
+        );
+        assert_eq!(
+            shape(Method::POST, "/api/public/booking/%61cme/availability"),
+            Some(PublicShape::Booking)
+        );
+        assert_eq!(
+            shape(Method::POST, "/api/public/marketing/acme/form-1"),
+            Some(PublicShape::MarketingPublic)
+        );
+        assert_eq!(
+            shape(
+                Method::POST,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions?x=1"
+            ),
+            Some(PublicShape::Submission)
+        );
+        assert_eq!(
+            shape(
+                Method::GET,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/presentation"
+            ),
+            Some(PublicShape::Presentation)
+        );
+        assert_eq!(
+            shape(Method::POST, "/api/auth/sign-in/email"),
+            Some(PublicShape::Auth)
+        );
+        assert_eq!(
+            shape(Method::GET, "/api/auth/get-session"),
+            Some(PublicShape::Auth)
+        );
+        for (method, path) in [
+            (Method::POST, "/api/public/booking/bogus/availability"),
+            (Method::POST, "/api/public/booking/acme/"),
+            (Method::POST, "/api/public/booking/acme/catalog/extra"),
+            (
+                Method::GET,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            ),
+            (
+                Method::POST,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/presentation",
+            ),
+            (Method::POST, "/api/public/marketing/acme/"),
+            (Method::POST, "/api/authentication"),
+        ] {
+            assert_eq!(shape(method, path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn identity_ip_resolution_requires_loopback_and_splits_fallback_by_shape() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.7"));
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let remote: IpAddr = "203.0.113.99".parse().unwrap();
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Booking, &headers, None, true),
+            None
+        );
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Booking, &headers, Some(remote), true),
+            None
+        );
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Booking, &headers, Some(loopback), false),
+            Some(loopback)
+        );
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Booking, &headers, Some(loopback), true),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(
+            resolve_identity_ip(
+                PublicShape::Submission,
+                &HeaderMap::new(),
+                Some(loopback),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Submission, &headers, Some(loopback), false),
+            None
+        );
+        assert_eq!(
+            resolve_identity_ip(PublicShape::Auth, &headers, Some(loopback), true),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(
+            resolve_identity_ip(
+                PublicShape::Booking,
+                &HeaderMap::new(),
+                Some("::1".parse().unwrap()),
+                false
+            ),
+            Some("::1".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn forged_ip_headers_are_stripped_from_non_public_requests() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.7"));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.8"));
+        headers.insert("x-erpx-public-ip", HeaderValue::from_static("203.0.113.9"));
+        headers.insert(header::COOKIE, HeaderValue::from_static("session=abc"));
+        let result = filtered(&headers);
+        for name in FORGED_IP_HEADERS {
+            assert!(!result.contains_key(name), "{name}");
+        }
+        assert_eq!(result[header::COOKIE].to_str().unwrap(), "session=abc");
+    }
+
+    #[tokio::test]
+    async fn auth_ip_is_asserted_without_proof_on_legacy_route() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            identity_recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/auth/sign-in/email",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-edge-proof", "forged"),
+                ("x-forwarded-for", "198.51.100.8"),
+            ],
+        )
+        .await;
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "203.0.113.7");
+        assert!(!headers.contains_key(EDGE_PROOF_HEADER));
+        assert!(!headers.contains_key("x-forwarded-for"));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::POST,
+            "/api/auth/sign-in/email",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[("cf-connecting-ip", "203.0.113.7")],
+        )
+        .await;
+        assert_eq!(headers["cf-connecting-ip"].to_str().unwrap(), "127.0.0.1");
+        assert!(!headers.contains_key(EDGE_PROOF_HEADER));
+    }
+
+    #[tokio::test]
+    async fn forged_proof_is_stripped_from_non_public_requests() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            identity_recording_router(seen.clone()),
+            seen,
+            Method::GET,
+            "/",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-erpx-edge-proof", "forged"),
+            ],
+        )
+        .await;
+        assert!(!headers.contains_key("cf-connecting-ip"));
+        assert!(!headers.contains_key(EDGE_PROOF_HEADER));
+    }
+
+    #[tokio::test]
+    async fn anonymous_public_shapes_route_native_only_when_activated() {
+        let activated = proxy_cutover_with_identity(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Marked {
+                body: "fallback",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Some(test_identity()),
+        );
+        for (method, uri) in [
+            (Method::POST, "/api/public/booking/acme/availability"),
+            (Method::POST, "/api/public/booking/%61cme/availability"),
+            (Method::GET, "/api/public/booking/acme/catalog"),
+            (
+                Method::POST,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            ),
+            (
+                Method::GET,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/presentation",
+            ),
+        ] {
+            let (status, body) =
+                call_cutover(activated.clone(), method, HOLDINGS[0].host, uri, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, "native", "{uri}");
+        }
+        for (method, uri) in [
+            (
+                Method::GET,
+                "/api/v1/holdings/acme/marketing/public-forms/form-1/submissions",
+            ),
+            (Method::POST, "/api/public/booking/bogus/availability"),
+            (Method::POST, "/api/public/booking/northstar/availability"),
+            (Method::POST, "/api/public/marketing/acme/form-1"),
+        ] {
+            let (status, body) =
+                call_cutover(activated.clone(), method, HOLDINGS[0].host, uri, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, "fallback", "{uri}");
+        }
+        let deactivated = recording_router(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let (status, body) = call_cutover(
+            deactivated,
+            Method::POST,
+            HOLDINGS[0].host,
+            "/api/public/booking/acme/availability",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "recorded");
     }
 }

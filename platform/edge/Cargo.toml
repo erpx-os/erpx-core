@@ -18,6 +18,7 @@ path = "src/main.rs"
 axum.workspace = true
 tokio.workspace = true
 url.workspace = true
+erpx-platform-shared-server = { workspace = true, features = ["edge-identity"] }
 
 [dev-dependencies]
 tower.workspace = true
