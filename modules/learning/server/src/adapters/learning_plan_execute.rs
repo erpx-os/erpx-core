@@ -1,12 +1,13 @@
 use crate::adapters::learning_http::{
     LearningPlanExecuteFuture, LearningPlanExecutePort, LearningPlanExecuteRequest,
+    LearningPlanScopeRequest,
 };
-use crate::adapters::native_plan_sql::plan_kind_compiled;
+use crate::adapters::native_plan_sql::{bind_count, plan_kind_compiled};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
-use sqlx::{Arguments, Column, Row, TypeInfo};
+use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 5000;
 
@@ -24,6 +25,10 @@ pub fn unavailable() -> BusinessError {
         "LEARNING_PLAN_EXECUTE_UNAVAILABLE",
         "The Learning plan execution is unavailable.",
     )
+}
+
+pub fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
 pub fn returns_rows(sql: &str) -> bool {
@@ -89,18 +94,115 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
     Ok(arguments)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanExecKind {
+    Read,
+    Guard,
+    Lock,
+    Write,
+}
+
+pub fn classify(kind: &str) -> Option<PlanExecKind> {
+    if kind.starts_with("learning_rd_") {
+        Some(PlanExecKind::Read)
+    } else if kind.starts_with("learning_guard_") {
+        Some(PlanExecKind::Guard)
+    } else if kind.starts_with("learning_lock_") {
+        Some(PlanExecKind::Lock)
+    } else if kind.starts_with("learning_wr_") {
+        Some(PlanExecKind::Write)
+    } else {
+        None
+    }
+}
+
+pub struct ExecPlan {
+    pub kind: PlanExecKind,
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+
+pub fn resolve_exec(kind: &str, values: &[Value]) -> Result<ExecPlan, BusinessError> {
+    let exec_kind = classify(kind).ok_or_else(invalid)?;
+    let (sql, bound) = plan_kind_compiled(kind, values).ok_or_else(invalid)?;
+    let head = sql.trim_start();
+    let sql = match exec_kind {
+        PlanExecKind::Read => {
+            if !returns_rows(&sql) {
+                return Err(invalid());
+            }
+            sql
+        }
+        PlanExecKind::Guard => {
+            if !head
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("exists"))
+            {
+                return Err(invalid());
+            }
+            format!("SELECT ({sql}) AS allowed")
+        }
+        PlanExecKind::Lock => {
+            if !head
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lock table"))
+            {
+                return Err(invalid());
+            }
+            sql
+        }
+        PlanExecKind::Write => {
+            if !head
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("update"))
+            {
+                return Err(invalid());
+            }
+            sql
+        }
+    };
+    Ok(ExecPlan {
+        kind: exec_kind,
+        sql,
+        values: bound,
+    })
+}
+
 pub fn resolve(kind: &str, values: &[Value]) -> Result<(String, Vec<Value>), BusinessError> {
-    if kind.starts_with("learning_lock_")
-        || kind.starts_with("learning_guard_")
-        || kind.starts_with("learning_wr_")
+    let plan = resolve_exec(kind, values)?;
+    if plan.kind != PlanExecKind::Read {
+        return Err(invalid());
+    }
+    Ok((plan.sql, plan.values))
+}
+
+pub fn resolve_scope(
+    surface: &str,
+    sql: &str,
+    values: &[Value],
+) -> Result<(String, Vec<Value>), BusinessError> {
+    if sql.chars().count() > 64_000
+        || sql.contains(';')
+        || !sql.starts_with("(NOT (")
+        || bind_count(sql) != values.len()
+        || !values.iter().all(|value| {
+            value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|text| text.chars().count() <= 512)
+        })
     {
         return Err(invalid());
     }
-    let (sql, bound) = plan_kind_compiled(kind, values).ok_or_else(invalid)?;
-    if !returns_rows(&sql) {
-        return Err(invalid());
-    }
-    Ok((sql, bound))
+    let wrapped = match surface {
+        "records" => format!("SELECT id FROM workspace_records WHERE {sql}"),
+        "staff" => format!("SELECT record_id AS id FROM staff_notifications WHERE {sql}"),
+        "inbox" => format!(
+            "SELECT e.source_id AS id FROM (SELECT record_id AS source_id,record_type AS source_type,company_id FROM staff_notifications) e WHERE {sql}"
+        ),
+        _ => return Err(invalid()),
+    };
+    Ok((wrapped, values.to_vec()))
 }
 
 fn cell(
@@ -181,14 +283,13 @@ pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> 
     Ok(Value::Object(object))
 }
 
-pub async fn execute_plan_statement(
+async fn fetch_rows(
     connection: &mut PgConnection,
-    kind: &str,
-    values: &[Value],
+    sql: &str,
+    bound: &[Value],
 ) -> Result<Value, BusinessError> {
-    let (sql, bound) = resolve(kind, values)?;
-    let arguments = bind_values(&bound)?;
-    let rows = sqlx::query_with(sqlx::AssertSqlSafe(pg_sql(&sql)), arguments)
+    let arguments = bind_values(bound)?;
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(pg_sql(sql)), arguments)
         .fetch_all(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
@@ -200,6 +301,61 @@ pub async fn execute_plan_statement(
         .map(row_to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Value::Array(rows))
+}
+
+pub async fn execute_plan_statement(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    let plan = resolve_exec(kind, values)?;
+    match plan.kind {
+        PlanExecKind::Read | PlanExecKind::Guard => {
+            fetch_rows(connection, &plan.sql, &plan.values).await
+        }
+        PlanExecKind::Lock => {
+            let arguments = bind_values(&plan.values)?;
+            let mut transaction = connection.begin().await.map_err(|_| unavailable())?;
+            sqlx::query_with(sqlx::AssertSqlSafe(pg_sql(&plan.sql)), arguments)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| unavailable())?;
+            transaction.commit().await.map_err(|_| unavailable())?;
+            Ok(serde_json::json!([{"locked": true}]))
+        }
+        PlanExecKind::Write => {
+            let arguments = bind_values(&plan.values)?;
+            let mut transaction = connection.begin().await.map_err(|_| unavailable())?;
+            let result = sqlx::query_with(sqlx::AssertSqlSafe(pg_sql(&plan.sql)), arguments)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| unavailable())?;
+            match result.rows_affected() {
+                1 => {
+                    transaction.commit().await.map_err(|_| unavailable())?;
+                    Ok(serde_json::json!([{"affected": 1}]))
+                }
+                0 => {
+                    let _ = transaction.rollback().await;
+                    Err(not_found())
+                }
+                _ => {
+                    let _ = transaction.rollback().await;
+                    Err(unavailable())
+                }
+            }
+        }
+    }
+}
+
+pub async fn execute_scope_statement(
+    connection: &mut PgConnection,
+    surface: &str,
+    sql: &str,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    let (wrapped, bound) = resolve_scope(surface, sql, values)?;
+    fetch_rows(connection, &wrapped, &bound).await
 }
 
 pub struct PgLearningPlanExecutor {
@@ -220,6 +376,22 @@ impl LearningPlanExecutePort for PgLearningPlanExecutor {
         Box::pin(async move {
             let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             execute_plan_statement(&mut connection, request.kind, request.values).await
+        })
+    }
+
+    fn execute_scope<'a>(
+        &'a self,
+        request: LearningPlanScopeRequest<'a>,
+    ) -> LearningPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+            execute_scope_statement(
+                &mut connection,
+                request.surface,
+                request.sql,
+                request.values,
+            )
+            .await
         })
     }
 }
@@ -320,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rejects_locks_writes_and_guards() {
+    fn resolve_stays_read_only_for_the_legacy_entry_point() {
         assert_eq!(
             resolve(LEARNING_LOCK_BENEFIT_ELIGIBILITY_SOURCES, &[])
                 .unwrap_err()
@@ -341,6 +513,96 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn resolve_exec_classifies_and_wraps_every_plan_kind() {
+        let lock = resolve_exec(LEARNING_LOCK_BENEFIT_ELIGIBILITY_SOURCES, &[]).unwrap();
+        assert_eq!(lock.kind, PlanExecKind::Lock);
+        assert!(lock.sql.starts_with("LOCK TABLE learning_courses"), "{}", lock.sql);
+        assert!(lock.values.is_empty());
+        let guard = resolve_exec(
+            LEARNING_GUARD_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+            &[json!("target-1"), json!("company-1"), json!(3)],
+        )
+        .unwrap();
+        assert_eq!(guard.kind, PlanExecKind::Guard);
+        assert_eq!(
+            guard.sql,
+            format!(
+                "SELECT ({}) AS allowed",
+                statement(LEARNING_GUARD_SENSITIVE_ATTACHMENT_COURSE_VERSION).unwrap()
+            )
+        );
+        assert_eq!(guard.values.len(), 3);
+        let write = resolve_exec(
+            LEARNING_WR_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+            &[json!("now"), json!("target-1"), json!(3)],
+        )
+        .unwrap();
+        assert_eq!(write.kind, PlanExecKind::Write);
+        assert!(write.sql.starts_with("UPDATE learning_courses SET"), "{}", write.sql);
+        assert_eq!(classify(LEARNING_RD_BENEFIT_ELIGIBILITY_WITNESS), Some(PlanExecKind::Read));
+        assert_eq!(classify("learning_unknown_thing"), None);
+        assert!(resolve_exec("learning_unknown_thing", &[]).is_err());
+        assert!(
+            resolve_exec(
+                LEARNING_GUARD_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+                &[json!("target-1"), json!("company-1")]
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_exec(
+                LEARNING_WR_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+                &[json!("now"), json!("target-1"), json!(-1)]
+            )
+            .is_err()
+        );
+        assert!(resolve_exec(LEARNING_LOCK_BENEFIT_ELIGIBILITY_SOURCES, &[json!("x")]).is_err());
+    }
+
+    #[test]
+    fn resolve_exec_counts_text_binds_in_unicode_scalars() {
+        let thai = "ก".repeat(1_000_000);
+        assert!(
+            resolve_exec(
+                LEARNING_GUARD_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+                &[json!(thai), json!("company-1"), json!(3)]
+            )
+            .is_ok()
+        );
+        let too_long = "😀".repeat(1_000_001);
+        assert!(
+            resolve_exec(
+                LEARNING_GUARD_SENSITIVE_ATTACHMENT_COURSE_VERSION,
+                &[json!(too_long), json!("company-1"), json!(3)]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_scope_wraps_each_surface_and_fails_closed() {
+        let fragment = "(NOT (EXISTS(SELECT 1 FROM t WHERE t.id=w.id)) OR EXISTS(SELECT 1 WHERE ?::text IS NULL)) AND (module_id<>'learning' OR TRUE)";
+        let values = [Value::Null];
+        let (records, bound) = resolve_scope("records", fragment, &values).unwrap();
+        assert_eq!(records, format!("SELECT id FROM workspace_records WHERE {fragment}"));
+        assert_eq!(bound, values);
+        let (staff, _) = resolve_scope("staff", fragment, &values).unwrap();
+        assert!(staff.starts_with("SELECT record_id AS id FROM staff_notifications WHERE "), "{staff}");
+        let (inbox, _) = resolve_scope("inbox", fragment, &values).unwrap();
+        assert!(inbox.starts_with("SELECT e.source_id AS id FROM (SELECT record_id AS source_id,record_type AS source_type,company_id FROM staff_notifications) e WHERE "), "{inbox}");
+        assert!(resolve_scope("unknown", fragment, &values).is_err());
+        assert!(resolve_scope("records", &format!("{fragment}; DROP TABLE workspace_records"), &values).is_err());
+        assert!(resolve_scope("records", fragment, &[]).is_err());
+        assert!(resolve_scope("records", "SELECT 1", &values).is_err());
+        assert!(resolve_scope("records", fragment, &[json!(7)]).is_err());
+        assert!(
+            resolve_scope("records", fragment, &[json!("x".repeat(513))]).is_err()
+        );
+        let wide = format!("(NOT ({}) OR TRUE)", "x".repeat(64_001));
+        assert!(resolve_scope("records", &wide, &values).is_err());
     }
 
     #[test]

@@ -2,6 +2,9 @@ use crate::adapters::native_talent_read_sql::{
     guard_condition, read_statement, witness_guard_condition,
 };
 use crate::adapters::native_talent_write_sql::write_statement;
+use crate::adapters::requisition_http::{
+    TalentPlanExecuteFuture, TalentPlanExecutePort, TalentPlanExecuteRequest,
+};
 use crate::domain::requisition::request_invalid;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -89,7 +92,7 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                 }
             }
             Value::String(text) => {
-                if text.chars().count() > MAX_TEXT {
+                if text.chars().count() > MAX_TEXT || text.contains('\u{0000}') {
                     return Err(invalid());
                 }
                 arguments.add(text.clone()).map_err(|_| invalid())?;
@@ -331,6 +334,18 @@ impl PgTalentPlanExecutor {
     }
 }
 
+impl TalentPlanExecutePort for PgTalentPlanExecutor {
+    fn execute_plan<'a>(
+        &'a self,
+        request: TalentPlanExecuteRequest<'a>,
+    ) -> TalentPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            self.execute(request.kind, request.values, request.guard, request.write)
+                .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +367,7 @@ mod tests {
         assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT + 1))]).is_err());
         assert!(bind_values(&[json!([1, 2])]).is_err());
         assert!(bind_values(&[json!({"a": 1})]).is_err());
+        assert!(bind_values(&[json!("a\u{0000}b")]).is_err());
     }
 
     #[test]
@@ -474,6 +490,57 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pg_plan_executor_port_re_resolves_kind_before_any_sql() {
+        let config =
+            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx:erpx@127.0.0.1:1/erpx",
+            )
+            .unwrap();
+        let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            Default::default(),
+        )
+        .unwrap();
+        let executor = PgTalentPlanExecutor::new(pool);
+        for (kind, values, guard, write) in [
+            (
+                "SELECT * FROM talent_offers",
+                vec![json!("app-1")],
+                false,
+                false,
+            ),
+            (
+                "talent_rd_offers_missing",
+                vec![json!("app-1")],
+                false,
+                false,
+            ),
+            ("talent_rd_offers", vec![], false, false),
+            (
+                "talent_write_attachment_version_offer",
+                vec![json!(1), json!("offer-1"), json!(1)],
+                true,
+                true,
+            ),
+        ] {
+            let error = executor
+                .execute_plan(TalentPlanExecuteRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap::new(),
+                    kind,
+                    values: &values,
+                    sql: "SELECT forged",
+                    guard,
+                    write,
+                })
+                .await
+                .expect_err("forged plan must fail closed before execution");
+            assert_eq!(error.code, "TALENT_REQUISITION_INVALID", "{kind}");
+        }
+    }
+
     #[test]
     fn lock_and_row_classification_separates_effects_from_reads() {
         let lock = read_statement("talent_rd_owner_source_locks").expect("lock read");
@@ -487,5 +554,101 @@ mod tests {
         assert!(!returns_rows(write.sql));
         let receipt = write_statement("talent_write_hire_consumption_receipt").expect("write");
         assert!(!returns_rows(receipt.sql));
+    }
+
+    #[test]
+    fn every_registered_kind_resolves_with_exact_arity() {
+        use crate::adapters::native_talent_read_sql::{
+            all_guards, all_read_statements, all_witness_guards,
+        };
+        let statements = all_read_statements();
+        assert_eq!(statements.len(), 91);
+        for statement in statements {
+            let values = vec![Value::Null; statement.bind_count];
+            let resolved = resolve_plan(statement.kind, &values, false, false)
+                .unwrap_or_else(|_| panic!("{} must resolve", statement.kind));
+            assert_eq!(resolved.sql, statement.sql, "{}", statement.kind);
+            assert_eq!(
+                statement.sql.matches('?').count(),
+                statement.bind_count,
+                "{}",
+                statement.kind
+            );
+            assert_eq!(
+                pg_sql(&resolved.sql).matches('$').count(),
+                statement.bind_count,
+                "{}",
+                statement.kind
+            );
+            if statement.bind_count > 0 {
+                assert!(
+                    resolve_plan(
+                        statement.kind,
+                        &values[..values.len() - 1],
+                        false,
+                        false
+                    )
+                    .is_err(),
+                    "{} must reject short binds",
+                    statement.kind
+                );
+            }
+        }
+        let guards = all_guards();
+        assert_eq!(guards.len(), 5);
+        for guard in guards {
+            let values = vec![Value::Null; guard.bind_count];
+            let resolved = resolve_plan(guard.kind, &values, true, false)
+                .unwrap_or_else(|_| panic!("{} must resolve", guard.kind));
+            assert_eq!(resolved.sql, guard.condition, "{}", guard.kind);
+            assert_eq!(
+                pg_sql(&resolved.sql).matches('$').count(),
+                guard.bind_count,
+                "{}",
+                guard.kind
+            );
+            assert!(
+                resolve_plan(guard.kind, &values, true, true).is_err(),
+                "{} must reject the write branch",
+                guard.kind
+            );
+        }
+        let witnesses = all_witness_guards();
+        assert_eq!(witnesses.len(), 12);
+        for (guard_kind, read_kind) in witnesses {
+            let statement = read_statement(read_kind).expect("witness image read");
+            let values = vec![Value::Null; statement.bind_count + 1];
+            let resolved = resolve_plan(guard_kind, &values, true, false)
+                .unwrap_or_else(|_| panic!("{guard_kind} must resolve"));
+            assert_eq!(resolved.sql, format!("({})=?", statement.sql), "{guard_kind}");
+            assert_eq!(resolved.binds.len(), statement.bind_count + 1, "{guard_kind}");
+            assert!(
+                resolve_plan(guard_kind, &values[..values.len() - 1], true, false).is_err(),
+                "{guard_kind} must reject short binds"
+            );
+            assert!(
+                resolve_plan(read_kind, &values, true, false).is_err(),
+                "{read_kind} must not resolve as a guard"
+            );
+        }
+        for kind in [
+            "talent_write_attachment_version_candidate",
+            "talent_write_attachment_version_offer",
+            "talent_write_hire_consumption_receipt",
+        ] {
+            let statement = write_statement(kind).expect("registered write");
+            let values = vec![Value::Null; statement.bind_count];
+            let resolved = resolve_plan(kind, &values, false, true)
+                .unwrap_or_else(|_| panic!("{kind} must resolve"));
+            assert_eq!(resolved.sql, statement.sql, "{kind}");
+            assert!(
+                resolve_plan(kind, &values, false, false).is_err(),
+                "{kind} must reject the read branch"
+            );
+            assert!(
+                resolve_plan(kind, &values, true, true).is_err(),
+                "{kind} must reject the guard branch"
+            );
+        }
     }
 }

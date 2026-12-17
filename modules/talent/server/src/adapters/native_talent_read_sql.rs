@@ -1438,6 +1438,18 @@ pub fn witness_guard_condition(kind: &str) -> Option<(String, usize)> {
     Some((format!("({})=?", statement.sql), statement.bind_count + 1))
 }
 
+pub(crate) fn all_read_statements() -> &'static [NativeTalentReadStatement] {
+    STATEMENTS
+}
+
+pub(crate) fn all_guards() -> &'static [NativeTalentGuard] {
+    GUARDS
+}
+
+pub(crate) fn all_witness_guards() -> &'static [(&'static str, &'static str)] {
+    WITNESS_GUARDS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

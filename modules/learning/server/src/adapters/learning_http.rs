@@ -5,7 +5,7 @@
 //! session resolution, selected Company/branch/department scope, purchase
 //! admission and the serializable owner unit remain composition
 //! responsibilities behind [`LearningHttpBackend`].
-use super::learning_plan_execute::{MAX_ROWS, returns_rows, unavailable};
+use super::learning_plan_execute::{MAX_ROWS, unavailable};
 use super::native_lane_31::{
     CompletionBreakdown, LearningMetricProjection, LearningMetricSourceSelection, OverdueBreakdown,
 };
@@ -239,11 +239,27 @@ pub struct LearningPlanExecuteRequest<'a> {
     pub values: &'a [Value],
 }
 
+pub struct LearningPlanScopeRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub surface: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+}
+
 pub trait LearningPlanExecutePort: Send + Sync {
     fn execute_plan<'a>(
         &'a self,
         request: LearningPlanExecuteRequest<'a>,
     ) -> LearningPlanExecuteFuture<'a>;
+
+    fn execute_scope<'a>(
+        &'a self,
+        _request: LearningPlanScopeRequest<'a>,
+    ) -> LearningPlanExecuteFuture<'a> {
+        Box::pin(async move { Err(unavailable()) })
+    }
 }
 
 pub struct LearningHttpTarget {
@@ -715,6 +731,20 @@ async fn read_executive_metric(
     }
 }
 
+fn executed_rows(data: Value, rows: Value) -> Result<Value, BusinessError> {
+    let valid = rows
+        .as_array()
+        .is_some_and(|items| items.len() <= MAX_ROWS && items.iter().all(Value::is_object));
+    if !valid {
+        return Err(unavailable());
+    }
+    let mut data = data;
+    if let Value::Object(object) = &mut data {
+        object.insert("rows".to_owned(), rows);
+    }
+    Ok(data)
+}
+
 async fn planned_with_rows(
     state: &LearningHttpState,
     target: &LearningHttpTarget,
@@ -726,19 +756,34 @@ async fn planned_with_rows(
         return Ok(data);
     };
     let parsed: Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    if let Some(scope) = parsed.get("sourceScope") {
+        let surface = scope
+            .get("surface")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let sql = data["statements"][0]["sql"]
+            .as_str()
+            .ok_or_else(unavailable)?
+            .to_owned();
+        let values = data["statements"][0]["values"]
+            .as_array()
+            .cloned()
+            .ok_or_else(unavailable)?;
+        let rows = executor
+            .execute_scope(LearningPlanScopeRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers,
+                surface,
+                sql: &sql,
+                values: &values,
+            })
+            .await?;
+        return executed_rows(data, rows);
+    }
     let Some(kind) = parsed.get("kind").and_then(Value::as_str) else {
         return Ok(data);
     };
-    if kind.starts_with("learning_lock_")
-        || kind.starts_with("learning_guard_")
-        || kind.starts_with("learning_wr_")
-    {
-        return Ok(data);
-    }
-    let sql = data["statements"][0]["sql"].as_str().unwrap_or_default();
-    if !returns_rows(sql) {
-        return Ok(data);
-    }
     let values = parsed
         .get("values")
         .and_then(Value::as_array)
@@ -753,17 +798,7 @@ async fn planned_with_rows(
             values: &values,
         })
         .await?;
-    let valid = rows
-        .as_array()
-        .is_some_and(|items| items.len() <= MAX_ROWS && items.iter().all(Value::is_object));
-    if !valid {
-        return Err(unavailable());
-    }
-    let mut data = data;
-    if let Value::Object(object) = &mut data {
-        object.insert("rows".to_owned(), rows);
-    }
-    Ok(data)
+    executed_rows(data, rows)
 }
 
 async fn plan_read(
@@ -1272,12 +1307,6 @@ fn exact_command(body: &Value, key: String) -> Result<LearningHttpCommand, Busin
                         .ok_or_else(malformed)?,
                     Some(_) => return Err(malformed()),
                 };
-                if action == AssignmentAction::Complete && !attachments.is_empty() {
-                    return Err(BusinessError::invalid(
-                        "LEARNING_ATTACHMENTS_UNAVAILABLE",
-                        "Native Learning completion does not yet bind private attachments.",
-                    ));
-                }
                 let base = AssignmentChange {
                     action,
                     expected_version: route_integer(
@@ -1290,7 +1319,7 @@ fn exact_command(body: &Value, key: String) -> Result<LearningHttpCommand, Busin
                     evidence: None,
                     certificate_valid_from: None,
                     certificate_expires_on: None,
-                    attachment_set_ids: Vec::new(),
+                    attachment_set_ids: attachments,
                 };
                 let input = if action == AssignmentAction::Complete {
                     AssignmentChange {
@@ -1738,11 +1767,11 @@ mod tests {
         assert!(reply["statements"][0]["sql"].as_str().expect("sql").ends_with("AND FALSE))"));
         let inner = "x".repeat(30_000);
         let eng_long = format!("(SELECT (FALSE OR ({inner})) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)");
-        assert!(eng_long.len() <= 32768);
+        assert!(eng_long.chars().count() <= 32768);
         let reply = plan_read_body(&plan_scope_body("inbox", &eng_long)).expect("max scheduled plans");
         let sql = reply["statements"][0]["sql"].as_str().expect("sql");
         assert!(sql.contains(&eng_long));
-        assert!(sql.len() <= 64_000);
+        assert!(sql.chars().count() <= 64_000);
     }
 
     struct StubBackend;
@@ -1778,6 +1807,28 @@ mod tests {
                     request.host,
                     request.holding_slug,
                     request.kind,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(self.rows.clone().unwrap_or(Value::Null))
+            })
+        }
+
+        fn execute_scope<'a>(
+            &'a self,
+            request: LearningPlanScopeRequest<'a>,
+        ) -> LearningPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "scope:{}:{}:{}",
+                    request.host,
+                    request.surface,
                     serde_json::to_string(request.values).unwrap()
                 ));
                 if self.deny {
@@ -1894,13 +1945,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn locks_guards_writes_and_source_scope_stay_planned() {
-        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
+    async fn locks_guards_writes_and_source_scope_execute_with_rows() {
+        let rows = serde_json::json!([{"id": "x"}]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
         let state = plan_state(Some(probe));
         for body in [
             r#"{"kind":"learning_lock_benefit_eligibility_sources","values":[]}"#,
             r#"{"kind":"learning_guard_sensitive_attachment_course_version","values":["target-1","company-1",3]}"#,
-            r#"{"kind":"learning_wr_sensitive_attachment_course_version","values":["now","target-1",3]}"#,
+            r#"{"kind":"learning_wr_sensitive_attachment_course_version","values":[42,"target-1",3]}"#,
         ] {
             let (status, payload) = planned_with(
                 state.clone(),
@@ -1908,9 +1960,9 @@ mod tests {
                 post_plan("acme.example.test", body),
             )
             .await;
-            assert_eq!(status, 200, "{body}");
+            assert_eq!(status, 200, "{body}: {payload}");
             assert!(payload["data"]["statements"][0]["sql"].is_string(), "{body}");
-            assert!(payload["data"].get("rows").is_none(), "{body}");
+            assert_eq!(payload["data"]["rows"], rows, "{body}");
         }
         let scope_body = String::from_utf8(plan_scope_body("staff", "TRUE")).unwrap();
         let (status, payload) = planned_with(
@@ -1919,10 +1971,56 @@ mod tests {
             post_plan("acme.example.test", &scope_body),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 200, "{payload}");
         assert!(payload["data"]["statements"][0]["sql"].is_string());
-        assert!(payload["data"].get("rows").is_none());
-        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(payload["data"]["rows"], rows);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[0].contains("learning_lock_benefit_eligibility_sources"), "{seen:?}");
+        assert!(seen[1].contains("learning_guard_sensitive_attachment_course_version"), "{seen:?}");
+        assert!(seen[2].contains("learning_wr_sensitive_attachment_course_version"), "{seen:?}");
+        assert!(seen[3].starts_with("scope:acme.example.test:staff:"), "{seen:?}");
+    }
+
+    #[test]
+    fn exact_command_carries_attachment_ids_into_complete_and_waive() {
+        let complete = exact_command(
+            &serde_json::json!({
+                "id": "learning-assignment-1",
+                "action": "complete",
+                "expectedVersion": 2,
+                "reason": "Course and assessment completed",
+                "attendance": "attended",
+                "scoreBps": 9500,
+                "evidence": "Provider result and practical check",
+                "attachmentSetIds": ["learning-file-set-1", "learning-file-set-2"]
+            }),
+            "learning-inline-pin-1".to_owned(),
+        )
+        .unwrap();
+        match complete {
+            LearningHttpCommand::ChangeAssignment { input, .. } => {
+                assert_eq!(input.attachment_set_ids, ["learning-file-set-1", "learning-file-set-2"]);
+            }
+            other => panic!("expected assignment change, got {other:?}"),
+        }
+        let waive = exact_command(
+            &serde_json::json!({
+                "id": "learning-assignment-1",
+                "action": "waive",
+                "expectedVersion": 2,
+                "reason": "Equivalent external certification verified",
+                "attachmentSetIds": ["learning-file-set-1"]
+            }),
+            "learning-inline-pin-1".to_owned(),
+        )
+        .unwrap();
+        match waive {
+            LearningHttpCommand::ChangeAssignment { input, .. } => {
+                assert_eq!(input.attachment_set_ids, ["learning-file-set-1"]);
+            }
+            other => panic!("expected assignment change, got {other:?}"),
+        }
     }
 
     #[tokio::test]

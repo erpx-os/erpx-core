@@ -10,6 +10,7 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, post, routing::get, serde_json,
 };
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,6 +70,27 @@ pub struct TalentRequisitionPlanRequest<'a> {
     pub write: bool,
 }
 
+pub type TalentPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, BusinessError>> + Send + 'a>>;
+
+pub struct TalentPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub sql: &'a str,
+    pub guard: bool,
+    pub write: bool,
+}
+
+pub trait TalentPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: TalentPlanExecuteRequest<'a>,
+    ) -> TalentPlanExecuteFuture<'a>;
+}
+
 /// Composition-owned Account session, scope and owner-unit adapter. The router
 /// never mints a session, actor, Company, permission or purchase.
 pub trait TalentRequisitionHttpBackend: Send + Sync {
@@ -96,6 +118,7 @@ pub struct TalentRequisitionHttpTarget {
 
 struct TalentRequisitionHttpState {
     targets: BTreeMap<(String, String), TalentRequisitionHttpTarget>,
+    plan_executors: BTreeMap<(String, String), Arc<dyn TalentPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -116,6 +139,29 @@ fn plan_unavailable() -> BusinessError {
         "TALENT_COMMAND_PLAN_UNAVAILABLE",
         "The Talent command plan execution is unavailable.",
     )
+}
+fn executed_data(executed: Value) -> Result<Value, BusinessError> {
+    let object = executed.as_object().ok_or_else(plan_unavailable)?;
+    let rows = object.get("rows");
+    let affected = object.get("affected");
+    if rows.is_some() == affected.is_some() {
+        return Err(plan_unavailable());
+    }
+    if let Some(rows) = rows {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= crate::adapters::plan_execute::MAX_ROWS
+                && items.iter().all(Value::is_object)
+        });
+        if !valid {
+            return Err(plan_unavailable());
+        }
+    }
+    if let Some(affected) = affected
+        && !(affected.is_i64() || affected.is_u64())
+    {
+        return Err(plan_unavailable());
+    }
+    Ok(executed)
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
@@ -246,8 +292,9 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     Ok(value.to_owned())
 }
 
-pub fn talent_requisition_http_router(
+fn build_router(
     targets: Vec<TalentRequisitionHttpTarget>,
+    executors: Vec<((String, String), Arc<dyn TalentPlanExecutePort>)>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -257,6 +304,16 @@ pub fn talent_requisition_http_router(
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
+        {
+            return Err(configuration_invalid());
+        }
+    }
+    let mut plan_executors = BTreeMap::new();
+    for (key, executor) in executors {
+        if key.0.is_empty()
+            || !valid_slug(&key.1)
+            || !configured.contains_key(&key)
+            || plan_executors.insert(key, executor).is_some()
         {
             return Err(configuration_invalid());
         }
@@ -276,7 +333,36 @@ pub fn talent_requisition_http_router(
         )
         .with_state(Arc::new(TalentRequisitionHttpState {
             targets: configured,
+            plan_executors,
         })))
+}
+
+pub fn talent_requisition_http_router(
+    targets: Vec<TalentRequisitionHttpTarget>,
+) -> Result<Router, BusinessError> {
+    build_router(targets, Vec::new())
+}
+
+pub fn talent_requisition_http_router_with_plan_executors(
+    targets: Vec<TalentRequisitionHttpTarget>,
+    executors: Vec<((String, String), Arc<dyn TalentPlanExecutePort>)>,
+) -> Result<Router, BusinessError> {
+    build_router(targets, executors)
+}
+
+pub fn talent_requisition_http_router_for_holdings(
+    targets: Vec<(TalentRequisitionHttpTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let mut executors: Vec<((String, String), Arc<dyn TalentPlanExecutePort>)> = Vec::new();
+    let mut plain = Vec::new();
+    for (target, pool) in targets {
+        executors.push((
+            (target.host.clone(), target.holding_slug.clone()),
+            Arc::new(crate::adapters::plan_execute::PgTalentPlanExecutor::new(pool)),
+        ));
+        plain.push(target);
+    }
+    build_router(plain, executors)
 }
 
 /// One owner plan request. `kind` is an owner allow-listed discriminator;
@@ -335,6 +421,33 @@ async fn plan_read(
         };
         if command.values.len() != binds {
             return Err(malformed());
+        }
+        let executor_key = (target.host.clone(), target.holding_slug.clone());
+        if let Some(executor) = state.plan_executors.get(&executor_key) {
+            let executed = executor
+                .execute_plan(TalentPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: &command.kind,
+                    values: &command.values,
+                    sql: &sql,
+                    guard: command.guard,
+                    write: command.write,
+                })
+                .await?;
+            let executed = executed_data(executed)?;
+            let mut data =
+                serde_json::json!({"statements": [{"sql": sql, "values": command.values}]});
+            if let Value::Object(fields) = executed
+                && let Some(map) = data.as_object_mut()
+            {
+                map.extend(fields);
+            }
+            return Ok(TalentRequisitionHttpResponse {
+                data,
+                context: serde_json::json!({}),
+            });
         }
         target
             .backend
@@ -656,6 +769,282 @@ mod tests {
         }
         server.abort();
         assert!(seen.lock().unwrap().is_none());
+    }
+
+    type ExecutorSeen =
+        Arc<Mutex<Vec<(String, String, String, Vec<Value>, String, bool, bool)>>>;
+
+    struct ExecutorProbe {
+        seen: ExecutorSeen,
+        result: Value,
+        deny: bool,
+    }
+
+    impl TalentPlanExecutePort for ExecutorProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: TalentPlanExecuteRequest<'a>,
+        ) -> TalentPlanExecuteFuture<'a> {
+            self.seen.lock().unwrap().push((
+                request.host.to_owned(),
+                request.holding_slug.to_owned(),
+                request.kind.to_owned(),
+                request.values.to_vec(),
+                request.sql.to_owned(),
+                request.guard,
+                request.write,
+            ));
+            let result = if request.write {
+                json!({"affected": 1})
+            } else {
+                self.result.clone()
+            };
+            let deny = self.deny;
+            Box::pin(async move {
+                if deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(result)
+            })
+        }
+    }
+
+    fn executor_router(
+        result: Value,
+        deny: bool,
+    ) -> (Router, ExecutorSeen) {
+        let seen: ExecutorSeen = Arc::new(Mutex::new(Vec::new()));
+        let executor = ExecutorProbe {
+            seen: seen.clone(),
+            result,
+            deny,
+        };
+        let router = talent_requisition_http_router_with_plan_executors(
+            vec![target(Arc::new(Noop))],
+            vec![(
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                Arc::new(executor),
+            )],
+        )
+        .unwrap();
+        (router, seen)
+    }
+
+    #[tokio::test]
+    async fn plan_executor_executes_read_with_full_payload() {
+        let (router, seen) =
+            executor_router(json!({"rows": [{"id": "app-1"}]}), false);
+        let (port, server) = serve_router(router).await;
+        let body = r#"{"kind":"talent_rd_offers","values":["app-1"]}"#;
+        let (status, reply) = http(port, post(body, "acme.example.test")).await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(reply["data"]["rows"][0]["id"], "app-1");
+        assert_eq!(
+            reply["data"]["statements"][0]["sql"],
+            "SELECT * FROM talent_offers WHERE application_id=?"
+        );
+        assert_eq!(reply["data"]["statements"][0]["values"], json!(["app-1"]));
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "acme.example.test");
+        assert_eq!(recorded[0].1, "acme");
+        assert_eq!(recorded[0].2, "talent_rd_offers");
+        assert_eq!(recorded[0].3, vec![json!("app-1")]);
+        assert_eq!(
+            recorded[0].4, "SELECT * FROM talent_offers WHERE application_id=?"
+        );
+        assert!(!recorded[0].5 && !recorded[0].6);
+    }
+
+    #[tokio::test]
+    async fn plan_executor_executes_guard_witness_lock_and_write_payloads() {
+        let (router, seen) = executor_router(
+            json!({"rows": [{"allowed": true}]}),
+            false,
+        );
+        let (port, server) = serve_router(router).await;
+        for (body, want_write) in [
+            (
+                r#"{"kind":"talent_gd_hire_not_consumed","values":["handoff-1"],"guard":true}"#,
+                false,
+            ),
+            (
+                r#"{"kind":"talent_gd_candidate_source_image","values":["cand-1","company-1","witness"],"guard":true}"#,
+                false,
+            ),
+            (
+                r#"{"kind":"talent_rd_owner_source_locks","values":[]}"#,
+                false,
+            ),
+            (
+                r#"{"kind":"talent_write_attachment_version_candidate","values":[1,"cand-1",1],"write":true}"#,
+                true,
+            ),
+            (
+                r#"{"kind":"talent_write_hire_consumption_receipt","values":["r1","h1","co1","p1","e1","c1",1,1,"digest","purpose","actor-1","cmd-1",1],"write":true}"#,
+                true,
+            ),
+        ] {
+            let (status, reply) = http(port, post(body, "acme.example.test")).await;
+            assert_eq!(status, 200, "{body}: {reply}");
+            if want_write {
+                assert_eq!(reply["data"]["affected"], 1, "{body}");
+            } else {
+                assert!(reply["data"]["rows"].is_array(), "{body}: {reply}");
+            }
+            assert_eq!(
+                reply["data"]["statements"][0]["values"].as_array().map(|v| v.len()),
+                seen.lock()
+                    .unwrap()
+                    .last()
+                    .map(|entry| entry.3.len()),
+                "{body}"
+            );
+        }
+        server.abort();
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 5);
+        assert!(recorded[0].4.starts_with("NOT EXISTS") && recorded[0].5);
+        assert!(
+            recorded[1].4.starts_with("(SELECT ")
+                && recorded[1].4.ends_with(")=?")
+                && recorded[1].5
+                && recorded[1].3.len() == 3
+        );
+        assert!(recorded[2].4.starts_with("LOCK TABLE") && !recorded[2].5 && !recorded[2].6);
+        assert!(
+            recorded[3].4.starts_with("UPDATE talent_candidates")
+                && recorded[3].6
+                && !recorded[3].5
+        );
+        assert!(
+            recorded[4].4.starts_with("INSERT INTO talent_hire_consumption_receipts")
+                && recorded[4].6
+                && recorded[4].3.len() == 13
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_executor_rejects_before_execution_and_preserves_not_found() {
+        let (router, seen) =
+            executor_router(json!({"rows": [{"id": "app-1"}]}), false);
+        let (port, server) = serve_router(router).await;
+        for (body, host, want) in [
+            (
+                r#"{"kind":"SELECT * FROM talent_offers","values":[]}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_rd_offers","values":[]}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_gd_hire_not_consumed","values":["h"],"guard":true,"write":true}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_write_attachment_version_offer","values":[1,"offer-1"],"write":true}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_rd_offers","values":["app-1"]}"#,
+                "other.example.test",
+                404,
+            ),
+        ] {
+            let (status, _) = http(port, post(body, host)).await;
+            assert_eq!(status, want, "{body} {host}");
+        }
+        server.abort();
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_executor_denial_and_invalid_shapes_fail_closed() {
+        let body = r#"{"kind":"talent_rd_offers","values":["app-1"]}"#;
+        let (router, seen) = executor_router(json!({"rows": []}), true);
+        let (port, server) = serve_router(router).await;
+        let (status, reply) = http(port, post(body, "acme.example.test")).await;
+        assert_eq!(status, 403);
+        assert_eq!(reply["error"]["code"], "PLAN_DENIED");
+        assert!(reply["data"].get("rows").is_none());
+        server.abort();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        for result in [
+            json!({"rows": [1, 2]}),
+            json!({"rows": [], "affected": 1}),
+            json!({}),
+            json!({"affected": "one"}),
+            json!({"affected": 1.5}),
+            json!({"rows": vec![json!({"id": 1}); crate::adapters::plan_execute::MAX_ROWS + 1]}),
+        ] {
+            let (router, _) = executor_router(result.clone(), false);
+            let (port, server) = serve_router(router).await;
+            let (status, reply) = http(port, post(body, "acme.example.test")).await;
+            server.abort();
+            assert_eq!(status, 503, "{result}");
+            assert_eq!(reply["error"]["code"], "TALENT_COMMAND_PLAN_UNAVAILABLE");
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_executor_configuration_is_exact_and_pool_router_builds() {
+        let executor: Arc<dyn TalentPlanExecutePort> = Arc::new(ExecutorProbe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            result: json!({"rows": []}),
+            deny: false,
+        });
+        assert!(talent_requisition_http_router_with_plan_executors(
+            vec![target(Arc::new(Noop))],
+            vec![(
+                ("other.example.test".to_owned(), "acme".to_owned()),
+                executor.clone(),
+            )],
+        )
+        .is_err());
+        assert!(talent_requisition_http_router_with_plan_executors(
+            vec![target(Arc::new(Noop))],
+            vec![
+                (
+                    ("acme.example.test".to_owned(), "acme".to_owned()),
+                    executor.clone(),
+                ),
+                (
+                    ("acme.example.test".to_owned(), "acme".to_owned()),
+                    executor,
+                ),
+            ],
+        )
+        .is_err());
+        let config =
+            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx:erpx@127.0.0.1:1/erpx",
+            )
+            .unwrap();
+        let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(talent_requisition_http_router_for_holdings(vec![(
+            target(Arc::new(Noop)),
+            pool.clone(),
+        )])
+        .is_ok());
+        assert!(talent_requisition_http_router_for_holdings(vec![
+            (target(Arc::new(Noop)), pool.clone()),
+            (target(Arc::new(Noop)), pool),
+        ])
+        .is_err());
     }
 
     #[tokio::test]

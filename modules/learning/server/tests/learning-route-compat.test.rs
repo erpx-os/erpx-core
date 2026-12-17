@@ -356,8 +356,15 @@ async fn exact_post_fails_closed_without_key_origin_or_valid_shape() {
     .await;
     assert_eq!(status, 422, "{body}");
 
-    // Completion still refuses private attachment binding at this ingress,
-    // mirroring the retained Next bridge; nothing reaches the backend.
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn exact_post_carries_attachment_ids_on_complete_and_waive() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+    let origin = format!("https://{HOST}");
+
     let (status, body, _) = http(
         addr,
         post(
@@ -369,10 +376,28 @@ async fn exact_post_fails_closed_without_key_origin_or_valid_shape() {
         ),
     )
     .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(body["error"]["code"], "LEARNING_ATTACHMENTS_UNAVAILABLE");
+    assert_eq!(status, 200, "{body}");
 
-    assert!(seen.lock().unwrap().is_empty());
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"id":"learning-assignment-1","action":"waive","expectedVersion":2,"reason":"Equivalent external certification verified","attachmentSetIds":["learning-file-set-1","learning-file-set-2"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [
+            "assignment-change|learning-assignment-1|learning-exact-command-1|complete|2|Some(Attended)|Some(9500)|Some(\"Provider result and practical check\")|-|1",
+            "assignment-change|learning-assignment-1|learning-exact-command-1|waive|2|None|None|None|-|2"
+        ]
+    );
 }
 
 #[tokio::test]
