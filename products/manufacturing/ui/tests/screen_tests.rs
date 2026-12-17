@@ -4,12 +4,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
-    Fut, HttpManufacturingPort, ManufacturingError, ManufacturingPort, Recommendation,
-    RecommendationPage, Scenario, ScenarioPage, Spec, SpecPage,
+    CalculateScenario, CreateSpec, Fut, HttpManufacturingPort, ManufacturingError,
+    ManufacturingPort, OrderEvent, OrderEventPage, Recommendation, RecommendationPage, Scenario,
+    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
-    Pick, error_line, find_scenario, find_spec, pick_scenario, pick_spec, qty, retryable,
-    scenario_rows, spec_rows,
+    Pick, approved_specs, can_cancel, can_cancel_order, can_scrap_order, date_ok, draft_calculate,
+    draft_spec, error_line, find_scenario, find_spec, order_current, order_event_rows, pick_scenario,
+    pick_spec, proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, retryable,
+    review_actions, scenario_rows, scenario_totals, spec_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -77,7 +80,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, reply_body)) => Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -891,4 +900,407 @@ fn http_record_reads_reject_mismatched_or_wrong_count_records() {
         err,
         ManufacturingError::Unavailable("recommendation scenario mismatch".to_owned())
     );
+}
+
+#[test]
+fn draft_spec_validates_and_builds_command() {
+    let good = draft_spec(
+        "Widget A", "bom", "prod1", "12.5", "9500", "prod2", "2.25", "", "", "", "", "",
+    )
+    .expect("valid spec draft");
+    assert_eq!(good.name, "Widget A");
+    assert_eq!(good.mode, "bom");
+    assert_eq!(good.output_product_id, "prod1");
+    assert_eq!(good.batch_quantity, "12.5");
+    assert_eq!(good.expected_yield_bps, 9500);
+    assert_eq!(good.lines.len(), 1);
+    assert_eq!(good.lines[0].product_id, "prod2");
+    assert_eq!(good.lines[0].quantity, "2.25");
+    assert_eq!(good.lines[0].substitution_group, None);
+    assert!(good.operations.is_empty());
+    let with_op = draft_spec(
+        "Widget A", "formula", "prod1", "10", "10000", "prod2", "1", "alt", "res1", "Mix",
+        "15", "30",
+    )
+    .expect("valid spec draft with operation");
+    assert_eq!(with_op.operations.len(), 1);
+    assert_eq!(with_op.operations[0].resource_id, "res1");
+    assert_eq!(with_op.operations[0].setup_minutes, 15);
+    assert_eq!(with_op.operations[0].run_minutes_per_batch, 30);
+    assert_eq!(with_op.lines[0].substitution_group.as_deref(), Some("alt"));
+    let cases: Vec<[&str; 12]> = vec![
+        ["A", "bom", "prod1", "10", "9500", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "other", "prod1", "10", "9500", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "", "10", "9500", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "0", "9500", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10.0001", "9500", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "0", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "20001", "prod2", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "9500", "prod1", "1", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "9500", "prod2", "x", "", "", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "9500", "prod2", "1", "", "res1", "", "", ""],
+        ["Widget", "bom", "prod1", "10", "9500", "prod2", "1", "", "res1", "Mix", "-1", "30"],
+        ["Widget", "bom", "prod1", "10", "9500", "prod2", "1", "", "res1", "Mix", "0", "0"],
+    ];
+    for case in cases {
+        assert!(
+            draft_spec(
+                case[0], case[1], case[2], case[3], case[4], case[5], case[6], case[7], case[8],
+                case[9], case[10], case[11],
+            )
+            .is_err(),
+            "draft must fail for {case:?}"
+        );
+    }
+}
+
+#[test]
+fn draft_calculate_validates_dates_quantities_and_capacity() {
+    let good = draft_calculate("wh1", "spec1", 3, "25.5", "2026-09-01", "2026-08-01", "480")
+        .expect("valid calculate draft");
+    assert_eq!(good.warehouse_id, "wh1");
+    assert_eq!(good.specification_id, "spec1");
+    assert_eq!(good.specification_version, 3);
+    assert_eq!(good.demand_quantity, "25.5");
+    assert_eq!(good.due_date, "2026-09-01");
+    assert_eq!(good.start_date.as_deref(), Some("2026-08-01"));
+    assert_eq!(good.capacity_minutes, 480);
+    let minimal = draft_calculate("wh1", "spec1", 1, "1", "2024-02-29", "", "")
+        .expect("leap day and empty optionals must pass");
+    assert_eq!(minimal.capacity_minutes, 0);
+    assert_eq!(minimal.start_date, None);
+    assert!(date_ok("2024-02-29"));
+    assert!(!date_ok("2026-02-29"));
+    assert!(!date_ok("2026-13-01"));
+    assert!(!date_ok("01-09-2026"));
+    assert!(qty_text_ok("0.001"));
+    assert!(!qty_text_ok("0"));
+    assert!(!qty_text_ok("1.0001"));
+    assert!(!qty_text_ok("-1"));
+    assert!(reason_ok("ok reason"));
+    assert!(!reason_ok("ab"));
+    let bad: Vec<(&str, &str, i64, &str, &str, &str, &str)> = vec![
+        ("", "spec1", 3, "10", "2026-09-01", "", ""),
+        ("wh1", "", 3, "10", "2026-09-01", "", ""),
+        ("wh1", "spec1", 0, "10", "2026-09-01", "", ""),
+        ("wh1", "spec1", 3, "0", "2026-09-01", "", ""),
+        ("wh1", "spec1", 3, "10", "2026-02-30", "", ""),
+        ("wh1", "spec1", 3, "10", "2026-09-01", "2026-09-02", ""),
+        ("wh1", "spec1", 3, "10", "2026-09-01", "", "-5"),
+        ("wh1", "spec1", 3, "10", "2026-09-01", "", "x"),
+    ];
+    for case in bad {
+        assert!(
+            draft_calculate(
+                case.0, case.1, case.2, case.3, case.4, case.5, case.6,
+            )
+            .is_err(),
+            "calculate draft must fail for {case:?}"
+        );
+    }
+}
+
+#[test]
+fn state_gating_helpers_match_server_transitions() {
+    assert_eq!(review_actions("draft"), vec!["approve", "reject"]);
+    assert_eq!(review_actions("approved"), vec!["retire"]);
+    assert!(review_actions("rejected").is_empty());
+    assert!(review_actions("retired").is_empty());
+    assert_eq!(rec_review_actions("proposed"), vec!["approve", "reject"]);
+    assert!(rec_review_actions("approved").is_empty());
+    assert!(can_cancel("calculated"));
+    assert!(!can_cancel("cancelled"));
+    assert!(can_cancel_order("planned"));
+    assert!(can_cancel_order("reserved"));
+    assert!(!can_cancel_order("in_production"));
+    assert!(can_scrap_order("qc_failed"));
+    assert!(!can_scrap_order("planned"));
+    let page = SpecPage {
+        items: vec![
+            Spec {
+                id: "s1".to_owned(),
+                name: "A".to_owned(),
+                mode: "bom".to_owned(),
+                output_product_id: "p1".to_owned(),
+                batch_quantity_milli: 1000,
+                expected_yield_bps: 9000,
+                state: "approved".to_owned(),
+                version: 2,
+                line_count: 1,
+                operation_count: 0,
+            },
+            Spec {
+                id: "s2".to_owned(),
+                name: "B".to_owned(),
+                mode: "bom".to_owned(),
+                output_product_id: "p2".to_owned(),
+                batch_quantity_milli: 1000,
+                expected_yield_bps: 9000,
+                state: "draft".to_owned(),
+                version: 1,
+                line_count: 1,
+                operation_count: 0,
+            },
+        ],
+    };
+    let approved = approved_specs(&page);
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].id, "s1");
+}
+
+#[test]
+fn totals_and_order_event_helpers_use_loaded_rows() {
+    let page = ScenarioPage {
+        items: vec![
+            Scenario {
+                id: "s1".to_owned(),
+                specification_id: "spec1".to_owned(),
+                specification_version: 1,
+                demand_quantity_milli: 10_000,
+                due_date: "2026-09-01".to_owned(),
+                capacity_minutes: 60,
+                state: "calculated".to_owned(),
+                version: 1,
+                shortage_count: 2,
+            },
+            Scenario {
+                id: "s2".to_owned(),
+                specification_id: "spec1".to_owned(),
+                specification_version: 1,
+                demand_quantity_milli: 2500,
+                due_date: "2026-09-02".to_owned(),
+                capacity_minutes: 60,
+                state: "calculated".to_owned(),
+                version: 1,
+                shortage_count: 1,
+            },
+        ],
+    };
+    assert_eq!(scenario_totals(&page), (12_500, 3));
+    let recs = RecommendationPage {
+        items: vec![
+            Recommendation {
+                id: "r1".to_owned(),
+                scenario_id: "s1".to_owned(),
+                scenario_version: 1,
+                recommended_quantity_milli: 1000,
+                required_minutes: 10,
+                feasible_date: "2026-08-01".to_owned(),
+                state: "proposed".to_owned(),
+                version: 1,
+            },
+            Recommendation {
+                id: "r2".to_owned(),
+                scenario_id: "s1".to_owned(),
+                scenario_version: 1,
+                recommended_quantity_milli: 1000,
+                required_minutes: 10,
+                feasible_date: "2026-08-01".to_owned(),
+                state: "approved".to_owned(),
+                version: 2,
+            },
+        ],
+    };
+    assert_eq!(proposed_count(&recs), 1);
+    let events = OrderEventPage {
+        items: vec![
+            OrderEvent {
+                id: "e2".to_owned(),
+                order_id: "o1".to_owned(),
+                version: 2,
+                action: "reserve".to_owned(),
+                actor_id: "u1".to_owned(),
+                reason: "ready".to_owned(),
+                status: "reserved".to_owned(),
+                created_at: 20,
+            },
+            OrderEvent {
+                id: "e1".to_owned(),
+                order_id: "o1".to_owned(),
+                version: 1,
+                action: "create".to_owned(),
+                actor_id: "u1".to_owned(),
+                reason: "planned".to_owned(),
+                status: "planned".to_owned(),
+                created_at: 10,
+            },
+        ],
+    };
+    let current = order_current(&events).expect("current event");
+    assert_eq!(current.id, "e2");
+    assert_eq!(current.status, "reserved");
+    let rows = order_event_rows(&events);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "e1");
+    assert_eq!(rows[1].id, "e2");
+}
+
+#[test]
+fn http_create_and_calculate_post_real_commands() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"spec9","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let draft = CreateSpec {
+        name: "Widget A".to_owned(),
+        mode: "bom".to_owned(),
+        output_product_id: "prod1".to_owned(),
+        batch_quantity: "12.5".to_owned(),
+        expected_yield_bps: 9500,
+        lines: vec![SpecLine {
+            product_id: "prod2".to_owned(),
+            quantity: "2.25".to_owned(),
+            substitution_group: Some("alt".to_owned()),
+        }],
+        operations: vec![SpecOp {
+            resource_id: "res1".to_owned(),
+            name: "Mix".to_owned(),
+            setup_minutes: 15,
+            run_minutes_per_batch: 30,
+        }],
+    };
+    let done = run(port.create_spec(&draft, "key-create-0001")).expect("create spec");
+    assert_eq!(done.id, "spec9");
+    assert_eq!(done.status, "draft");
+    assert_eq!(done.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""outputProductId":"prod1""#));
+    assert!(calls[0].0.contains(r#""substitutionGroup":"alt""#));
+    assert!(calls[0].0.contains(r#""runMinutesPerBatch":30"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("key-create-0001")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"scn9","recommendationId":"rec9","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let calc = CalculateScenario {
+        warehouse_id: "wh1".to_owned(),
+        specification_id: "spec1".to_owned(),
+        specification_version: 3,
+        demand_quantity: "25.5".to_owned(),
+        due_date: "2026-09-01".to_owned(),
+        start_date: Some("2026-08-01".to_owned()),
+        capacity_minutes: 480,
+    };
+    let done = run(port.calculate_scenario(&calc, "key-calc-00001")).expect("calculate");
+    assert_eq!(done.id, "scn9");
+    assert_eq!(done.recommendation_id, "rec9");
+    assert_eq!(done.shortage_count, 1);
+    assert_eq!(done.required_minutes, 300);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/scenarios"
+    );
+    assert!(calls[0].0.contains(r#""specificationVersion":3"#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-calc-00001"));
+}
+
+#[test]
+fn http_review_cancel_and_scrap_bind_receipts() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"rec1","status":"approved","version":2,"orderId":"ord1"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-000001"))
+        .expect("review recommendation");
+    assert_eq!(done.status, "approved");
+    assert_eq!(done.order_id.as_deref(), Some("ord1"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/recommendations/rec1"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.cancel_order("ord1", 2, "plan changed", "key-ord-000001"))
+        .expect("cancel order");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.journal_id, None);
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/cancel"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr1"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.scrap_order("ord1", 3, "qc failed batch", "key-ord-000002"))
+        .expect("scrap order");
+    assert_eq!(done.journal_id.as_deref(), Some("jr1"));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/scrap"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"cancelled","version":9,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ord-000003"))
+        .expect_err("version mismatch must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_command_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.review_spec("spec1", "approve", 1, "ok", "key-valid-0001"))
+        .expect_err("short reason must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    let err = run(port.review_spec("spec1", "publish", 1, "good reason", "key-valid-0001"))
+        .expect_err("bad action must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    let err = run(port.review_spec("spec1", "approve", 0, "good reason", "key-valid-0001"))
+        .expect_err("zero version must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    let err = run(port.review_spec("spec1", "approve", 1, "good reason", "bad key!"))
+        .expect_err("bad idempotency key must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    let err = run(port.cancel_scenario("scn1", 1, "ab", "key-valid-0001"))
+        .expect_err("short cancel reason must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    let err = run(port.scrap_order("ord1", 1, "good reason", ""))
+        .expect_err("empty idempotency key must fail locally");
+    assert!(matches!(err, ManufacturingError::Invalid(_)));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn css_uses_horizon_pulse_tokens_and_reduced_motion() {
+    let css = include_str!("../src/manufacturing.css");
+    assert!(css.contains("var(--ui-brand"));
+    assert!(css.contains("var(--ui-card"));
+    assert!(css.contains("var(--ui-line"));
+    assert!(css.contains("var(--ui-muted"));
+    assert!(css.contains("var(--ui-ink-strong"));
+    assert!(css.contains("var(--ui-control-height"));
+    assert!(css.contains("prefers-reduced-motion"));
+    assert!(css.contains(":focus-visible"));
+    assert!(!css.contains(".mfg-tile{cursor:pointer"));
+    assert!(css.contains("button.mfg-row{cursor:pointer}"));
+    assert!(css.contains("div.mfg-row{cursor:default}"));
 }
