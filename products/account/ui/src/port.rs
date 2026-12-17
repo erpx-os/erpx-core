@@ -95,6 +95,112 @@ pub struct Assignment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitcherUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitcherWorkspace {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    pub holding: String,
+    pub company: String,
+    pub workspace: String,
+    pub branch: Option<String>,
+    pub product_id: String,
+    pub company_id: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleVersion {
+    Number(i64),
+    Text(String),
+}
+
+impl RoleVersion {
+    pub fn wire(&self) -> Value {
+        match self {
+            Self::Number(number) => Value::Number((*number).into()),
+            Self::Text(text) => Value::String(text.clone()),
+        }
+    }
+
+    pub fn line(&self) -> String {
+        match self {
+            Self::Number(number) => number.to_string(),
+            Self::Text(text) => text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitcherRole {
+    pub id: String,
+    pub label: String,
+    pub version: RoleVersion,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderChoice {
+    pub id: String,
+    pub label: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderContext {
+    pub account_key: String,
+    pub context_key: String,
+    pub selected_id: String,
+    pub revision: i64,
+    pub choices: Vec<ProviderChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitcherContext {
+    pub user: SwitcherUser,
+    pub workspaces: Vec<SwitcherWorkspace>,
+    pub workspace: Option<SwitcherWorkspace>,
+    pub roles: Vec<SwitcherRole>,
+    pub revision: i64,
+    pub provider: Option<ProviderContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleSelection {
+    pub workspace_key: String,
+    pub assignment_id: String,
+    pub revision: i64,
+    pub version: RoleVersion,
+    pub account_key: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleSelected {
+    pub href: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstAdminInput {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedFirstAdmin {
+    pub user_id: String,
+    pub assignment_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountError {
     Unauthorized,
     NotFound,
@@ -156,6 +262,40 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account access detail read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_switcher_context<'a>(
+        &'a self,
+        _workspace: Option<&'a str>,
+    ) -> Fut<'a, SwitcherContext> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account role context read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn select_role<'a>(&'a self, _input: &'a RoleSelection) -> Fut<'a, RoleSelected> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account role selection is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_first_administrator<'a>(
+        &'a self,
+        _input: &'a FirstAdminInput,
+    ) -> Fut<'a, CreatedFirstAdmin> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "First administrator bootstrap runs from the operator CLI (erpx-server first-admin); no browser command exists."
+                    .to_owned(),
             ))
         })
     }
@@ -313,6 +453,48 @@ impl<T: Transport> HttpAccountPort<T> {
         let data = data_of(&reply.body)?;
         invitation_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed invitation in Account response".into())
+        })
+    }
+
+    fn fetch_switcher(&self, workspace: Option<&str>) -> Result<SwitcherContext, AccountError> {
+        let suffix = match workspace {
+            None => "/api/v1/account/switcher-context".to_owned(),
+            Some(key) => {
+                if key.is_empty()
+                    || key.encode_utf16().count() > 4096
+                    || key.chars().any(char::is_control)
+                {
+                    return Err(AccountError::Invalid(
+                        "Select a current workspace.".into(),
+                    ));
+                }
+                format!(
+                    "/api/v1/account/switcher-context?workspace={}",
+                    escape(key)
+                )
+            }
+        };
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        switcher_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed role context in Account response".into())
+        })
+    }
+
+    fn fetch_select_role(&self, input: &RoleSelection) -> Result<RoleSelected, AccountError> {
+        checked_role_selection(input)?;
+        let body = serde_json::json!({
+            "workspaceKey": input.workspace_key,
+            "assignmentId": input.assignment_id,
+            "revision": input.revision,
+            "version": input.version.wire(),
+            "accountKey": input.account_key,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post("/api/v1/account/role-selection", &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        selected_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed role selection in Account response".into())
         })
     }
 }
@@ -490,6 +672,155 @@ fn invitation_of(data: &Value) -> Option<Invitation> {
     })
 }
 
+fn checked_role_selection(input: &RoleSelection) -> Result<(), AccountError> {
+    let invalid = || AccountError::Invalid("Select a current assigned role.".into());
+    let text_ok = |value: &str, max: usize| {
+        (1..=max).contains(&value.encode_utf16().count())
+    };
+    let version_ok = match &input.version {
+        RoleVersion::Number(number) => (1..=9_007_199_254_740_991).contains(number),
+        RoleVersion::Text(text) => opaque_handle(text),
+    };
+    let key_ok = (8..=128).contains(&input.key.chars().count())
+        && input
+            .key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'));
+    if !text_ok(&input.workspace_key, 4096)
+        || !text_ok(&input.assignment_id, 128)
+        || !text_ok(&input.account_key, 128)
+        || !(0..=9_007_199_254_740_991).contains(&input.revision)
+        || !version_ok
+        || !key_ok
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn version_of(value: &Value) -> Option<RoleVersion> {
+    if let Some(number) = value.as_i64().filter(|_| value.is_i64() || value.is_u64()) {
+        return (1..=9_007_199_254_740_991)
+            .contains(&number)
+            .then_some(RoleVersion::Number(number));
+    }
+    let text = value.as_str()?;
+    opaque_handle(text).then(|| RoleVersion::Text(text.to_owned()))
+}
+
+fn user_of(row: &Value) -> Option<SwitcherUser> {
+    Some(SwitcherUser {
+        id: non_empty_of(row, "id")?,
+        name: non_empty_of(row, "name")?,
+        email: non_empty_of(row, "email")?,
+    })
+}
+
+fn workspace_of(row: &Value) -> Option<SwitcherWorkspace> {
+    row.get("scope")?.as_object()?;
+    let branch = match row.get("branch")? {
+        Value::Null => None,
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => return None,
+    };
+    Some(SwitcherWorkspace {
+        key: non_empty_of(row, "key")?,
+        label: non_empty_of(row, "label")?,
+        kind: non_empty_of(row, "kind")?,
+        holding: non_empty_of(row, "holding")?,
+        company: non_empty_of(row, "company")?,
+        workspace: non_empty_of(row, "workspace")?,
+        branch,
+        product_id: non_empty_of(row, "productId")?,
+        company_id: non_empty_of(row, "companyId")?,
+        target: non_empty_of(row, "target")?,
+    })
+}
+
+fn role_of(row: &Value) -> Option<SwitcherRole> {
+    Some(SwitcherRole {
+        id: non_empty_of(row, "id")?,
+        label: non_empty_of(row, "label")?,
+        version: version_of(row.get("version")?)?,
+        selected: row.get("selected")?.as_bool()?,
+    })
+}
+
+fn provider_of(row: &Value) -> Option<ProviderContext> {
+    let choices_raw = row.get("choices")?.as_array()?;
+    let mut choices = Vec::with_capacity(choices_raw.len());
+    for choice in choices_raw {
+        choices.push(ProviderChoice {
+            id: non_empty_of(choice, "id")?,
+            label: non_empty_of(choice, "label")?,
+            version: non_empty_of(choice, "version")?,
+        });
+    }
+    for (index, choice) in choices.iter().enumerate() {
+        if choices[..index].iter().any(|seen| seen.id == choice.id) {
+            return None;
+        }
+    }
+    Some(ProviderContext {
+        account_key: non_empty_of(row, "accountKey")?,
+        context_key: non_empty_of(row, "contextKey")?,
+        selected_id: non_empty_of(row, "selectedId")?,
+        revision: count_of(row, "revision")?,
+        choices,
+    })
+}
+
+fn switcher_of(data: &Value) -> Option<SwitcherContext> {
+    let user = user_of(data.get("user")?)?;
+    let workspace_rows = data.get("workspaces")?.as_array()?;
+    let mut workspaces = Vec::with_capacity(workspace_rows.len());
+    for row in workspace_rows {
+        workspaces.push(workspace_of(row)?);
+    }
+    for (index, workspace) in workspaces.iter().enumerate() {
+        if workspaces[..index]
+            .iter()
+            .any(|seen| seen.key == workspace.key)
+        {
+            return None;
+        }
+    }
+    let workspace = match data.get("workspace")? {
+        Value::Null => None,
+        _ => Some(workspace_of(data.get("workspace")?)?),
+    };
+    let role_rows = data.get("roles")?.as_array()?;
+    let mut roles = Vec::with_capacity(role_rows.len());
+    for row in role_rows {
+        roles.push(role_of(row)?);
+    }
+    for (index, role) in roles.iter().enumerate() {
+        if roles[..index].iter().any(|seen| seen.id == role.id) {
+            return None;
+        }
+    }
+    let provider = match data.get("provider")? {
+        Value::Null => None,
+        _ => Some(provider_of(data.get("provider")?)?),
+    };
+    Some(SwitcherContext {
+        user,
+        workspaces,
+        workspace,
+        roles,
+        revision: count_of(data, "revision")?,
+        provider,
+    })
+}
+
+fn selected_of(data: &Value) -> Option<RoleSelected> {
+    let href = match data.get("href")? {
+        Value::Null => None,
+        value => Some(value.as_str()?.to_owned()).filter(|text| !text.is_empty())?,
+    };
+    Some(RoleSelected { href })
+}
+
 fn data_of(body: &str) -> Result<Value, AccountError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| AccountError::Unavailable(error.to_string()))?;
@@ -517,5 +848,16 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn revoke_security<'a>(&'a self, input: &'a RevokeInput) -> Fut<'a, Revoked> {
         Box::pin(async move { self.fetch_revoke(input) })
+    }
+
+    fn get_switcher_context<'a>(
+        &'a self,
+        workspace: Option<&'a str>,
+    ) -> Fut<'a, SwitcherContext> {
+        Box::pin(async move { self.fetch_switcher(workspace) })
+    }
+
+    fn select_role<'a>(&'a self, input: &'a RoleSelection) -> Fut<'a, RoleSelected> {
+        Box::pin(async move { self.fetch_select_role(input) })
     }
 }

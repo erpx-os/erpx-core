@@ -1804,6 +1804,29 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
         let mut r = record;
         r.restart();
     });
+    let mut req_change_action = use_signal(|| None::<RequisitionAction>);
+    let mut req_change_reason = use_signal(String::new);
+    let mut req_change_draft = use_signal(|| None::<RequisitionChangeDraft>);
+    let req_change_port = port.clone();
+    let req_change = use_resource(move || {
+        let p = req_change_port.clone();
+        async move {
+            let current = req_change_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_requisition(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let mut req_title = use_signal(String::new);
     let mut req_openings = use_signal(String::new);
     let mut req_starts = use_signal(String::new);
@@ -1916,6 +1939,93 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
         retry: retry_create,
         refresh: refresh_create,
     };
+    let req_now = match view((*got_record).as_ref()) {
+        View::Ready(Some(req)) => Some(req.clone()),
+        _ => None,
+    };
+    let req_change_draft_now = req_change_draft.read().clone();
+    let got_req_change = req_change.read();
+    let req_change_saved = match view((*got_req_change).as_ref()) {
+        View::Ready(Some(receipt)) => req_change_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let req_change_error = match view((*got_req_change).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let req_change_saving = held_locked(
+        req_change_draft_now.is_some(),
+        (*got_req_change).is_none(),
+        req_change_error.as_ref(),
+    );
+    let req_legal_now = req_now
+        .as_ref()
+        .map(legal_requisition_actions)
+        .unwrap_or_default();
+    let req_action_now = req_change_action
+        .read()
+        .clone()
+        .filter(|act| req_legal_now.contains(act))
+        .or_else(|| req_legal_now.first().copied());
+    let req_reason_now = req_change_reason.read().clone();
+    let retry_req_change = Callback::new(move |_: ()| {
+        let mut r = req_change;
+        r.restart();
+    });
+    let refresh_req_change = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut l = list;
+        l.restart();
+        let mut c = req_change;
+        c.restart();
+        req_change_draft.set(None);
+        req_change_action.set(None);
+        req_change_reason.set(String::new());
+    });
+    let submit_req_change = {
+        let req_for_submit = req_now.clone();
+        let action_for_submit = req_action_now;
+        let error_for_submit = req_change_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(
+                req_change_draft.read().is_some(),
+                error_for_submit.as_ref(),
+            ) {
+                return;
+            }
+            let (Some(req), Some(act)) = (&req_for_submit, action_for_submit) else {
+                return;
+            };
+            if !legal_requisition_actions(req).contains(&act) {
+                return;
+            }
+            let reason = req_change_reason.read().trim().to_owned();
+            if !review_ok(&reason) {
+                return;
+            }
+            let Some(key) = requisition_change_key() else {
+                return;
+            };
+            req_change_draft.set(Some(RequisitionChangeDraft {
+                id: req.id.clone(),
+                action: act,
+                expected_version: req.version,
+                reason,
+                key,
+            }));
+        })
+    };
+    let req_change_handlers = RequisitionChangeHandlers {
+        pick: Callback::new(move |act: RequisitionAction| req_change_action.set(Some(act))),
+        reason: Callback::new(move |value: String| req_change_reason.set(value)),
+        submit: submit_req_change,
+        retry: retry_req_change,
+        refresh: refresh_req_change,
+    };
     rsx! {
         div { class: "rec-root",
             style { "{CSS}" }
@@ -1957,7 +2067,10 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(req)) => requisition_detail(req),
+                        View::Ready(Some(req)) => rsx! {
+                            { requisition_detail(req) }
+                            { requisition_change_view(req, req_action_now, &req_reason_now, req_change_saving, req_change_saved.as_ref(), req_change_error.as_ref(), req_change_handlers) }
+                        },
                         View::Ready(None) => not_found("Requisition not found"),
                     }
                 }
@@ -1986,6 +2099,111 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         let mut r = record;
         r.restart();
     });
+    let mut change_action = use_signal(|| None::<RequisitionAction>);
+    let mut change_reason = use_signal(String::new);
+    let mut change_draft = use_signal(|| None::<RequisitionChangeDraft>);
+    let change_port = port.clone();
+    let change = use_resource(move || {
+        let p = change_port.clone();
+        async move {
+            let current = change_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_requisition(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let req_now = match view((*got).as_ref()) {
+        View::Ready(Some(req)) => Some(req.clone()),
+        _ => None,
+    };
+    let change_draft_now = change_draft.read().clone();
+    let got_change = change.read();
+    let change_saved = match view((*got_change).as_ref()) {
+        View::Ready(Some(receipt)) => change_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let change_error = match view((*got_change).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let change_saving = held_locked(
+        change_draft_now.is_some(),
+        (*got_change).is_none(),
+        change_error.as_ref(),
+    );
+    let legal_now = req_now
+        .as_ref()
+        .map(legal_requisition_actions)
+        .unwrap_or_default();
+    let action_now = change_action
+        .read()
+        .clone()
+        .filter(|act| legal_now.contains(act))
+        .or_else(|| legal_now.first().copied());
+    let reason_now = change_reason.read().clone();
+    let retry_change = Callback::new(move |_: ()| {
+        let mut r = change;
+        r.restart();
+    });
+    let refresh_change = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut c = change;
+        c.restart();
+        change_draft.set(None);
+        change_action.set(None);
+        change_reason.set(String::new());
+    });
+    let submit_change = {
+        let req_for_submit = req_now.clone();
+        let action_for_submit = action_now;
+        let error_for_submit = change_error.clone();
+        Callback::new(move |_: ()| {
+            if held_uncertain(change_draft.read().is_some(), error_for_submit.as_ref()) {
+                return;
+            }
+            let (Some(req), Some(act)) = (&req_for_submit, action_for_submit) else {
+                return;
+            };
+            if !legal_requisition_actions(req).contains(&act) {
+                return;
+            }
+            let reason = change_reason.read().trim().to_owned();
+            if !review_ok(&reason) {
+                return;
+            }
+            let Some(key) = requisition_change_key() else {
+                return;
+            };
+            change_draft.set(Some(RequisitionChangeDraft {
+                id: req.id.clone(),
+                action: act,
+                expected_version: req.version,
+                reason,
+                key,
+            }));
+        })
+    };
+    let change_handlers = RequisitionChangeHandlers {
+        pick: Callback::new(move |act: RequisitionAction| change_action.set(Some(act))),
+        reason: Callback::new(move |value: String| change_reason.set(value)),
+        submit: submit_change,
+        retry: retry_change,
+        refresh: refresh_change,
+    };
     rsx! {
         div { class: "rec-root",
             style { "{CSS}" }
@@ -1994,7 +2212,10 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(req)) => requisition_detail(req),
+                    View::Ready(Some(req)) => rsx! {
+                        { requisition_detail(req) }
+                        { requisition_change_view(req, action_now, &reason_now, change_saving, change_saved.as_ref(), change_error.as_ref(), change_handlers) }
+                    },
                     View::Ready(None) => not_found("Requisition not found"),
                 }
             }
@@ -3496,15 +3717,16 @@ mod tests {
     use super::{
         amount_label, amount_minor_of, application_change_key, can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
-        filter_applications, legal_actions, legal_actions_for, legal_offer_actions, next_step,
-        offer_action_label, offer_change_ok, offer_draft_ok,
+        filter_applications, legal_actions, legal_actions_for, legal_offer_actions,
+        legal_requisition_actions, next_step, offer_action_label, offer_change_ok, offer_draft_ok,
         offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
-        recommendation_of, requisition_create_key, requisition_draft_ok, requisition_status_label,
-        review_ok, score_label, score_of, stage_counts, stage_label,
+        recommendation_of, requisition_action_label, requisition_change_key, requisition_create_key,
+        requisition_draft_ok, requisition_status_label, review_ok, score_label, score_of,
+        stage_counts, stage_label,
     };
     use crate::port::{
         Application, ApplicationAction, ApplicationDetail, ApplicationPage, Offer, OfferAction,
-        Owner, Proposal, Recommendation,
+        Owner, Proposal, Recommendation, Requisition, RequisitionAction,
     };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {

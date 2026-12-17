@@ -194,6 +194,68 @@ pub struct BenefitReceipt {
     pub created_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutiveMetricKind {
+    Completions,
+    OverdueRequired,
+}
+
+impl ExecutiveMetricKind {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Completions => "learning-completions",
+            Self::OverdueRequired => "overdue-required-learning",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Completions => "Completions",
+            Self::OverdueRequired => "Overdue required learning",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetricBreakdown {
+    Default,
+    Month,
+    Branch,
+    Department,
+    Status,
+}
+
+impl MetricBreakdown {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Month => "month",
+            Self::Branch => "branch",
+            Self::Department => "department",
+            Self::Status => "status",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveMetricQuery {
+    pub kind: ExecutiveMetricKind,
+    pub breakdown: MetricBreakdown,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetricRow {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetricPage {
+    pub rows: Vec<MetricRow>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentRequest {
     pub course_id: String,
@@ -435,6 +497,17 @@ pub trait LearnPort: Send + Sync {
             ))
         })
     }
+
+    fn get_executive_metric<'a>(
+        &'a self,
+        _query: &'a ExecutiveMetricQuery,
+    ) -> Fut<'a, MetricPage> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot read learning metrics.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -561,13 +634,28 @@ impl<T: Transport> HttpLearnPort<T> {
         }
     }
 
+    fn post_read(&self, suffix: &str, body: &str) -> Result<TransportResponse, LearnError> {
+        self.send_post(suffix, body, None)
+    }
+
     fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, LearnError> {
+        self.send_post(suffix, body, Some(key))
+    }
+
+    fn send_post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, LearnError> {
         if self.slug.is_empty() {
             return Err(LearnError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        if let Some(key) = key {
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -930,6 +1018,60 @@ fn benefit_body(request: &BenefitConsumption) -> Result<String, LearnError> {
         "electionId": election_id,
     })
     .to_string())
+}
+
+fn metric_body(query: &ExecutiveMetricQuery) -> Result<String, LearnError> {
+    const MAX_SAFE: i64 = 9_007_199_254_740_991;
+    let mut body = serde_json::json!({
+        "metric": query.kind.wire(),
+        "breakdown": query.breakdown.wire(),
+    });
+    match query.kind {
+        ExecutiveMetricKind::Completions => {
+            if query.breakdown == MetricBreakdown::Status {
+                return Err(LearnError::Invalid(
+                    "Status breakdown is not available for completions.".into(),
+                ));
+            }
+            let (Some(from), Some(to)) = (query.from_ms, query.to_ms) else {
+                return Err(LearnError::Invalid(
+                    "Enter From and To dates for completions.".into(),
+                ));
+            };
+            if from >= to || !(-MAX_SAFE..=MAX_SAFE).contains(&from) || !(-MAX_SAFE..=MAX_SAFE).contains(&to) {
+                return Err(LearnError::Invalid(
+                    "Enter From before To for completions.".into(),
+                ));
+            }
+            body["from"] = serde_json::json!(from);
+            body["toExclusive"] = serde_json::json!(to);
+        }
+        ExecutiveMetricKind::OverdueRequired => {
+            if query.breakdown == MetricBreakdown::Month {
+                return Err(LearnError::Invalid(
+                    "Month breakdown is not available for overdue learning.".into(),
+                ));
+            }
+            if query.from_ms.is_some() || query.to_ms.is_some() {
+                return Err(LearnError::Invalid(
+                    "Overdue learning does not take a date range.".into(),
+                ));
+            }
+        }
+    }
+    Ok(body.to_string())
+}
+
+fn metric_rows(data: &Value) -> Result<Vec<MetricRow>, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed learning metric response".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let label = req_text(row, "label").filter(|value| !value.is_empty()).ok_or_else(malformed)?;
+        let value = req_text(row, "value").ok_or_else(malformed)?;
+        out.push(MetricRow { label, value });
+    }
+    Ok(out)
 }
 
 fn consumption_of(row: &Value) -> Option<EligibilityConsumption> {
@@ -1733,6 +1875,20 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             let body = benefit_body(request)?;
             let reply = self.post("/benefits/consumption", &body, key)?;
             benefit_receipt_of(&reply, request)
+        })
+    }
+
+    fn get_executive_metric<'a>(
+        &'a self,
+        query: &'a ExecutiveMetricQuery,
+    ) -> Fut<'a, MetricPage> {
+        Box::pin(async move {
+            let body = metric_body(query)?;
+            let reply = self.post_read("/executive-metric", &body)?;
+            let data = data_of(&reply.body)?;
+            Ok(MetricPage {
+                rows: metric_rows(&data)?,
+            })
         })
     }
 }

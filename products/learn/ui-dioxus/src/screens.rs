@@ -6,7 +6,8 @@ use crate::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
     AssignmentRequest, BenefitConsumption, BenefitReceipt, CertificateRevocation, Course,
     CourseAction, CourseChange, CoursePage, CourseRequest, EligibilityCertificate,
-    EligibilityFacts, EligibilityQuery, LearnError, LearnPort, Person, WorkspaceAccess,
+    EligibilityFacts, EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, LearnError,
+    LearnPort, MetricBreakdown, MetricPage, Person, WorkspaceAccess,
 };
 
 const CSS: &str = include_str!("learn.css");
@@ -608,6 +609,79 @@ pub fn due_ok(text: &str) -> bool {
         _ => 28,
     };
     (1..=max_day).contains(&day)
+}
+
+pub fn day_ms(text: &str) -> Option<i64> {
+    if !due_ok(text) {
+        return None;
+    }
+    let text = text.trim();
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: i64 = text[5..7].parse().ok()?;
+    let day: i64 = text[8..10].parse().ok()?;
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    } / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146097 + day_of_era - 719468;
+    days.checked_mul(86_400_000)
+}
+
+pub fn plan_metric(
+    current: &Option<ExecutiveMetricQuery>,
+    kind: ExecutiveMetricKind,
+    breakdown: MetricBreakdown,
+    from_date: &str,
+    to_date: &str,
+) -> Option<ExecutiveMetricQuery> {
+    let query = match kind {
+        ExecutiveMetricKind::Completions => {
+            if breakdown == MetricBreakdown::Status {
+                return None;
+            }
+            let from_ms = day_ms(from_date)?;
+            let to_ms = day_ms(to_date)?;
+            if from_ms >= to_ms {
+                return None;
+            }
+            ExecutiveMetricQuery {
+                kind,
+                breakdown,
+                from_ms: Some(from_ms),
+                to_ms: Some(to_ms),
+            }
+        }
+        ExecutiveMetricKind::OverdueRequired => {
+            if breakdown == MetricBreakdown::Month {
+                return None;
+            }
+            ExecutiveMetricQuery {
+                kind,
+                breakdown,
+                from_ms: None,
+                to_ms: None,
+            }
+        }
+    };
+    if let Some(held) = current {
+        if held == &query {
+            return Some(held.clone());
+        }
+    }
+    Some(query)
+}
+
+pub fn metric_lines(page: &MetricPage) -> Vec<String> {
+    page.rows
+        .iter()
+        .map(|row| format!("{}: {}", row.label, row.value))
+        .collect()
 }
 
 pub fn can_enroll(course: &Course, access: &WorkspaceAccess) -> bool {
@@ -1781,6 +1855,33 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             p.list_assignments_personal(flag).await
         }
     });
+    let mut metric_from = use_signal(String::new);
+    let mut metric_to = use_signal(String::new);
+    let mut completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let mut overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let mut metric_hint = use_signal(|| None::<String>);
+    let third = port.clone();
+    let completions_read = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let current = completions_plan.read().clone();
+            match current {
+                Some(want) => p.get_executive_metric(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let overdue_read = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = overdue_plan.read().clone();
+            match current {
+                Some(want) => p.get_executive_metric(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got_courses = courses.read();
     let (course_value, course_caption) = tile(view((*got_courses).as_ref()), |page: &CoursePage| {
         page.items.len()
@@ -1854,6 +1955,81 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let metric_from_now = metric_from.read().clone();
+    let metric_to_now = metric_to.read().clone();
+    let metric_hint_now = metric_hint.read().clone();
+    let got_completions = completions_read.read();
+    let completions_page = match view((*got_completions).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let completions_error = match view((*got_completions).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let completions_loading =
+        completions_plan.read().is_some() && (*got_completions).is_none();
+    let got_overdue = overdue_read.read();
+    let overdue_page = match view((*got_overdue).as_ref()) {
+        View::Ready(Some(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let overdue_error = match view((*got_overdue).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let overdue_loading = overdue_plan.read().is_some() && (*got_overdue).is_none();
+    let load_completions = {
+        let from_now = metric_from_now.clone();
+        let to_now = metric_to_now.clone();
+        let mut plan_for_load = completions_plan;
+        let mut hint_for_load = metric_hint;
+        let read_for_load = completions_read;
+        Callback::new(move |_: ()| {
+            let Some(planned) = plan_metric(
+                &plan_for_load.read().clone(),
+                ExecutiveMetricKind::Completions,
+                MetricBreakdown::Month,
+                &from_now,
+                &to_now,
+            ) else {
+                hint_for_load.set(Some(
+                    "Enter From and To dates (YYYY-MM-DD) with From before To.".to_owned(),
+                ));
+                return;
+            };
+            hint_for_load.set(None);
+            plan_for_load.set(Some(planned));
+            let mut r = read_for_load;
+            r.restart();
+        })
+    };
+    let load_overdue = {
+        let mut plan_for_load = overdue_plan;
+        let read_for_load = overdue_read;
+        Callback::new(move |_: ()| {
+            let Some(planned) = plan_metric(
+                &plan_for_load.read().clone(),
+                ExecutiveMetricKind::OverdueRequired,
+                MetricBreakdown::Course,
+                "",
+                "",
+            ) else {
+                return;
+            };
+            plan_for_load.set(Some(planned));
+            let mut r = read_for_load;
+            r.restart();
+        })
+    };
+    let retry_completions = Callback::new(move |_: ()| {
+        let mut r = completions_read;
+        r.restart();
+    });
+    let retry_overdue = Callback::new(move |_: ()| {
+        let mut r = overdue_read;
+        r.restart();
+    });
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }

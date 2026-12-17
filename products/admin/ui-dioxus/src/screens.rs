@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{AdminError, AdminPort, Invocation, Session};
+use crate::port::{AdminError, AdminPort, EvidenceWorkspace, Invocation, Session};
 
 const CSS: &str = include_str!("admin.css");
 const SIGN_IN_TEXT: &str =
@@ -80,6 +80,13 @@ fn token_text(row: &Invocation) -> String {
         (None, Some(output)) => format!("{output} tok"),
         (None, None) => String::new(),
     }
+}
+
+pub fn workspace_rows(workspace: &EvidenceWorkspace) -> (Vec<Row>, Vec<Row>) {
+    (
+        workspace.invocations.iter().map(invocation_row).collect(),
+        workspace.sessions.iter().map(session_row).collect(),
+    )
 }
 
 pub fn session_row(row: &Session) -> Row {
@@ -197,6 +204,42 @@ fn session_view(row: &Session) -> Element {
             {field("Hold reason", hold)}
             {field("Created", &row.created_at.to_string())}
             {field("Last used", &row.last_used_at.to_string())}
+        }
+    }
+}
+
+fn row_list(rows: &[Row]) -> Element {
+    rsx! {
+        ul { class: "ad-list",
+            for row in rows {
+                li { class: "ad-row",
+                    span { class: "ad-row-title", "{row.title}" }
+                    span { class: "ad-muted", "{row.sub}" }
+                    if !row.amount.is_empty() {
+                        span { class: "ad-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn workspace_view(workspace: &EvidenceWorkspace) -> Element {
+    let (invocations, sessions) = workspace_rows(workspace);
+    rsx! {
+        div {
+            h2 { class: "ad-h2", "Invocations" }
+            if invocations.is_empty() {
+                p { class: "ad-muted", "No invocations in this workspace." }
+            } else {
+                {row_list(&invocations)}
+            }
+            h2 { class: "ad-h2", "Sessions" }
+            if sessions.is_empty() {
+                p { class: "ad-muted", "No sessions in this workspace." }
+            } else {
+                {row_list(&sessions)}
+            }
         }
     }
 }

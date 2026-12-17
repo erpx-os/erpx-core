@@ -42,6 +42,16 @@ pub struct Session {
     pub effective_status: String,
 }
 
+pub const INVOCATION_LIMIT: usize = 50;
+pub const SESSION_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceWorkspace {
+    pub now: i64,
+    pub invocations: Vec<Invocation>,
+    pub sessions: Vec<Session>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordKind {
     AgentPool,
@@ -200,6 +210,14 @@ pub trait AdminPort: Send + Sync {
                     "record kind mismatch in Agent evidence response".into(),
                 )),
             }
+        })
+    }
+
+    fn get_evidence_workspace<'a>(&'a self) -> Fut<'a, EvidenceWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "agent evidence workspace read is not available in this workspace.".into(),
+            ))
         })
     }
 }
@@ -408,6 +426,20 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             }
         })
     }
+
+    fn get_evidence_workspace<'a>(&'a self) -> Fut<'a, EvidenceWorkspace> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            let reply = match self.send("/evidence") {
+                Ok(reply) => reply,
+                Err(error) => return Err(error.into_error()),
+            };
+            let data = data_of(&reply.body)?;
+            workspace_of(&data)
+        })
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, AdminError> {
@@ -537,5 +569,54 @@ fn session_of(row: &Value) -> Option<Session> {
         last_used_at: req_int(row, "last_used_at", 0)?,
         updated_at: req_int(row, "updated_at", 0)?,
         effective_status,
+    })
+}
+
+fn workspace_of(data: &Value) -> Result<EvidenceWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed agent evidence workspace".into());
+    let now = data
+        .get("now")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1)
+        .ok_or_else(malformed)?;
+    let raw_invocations = data
+        .get("invocations")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_sessions = data
+        .get("sessions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_invocations.len() > INVOCATION_LIMIT || raw_sessions.len() > SESSION_LIMIT {
+        return Err(malformed());
+    }
+    let mut invocations = Vec::with_capacity(raw_invocations.len());
+    for row in raw_invocations {
+        let parsed = invocation_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed invocation row".into())
+        })?;
+        invocations.push(parsed);
+    }
+    let mut sessions = Vec::with_capacity(raw_sessions.len());
+    for row in raw_sessions {
+        let parsed =
+            session_of(row).ok_or_else(|| AdminError::Unavailable("malformed session row".into()))?;
+        sessions.push(parsed);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !invocations
+        .iter()
+        .all(|row| seen.insert(row.id.as_str()))
+    {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !sessions.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(EvidenceWorkspace {
+        now,
+        invocations,
+        sessions,
     })
 }

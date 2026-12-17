@@ -953,6 +953,37 @@ struct OrderScrapIntent {
     reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExecKind {
+    Reserve { expires_at: i64 },
+    Issue { allocations: Vec<MaterialAllocation> },
+    Report { report: ReportOrder },
+    PassQc { allocations: Vec<OutputAllocation> },
+    FailQc,
+    Rework,
+    Complete { operation: CompleteOperation },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecIntent {
+    id: String,
+    version: i64,
+    reason: String,
+    kind: ExecKind,
+}
+
+fn exec_action(kind: &ExecKind) -> &'static str {
+    match kind {
+        ExecKind::Reserve { .. } => "reserve",
+        ExecKind::Issue { .. } => "issue",
+        ExecKind::Report { .. } => "report",
+        ExecKind::PassQc { .. } => "pass-qc",
+        ExecKind::FailQc => "fail-qc",
+        ExecKind::Rework => "rework",
+        ExecKind::Complete { .. } => "complete-operation",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn recommendation_panel(
     rec: Recommendation,
@@ -2037,6 +2068,116 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         p.scrap_order(&intent.id, intent.version, &intent.reason, &key)
                             .await,
                     )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut x_intent = use_signal(|| None::<ExecIntent>);
+    let mut x_key = use_signal(|| String::new());
+    let mut x_problem = use_signal(|| None::<String>);
+    let mut x_r_reserve = use_signal(|| String::new());
+    let mut x_r_issue = use_signal(|| String::new());
+    let mut x_r_report = use_signal(|| String::new());
+    let mut x_r_pass = use_signal(|| String::new());
+    let mut x_r_fail = use_signal(|| String::new());
+    let mut x_r_rework = use_signal(|| String::new());
+    let mut x_r_complete = use_signal(|| String::new());
+    let mut x_minutes = use_signal(|| "60".to_owned());
+    let mut x_output = use_signal(|| String::new());
+    let mut x_scrap = use_signal(|| "0".to_owned());
+    let mut x_labor = use_signal(|| "0".to_owned());
+    let mut x_overhead = use_signal(|| "0".to_owned());
+    let mut x_op_id = use_signal(|| String::new());
+    let mut x_op_labor = use_signal(|| "0".to_owned());
+    let mut x_op_machine = use_signal(|| "0".to_owned());
+    let mut x_issue_allocs = use_signal(|| String::new());
+    let mut x_pass_allocs = use_signal(|| String::new());
+    let x_port = port.clone();
+    let x_done = use_resource(move || {
+        let p = x_port.clone();
+        async move {
+            match x_intent.read().clone() {
+                Some(intent) => {
+                    let key = x_key.read().clone();
+                    let done = match &intent.kind {
+                        ExecKind::Reserve { expires_at } => {
+                            p.reserve_order(
+                                &intent.id,
+                                intent.version,
+                                *expires_at,
+                                &intent.reason,
+                                None,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Issue { allocations } => {
+                            p.issue_order(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                allocations,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Report { report } => {
+                            p.report_order(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                report,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::PassQc { allocations } => {
+                            p.pass_qc_order(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                allocations,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::FailQc => {
+                            p.fail_qc_order(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Rework => {
+                            p.rework_order(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Complete { operation } => {
+                            p.complete_order_operation(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                operation,
+                                &key,
+                            )
+                            .await
+                        }
+                    };
+                    Some(done)
                 }
                 None => None,
             }

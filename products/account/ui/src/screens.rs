@@ -3,8 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, Assignment, Decision, Family, Invitation, Profile, RevokeInput,
-    RevokeScope, Revoked, Security, reason_chars,
+    AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family, FirstAdminInput,
+    Invitation, Profile, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
+    Security, SwitcherRole, SwitcherWorkspace, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -174,6 +175,117 @@ pub fn decision_line(decision: &Decision) -> String {
         line = format!("{line} {conditions}");
     }
     line
+}
+
+pub fn workspace_row(workspace: &SwitcherWorkspace) -> Row {
+    Row {
+        id: workspace.key.clone(),
+        title: workspace.label.clone(),
+        sub: join_bits(&[
+            &workspace.kind,
+            &workspace.holding,
+            &workspace.company,
+            &workspace.workspace,
+            workspace.branch.as_deref().unwrap_or(""),
+            &workspace.product_id,
+        ]),
+        amount: workspace.target.clone(),
+    }
+}
+
+pub fn role_row(role: &SwitcherRole) -> Row {
+    Row {
+        id: role.id.clone(),
+        title: role.label.clone(),
+        sub: if role.selected {
+            "Selected".to_owned()
+        } else {
+            "Available".to_owned()
+        },
+        amount: role.version.line(),
+    }
+}
+
+pub fn role_selected_line(selected: &RoleSelected) -> String {
+    match &selected.href {
+        Some(href) => format!("Role selected. Continue: {href}"),
+        None => "Role selected. Return to your workspace to continue.".to_owned(),
+    }
+}
+
+pub fn first_admin_created_line(created: &CreatedFirstAdmin) -> String {
+    format!(
+        "First administrator created for assignment {}.",
+        created.assignment_id
+    )
+}
+
+fn email_ok(email: &str) -> bool {
+    if !email.is_ascii() {
+        return false;
+    }
+    let value = email.trim().to_lowercase();
+    let mut pieces = value.split('@');
+    let local = pieces.next().unwrap_or_default();
+    let domain = pieces.next().unwrap_or_default();
+    if value.len() > 320
+        || local.is_empty()
+        || local.len() > 64
+        || domain.is_empty()
+        || !domain.contains('.')
+        || pieces.next().is_some()
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let local_allowed =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\'' | b'+' | b'-');
+    let local_valid = local
+        .split('.')
+        .all(|piece| !piece.is_empty() && piece.bytes().all(local_allowed))
+        && local
+            .as_bytes()
+            .last()
+            .is_some_and(|byte| local_allowed(byte) && byte != b'\'');
+    let mut labels = domain.rsplit('.');
+    let top = labels.next().unwrap_or_default();
+    let tail = labels.collect::<Vec<_>>();
+    local_valid
+        && top.len() >= 2
+        && top.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && !tail.is_empty()
+        && tail.iter().all(|label| {
+            !label.is_empty()
+                && label.as_bytes()[0].is_ascii_alphanumeric()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+pub fn first_admin_issue(
+    name: &str,
+    email: &str,
+    password: &str,
+    confirm: &str,
+) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control) {
+        return Some("Enter a name of at most 100 characters.".to_owned());
+    }
+    if !email_ok(email) {
+        return Some("Enter a valid email address.".to_owned());
+    }
+    if password != confirm {
+        return Some("Passwords must match.".to_owned());
+    }
+    if password.encode_utf16().count() < 12 {
+        return Some("Use at least 12 characters.".to_owned());
+    }
+    if password.encode_utf16().count() > 128 {
+        return Some("Use a password of at most 128 characters.".to_owned());
+    }
+    None
 }
 
 fn head(title: &str) -> Element {
