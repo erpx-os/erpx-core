@@ -1146,7 +1146,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => SupportError::Unauthorized,
+                401 => SupportError::Unauthorized,
+                403 => SupportError::Denied(message),
                 404 => SupportError::NotFound,
                 400 | 422 => SupportError::Invalid(message),
                 _ => SupportError::Unavailable(message),

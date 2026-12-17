@@ -45,5 +45,5 @@ div.sup-row:hover{background:none}
 .sup-input{display:block;width:100%;box-sizing:border-box;margin-top:6px;min-height:var(--ui-control-height,44px);padding:10px 12px;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);font-size:14px;font-family:inherit;color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff);transition:border-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,ease)}
 .sup-done{padding:12px 0}
 .sup-check{width:18px;height:18px;margin-right:8px;accent-color:var(--ui-brand,#1d5fb8);vertical-align:middle}
-@media (prefers-reduced-motion: reduce){.sup-root *{transition:none;animation:none}}
+@media (prefers-reduced-motion: reduce){.sup-root *{transition:none!important;animation:none!important}}
 @media (max-width:560px){.sup-field{flex-direction:column;gap:2px}.sup-root{padding:16px 12px 40px}.sup-input{font-size:16px}}

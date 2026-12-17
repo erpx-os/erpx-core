@@ -4,10 +4,11 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
-    Fut, HttpSupportPort, Incident, IncidentPage, SupportError, SupportPort, Ticket, TicketPage,
+    Fut, HttpSupportPort, Incident, IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage,
+    SupportError, SupportPort, Ticket, TicketDetail, TicketPage,
 };
 use erpx_support_product_ui::screens::{
-    error_line, incident_rows, retryable, ticket_rows,
+    error_line, incident_actions, incident_rows, retryable, ticket_actions, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -235,6 +236,17 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&SupportError::Unavailable("down".to_owned())));
     assert!(!retryable(&SupportError::Invalid("bad".to_owned())));
+    assert_eq!(
+        error_line(&SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )),
+        "Your selected role does not grant this permission."
+    );
+    assert_eq!(
+        error_line(&SupportError::Denied(String::new())),
+        "Permission denied."
+    );
+    assert!(!retryable(&SupportError::Denied("no".to_owned())));
 }
 
 #[test]
@@ -422,7 +434,7 @@ fn http_get_incident_parse_row() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_unauthorized_and_denied_map_distinctly() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -433,8 +445,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_incident("i1")).expect_err("must be unauthorized");
-    assert_eq!(err, SupportError::Unauthorized);
+    let err = run(port.get_incident("i1")).expect_err("must be denied");
+    assert_eq!(err, SupportError::Denied("No access".to_owned()));
 }
 
 #[test]
@@ -583,7 +595,12 @@ fn http_denied_and_transport_failures_stay_errors_on_details() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.get_ticket("t1")).expect_err("denied detail must fail");
-    assert_eq!(err, SupportError::Unauthorized);
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_incident("i1")).expect_err("transport detail must fail");
     assert_eq!(
@@ -692,7 +709,12 @@ fn http_ticket_detail_error_semantics() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.get_ticket_detail("t1")).expect_err("denied detail must fail");
-    assert_eq!(err, SupportError::Unauthorized);
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_ticket_detail("t1")).expect_err("transport detail must fail");
     assert_eq!(
@@ -751,7 +773,12 @@ fn http_incident_detail_error_semantics() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.get_incident_detail("i1")).expect_err("denied detail must fail");
-    assert_eq!(err, SupportError::Unauthorized);
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_incident_detail("i1")).expect_err("transport detail must fail");
     assert_eq!(
@@ -880,7 +907,12 @@ fn http_session_detail_error_semantics() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.get_session_detail("s1")).expect_err("denied detail must fail");
-    assert_eq!(err, SupportError::Unauthorized);
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_session_detail("s1")).expect_err("transport detail must fail");
     assert_eq!(
@@ -946,7 +978,12 @@ fn http_sla_workspace_error_semantics() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
     let err = run(port.sla_workspace()).expect_err("denied workspace must fail");
-    assert_eq!(err, SupportError::Unauthorized);
+    assert_eq!(
+        err,
+        SupportError::Denied(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.sla_workspace()).expect_err("transport workspace must fail");
     assert_eq!(
@@ -1036,6 +1073,102 @@ fn css_keyboard_focus_and_reduced_motion_hold() {
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(css.contains("transition:none"));
     assert!(css.contains("animation:none"));
+}
+
+fn ticket_detail(status: &str) -> TicketDetail {
+    let mut item = ticket("t1", "Cannot print");
+    item.status = status.to_owned();
+    TicketDetail {
+        ticket: item,
+        can_work: true,
+        can_manage: true,
+        can_report: false,
+        can_confirm: true,
+        can_reopen: true,
+        has_sla_clock: false,
+        sla_policies: Vec::new(),
+        recipients: Vec::new(),
+        notes: Vec::new(),
+        history: Vec::new(),
+    }
+}
+
+#[test]
+fn ticket_cancel_only_offered_where_server_allows_it() {
+    for status in ["triage", "open"] {
+        let actions = ticket_actions(&ticket_detail(status));
+        let cancel = actions
+            .iter()
+            .find(|act| act.action == "cancel")
+            .expect("cancel offered");
+        assert!(cancel.ready, "{status} cancel must be ready for a manager");
+    }
+    for status in ["in_progress", "waiting_customer", "resolved", "closed", "cancelled"] {
+        let actions = ticket_actions(&ticket_detail(status));
+        assert!(
+            actions.iter().all(|act| act.action != "cancel"),
+            "{status} must not offer cancel"
+        );
+    }
+}
+
+fn incident_detail(status: &str) -> IncidentDetail {
+    let mut item = incident("i1", "Branch outage");
+    item.status = status.to_owned();
+    IncidentDetail {
+        incident: item,
+        root_cause: String::new(),
+        mitigation: String::new(),
+        mitigated_by: String::new(),
+        links: vec![
+            IncidentLink {
+                id: "t1".to_owned(),
+                title: "Cannot print".to_owned(),
+                status: "open".to_owned(),
+                version: 2,
+            },
+            IncidentLink {
+                id: "t2".to_owned(),
+                title: "VPN slow".to_owned(),
+                status: "open".to_owned(),
+                version: 1,
+            },
+        ],
+        recipients: Vec::new(),
+        candidates: vec![IncidentCandidate {
+            id: "t3".to_owned(),
+            title: "Card payments delayed".to_owned(),
+            version: 1,
+        }],
+        history: Vec::new(),
+        can_manage: true,
+        can_work: true,
+        can_review: true,
+        can_reopen: true,
+    }
+}
+
+#[test]
+fn incident_link_actions_follow_server_non_terminal_states() {
+    for status in ["open", "investigating", "mitigated"] {
+        let actions = incident_actions(&incident_detail(status));
+        for wanted in ["link", "unlink"] {
+            let act = actions
+                .iter()
+                .find(|item| item.action == wanted)
+                .unwrap_or_else(|| panic!("{status} must offer {wanted}"));
+            assert!(act.ready, "{status} {wanted} must be ready for a manager");
+        }
+    }
+    for status in ["closed", "cancelled"] {
+        let actions = incident_actions(&incident_detail(status));
+        assert!(
+            actions
+                .iter()
+                .all(|act| act.action != "link" && act.action != "unlink"),
+            "{status} must not offer link or unlink"
+        );
+    }
 }
 
 #[test]

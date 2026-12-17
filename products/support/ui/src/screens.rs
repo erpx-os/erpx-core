@@ -43,7 +43,8 @@ pub fn error_line(error: &SupportError) -> String {
         SupportError::NotFound => "That record was not found.".to_owned(),
         SupportError::Unavailable(message) => message.clone(),
         SupportError::Invalid(message) => message.clone(),
-        SupportError::Denied(message) => message.clone(),
+        SupportError::Denied(message) if !message.trim().is_empty() => message.clone(),
+        SupportError::Denied(_) => "Permission denied.".to_owned(),
         SupportError::Conflict(message) => message.clone(),
     }
 }
@@ -692,10 +693,7 @@ pub fn ticket_actions(detail: &TicketDetail) -> Vec<TicketAction> {
             },
         ));
     }
-    if matches!(
-        status,
-        "triage" | "open" | "in_progress" | "waiting_customer" | "resolved"
-    ) {
+    if matches!(status, "triage" | "open") {
         out.push(act(
             "cancel",
             "Cancel case with reason",
@@ -998,7 +996,7 @@ pub fn incident_actions(detail: &IncidentDetail) -> Vec<IncidentAction> {
             manage_note,
         ));
     }
-    if matches!(status, "open" | "investigating") {
+    if matches!(status, "open" | "investigating" | "mitigated") {
         if detail.links.len() > 1 {
             out.push(act(
                 "unlink",
