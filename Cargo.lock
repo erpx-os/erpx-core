@@ -2806,7 +2806,10 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "erpx-client",
+ "js-sys",
  "serde_json",
+ "sha2 0.10.9",
+ "web-sys",
 ]
 
 [[package]]
@@ -3415,6 +3418,7 @@ dependencies = [
  "erpx-manufacturing-product-ui",
  "erpx-people-product-ui",
  "erpx-pms-product-ui",
+ "erpx-portal-product-ui",
  "erpx-pos-product-ui",
  "erpx-projects-product-ui",
  "erpx-recruit-product-ui",

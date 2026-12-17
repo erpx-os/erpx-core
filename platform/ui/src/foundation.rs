@@ -506,6 +506,12 @@ fn legal_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[
             || tiles.iter().any(|tile| area_term(tile) == "legal"))
 }
 
+fn portal_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("portal")
+        && (sections.iter().any(|section| section.id() == "portal")
+            || tiles.iter().any(|tile| area_term(tile) == "portal"))
+}
+
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
         && (sections
@@ -3436,6 +3442,59 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
 }
 
 #[derive(Clone)]
+struct PortalPort(Arc<dyn erpx_portal_product_ui::PortalPort>);
+
+impl PartialEq for PortalPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_portal_port() -> PortalPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let http = erpx_portal_product_ui::HttpPortalPort::new(base, slug, headers, transport);
+    PortalPort(Arc::new(http))
+}
+
+#[component]
+fn PortalPanel(port: PortalPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Customer portal",
+            { erpx_portal_product_ui::PortalHome(port.clone(), slug.clone()) }
+            { erpx_portal_product_ui::TicketList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct ItPort(Arc<dyn erpx_it_product_ui::ItPort>);
 
 impl PartialEq for ItPort {
@@ -3486,8 +3545,6 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
     rsx! {
         section { class: "fx-card", aria_label: "Technology",
             { erpx_it_product_ui::ItHome(port.clone(), slug.clone()) }
-            { erpx_it_product_ui::EntryList(port.clone(), slug.clone()) }
-            { erpx_it_product_ui::AssignmentList(port.clone(), slug.clone()) }
         }
     }
 }
@@ -3892,22 +3949,27 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let choice_message = use_signal(|| None::<String>);
     let finance_port = use_signal(live_finance_port);
     let sales_port = use_signal(live_sales_port);
-    let assets_port = use_signal(live_assets_port);
+    let mut assets_port = use_signal(live_assets_port);
+    let mut assets_bound = use_signal(|| None::<String>);
     let pos_port = use_signal(live_pos_port);
-    let projects_port = use_signal(live_projects_port);
+    let mut projects_port = use_signal(live_projects_port);
+    let mut proj_bound = use_signal(|| None::<String>);
     let support_port = use_signal(live_support_port);
-    let manufacturing_port = use_signal(live_manufacturing_port);
+    let mut manufacturing_port = use_signal(live_manufacturing_port);
     let mut mfg_bound = use_signal(|| None::<String>);
     let pms_port = use_signal(live_pms_port);
     let crm_port = use_signal(live_crm_port);
     let customer_port = use_signal(live_customer_port);
     let legal_port = use_signal(live_legal_port);
-    let it_port = use_signal(live_it_port);
+    let portal_port = use_signal(live_portal_port);
+    let mut it_port = use_signal(live_it_port);
+    let mut it_bound = use_signal(|| None::<String>);
     let people_port = use_signal(live_people_port);
     let supply_port = use_signal(live_supply_port);
     let learn_port = use_signal(live_learn_port);
     let recruit_port = use_signal(live_recruit_port);
-    let service_port = use_signal(live_service_port);
+    let mut service_port = use_signal(live_service_port);
+    let mut svc_bound = use_signal(|| None::<String>);
     let apps_port = use_signal(live_apps_port);
     use_effect(move || {
         let current_filter = *filter.read();
@@ -4125,10 +4187,30 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         };
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
         let confirmed_now = company_selector();
+        let assets_now = assets_bound.read().clone();
+        if mfg_stale(assets_now.as_deref(), confirmed_now.as_deref()) {
+            assets_bound.set(confirmed_now.clone());
+            assets_port.set(live_assets_port());
+        }
+        let proj_now = proj_bound.read().clone();
+        if mfg_stale(proj_now.as_deref(), confirmed_now.as_deref()) {
+            proj_bound.set(confirmed_now.clone());
+            projects_port.set(live_projects_port());
+        }
         let bound_now = mfg_bound.read().clone();
         if mfg_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
-            mfg_bound.set(confirmed_now);
+            mfg_bound.set(confirmed_now.clone());
             manufacturing_port.set(live_manufacturing_port());
+        }
+        let it_now = it_bound.read().clone();
+        if mfg_stale(it_now.as_deref(), confirmed_now.as_deref()) {
+            it_bound.set(confirmed_now.clone());
+            it_port.set(live_it_port());
+        }
+        let svc_now = svc_bound.read().clone();
+        if mfg_stale(svc_now.as_deref(), confirmed_now.as_deref()) {
+            svc_bound.set(confirmed_now);
+            service_port.set(live_service_port());
         }
     });
     let work = state.read().0.work_context().cloned();
@@ -4183,6 +4265,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let customer = customer_port.read().clone();
     let legal_on = legal_active(area_now.as_deref(), &sections, &tiles);
     let legal = legal_port.read().clone();
+    let portal_on = portal_active(area_now.as_deref(), &sections, &tiles);
+    let portal = portal_port.read().clone();
     let it_on = it_active(area_now.as_deref(), &sections, &tiles);
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles);
@@ -4573,6 +4657,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if legal_on {
                     LegalPanel { port: legal.clone(), slug: panel_slug.clone() }
                 }
+                if portal_on {
+                    PortalPanel { port: portal.clone(), slug: panel_slug.clone() }
+                }
                 if it_on {
                     ItPanel { port: it.clone(), slug: panel_slug.clone() }
                 }
@@ -4594,7 +4681,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if apps_on {
                     AppsPanel { port: apps.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -4793,7 +4880,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -4862,7 +4949,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -5651,6 +5738,32 @@ mod tests {
         let module_work = work_context(true, &["module.legal.read"]);
         let module_tiles = area_tiles(Some(&module_work));
         assert!(!legal_active(Some("legal"), &[], &module_tiles));
+    }
+
+    #[test]
+    fn portal_active_requires_the_portal_area_and_an_entitlement() {
+        let work = work_context(true, &["module.portal.read"]).with_sections(vec![
+            erpx_client::Section::new("portal", "Portal", Some("module.portal.read".to_owned())),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(portal_active(Some("portal"), &sections, &tiles));
+        assert!(!portal_active(Some("finance"), &sections, &tiles));
+        assert!(!portal_active(None, &sections, &tiles));
+        assert!(!portal_active(Some("customer_portal"), &sections, &tiles));
+    }
+
+    #[test]
+    fn portal_active_holds_for_a_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["portal.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(portal_active(Some("portal"), &[], &tiles));
+        assert!(!portal_active(Some("portal"), &[], &[]));
+        let module_work = work_context(true, &["module.portal.read"]);
+        let module_tiles = area_tiles(Some(&module_work));
+        assert!(!portal_active(Some("portal"), &[], &module_tiles));
     }
 
     #[test]
@@ -7503,7 +7616,7 @@ mod tests {
         port = live_manufacturing_port();
         let held = port.clone();
         assert!(!mfg_stale(bound.as_deref(), confirmed.as_deref()));
-        assert_eq!(port, held);
+        assert!(port == held);
         let switched_work = work_context(true, &["manufacturing.bom"]).with_company(
             Some("co-northstar".to_owned()),
             Some("northstar".to_owned()),
@@ -7514,7 +7627,7 @@ mod tests {
         assert_eq!(switched.as_deref(), Some("co-northstar"));
         assert!(mfg_stale(bound.as_deref(), switched.as_deref()));
         let rebuilt = live_manufacturing_port();
-        assert_ne!(port, rebuilt);
+        assert!(port != rebuilt);
     }
 
     #[test]

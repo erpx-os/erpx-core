@@ -1,6 +1,7 @@
 mod account_recovery;
 mod aurora;
 mod foundation;
+mod front_access;
 mod tokens;
 
 pub use account_recovery::{
@@ -10,6 +11,11 @@ pub use account_recovery::{
     scrubbed_search, token_from_search, valid_account_origin,
 };
 pub use aurora::{EmptyState, LoadingState, RetryState};
+pub use front_access::{
+    AccessError, FrontAccessPort, FrontPort, HttpFrontAccess, Login, SEND_VERIFICATION_PATH,
+    SIGN_IN_PATH, VERIFY_EMAIL_PATH, VerifyEmail, access_error_copy, front_port,
+    live_front_access,
+};
 pub use foundation::{
     CompanySelector, FoundationScreen, Live, company_selector, live_transport,
     provide_company_selector,
