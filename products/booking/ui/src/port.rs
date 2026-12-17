@@ -1,0 +1,967 @@
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use erpx_client::wire::{error_fields, escape};
+use erpx_client::{Transport, TransportResponse};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelImage {
+    pub publication_id: String,
+    pub alt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomContent {
+    pub type_id: String,
+    pub description: String,
+    pub images: Vec<HotelImage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hotel {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub address: String,
+    pub contact_email: String,
+    pub contact_phone: String,
+    pub currency: String,
+    pub check_in: String,
+    pub check_out: String,
+    pub timezone: String,
+    pub images: Vec<HotelImage>,
+    pub rooms: Vec<RoomContent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Night {
+    pub date: String,
+    pub net: i64,
+    pub service: i64,
+    pub tax: i64,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteLine {
+    pub type_id: String,
+    pub rate_id: String,
+    pub arrival: String,
+    pub departure: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
+    pub quantity: i64,
+    pub room_name: String,
+    pub rate_name: String,
+    pub inclusions: String,
+    pub total: i64,
+    pub due_now: i64,
+    pub due_at_hotel: i64,
+    pub nights: Vec<Night>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quote {
+    pub property_id: String,
+    pub currency: String,
+    pub total: i64,
+    pub due_now: i64,
+    pub due_at_hotel: i64,
+    pub lines: Vec<QuoteLine>,
+    pub policy_text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelRecord {
+    pub hotel: Hotel,
+    pub offers: Vec<Quote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchInput {
+    pub arrival: String,
+    pub departure: String,
+    pub adults: i64,
+    pub child_ages: Vec<i64>,
+    pub quantity: i64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PaymentStatus {
+    pub number: String,
+    pub state: String,
+    pub payment_state: String,
+    pub hotel_id: String,
+    pub hotel_name: String,
+    pub checkout_url: Option<String>,
+    pub management_token: Option<String>,
+    pub refund_state: Option<String>,
+    pub attempt_token: String,
+    pub expires_at: i64,
+}
+
+impl fmt::Debug for PaymentStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentStatus")
+            .field("number", &self.number)
+            .field("state", &self.state)
+            .field("payment_state", &self.payment_state)
+            .field("hotel_id", &self.hotel_id)
+            .field("hotel_name", &self.hotel_name)
+            .field("checkout_url", &self.checkout_url)
+            .field(
+                "management_token",
+                &self.management_token.as_ref().map(|_| "***"),
+            )
+            .field("refund_state", &self.refund_state)
+            .field("attempt_token", &"***")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedRoom {
+    pub id: String,
+    pub room_name: String,
+    pub arrival: String,
+    pub departure: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManageRate {
+    pub id: String,
+    pub type_id: String,
+    pub name: String,
+    pub room_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundRow {
+    pub id: String,
+    pub amount_minor: i64,
+    pub state: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentRow {
+    pub id: String,
+    pub kind: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingChange {
+    pub attempt_token: String,
+    pub expires_at: i64,
+}
+
+impl fmt::Debug for PendingChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingChange")
+            .field("attempt_token", &"***")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Purchases {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedBooking {
+    pub id: String,
+    pub number: String,
+    pub state: String,
+    pub hotel_id: String,
+    pub hotel_name: String,
+    pub guest_name: String,
+    pub guest_email: String,
+    pub currency: String,
+    pub total: i64,
+    pub payment_state: String,
+    pub rooms: Vec<ManagedRoom>,
+    pub purchases: Purchases,
+    pub editable_rates: Vec<ManageRate>,
+    pub refund_state: Option<String>,
+    pub refunds: Vec<RefundRow>,
+    pub documents: Vec<DocumentRow>,
+    pub due_at_hotel: i64,
+    pub pending_change: Option<PendingChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentEntry {
+    pub date: String,
+    pub description: String,
+    pub net: i64,
+    pub service: i64,
+    pub tax: i64,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDocument {
+    pub number: String,
+    pub kind: String,
+    pub issued_at: i64,
+    pub date: String,
+    pub hotel: String,
+    pub currency: String,
+    pub guest: String,
+    pub guest_account: String,
+    pub amount: i64,
+    pub due_at_issue: i64,
+    pub entries: Vec<DocumentEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BookingError {
+    Unauthorized,
+    NotFound,
+    Unavailable(String),
+    Invalid(String),
+}
+
+impl fmt::Display for BookingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BookingError::Unauthorized => write!(f, "link not valid"),
+            BookingError::NotFound => write!(f, "not found"),
+            BookingError::Unavailable(message) => write!(f, "unavailable: {message}"),
+            BookingError::Invalid(message) => write!(f, "invalid request: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for BookingError {}
+
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BookingError>> + Send + 'a>>;
+
+fn bad() -> BookingError {
+    BookingError::Unavailable("invalid booking response".into())
+}
+
+fn invalid(message: &str) -> BookingError {
+    BookingError::Invalid(message.into())
+}
+
+pub fn valid_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
+        return false;
+    }
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    !host.is_empty()
+        && !host
+            .bytes()
+            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+        && !host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        && port.is_none_or(|port| {
+            (1..=5).contains(&port.len())
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|value| value > 0)
+        })
+}
+
+fn valid_link(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+fn valid_property_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+fn valid_document_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128
+}
+
+fn leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    era * 146097 + doy - 719468
+}
+
+fn date_days(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: i64 = text[5..7].parse().ok()?;
+    let day: i64 = text[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let month_days = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day < 1 || day > month_days[(month - 1) as usize] {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+pub fn validate_search(search: &SearchInput) -> Result<(), BookingError> {
+    let arrival =
+        date_days(&search.arrival).ok_or_else(|| invalid("Choose a valid check-in date."))?;
+    let departure =
+        date_days(&search.departure).ok_or_else(|| invalid("Choose a valid check-out date."))?;
+    if !(1..=365).contains(&(departure - arrival)) {
+        return Err(invalid("Choose a stay between 1 and 365 nights."));
+    }
+    if !(1..=50).contains(&search.adults) {
+        return Err(invalid("Adults per room must be between 1 and 50."));
+    }
+    if search.child_ages.len() > 20 || search.child_ages.iter().any(|age| !(0..=17).contains(age)) {
+        return Err(invalid("Child ages must be whole years from 0 to 17."));
+    }
+    if !(1..=20).contains(&search.quantity) {
+        return Err(invalid("Rooms per selection must be between 1 and 20."));
+    }
+    Ok(())
+}
+
+fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn amount_of(value: &Value, key: &str) -> Option<i64> {
+    value.get(key).and_then(Value::as_i64)
+}
+
+fn opt_text_of(value: &Value, key: &str) -> Result<Option<String>, BookingError> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(bad()),
+    }
+}
+
+fn flag_of(value: &Value, key: &str) -> Result<bool, BookingError> {
+    value.get(key).and_then(Value::as_bool).ok_or_else(bad)
+}
+
+fn images_of(value: &Value) -> Option<Vec<HotelImage>> {
+    let mut images = Vec::new();
+    for image in value.as_array()? {
+        let publication_id = text_of(image, "publicationId")?;
+        if publication_id.is_empty() {
+            return None;
+        }
+        images.push(HotelImage {
+            publication_id: publication_id.to_owned(),
+            alt: text_of(image, "alt").unwrap_or_default().to_owned(),
+        });
+    }
+    Some(images)
+}
+
+pub fn hotel_of(value: &Value) -> Option<Hotel> {
+    let id = text_of(value, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    let mut rooms = Vec::new();
+    for room in value.get("roomContent")?.as_array()? {
+        rooms.push(RoomContent {
+            type_id: text_of(room, "typeId")?.to_owned(),
+            description: text_of(room, "description")?.to_owned(),
+            images: images_of(room.get("images")?)?,
+        });
+    }
+    Some(Hotel {
+        id: id.to_owned(),
+        name: text_of(value, "name")?.to_owned(),
+        description: text_of(value, "description")?.to_owned(),
+        address: text_of(value, "address")?.to_owned(),
+        contact_email: text_of(value, "contactEmail")?.to_owned(),
+        contact_phone: text_of(value, "contactPhone")?.to_owned(),
+        currency: text_of(value, "currency")?.to_owned(),
+        check_in: text_of(value, "checkIn")?.to_owned(),
+        check_out: text_of(value, "checkOut")?.to_owned(),
+        timezone: text_of(value, "timezone")?.to_owned(),
+        images: images_of(value.get("images")?)?,
+        rooms,
+    })
+}
+
+fn quote_line_of(value: &Value) -> Option<QuoteLine> {
+    let mut nights = Vec::new();
+    for night in value.get("nights")?.as_array()? {
+        nights.push(Night {
+            date: text_of(night, "date")?.to_owned(),
+            net: amount_of(night, "net")?,
+            service: amount_of(night, "service")?,
+            tax: amount_of(night, "tax")?,
+            total: amount_of(night, "total")?,
+        });
+    }
+    let mut child_ages = Vec::new();
+    for age in value.get("childAges")?.as_array()? {
+        child_ages.push(age.as_i64()?);
+    }
+    Some(QuoteLine {
+        type_id: text_of(value, "typeId")?.to_owned(),
+        rate_id: text_of(value, "rateId")?.to_owned(),
+        arrival: text_of(value, "arrival")?.to_owned(),
+        departure: text_of(value, "departure")?.to_owned(),
+        adults: amount_of(value, "adults")?,
+        child_ages,
+        quantity: amount_of(value, "quantity")?,
+        room_name: text_of(value, "roomName")?.to_owned(),
+        rate_name: text_of(value, "rateName")?.to_owned(),
+        inclusions: text_of(value, "inclusions")?.to_owned(),
+        total: amount_of(value, "total")?,
+        due_now: amount_of(value, "dueNow")?,
+        due_at_hotel: amount_of(value, "dueAtHotel")?,
+        nights,
+    })
+}
+
+pub fn quote_of(value: &Value) -> Option<Quote> {
+    let mut lines = Vec::new();
+    for line in value.get("lines")?.as_array()? {
+        lines.push(quote_line_of(line)?);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let policy_text = match value.get("policy") {
+        None | Some(Value::Null) => None,
+        Some(policy) => Some(text_of(policy, "text")?.to_owned()),
+    };
+    Some(Quote {
+        property_id: text_of(value, "propertyId")?.to_owned(),
+        currency: text_of(value, "currency")?.to_owned(),
+        total: amount_of(value, "total")?,
+        due_now: amount_of(value, "dueNow")?,
+        due_at_hotel: amount_of(value, "dueAtHotel")?,
+        lines,
+        policy_text,
+    })
+}
+
+fn hotel_record_of(data: &Value, property_id: &str) -> Result<Option<HotelRecord>, BookingError> {
+    let rows = data.as_array().ok_or_else(bad)?;
+    match rows.len() {
+        0 => Ok(None),
+        1 => {
+            let row = &rows[0];
+            let hotel = hotel_of(row.get("hotel").ok_or_else(bad)?).ok_or_else(bad)?;
+            if hotel.id != property_id {
+                return Err(bad());
+            }
+            let mut offers = Vec::new();
+            for offer in row
+                .get("offers")
+                .ok_or_else(bad)?
+                .as_array()
+                .ok_or_else(bad)?
+            {
+                let quote = quote_of(offer).ok_or_else(bad)?;
+                if quote.property_id != hotel.id {
+                    return Err(bad());
+                }
+                offers.push(quote);
+            }
+            Ok(Some(HotelRecord { hotel, offers }))
+        }
+        _ => Err(bad()),
+    }
+}
+
+fn payment_of(
+    data: &Value,
+    attempt: &str,
+    property_id: Option<&str>,
+) -> Result<Option<PaymentStatus>, BookingError> {
+    let hotel = data.get("hotel").ok_or_else(bad)?;
+    let hotel_id = text_of(hotel, "id").ok_or_else(bad)?;
+    if hotel_id.is_empty() {
+        return Err(bad());
+    }
+    if property_id.is_some_and(|want| want != hotel_id) {
+        return Ok(None);
+    }
+    let attempt_token = text_of(data, "attemptToken").ok_or_else(bad)?;
+    if attempt_token != attempt {
+        return Err(bad());
+    }
+    Ok(Some(PaymentStatus {
+        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
+        state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
+        payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
+        hotel_id: hotel_id.to_owned(),
+        hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
+        checkout_url: opt_text_of(data, "checkoutUrl")?,
+        management_token: opt_text_of(data, "managementToken")?,
+        refund_state: opt_text_of(data, "refundState")?,
+        attempt_token: attempt_token.to_owned(),
+        expires_at: amount_of(data, "expiresAt").ok_or_else(bad)?,
+    }))
+}
+
+fn managed_of(data: &Value) -> Result<ManagedBooking, BookingError> {
+    let hotel = data.get("hotel").ok_or_else(bad)?;
+    let guest = data.get("guest").ok_or_else(bad)?;
+    let purchases = data.get("purchases").ok_or_else(bad)?;
+    let mut rooms = Vec::new();
+    for room in data
+        .get("rooms")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        rooms.push(ManagedRoom {
+            id: text_of(room, "id").ok_or_else(bad)?.to_owned(),
+            room_name: text_of(room, "roomName").ok_or_else(bad)?.to_owned(),
+            arrival: text_of(room, "arrival").ok_or_else(bad)?.to_owned(),
+            departure: text_of(room, "departure").ok_or_else(bad)?.to_owned(),
+            state: text_of(room, "state").ok_or_else(bad)?.to_owned(),
+        });
+    }
+    let mut editable_rates = Vec::new();
+    for rate in data
+        .get("editableRates")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        editable_rates.push(ManageRate {
+            id: text_of(rate, "id").ok_or_else(bad)?.to_owned(),
+            type_id: text_of(rate, "typeId").ok_or_else(bad)?.to_owned(),
+            name: text_of(rate, "name").ok_or_else(bad)?.to_owned(),
+            room_name: text_of(rate, "roomName").ok_or_else(bad)?.to_owned(),
+        });
+    }
+    let mut refunds = Vec::new();
+    for refund in data
+        .get("refunds")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        refunds.push(RefundRow {
+            id: text_of(refund, "id").ok_or_else(bad)?.to_owned(),
+            amount_minor: amount_of(refund, "amount_minor").ok_or_else(bad)?,
+            state: text_of(refund, "state").ok_or_else(bad)?.to_owned(),
+            reason: text_of(refund, "reason").ok_or_else(bad)?.to_owned(),
+        });
+    }
+    let mut documents = Vec::new();
+    for document in data
+        .get("documents")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        documents.push(DocumentRow {
+            id: text_of(document, "id").ok_or_else(bad)?.to_owned(),
+            kind: text_of(document, "kind").ok_or_else(bad)?.to_owned(),
+            created_at: amount_of(document, "created_at").ok_or_else(bad)?,
+        });
+    }
+    let pending_change = match data.get("pendingChange") {
+        None | Some(Value::Null) => None,
+        Some(change) => Some(PendingChange {
+            attempt_token: text_of(change, "attemptToken").ok_or_else(bad)?.to_owned(),
+            expires_at: amount_of(change, "expiresAt").ok_or_else(bad)?,
+        }),
+    };
+    Ok(ManagedBooking {
+        id: text_of(data, "id")
+            .filter(|text| !text.is_empty())
+            .ok_or_else(bad)?
+            .to_owned(),
+        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
+        state: text_of(data, "state").ok_or_else(bad)?.to_owned(),
+        hotel_id: text_of(hotel, "id").ok_or_else(bad)?.to_owned(),
+        hotel_name: text_of(hotel, "name").ok_or_else(bad)?.to_owned(),
+        guest_name: text_of(guest, "name").ok_or_else(bad)?.to_owned(),
+        guest_email: text_of(guest, "email").ok_or_else(bad)?.to_owned(),
+        currency: text_of(data, "currency").ok_or_else(bad)?.to_owned(),
+        total: amount_of(data, "total").ok_or_else(bad)?,
+        payment_state: text_of(data, "paymentState").ok_or_else(bad)?.to_owned(),
+        rooms,
+        purchases: Purchases {
+            new_work: flag_of(purchases, "newWork")?,
+            settle_existing: flag_of(purchases, "settleExisting")?,
+            history: flag_of(purchases, "history")?,
+        },
+        editable_rates,
+        refund_state: opt_text_of(data, "refundState")?,
+        refunds,
+        documents,
+        due_at_hotel: amount_of(data, "dueAtHotel").ok_or_else(bad)?,
+        pending_change,
+    })
+}
+
+fn document_of(data: &Value) -> Result<GuestDocument, BookingError> {
+    let mut entries = Vec::new();
+    for entry in data
+        .get("entries")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        entries.push(DocumentEntry {
+            date: text_of(entry, "date").ok_or_else(bad)?.to_owned(),
+            description: text_of(entry, "description").ok_or_else(bad)?.to_owned(),
+            net: amount_of(entry, "net").ok_or_else(bad)?,
+            service: amount_of(entry, "service").ok_or_else(bad)?,
+            tax: amount_of(entry, "tax").ok_or_else(bad)?,
+            total: amount_of(entry, "total").ok_or_else(bad)?,
+        });
+    }
+    Ok(GuestDocument {
+        number: text_of(data, "number").ok_or_else(bad)?.to_owned(),
+        kind: text_of(data, "kind").ok_or_else(bad)?.to_owned(),
+        issued_at: amount_of(data, "issuedAt").ok_or_else(bad)?,
+        date: text_of(data, "date").ok_or_else(bad)?.to_owned(),
+        hotel: text_of(data, "hotel").ok_or_else(bad)?.to_owned(),
+        currency: text_of(data, "currency").ok_or_else(bad)?.to_owned(),
+        guest: text_of(data, "guest").ok_or_else(bad)?.to_owned(),
+        guest_account: text_of(data, "guestAccount").ok_or_else(bad)?.to_owned(),
+        amount: amount_of(data, "amount").ok_or_else(bad)?,
+        due_at_issue: amount_of(data, "dueAtIssue").ok_or_else(bad)?,
+        entries,
+    })
+}
+
+pub trait BookingPort: Send + Sync {
+    fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>>;
+    fn get_hotel<'a>(
+        &'a self,
+        search: &'a SearchInput,
+        property_id: &'a str,
+    ) -> Fut<'a, Option<HotelRecord>>;
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>>;
+    fn manage<'a>(&'a self, token: &'a str) -> Fut<'a, ManagedBooking>;
+    fn document<'a>(
+        &'a self,
+        token: &'a str,
+        document_id: &'a str,
+    ) -> Fut<'a, Option<GuestDocument>>;
+}
+
+const BLOCKED_HEADERS: [&str; 11] = [
+    "cookie",
+    "authorization",
+    "origin",
+    "content-type",
+    "idempotency-key",
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+];
+
+fn map_status(status: u16, body: &str) -> BookingError {
+    let (code, message) = error_fields(body);
+    let text = message.unwrap_or_default();
+    match status {
+        401 | 403 => BookingError::Unauthorized,
+        404 => BookingError::NotFound,
+        400 | 409 | 422 => BookingError::Invalid(if text.is_empty() {
+            code.unwrap_or_else(|| format!("http {status}"))
+        } else {
+            text
+        }),
+        _ if (500..600).contains(&status) => BookingError::Unavailable(if text.is_empty() {
+            format!("booking request failed with status {status}")
+        } else {
+            text
+        }),
+        _ => BookingError::Unavailable(if text.is_empty() {
+            format!("booking request failed with status {status}")
+        } else {
+            text
+        }),
+    }
+}
+
+fn data_of(body: &str) -> Result<Value, BookingError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| BookingError::Unavailable(error.to_string()))?;
+    root.get("data")
+        .cloned()
+        .ok_or_else(|| BookingError::Unavailable("missing data envelope".into()))
+}
+
+pub struct HttpBookingPort<T: Transport> {
+    base: String,
+    slug: String,
+    origin: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+}
+
+impl<T: Transport> HttpBookingPort<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        origin: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Result<Self, BookingError> {
+        let base = base_url.into().trim_end_matches('/').to_owned();
+        let slug = holding_slug.into();
+        let origin = origin.into();
+        if base.is_empty() {
+            return Err(invalid("booking base URL is required"));
+        }
+        if slug.is_empty() {
+            return Err(invalid("holding slug is required"));
+        }
+        if !valid_origin(&origin) {
+            return Err(invalid("booking origin is required"));
+        }
+        Ok(Self {
+            base,
+            slug,
+            origin,
+            headers,
+            transport,
+        })
+    }
+
+    fn url(&self, action: &str) -> String {
+        format!(
+            "{}/api/public/booking/{}/{action}",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn public_headers(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !BLOCKED_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+            .collect();
+        if !out
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            out.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+        out
+    }
+
+    fn get(&self, suffix: &str) -> Result<TransportResponse, BookingError> {
+        let reply = self
+            .transport
+            .get(&self.url(suffix), &self.public_headers())
+            .map_err(BookingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_code: &str,
+    ) -> Result<Option<TransportResponse>, BookingError> {
+        let reply = self
+            .transport
+            .get(&self.url(suffix), &self.public_headers())
+            .map_err(BookingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(Some(reply));
+        }
+        if reply.status == 404 && error_fields(&reply.body).0.as_deref() == Some(not_found_code) {
+            return Ok(None);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn post(
+        &self,
+        action: &str,
+        body: &str,
+        token: Option<&str>,
+        not_found_code: Option<&str>,
+    ) -> Result<Option<TransportResponse>, BookingError> {
+        let mut headers = self.public_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("origin".to_owned(), self.origin.clone()));
+        if let Some(token) = token {
+            headers.push(("authorization".to_owned(), format!("Bearer {token}")));
+        }
+        let reply = self
+            .transport
+            .post(&self.url(action), &headers, body)
+            .map_err(BookingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(Some(reply));
+        }
+        if reply.status == 404
+            && not_found_code
+                .is_some_and(|code| error_fields(&reply.body).0.as_deref() == Some(code))
+        {
+            return Ok(None);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+}
+
+impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
+    fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>> {
+        Box::pin(async move {
+            let reply = self.get("catalog")?;
+            let data = data_of(&reply.body)?;
+            let mut hotels = Vec::new();
+            for row in data.as_array().ok_or_else(bad)? {
+                hotels.push(hotel_of(row).ok_or_else(bad)?);
+            }
+            Ok(hotels)
+        })
+    }
+
+    fn get_hotel<'a>(
+        &'a self,
+        search: &'a SearchInput,
+        property_id: &'a str,
+    ) -> Fut<'a, Option<HotelRecord>> {
+        Box::pin(async move {
+            validate_search(search)?;
+            if !valid_property_id(property_id) {
+                return Err(invalid("property id is required"));
+            }
+            let body = serde_json::json!({
+                "search": {
+                    "arrival": search.arrival,
+                    "departure": search.departure,
+                    "adults": search.adults,
+                    "childAges": search.child_ages,
+                    "quantity": search.quantity
+                },
+                "propertyId": property_id
+            });
+            let reply = self
+                .post("availability", &body.to_string(), None, None)?
+                .ok_or_else(bad)?;
+            hotel_record_of(&data_of(&reply.body)?, property_id)
+        })
+    }
+
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>> {
+        Box::pin(async move {
+            if !valid_link(attempt) {
+                return Err(invalid("invalid booking payment link"));
+            }
+            if let Some(property_id) = property_id {
+                if !valid_property_id(property_id) {
+                    return Err(invalid("property id is required"));
+                }
+            }
+            let suffix = format!("reservations?attempt={}", escape(attempt));
+            let Some(reply) = self.get_opt(&suffix, "PMS_PAYMENT_NOT_FOUND")? else {
+                return Ok(None);
+            };
+            payment_of(&data_of(&reply.body)?, attempt, property_id)
+        })
+    }
+
+    fn manage<'a>(&'a self, token: &'a str) -> Fut<'a, ManagedBooking> {
+        Box::pin(async move {
+            if !valid_link(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            let reply = self
+                .post("manage", "{}", Some(token), None)?
+                .ok_or_else(bad)?;
+            managed_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn document<'a>(
+        &'a self,
+        token: &'a str,
+        document_id: &'a str,
+    ) -> Fut<'a, Option<GuestDocument>> {
+        Box::pin(async move {
+            if !valid_link(token) {
+                return Err(invalid("Enter the private booking link token."));
+            }
+            if !valid_document_id(document_id) {
+                return Err(invalid("a valid document id is required"));
+            }
+            let body = serde_json::json!({ "id": document_id });
+            let Some(reply) = self.post(
+                "document",
+                &body.to_string(),
+                Some(token),
+                Some("PMS_DOCUMENT_NOT_FOUND"),
+            )?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(document_of(&data_of(&reply.body)?)?))
+        })
+    }
+}

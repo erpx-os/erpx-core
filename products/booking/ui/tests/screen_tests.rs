@@ -1,0 +1,1052 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_booking_product_ui::port::{
+    BookingError, BookingPort, DocumentEntry, DocumentRow, Fut, GuestDocument, Hotel, HotelImage,
+    HotelRecord, HttpBookingPort, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus,
+    Purchases, Quote, QuoteLine, RefundRow, RoomContent, SearchInput,
+};
+use erpx_booking_product_ui::screens::{
+    Pick, entry_row, error_line, find_hotel, hotel_rows, money, offer_row, pick_hotel, retryable,
+    room_row,
+};
+use erpx_client::{Transport, TransportResponse};
+use serde_json::{Value, json};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
+fn stale_headers() -> Vec<(String, String)> {
+    vec![
+        ("cookie".to_owned(), "session=abc".to_owned()),
+        ("authorization".to_owned(), "Bearer stale".to_owned()),
+        ("origin".to_owned(), "https://evil.example".to_owned()),
+        ("content-type".to_owned(), "text/plain".to_owned()),
+        ("x-erpx-context-company".to_owned(), "co-1".to_owned()),
+        ("x-custom".to_owned(), "keep".to_owned()),
+    ]
+}
+
+fn port(rec: Rec) -> HttpBookingPort<Rec> {
+    HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale_headers(),
+        rec,
+    )
+    .expect("port")
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn assert_public_headers(headers: &[(String, String)]) {
+    assert_eq!(header(headers, "cookie"), None);
+    assert_eq!(header(headers, "x-erpx-context-company"), None);
+    assert_eq!(header(headers, "x-custom"), Some("keep"));
+    assert_eq!(header(headers, "accept"), Some("application/json"));
+}
+
+fn search() -> SearchInput {
+    SearchInput {
+        arrival: "2026-11-01".to_owned(),
+        departure: "2026-11-03".to_owned(),
+        adults: 2,
+        child_ages: vec![7],
+        quantity: 1,
+    }
+}
+
+fn hotel_json(id: &str) -> Value {
+    json!({
+        "id": id,
+        "name": "Hotel One",
+        "description": "Sea view stay",
+        "address": "1 Beach Road",
+        "contactEmail": "stay@hotel.example",
+        "contactPhone": "+66 2 000 0000",
+        "currency": "THB",
+        "checkIn": "14:00",
+        "checkOut": "12:00",
+        "timezone": "Asia/Bangkok",
+        "images": [{"publicationId": "img-1", "alt": "Front"}],
+        "roomContent": [{"typeId": "deluxe", "description": "Sea view", "images": []}]
+    })
+}
+
+fn quote_json(property_id: &str) -> Value {
+    json!({
+        "propertyId": property_id,
+        "currency": "THB",
+        "total": 300000,
+        "dueNow": 300000,
+        "dueAtHotel": 0,
+        "policy": {"text": "Free cancellation"},
+        "lines": [{
+            "typeId": "deluxe",
+            "rateId": "flex",
+            "arrival": "2026-11-01",
+            "departure": "2026-11-03",
+            "adults": 2,
+            "childAges": [7],
+            "quantity": 1,
+            "roomName": "Deluxe Sea View",
+            "rateName": "Flexible",
+            "inclusions": "Breakfast",
+            "total": 300000,
+            "dueNow": 300000,
+            "dueAtHotel": 0,
+            "nights": [{"date": "2026-11-01", "net": 250000, "service": 15000, "tax": 35000, "total": 300000}]
+        }]
+    })
+}
+
+fn err_body(code: &str, message: &str) -> String {
+    json!({"error": {"code": code, "message": message}}).to_string()
+}
+
+fn data_body(data: Value) -> String {
+    json!({"data": data}).to_string()
+}
+
+#[test]
+fn http_catalog_request_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        &data_body(json!([hotel_json("hotel-1"), hotel_json("hotel-2")])),
+    );
+    let found = run(port(rec.clone()).catalog()).expect("catalog read");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].id, "hotel-1");
+    assert_eq!(found[0].name, "Hotel One");
+    assert_eq!(found[0].check_in, "14:00");
+    assert_eq!(found[0].images.len(), 1);
+    assert_eq!(found[0].images[0].publication_id, "img-1");
+    assert_eq!(found[0].rooms[0].type_id, "deluxe");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/catalog"
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "origin"), None);
+}
+
+#[test]
+fn http_catalog_denied_transport_and_malformed_are_errors() {
+    let denied = Rec::new(
+        403,
+        &err_body("ORIGIN_FORBIDDEN", "Use the booking website"),
+    );
+    assert_eq!(run(port(denied).catalog()), Err(BookingError::Unauthorized));
+    let down = Rec::down("connection refused");
+    assert_eq!(
+        run(port(down).catalog()),
+        Err(BookingError::Unavailable("connection refused".to_owned()))
+    );
+    let mut broken = hotel_json("hotel-1");
+    broken.as_object_mut().expect("object").remove("name");
+    let malformed = Rec::new(200, &data_body(json!([broken])));
+    assert_eq!(
+        run(port(malformed).catalog()),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let missing = Rec::new(404, &err_body("NOT_FOUND", "Not found."));
+    assert_eq!(run(port(missing).catalog()), Err(BookingError::NotFound));
+}
+
+#[test]
+fn http_get_hotel_posts_property_scoped_availability() {
+    let body =
+        data_body(json!([{"hotel": hotel_json("hotel-1"), "offers": [quote_json("hotel-1")]}]));
+    let rec = Rec::new(200, &body);
+    let found = run(port(rec.clone()).get_hotel(&search(), "hotel-1"))
+        .expect("hotel read")
+        .expect("hotel record");
+    assert_eq!(found.hotel.id, "hotel-1");
+    assert_eq!(found.hotel.name, "Hotel One");
+    assert_eq!(found.offers.len(), 1);
+    assert_eq!(found.offers[0].total, 300000);
+    assert_eq!(found.offers[0].lines[0].room_name, "Deluxe Sea View");
+    assert_eq!(found.offers[0].lines[0].nights[0].total, 300000);
+    assert_eq!(
+        found.offers[0].policy_text.as_deref(),
+        Some("Free cancellation")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/availability"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(
+        sent,
+        json!({
+            "search": {
+                "arrival": "2026-11-01",
+                "departure": "2026-11-03",
+                "adults": 2,
+                "childAges": [7],
+                "quantity": 1
+            },
+            "propertyId": "hotel-1"
+        })
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+}
+
+#[test]
+fn http_get_hotel_unknown_property_is_none() {
+    let rec = Rec::new(200, &data_body(json!([])));
+    assert_eq!(
+        run(port(rec.clone()).get_hotel(&search(), "hotel-9")).expect("hotel read"),
+        None
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_hotel_mismatched_or_duplicate_groups_are_unavailable() {
+    let wrong = data_body(json!([{"hotel": hotel_json("hotel-2"), "offers": []}]));
+    let rec = Rec::new(200, &wrong);
+    assert_eq!(
+        run(port(rec).get_hotel(&search(), "hotel-1")),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let twice = data_body(json!([
+        {"hotel": hotel_json("hotel-1"), "offers": []},
+        {"hotel": hotel_json("hotel-1"), "offers": []}
+    ]));
+    let rec = Rec::new(200, &twice);
+    assert_eq!(
+        run(port(rec).get_hotel(&search(), "hotel-1")),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_get_hotel_denied_and_transport_are_errors() {
+    let denied = Rec::new(
+        403,
+        &err_body("ORIGIN_FORBIDDEN", "Use the booking website"),
+    );
+    assert_eq!(
+        run(port(denied).get_hotel(&search(), "hotel-1")),
+        Err(BookingError::Unauthorized)
+    );
+    let down = Rec::down("dns failure");
+    assert_eq!(
+        run(port(down).get_hotel(&search(), "hotel-1")),
+        Err(BookingError::Unavailable("dns failure".to_owned()))
+    );
+    let soon = Rec::new(
+        404,
+        &err_body(
+            "BOOKING_COMING_SOON",
+            "Online booking is not available in the pilot",
+        ),
+    );
+    assert_eq!(
+        run(port(soon).get_hotel(&search(), "hotel-1")),
+        Err(BookingError::NotFound)
+    );
+}
+
+#[test]
+fn http_get_hotel_validation_stays_local() {
+    let rec = Rec::new(200, &data_body(json!([])));
+    let p = port(rec.clone());
+    let mut bad_search = search();
+    bad_search.departure = "2026-11-01".to_owned();
+    assert!(matches!(
+        run(p.get_hotel(&bad_search, "hotel-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.get_hotel(&search(), "")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.get_hotel(&search(), "has space")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+fn payment_json(checkout: Value, management: Value) -> Value {
+    json!({
+        "id": "res-1",
+        "number": "BKG-1",
+        "hotel": {"id": "hotel-1", "name": "Hotel One", "address": "1 Beach Road", "contactEmail": "stay@hotel.example", "contactPhone": "+66 2 000 0000"},
+        "guest": {"name": "Ada", "email": "ada@example.com"},
+        "paymentState": "received",
+        "currency": "THB",
+        "state": "paid",
+        "refundState": null,
+        "checkoutUrl": checkout,
+        "attemptToken": "pay-1.sig",
+        "expiresAt": 1793400000,
+        "managementToken": management
+    })
+}
+
+#[test]
+fn http_payment_status_by_attempt_request_and_parse() {
+    let rec = Rec::new(200, &data_body(payment_json(Value::Null, json!("mgmt-1"))));
+    let found = run(port(rec.clone()).payment_status("pay-1.sig", Some("hotel-1")))
+        .expect("payment read")
+        .expect("payment record");
+    assert_eq!(found.number, "BKG-1");
+    assert_eq!(found.state, "paid");
+    assert_eq!(found.payment_state, "received");
+    assert_eq!(found.hotel_id, "hotel-1");
+    assert_eq!(found.checkout_url, None);
+    assert_eq!(found.management_token.as_deref(), Some("mgmt-1"));
+    assert_eq!(found.refund_state, None);
+    assert_eq!(found.expires_at, 1793400000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/reservations?attempt=pay-1.sig"
+    );
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), None);
+    assert_eq!(header(&calls[0].2, "origin"), None);
+}
+
+#[test]
+fn http_payment_checkout_url_and_refund_state_parse() {
+    let mut data = payment_json(json!("https://pay.example/checkout"), Value::Null);
+    data.as_object_mut()
+        .expect("object")
+        .insert("refundState".to_owned(), json!("requested"));
+    let rec = Rec::new(200, &data_body(data));
+    let found = run(port(rec).payment_status("pay-1.sig", None))
+        .expect("payment read")
+        .expect("payment record");
+    assert_eq!(
+        found.checkout_url.as_deref(),
+        Some("https://pay.example/checkout")
+    );
+    assert_eq!(found.management_token, None);
+    assert_eq!(found.refund_state.as_deref(), Some("requested"));
+}
+
+#[test]
+fn http_payment_not_found_code_is_none_and_mismatch_is_none() {
+    let missing = Rec::new(
+        404,
+        &err_body("PMS_PAYMENT_NOT_FOUND", "Booking payment not found"),
+    );
+    assert_eq!(
+        run(port(missing).payment_status("pay-1.sig", None)).expect("payment read"),
+        None
+    );
+    let rec = Rec::new(200, &data_body(payment_json(Value::Null, json!("mgmt-1"))));
+    assert_eq!(
+        run(port(rec).payment_status("pay-1.sig", Some("hotel-2"))).expect("payment read"),
+        None
+    );
+}
+
+#[test]
+fn http_payment_denied_generic404_and_transport_are_errors() {
+    let denied = Rec::new(
+        401,
+        &err_body("PMS_PAYMENT_TOKEN", "Invalid booking payment token"),
+    );
+    assert_eq!(
+        run(port(denied).payment_status("pay-1.sig", None)),
+        Err(BookingError::Unauthorized)
+    );
+    let generic = Rec::new(404, &err_body("NOT_FOUND", "Not found."));
+    assert_eq!(
+        run(port(generic).payment_status("pay-1.sig", None)),
+        Err(BookingError::NotFound)
+    );
+    let down = Rec::down("timeout");
+    assert_eq!(
+        run(port(down).payment_status("pay-1.sig", None)),
+        Err(BookingError::Unavailable("timeout".to_owned()))
+    );
+}
+
+#[test]
+fn http_payment_attempt_echo_mismatch_is_unavailable() {
+    let mut data = payment_json(Value::Null, json!("mgmt-1"));
+    data.as_object_mut()
+        .expect("object")
+        .insert("attemptToken".to_owned(), json!("pay-2.sig"));
+    let rec = Rec::new(200, &data_body(data));
+    assert_eq!(
+        run(port(rec).payment_status("pay-1.sig", None)),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn http_payment_invalid_attempt_stays_local() {
+    let rec = Rec::new(200, &data_body(payment_json(Value::Null, json!("mgmt-1"))));
+    let p = port(rec.clone());
+    for attempt in ["", "has space", &"a".repeat(201)] {
+        assert!(matches!(
+            run(p.payment_status(attempt, None)),
+            Err(BookingError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        run(p.payment_status("pay-1.sig", Some(""))),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+fn managed_json() -> Value {
+    json!({
+        "id": "res-1",
+        "number": "BKG-1",
+        "state": "confirmed",
+        "hotel": {"id": "hotel-1", "name": "Hotel One", "address": "1 Beach Road", "contactEmail": "stay@hotel.example", "contactPhone": "+66 2 000 0000"},
+        "guest": {"name": "Ada", "email": "ada@example.com"},
+        "paymentState": "received",
+        "currency": "THB",
+        "total": 300000,
+        "rooms": [{"id": "room-1", "roomName": "Deluxe Sea View", "arrival": "2026-11-01", "departure": "2026-11-03", "state": "reserved"}],
+        "purchases": {"newWork": true, "settleExisting": false, "history": true},
+        "editableRates": [{"id": "flex", "typeId": "deluxe", "name": "Flexible", "roomName": "Deluxe Sea View"}],
+        "refundState": null,
+        "refunds": [{"id": "refund-1", "amount_minor": 1000, "state": "requested", "reason": "guest"}],
+        "documents": [{"id": "doc-1", "kind": "invoice", "created_at": 1793200000}],
+        "dueAtHotel": 5000,
+        "pendingChange": null
+    })
+}
+
+#[test]
+fn http_manage_by_token_request_and_parse() {
+    let rec = Rec::new(200, &data_body(managed_json()));
+    let found = run(port(rec.clone()).manage("mgmt-1")).expect("manage read");
+    assert_eq!(found.number, "BKG-1");
+    assert_eq!(found.hotel_name, "Hotel One");
+    assert_eq!(found.guest_email, "ada@example.com");
+    assert_eq!(found.total, 300000);
+    assert_eq!(found.rooms[0].room_name, "Deluxe Sea View");
+    assert!(found.purchases.new_work);
+    assert!(!found.purchases.settle_existing);
+    assert!(found.purchases.history);
+    assert_eq!(found.editable_rates[0].id, "flex");
+    assert_eq!(found.refunds[0].amount_minor, 1000);
+    assert_eq!(found.documents[0].id, "doc-1");
+    assert_eq!(found.documents[0].created_at, 1793200000);
+    assert_eq!(found.due_at_hotel, 5000);
+    assert_eq!(found.pending_change, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/manage"
+    );
+    assert_eq!(calls[0].3, "{}");
+    assert_public_headers(&calls[0].2);
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer mgmt-1"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+}
+
+#[test]
+fn http_manage_pending_change_parses() {
+    let mut data = managed_json();
+    data.as_object_mut().expect("object").insert(
+        "pendingChange".to_owned(),
+        json!({"attemptToken": "change-1.sig", "expiresAt": 1793500000}),
+    );
+    let rec = Rec::new(200, &data_body(data));
+    let found = run(port(rec).manage("mgmt-1")).expect("manage read");
+    let pending = found.pending_change.expect("pending change");
+    assert_eq!(pending.attempt_token, "change-1.sig");
+    assert_eq!(pending.expires_at, 1793500000);
+}
+
+#[test]
+fn http_manage_denied_malformed_and_transport_are_errors() {
+    let denied = Rec::new(
+        401,
+        &err_body("PMS_LINK_EXPIRED", "Request a new booking access link"),
+    );
+    assert_eq!(
+        run(port(denied).manage("mgmt-1")),
+        Err(BookingError::Unauthorized)
+    );
+    let mut broken = managed_json();
+    broken.as_object_mut().expect("object").remove("documents");
+    let malformed = Rec::new(200, &data_body(broken));
+    assert_eq!(
+        run(port(malformed).manage("mgmt-1")),
+        Err(BookingError::Unavailable(
+            "invalid booking response".to_owned()
+        ))
+    );
+    let down = Rec::down("reset");
+    assert_eq!(
+        run(port(down).manage("mgmt-1")),
+        Err(BookingError::Unavailable("reset".to_owned()))
+    );
+    let rec = Rec::new(200, &data_body(managed_json()));
+    let p = port(rec.clone());
+    assert!(matches!(run(p.manage("")), Err(BookingError::Invalid(_))));
+    assert!(matches!(
+        run(p.manage("has space")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+fn document_json() -> Value {
+    json!({
+        "number": "PMS-doc-1",
+        "kind": "invoice",
+        "issuedAt": 1793200000,
+        "date": "2026-11-01",
+        "hotel": "Hotel One",
+        "currency": "THB",
+        "guest": "Ada",
+        "guestAccount": "Ada Lovelace",
+        "amount": 300000,
+        "dueAtIssue": 0,
+        "entries": [
+            {"date": "2026-11-01", "description": "Room Deluxe", "net": 250000, "service": 15000, "tax": 35000, "total": 300000}
+        ]
+    })
+}
+
+#[test]
+fn http_document_by_id_request_and_parse() {
+    let rec = Rec::new(200, &data_body(document_json()));
+    let found = run(port(rec.clone()).document("mgmt-1", "doc-1"))
+        .expect("document read")
+        .expect("document record");
+    assert_eq!(found.number, "PMS-doc-1");
+    assert_eq!(found.kind, "invoice");
+    assert_eq!(found.issued_at, 1793200000);
+    assert_eq!(found.hotel, "Hotel One");
+    assert_eq!(found.amount, 300000);
+    assert_eq!(found.entries[0].description, "Room Deluxe");
+    assert_eq!(found.entries[0].total, 300000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/acme/document"
+    );
+    let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+    assert_eq!(sent, json!({"id": "doc-1"}));
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer mgmt-1"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+}
+
+#[test]
+fn http_document_not_found_denied_and_local_validation() {
+    let missing = Rec::new(
+        404,
+        &err_body(
+            "PMS_DOCUMENT_NOT_FOUND",
+            "Document not found for this booking",
+        ),
+    );
+    assert_eq!(
+        run(port(missing).document("mgmt-1", "doc-9")).expect("document read"),
+        None
+    );
+    let denied = Rec::new(
+        401,
+        &err_body("PMS_LINK_EXPIRED", "Request a new booking access link"),
+    );
+    assert_eq!(
+        run(port(denied).document("mgmt-1", "doc-1")),
+        Err(BookingError::Unauthorized)
+    );
+    let down = Rec::down("offline");
+    assert_eq!(
+        run(port(down).document("mgmt-1", "doc-1")),
+        Err(BookingError::Unavailable("offline".to_owned()))
+    );
+    let rec = Rec::new(200, &data_body(document_json()));
+    let p = port(rec.clone());
+    assert!(matches!(
+        run(p.document("mgmt-1", "")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(p.document("", "doc-1")),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_constructor_rejects_bad_inputs_before_transport() {
+    let rec = Rec::new(200, "{}");
+    assert!(matches!(
+        HttpBookingPort::new("", "acme", "https://acme.example", vec![], rec.clone()),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        HttpBookingPort::new(
+            "https://acme.example",
+            "",
+            "https://acme.example",
+            vec![],
+            rec.clone()
+        ),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(matches!(
+        HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "http://acme.example",
+            vec![],
+            rec.clone()
+        ),
+        Err(BookingError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+fn sample_hotel(id: &str) -> Hotel {
+    Hotel {
+        id: id.to_owned(),
+        name: "Hotel One".to_owned(),
+        description: "Sea view stay".to_owned(),
+        address: "1 Beach Road".to_owned(),
+        contact_email: "stay@hotel.example".to_owned(),
+        contact_phone: "+66 2 000 0000".to_owned(),
+        currency: "THB".to_owned(),
+        check_in: "14:00".to_owned(),
+        check_out: "12:00".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        images: vec![HotelImage {
+            publication_id: "img-1".to_owned(),
+            alt: "Front".to_owned(),
+        }],
+        rooms: vec![RoomContent {
+            type_id: "deluxe".to_owned(),
+            description: "Sea view".to_owned(),
+            images: Vec::new(),
+        }],
+    }
+}
+
+fn sample_quote() -> Quote {
+    Quote {
+        property_id: "hotel-1".to_owned(),
+        currency: "THB".to_owned(),
+        total: 300000,
+        due_now: 300000,
+        due_at_hotel: 0,
+        policy_text: Some("Free cancellation".to_owned()),
+        lines: vec![QuoteLine {
+            type_id: "deluxe".to_owned(),
+            rate_id: "flex".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity: 1,
+            room_name: "Deluxe Sea View".to_owned(),
+            rate_name: "Flexible".to_owned(),
+            inclusions: "Breakfast".to_owned(),
+            total: 300000,
+            due_now: 300000,
+            due_at_hotel: 0,
+            nights: vec![Night {
+                date: "2026-11-01".to_owned(),
+                net: 250000,
+                service: 15000,
+                tax: 35000,
+                total: 300000,
+            }],
+        }],
+    }
+}
+
+struct Mock {
+    hotels: Vec<Hotel>,
+    record: HotelRecord,
+    payment: PaymentStatus,
+    managed: ManagedBooking,
+    document: GuestDocument,
+    fail: Option<BookingError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            hotels: vec![sample_hotel("hotel-1"), sample_hotel("hotel-2")],
+            record: HotelRecord {
+                hotel: sample_hotel("hotel-1"),
+                offers: vec![sample_quote()],
+            },
+            payment: PaymentStatus {
+                number: "BKG-1".to_owned(),
+                state: "paid".to_owned(),
+                payment_state: "received".to_owned(),
+                hotel_id: "hotel-1".to_owned(),
+                hotel_name: "Hotel One".to_owned(),
+                checkout_url: None,
+                management_token: Some("mgmt-1".to_owned()),
+                refund_state: None,
+                attempt_token: "pay-1.sig".to_owned(),
+                expires_at: 1793400000,
+            },
+            managed: ManagedBooking {
+                id: "res-1".to_owned(),
+                number: "BKG-1".to_owned(),
+                state: "confirmed".to_owned(),
+                hotel_id: "hotel-1".to_owned(),
+                hotel_name: "Hotel One".to_owned(),
+                guest_name: "Ada".to_owned(),
+                guest_email: "ada@example.com".to_owned(),
+                currency: "THB".to_owned(),
+                total: 300000,
+                payment_state: "received".to_owned(),
+                rooms: vec![ManagedRoom {
+                    id: "room-1".to_owned(),
+                    room_name: "Deluxe Sea View".to_owned(),
+                    arrival: "2026-11-01".to_owned(),
+                    departure: "2026-11-03".to_owned(),
+                    state: "reserved".to_owned(),
+                }],
+                purchases: Purchases {
+                    new_work: true,
+                    settle_existing: false,
+                    history: true,
+                },
+                editable_rates: vec![ManageRate {
+                    id: "flex".to_owned(),
+                    type_id: "deluxe".to_owned(),
+                    name: "Flexible".to_owned(),
+                    room_name: "Deluxe Sea View".to_owned(),
+                }],
+                refund_state: None,
+                refunds: vec![RefundRow {
+                    id: "refund-1".to_owned(),
+                    amount_minor: 1000,
+                    state: "requested".to_owned(),
+                    reason: "guest".to_owned(),
+                }],
+                documents: vec![DocumentRow {
+                    id: "doc-1".to_owned(),
+                    kind: "invoice".to_owned(),
+                    created_at: 1793200000,
+                }],
+                due_at_hotel: 5000,
+                pending_change: None,
+            },
+            document: GuestDocument {
+                number: "PMS-doc-1".to_owned(),
+                kind: "invoice".to_owned(),
+                issued_at: 1793200000,
+                date: "2026-11-01".to_owned(),
+                hotel: "Hotel One".to_owned(),
+                currency: "THB".to_owned(),
+                guest: "Ada".to_owned(),
+                guest_account: "Ada Lovelace".to_owned(),
+                amount: 300000,
+                due_at_issue: 0,
+                entries: vec![DocumentEntry {
+                    date: "2026-11-01".to_owned(),
+                    description: "Room Deluxe".to_owned(),
+                    net: 250000,
+                    service: 15000,
+                    tax: 35000,
+                    total: 300000,
+                }],
+            },
+            fail: None,
+        }
+    }
+}
+
+impl BookingPort for Mock {
+    fn catalog<'a>(&'a self) -> Fut<'a, Vec<Hotel>> {
+        let hotels = self.hotels.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(hotels),
+            }
+        })
+    }
+
+    fn get_hotel<'a>(
+        &'a self,
+        _search: &'a SearchInput,
+        property_id: &'a str,
+    ) -> Fut<'a, Option<HotelRecord>> {
+        let found = (self.record.hotel.id == property_id).then(|| self.record.clone());
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn payment_status<'a>(
+        &'a self,
+        attempt: &'a str,
+        property_id: Option<&'a str>,
+    ) -> Fut<'a, Option<PaymentStatus>> {
+        let found = (self.payment.attempt_token == attempt
+            && property_id.is_none_or(|want| want == self.payment.hotel_id))
+        .then(|| self.payment.clone());
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn manage<'a>(&'a self, token: &'a str) -> Fut<'a, ManagedBooking> {
+        let found = (token == "mgmt-1").then(|| self.managed.clone());
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or_else(|| BookingError::Unauthorized),
+            }
+        })
+    }
+
+    fn document<'a>(
+        &'a self,
+        token: &'a str,
+        document_id: &'a str,
+    ) -> Fut<'a, Option<GuestDocument>> {
+        if token != "mgmt-1" {
+            let fail = self.fail.clone();
+            return Box::pin(async move {
+                match fail {
+                    Some(error) => Err(error),
+                    None => Err(BookingError::Unauthorized),
+                }
+            });
+        }
+        let found =
+            (self.document.number == format!("PMS-{document_id}")).then(|| self.document.clone());
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_catalog_list_then_hotel_record_selection() {
+    let mock = Mock::sample();
+    let hotels = run(mock.catalog()).expect("catalog");
+    let rows = hotel_rows(&hotels);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Hotel One");
+    assert_eq!(rows[0].sub, "1 Beach Road · Asia/Bangkok");
+    assert_eq!(
+        pick_hotel(&hotels, "hotel-1"),
+        Pick::Show("hotel-1".to_owned())
+    );
+    assert_eq!(
+        pick_hotel(&hotels, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    assert!(find_hotel(&hotels, "hotel-2").is_some());
+    let found = run(mock.get_hotel(&search(), "hotel-1"))
+        .expect("hotel read")
+        .expect("hotel record");
+    assert_eq!(found.hotel.id, "hotel-1");
+    let offer = offer_row(&found.offers[0]);
+    assert_eq!(offer.title, "Deluxe Sea View");
+    assert_eq!(offer.amount, "3,000.00 THB");
+    assert!(
+        run(mock.get_hotel(&search(), "gone"))
+            .expect("missing read")
+            .is_none()
+    );
+    assert!(hotel_rows(&[]).is_empty());
+}
+
+#[test]
+fn mock_payment_manage_and_document_records() {
+    let mock = Mock::sample();
+    let payment = run(mock.payment_status("pay-1.sig", Some("hotel-1")))
+        .expect("payment read")
+        .expect("payment record");
+    assert_eq!(payment.number, "BKG-1");
+    assert!(
+        run(mock.payment_status("pay-1.sig", Some("hotel-2")))
+            .expect("payment read")
+            .is_none()
+    );
+    let managed = run(mock.manage("mgmt-1")).expect("manage read");
+    let room = room_row(&managed.rooms[0]);
+    assert_eq!(room.title, "Deluxe Sea View");
+    assert_eq!(room.sub, "2026-11-01 · 2026-11-03 · reserved");
+    assert_eq!(managed.documents[0].id, "doc-1");
+    let document = run(mock.document("mgmt-1", "doc-1"))
+        .expect("document read")
+        .expect("document record");
+    let entry = entry_row(&document.entries[0]);
+    assert_eq!(entry.title, "Room Deluxe");
+    assert_eq!(entry.amount, "3,000.00");
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(BookingError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(mock.catalog()),
+        Err(BookingError::Unavailable("down".to_owned()))
+    );
+    assert_eq!(
+        run(mock.get_hotel(&search(), "hotel-1")),
+        Err(BookingError::Unavailable("down".to_owned()))
+    );
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert_eq!(
+        error_line(&BookingError::Unauthorized),
+        "This link is no longer valid. Request a new booking link, then try again."
+    );
+    assert!(retryable(&BookingError::Unauthorized));
+    assert_eq!(
+        error_line(&BookingError::NotFound),
+        "That booking record was not found."
+    );
+    assert!(!retryable(&BookingError::NotFound));
+    assert_eq!(
+        error_line(&BookingError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&BookingError::Unavailable("down".to_owned())));
+    assert_eq!(error_line(&BookingError::Invalid("bad".to_owned())), "bad");
+    assert!(!retryable(&BookingError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn money_formats_minor_units() {
+    assert_eq!(money(300000, "THB"), "3,000.00 THB");
+    assert_eq!(money(5, ""), "0.05");
+    assert_eq!(money(-5000, "THB"), "-50.00 THB");
+    assert_eq!(money(0, "THB"), "0.00 THB");
+}
