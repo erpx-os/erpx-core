@@ -191,3 +191,7 @@ Code issues found, not fixed (docs-only task): HTTP 403 maps to the same "sessio
 
 **Go for release review of the pattern slice; no-go for Legal family release or certification.** The request/contract read pattern is proven end to end at the port layer (found, not-found, malformed, denied, transport, and validation states) and is a sound template for the remaining kinds. Blockers before family release: extend the port and screens to the other 10 kinds, citations, the five tools, mine/deadlines, entry/shell, and pane/section variants; decide the portal scope for J28–J30 explicitly; add page-2+ navigation; fix the 403 sign-in copy; and execute the live server/PostgreSQL round trip (allowed and denied roles, other-holding denial) that this submission leaves unproven. No write-path claim is made anywhere in this section.
 
+
+## 2026-12-17 lead acceptance update
+
+REV-LEGAL-04 fixed token, motion, and focus gaps (committed 25ae74a3ce) and REV-LEGAL-05 independently passed every acceptance criterion at the port and screen layer: 27 passed, 0 failed (erpx-legal-product-ui, container, CARGO_BUILD_JOBS=2). P05-LEGAL-04 (Verify correctness) is therefore done for the implemented slice. P05-LEGAL-05 stays in review: the blockers above (remaining kinds, portal scope decision, page-2+ navigation, live server/PostgreSQL round trip) remain open and no write-path claim is made.

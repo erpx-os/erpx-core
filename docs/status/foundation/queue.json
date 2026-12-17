@@ -540,7 +540,7 @@
     {
       "id": "P05-PEOPLE-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [
@@ -963,7 +963,7 @@
     {
       "id": "P05-LEGAL-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-legal.md",
       "resources": [

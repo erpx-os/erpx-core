@@ -834,3 +834,7 @@ the port journey-by-journey (J03–J16) and prove each against the live native
 owner before re-submission. Retained-TS retirement deltas (§4) remain zero
 for People until a Dioxus surface passes its live round trip.
 
+
+## 2026-12-17 lead acceptance update
+
+REV-PEOPLE-04 aligned the stylesheet with the shared tokens and REV-PEOPLE-05 independently passed every acceptance criterion: 44 passed, 0 failed (erpx-people-product-ui, container, CARGO_BUILD_JOBS=2), committed 10ed00738b. P05-PEOPLE-04 (Verify correctness) is therefore done for the implemented slice. P05-PEOPLE-05 stays in review until the live round trip and the launcher/Shell mounts for LeaveList, PersonRecord, and RunRecord are proven.
