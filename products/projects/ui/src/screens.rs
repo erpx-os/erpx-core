@@ -248,6 +248,10 @@ pub fn create_project_draft(
     })
 }
 
+fn project_frozen(state: &str) -> bool {
+    state != "active"
+}
+
 pub fn milestone_actions(state: &str) -> Vec<&'static str> {
     match state {
         "planned" => vec!["start", "complete", "cancel"],
@@ -745,13 +749,18 @@ fn ProjectEditor(
     let project_id = project.id.clone();
     let save_id = project_id.clone();
     let expected_version = project.version;
-    let save_blocked = submitting || intent.read().is_some() || !members_ready || receipt.is_some();
+    let frozen = project_frozen(&project.state);
+    let save_blocked =
+        submitting || intent.read().is_some() || !members_ready || receipt.is_some() || frozen;
     rsx! {
         div { class: "proj-editor", aria_label: "Edit project",
             h3 { class: "proj-h3", "Edit project" }
             p { class: "proj-muted", "Version {expected_version} · Changes save the title, brief and complete member list." }
             if !members_ready {
                 p { class: "proj-muted", role: "status", "Saving is available once the member list has loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before saving changes." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -766,6 +775,12 @@ fn ProjectEditor(
             }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload project"
+                }
             }
             if let Some(message) = &validation_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -892,6 +907,12 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
             }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload projects"
+                }
             }
             if let Some(message) = &validation_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -954,16 +975,18 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
 fn MilestoneTransitionPanel(
     port: EditorPort,
     project_id: String,
+    project_state: Option<String>,
     milestone: Milestone,
     on_saved: Callback<()>,
 ) -> Element {
-    MilestoneTransition(port.0, project_id, milestone, on_saved)
+    MilestoneTransition(port.0, project_id, project_state, milestone, on_saved)
 }
 
 #[allow(non_snake_case)]
 fn MilestoneTransition(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
+    project_state: Option<String>,
     milestone: Milestone,
     on_saved: Callback<()>,
 ) -> Element {
@@ -997,7 +1020,8 @@ fn MilestoneTransition(
     let action_now = action.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
-    let fields_blocked = submitting || held || receipt.is_some();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting || held || receipt.is_some() || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -1021,6 +1045,9 @@ fn MilestoneTransition(
             if actions.is_empty() {
                 p { class: "proj-muted", role: "status", "No transition is available from this state." }
             }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before transitioning milestones." }
+            }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Milestone transitioned" }
@@ -1034,6 +1061,12 @@ fn MilestoneTransition(
             }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload milestones"
+                }
             }
             if let Some(message) = &validation_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -1110,18 +1143,28 @@ fn MilestoneTransition(
 fn MilestoneCreatePanel(
     port: EditorPort,
     project_id: String,
+    project_state: Option<String>,
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    MilestoneCreate(port.0, project_id, owner_id, members, members_ready, on_saved)
+    MilestoneCreate(
+        port.0,
+        project_id,
+        project_state,
+        owner_id,
+        members,
+        members_ready,
+        on_saved,
+    )
 }
 
 #[allow(non_snake_case)]
 fn MilestoneCreate(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
+    project_state: Option<String>,
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
@@ -1160,7 +1203,9 @@ fn MilestoneCreate(
     let owner_now = owner.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
-    let fields_blocked = submitting || held || receipt.is_some() || !members_ready || options.is_empty();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -1181,6 +1226,9 @@ fn MilestoneCreate(
             if !members_ready {
                 p { class: "proj-muted", role: "status", "Adding is available once the member list has loaded." }
             }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before adding milestones." }
+            }
             if members_ready && options.is_empty() {
                 p { class: "proj-muted", role: "status", "No member can own this milestone yet. Add project members first." }
             }
@@ -1197,6 +1245,12 @@ fn MilestoneCreate(
             }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload milestones"
+                }
             }
             if let Some(message) = &validation_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -1301,6 +1355,7 @@ fn MilestoneCreate(
 fn MilestoneRevisePanel(
     port: EditorPort,
     project_id: String,
+    project_state: Option<String>,
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
@@ -1310,6 +1365,7 @@ fn MilestoneRevisePanel(
     MilestoneRevise(
         port.0,
         project_id,
+        project_state,
         owner_id,
         members,
         members_ready,
@@ -1322,6 +1378,7 @@ fn MilestoneRevisePanel(
 fn MilestoneRevise(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
+    project_state: Option<String>,
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
@@ -1369,8 +1426,14 @@ fn MilestoneRevise(
     let owner_now = owner.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
-    let fields_blocked =
-        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || !editable;
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let fields_blocked = submitting
+        || held
+        || receipt.is_some()
+        || !members_ready
+        || options.is_empty()
+        || !editable
+        || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -1398,6 +1461,9 @@ fn MilestoneRevise(
             if !members_ready {
                 p { class: "proj-muted", role: "status", "Editing is available once the member list has loaded." }
             }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before editing milestones." }
+            }
             if members_ready && options.is_empty() {
                 p { class: "proj-muted", role: "status", "No member can own this milestone yet. Add project members first." }
             }
@@ -1414,6 +1480,12 @@ fn MilestoneRevise(
             }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload milestones"
+                }
             }
             if let Some(message) = &validation_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -1585,6 +1657,10 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         Some(Ok(Some(project))) => Some(project.owner.clone()),
         _ => None,
     };
+    let project_state = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.state.clone()),
+        _ => None,
+    };
     let got_milestones = milestones.read();
     let (mile_value, mile_caption) =
         tile(view((*got_milestones).as_ref()), projects_waiting, |page: &MilestonePage| {
@@ -1731,12 +1807,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                             MilestoneTransitionPanel {
                                                 port: EditorPort(port.clone()),
                                                 project_id: milestone.project_id.clone(),
+                                                project_state: project_state.clone(),
                                                 milestone: milestone.clone(),
                                                 on_saved: reload_home_milestones,
                                             }
                                             MilestoneRevisePanel {
                                                 port: EditorPort(port.clone()),
                                                 project_id: milestone.project_id.clone(),
+                                                project_state: project_state.clone(),
                                                 owner_id: owner_id.clone(),
                                                 members: roster_ids.clone(),
                                                 members_ready: roster_ready,
@@ -1759,6 +1837,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                         key: "mile-new-{project_id}-{roster_key}",
                         port: EditorPort(port.clone()),
                         project_id: project_id.clone(),
+                        project_state: project_state.clone(),
                         owner_id: owner_id.clone(),
                         members: roster_ids.clone(),
                         members_ready: roster_ready,
@@ -1863,6 +1942,10 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
     let got_record = record.read();
     let owner_id = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => Some(project.owner.clone()),
+        _ => None,
+    };
+    let project_state = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.state.clone()),
         _ => None,
     };
     let got_milestones = milestones.read();
@@ -2044,12 +2127,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                                 MilestoneTransitionPanel {
                                                     port: EditorPort(port.clone()),
                                                     project_id: milestone.project_id.clone(),
+                                                    project_state: project_state.clone(),
                                                     milestone: milestone.clone(),
                                                     on_saved: reload_milestones,
                                                 }
                                                 MilestoneRevisePanel {
                                                     port: EditorPort(port.clone()),
                                                     project_id: milestone.project_id.clone(),
+                                                    project_state: project_state.clone(),
                                                     owner_id: owner_id.clone(),
                                                     members: roster_ids.clone(),
                                                     members_ready: roster_ready,
@@ -2065,6 +2150,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                     key: "mile-new-{id}-{roster_key}",
                                     port: EditorPort(port.clone()),
                                     project_id: id.clone(),
+                                    project_state: project_state.clone(),
                                     owner_id: owner_id.clone(),
                                     members: roster_ids.clone(),
                                     members_ready: roster_ready,
@@ -2284,6 +2370,10 @@ pub fn MilestoneList(
         Some(Ok(Some(project))) => Some(project.owner.clone()),
         _ => None,
     };
+    let project_state = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.state.clone()),
+        _ => None,
+    };
     let members_error = match (*got_members).as_ref() {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
@@ -2345,6 +2435,7 @@ pub fn MilestoneList(
                     key: "mile-new-{project_id}-{roster_key}",
                     port: EditorPort(port.clone()),
                     project_id: project_id.clone(),
+                    project_state: project_state.clone(),
                     owner_id: owner_id.clone(),
                     members: roster_ids.clone(),
                     members_ready: roster_ready,
@@ -2361,12 +2452,14 @@ pub fn MilestoneList(
                                 MilestoneTransitionPanel {
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
                                     milestone: milestone.clone(),
                                     on_saved: reload_list,
                                 }
                                 MilestoneRevisePanel {
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
                                     owner_id: owner_id.clone(),
                                     members: roster_ids.clone(),
                                     members_ready: roster_ready,
@@ -2699,6 +2792,15 @@ mod tests {
             depends_on: Vec::new(),
             blocked_by: Vec::new(),
         }
+    }
+
+    #[test]
+    fn project_frozen_blocks_every_non_active_state() {
+        assert!(!project_frozen("active"));
+        assert!(project_frozen("handoff_pending"));
+        assert!(project_frozen("completed"));
+        assert!(project_frozen("cancelled"));
+        assert!(project_frozen(""));
     }
 
     #[test]

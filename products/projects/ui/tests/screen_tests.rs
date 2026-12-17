@@ -885,7 +885,7 @@ fn http_save_post_sends_context_and_idempotency_once() {
     let key = save_command_key(&input);
     let body = format!("{{\"data\":{{\"id\":\"project-{key}\",\"version\":1}}}}");
     let rec = Rec::posting(200, "{}", 200, &body);
-    let port = HttpProjectsPort::new(
+    let port: HttpProjectsPort<Rec> = HttpProjectsPort::new(
         "http://127.0.0.1:4100",
         "acme",
         vec![
