@@ -134,6 +134,15 @@ pub struct PreventiveHttpCommandRequest<'a> {
     pub command: PreventivePlanCommand,
 }
 
+pub struct MaintenanceHttpPlanRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: String,
+    pub values: Vec<serde_json::Value>,
+    pub statement: native_read_sql::PlanStatement,
+}
+
 #[derive(Clone, Debug)]
 pub struct MaintenanceHttpResponse {
     /// Owner read/command data. The backend adds the validated current context.
@@ -185,6 +194,18 @@ pub trait MaintenanceHttpBackend: Send + Sync {
                 FailureKind::Unavailable,
                 "NATIVE_MAINTENANCE_DOWNTIME_UNAVAILABLE",
                 "The native downtime evidence read is not mounted.",
+            ))
+        })
+    }
+    fn plan_execute<'a>(
+        &'a self,
+        _request: MaintenanceHttpPlanRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_MAINTENANCE_PLAN_UNAVAILABLE",
+                "The native Maintenance plan execution is not mounted.",
             ))
         })
     }
@@ -559,16 +580,13 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     })
 }
 
-/// Resolve one closed plan kind to its fixed owner statement. The route returns
-/// SQL for the caller to execute on its already-open unit; it never executes a
-/// statement, accepts SQL from the wire or opens a transaction.
 async fn plan_read(
     State(state): State<Arc<MaintenanceHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
         if request.uri().query().is_some() {
             return Err(plan_invalid());
         }
@@ -580,6 +598,7 @@ async fn plan_read(
         }) {
             return Err(plan_invalid());
         }
+        let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), PLAN_BODY_LIMIT)
             .await
             .map_err(|_| plan_invalid())?;
@@ -605,15 +624,19 @@ async fn plan_read(
         if values.len() != statement.bind_count {
             return Err(plan_invalid());
         }
-        Ok(serde_json::json!({
-            "data": {
-                "statements": [{
-                    "sql": statement.sql,
-                    "values": values,
-                    "class": statement.class.as_str(),
-                }]
-            }
-        }))
+        let kind = kind.to_owned();
+        let reply = target
+            .backend
+            .plan_execute(MaintenanceHttpPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                kind,
+                values,
+                statement: *statement,
+            })
+            .await?;
+        Ok(reply.value())
     }
     .await;
     match result {
@@ -1327,6 +1350,29 @@ mod tests {
                 })
             })
         }
+        fn plan_execute<'a>(
+            &'a self,
+            request: MaintenanceHttpPlanRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "plan:{}:{}:{}:{}",
+                    request.kind,
+                    request.statement.class.as_str(),
+                    serde_json::to_string(&request.values).unwrap(),
+                    request.statement.sql
+                ));
+                Ok(MaintenanceHttpResponse {
+                    data: serde_json::json!({
+                        "kind": request.kind,
+                        "class": request.statement.class.as_str(),
+                        "values": request.values,
+                        "rows": [{"id": "work-1"}],
+                    }),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -1347,12 +1393,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_returns_only_registered_fixed_statements() {
+    async fn command_plan_executes_only_registered_kinds_through_the_backend() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let router = maintenance_router(vec![MaintenanceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: std::sync::Arc::new(Noop),
+            backend: std::sync::Arc::new(Probe {
+                seen: seen.clone(),
+                fail: false,
+            }),
         }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1376,15 +1426,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(
-            body["data"]["statements"][0]["sql"],
-            "SELECT * FROM maintenance_work_events WHERE work_order_id=? ORDER BY version"
-        );
-        assert_eq!(body["data"]["statements"][0]["class"], "read");
-        assert_eq!(
-            body["data"]["statements"][0]["values"],
-            serde_json::json!(["work-1"])
-        );
+        assert_eq!(body["data"]["kind"], "maintenance_rd_work_history");
+        assert_eq!(body["data"]["class"], "read");
+        assert_eq!(body["data"]["values"], serde_json::json!(["work-1"]));
+        assert_eq!(body["data"]["rows"], serde_json::json!([{"id": "work-1"}]));
+        assert_eq!(body["context"]["userId"], "user");
         let (status, body) = http(
             addr,
             post(
@@ -1394,7 +1440,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body["data"]["statements"][0]["class"], "guard");
+        assert_eq!(body["data"]["class"], "guard");
+        assert_eq!(
+            body["data"]["values"],
+            serde_json::json!(["work-1", "company-1", 3])
+        );
+        let executed = seen.lock().unwrap().clone();
+        assert!(executed.iter().any(|value| value == "plan:maintenance_rd_work_history:read:[\"work-1\"]:SELECT * FROM maintenance_work_events WHERE work_order_id=? ORDER BY version"), "{executed:?}");
+        assert!(executed.iter().any(|value| value.starts_with("plan:maintenance_gd_attachment_work:guard:")), "{executed:?}");
+        assert_eq!(executed.len(), 2, "{executed:?}");
         for bad in [
             r#"{"kind":"maintenance_rd_work_history","values":[]}"#,
             r#"{"kind":"maintenance_rd_missing","values":[]}"#,
@@ -1408,7 +1462,28 @@ mod tests {
         }
         let (status, _) = http(addr, post("other.example.test", r#"{"kind":"maintenance_rd_work_history","values":["work-1"]}"#)).await;
         assert_eq!(status, 404);
+        assert_eq!(seen.lock().unwrap().len(), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_execute_default_fails_closed_without_a_mounted_backend() {
+        let backend = Noop;
+        let headers = HeaderMap::new();
+        let statement = native_read_sql::plan_statement("maintenance_rd_work_history").unwrap();
+        let result = backend
+            .plan_execute(MaintenanceHttpPlanRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: "maintenance_rd_work_history".into(),
+                values: vec![serde_json::json!("work-1")],
+                statement: *statement,
+            })
+            .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "NATIVE_MAINTENANCE_PLAN_UNAVAILABLE");
     }
 
     #[tokio::test]
