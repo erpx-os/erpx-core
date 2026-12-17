@@ -9,7 +9,7 @@ use crate::port::{
     RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    SupplyError, SupplyPort,
+    SupplyError, SupplyPort, Transfer, TransferPage, TransferTransitionInput,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -588,6 +588,107 @@ pub fn count_input(action: &str, version: i64, reason: &str) -> StockCountTransi
             Some(trimmed.to_owned())
         },
     }
+}
+
+pub fn transfer_row(transfer: &Transfer) -> Row {
+    Row {
+        id: transfer.id.clone(),
+        title: if transfer.number.trim().is_empty() {
+            transfer.id.clone()
+        } else {
+            transfer.number.clone()
+        },
+        sub: join_bits(&[
+            &transfer.source_warehouse_name,
+            &transfer.target_warehouse_name,
+            &transfer.status,
+        ]),
+        tag: money(transfer.total_value_minor, &transfer.currency),
+    }
+}
+
+pub fn transfer_rows(page: &TransferPage) -> Vec<Row> {
+    page.items.iter().map(transfer_row).collect()
+}
+
+pub fn transfer_actions(status: &str) -> Vec<(String, String)> {
+    let owned = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect::<Vec<(String, String)>>()
+    };
+    match status {
+        "draft" | "rejected" => owned(&[
+            ("submit", "Submit for review"),
+            ("cancel", "Cancel transfer"),
+        ]),
+        "submitted" => owned(&[
+            ("post", "Post transfer"),
+            ("reject", "Reject transfer"),
+            ("cancel", "Cancel transfer"),
+        ]),
+        _ => Vec::new(),
+    }
+}
+
+pub fn next_transfer_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "post" => Some("posted"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn transfer_ready(transfer: &Transfer) -> bool {
+    transfer.version >= 1 && !transfer_actions(&transfer.status).is_empty()
+}
+
+pub fn transfer_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !transfer_actions(status)
+        .iter()
+        .any(|(value, _)| value == action)
+    {
+        problems.push("Choose an action allowed for this transfer status.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the warehouse transfer before continuing.".to_owned());
+    }
+    let trimmed = reason.trim();
+    let chars = trimmed.chars().count();
+    if action == "submit" {
+        if !trimmed.is_empty() && !(3..=2000).contains(&chars) {
+            problems.push("Reason needs between 3 and 2000 characters.".to_owned());
+        }
+    } else if !(3..=2000).contains(&chars) {
+        problems.push("Reason needs between 3 and 2000 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn transfer_input(action: &str, version: i64, reason: &str) -> TransferTransitionInput {
+    let trimmed = reason.trim();
+    let action = action.trim();
+    TransferTransitionInput {
+        action: action.to_owned(),
+        expected_version: version,
+        reason: if action == "submit" && trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        },
+    }
+}
+
+fn mint_transfer_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-transfer-{nonce}-{attempt}"))
 }
 
 pub fn promise_ready(detail: &PromiseDetail) -> bool {
@@ -1541,6 +1642,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                 }
             }
             {StockMovementJourney(port.clone())}
+            {TransferJourney(port.clone())}
             {StockCountJourney(port.clone())}
             {SupplierPromiseJourney(port.clone())}
         }
@@ -2762,6 +2864,34 @@ fn promise_lines_view(lines: &[PromiseLine]) -> Element {
     }
 }
 
+fn transfer_detail_view(transfer: &Transfer) -> Element {
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Number" } dd { "{transfer.number}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{transfer.status}" } }
+            div { class: "sup-field", dt { "From" } dd {
+                if transfer.source_warehouse_name.trim().is_empty() {
+                    "{transfer.source_warehouse_id}"
+                } else {
+                    "{transfer.source_warehouse_name}"
+                }
+            } }
+            div { class: "sup-field", dt { "To" } dd {
+                if transfer.target_warehouse_name.trim().is_empty() {
+                    "{transfer.target_warehouse_id}"
+                } else {
+                    "{transfer.target_warehouse_name}"
+                }
+            } }
+            div { class: "sup-field", dt { "Transfer date" } dd { "{transfer.transfer_date}" } }
+            div { class: "sup-field", dt { "Reason" } dd { "{transfer.reason}" } }
+            div { class: "sup-field", dt { "Delivery" } dd { "{transfer.delivery_mode}" } }
+            div { class: "sup-field", dt { "Value" } dd { "{money(transfer.total_value_minor, &transfer.currency)}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{transfer.version}" } }
+        }
+    }
+}
+
 fn count_detail_view(detail: &StockCountDetail) -> Element {
     let count = &detail.count;
     rsx! {
@@ -3835,6 +3965,295 @@ pub fn StockCountReviseJourney(
 }
 
 #[allow(non_snake_case)]
+pub fn TransferTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    transfer: Transfer,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, TransferTransitionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((transfer_id, input, key)) => p
+                    .transition_transfer(&transfer_id, &input, &key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(|| "submit".to_owned());
+    let mut reason = use_signal(String::new);
+    let transfer_id_now = transfer.id.clone();
+    let status_now = transfer.status.clone();
+    let got_made = made.read();
+    let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_transfer = held_id.as_deref() == Some(transfer_id_now.as_str());
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) => {
+            let held_matches = receipt.id == transfer_id_now
+                && transfer.version.checked_add(1) == Some(receipt.version)
+                && matches!(&held_now, Some((held_id, held_input, _)) if *held_id == transfer_id_now && next_transfer_status(&held_input.action) == Some(receipt.status.as_str()));
+            if held_matches {
+                Some(receipt.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let transition_error = if held_for_transfer {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_transfer && (*got_made).is_none() && decided.is_none();
+    let replay_held =
+        decide_replay_held(held_id.as_deref(), &transfer_id_now, transition_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.status);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_transitioned.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let ready_now = transfer_ready(&transfer);
+    let options_now = transfer_actions(&status_now);
+    let action_raw = action.read().clone();
+    let effective_action = if options_now.iter().any(|(value, _)| value == &action_raw) {
+        action_raw.clone()
+    } else {
+        options_now
+            .first()
+            .map(|(value, _)| value.clone())
+            .unwrap_or_default()
+    };
+    let transfer_now = transfer.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !transfer_ready(&transfer_now) {
+            problems.set(vec![
+                "This transfer cannot change state from your current access.".to_owned(),
+            ]);
+            return;
+        }
+        let raw_action = action.read().clone();
+        let options = transfer_actions(&transfer_now.status);
+        let chosen = if options.iter().any(|(value, _)| value == &raw_action) {
+            raw_action
+        } else {
+            options
+                .first()
+                .map(|(value, _)| value.clone())
+                .unwrap_or_default()
+        };
+        let input = transfer_input(&chosen, transfer_now.version, &reason.read().clone());
+        let found = transfer_problems(
+            &input.action,
+            &transfer_now.status,
+            input.expected_version,
+            input.reason.as_deref().unwrap_or(""),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == transfer_now.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_transfer_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((transfer_now.id.clone(), input, key)));
+    });
+    let reason_now = reason.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Transfer actions" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Transfer recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if !ready_now {
+                p { class: "sup-muted", "This transfer is finished and cannot change state." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transfer-action", "Action" }
+                    select {
+                        id: "sup-transfer-action",
+                        class: "sup-search-input",
+                        value: "{effective_action}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        for (value, label) in options_now.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-transfer-reason", "Reason" }
+                    textarea {
+                        id: "sup-transfer-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this action being recorded?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record action" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your action…" }
+                }
+                if let Some(error) = &transition_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_transfers().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_transfer(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (transfer_rows(page), None),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        section { class: "sup-card", aria_label: "Warehouse transfers",
+            h2 { class: "sup-h2", "Warehouse transfers" }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if !waiting && list_error.is_none() && rows.is_empty() {
+                div { class: "sup-empty",
+                    p { class: "sup-empty-title", "No warehouse transfers yet" }
+                    p { class: "sup-muted", "Stock transfers will appear here as soon as they are prepared." }
+                }
+            }
+            div { class: "sup-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if let Some(id) = &want {
+            section { class: "sup-card", aria_label: "Warehouse transfer record",
+                h2 { class: "sup-h2", "Warehouse transfer {id}" }
+                match view((*got_record).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_record),
+                    View::Ready(Some(transfer)) => rsx! {
+                        {transfer_detail_view(transfer)}
+                        {TransferTransitionJourney(port.clone(), transfer.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Warehouse transfer not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
@@ -4403,6 +4822,54 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
                         {BillDecisionJourney(port.clone(), detail.clone(), on_decided)}
                     },
                     View::Ready(None) => not_found("Bill not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransferList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Warehouse transfers", &holding_slug)}
+            {TransferJourney(port)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transfer(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_transitioned = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Warehouse transfer", &holding_slug)}
+            section { class: "sup-card", aria_label: "Warehouse transfer record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(transfer)) => rsx! {
+                        {transfer_detail_view(transfer)}
+                        {TransferTransitionJourney(port.clone(), transfer.clone(), on_transitioned)}
+                    },
+                    View::Ready(None) => not_found("Warehouse transfer not found"),
                 }
             }
         }

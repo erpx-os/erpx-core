@@ -5,14 +5,16 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_portal_product_ui::port::{
-    BillingInput, BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnvelopeRow,
-    Fut, HttpLegalPortalPort, LegalPortalError, LegalPortalPort, PendingAction, PendingKind,
-    PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share, ShareDetail,
-    Snapshot, UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint, valid_uuid,
+    BillingInput, BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnrollInput,
+    EnvelopeRow, Fut, HttpLegalPortalPort, LegalPortalError, LegalPortalPort, PendingAction,
+    PendingKind, PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share,
+    ShareDetail, Snapshot, UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint,
+    valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    can_recover, can_submit, continue_ready, detail_matches, error_line, expiry_text, pin_id,
-    pinned_first, quick_items, retryable, share_rows, toggle_pin,
+    can_recover, can_submit, central_enroll_href, continue_ready, detail_matches, enroll_ready,
+    enroll_token_from_hash, error_line, expiry_text, pin_id, pinned_first, quick_items,
+    retryable, share_rows, toggle_pin,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -172,6 +174,16 @@ impl LegalPortalPort for Mock {
                     pinned_ids: input.pinned_ids.clone(),
                     version: input.expected_version + 1,
                 }),
+            }
+        })
+    }
+
+    fn enroll<'a>(&'a self, _input: &'a EnrollInput) -> Fut<'a, ()> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(()),
             }
         })
     }
@@ -1683,4 +1695,187 @@ fn http_save_preferences_conflict_denied_and_malformed_stay_errors() {
         run(http_map(malformed).save_preferences(&input)),
         Err(LegalPortalError::Unavailable(_))
     ));
+}
+
+fn enroll_input(token: &str, name: &str, password: &str) -> EnrollInput {
+    EnrollInput {
+        token: token.to_owned(),
+        name: name.to_owned(),
+        password: password.to_owned(),
+    }
+}
+
+const ENROLL_URL: &str = "http://127.0.0.1:4100/api/legal-portal/enroll";
+
+#[test]
+fn mock_enroll_succeeds_and_surfaces_failures() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.enroll(&enroll_input(
+            "tok",
+            "Ada",
+            "correct horse battery"
+        ))),
+        Ok(())
+    );
+    let failing = Mock {
+        shares: Vec::new(),
+        details: Vec::new(),
+        fail: Some(LegalPortalError::NotFound),
+    };
+    assert_eq!(
+        run(failing.enroll(&enroll_input(
+            "tok",
+            "Ada",
+            "correct horse battery"
+        ))),
+        Err(LegalPortalError::NotFound)
+    );
+}
+
+#[test]
+fn http_enroll_posts_trimmed_body_to_unscoped_route() {
+    let map = Map::posting(&[(ENROLL_URL, 200, r#"{"data":{"enrolled":true}}"#)], false);
+    let port = http_map(map.clone());
+    run(port.enroll(&enroll_input(
+        "tok-1",
+        "  Ada Lovelace  ",
+        "correct horse battery",
+    )))
+    .expect("enroll");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, ENROLL_URL);
+    let body = String::from_utf8_lossy(&posts[0].2);
+    assert!(body.contains(r#""token":"tok-1""#), "{body}");
+    assert!(body.contains(r#""name":"Ada Lovelace""#), "{body}");
+    assert!(
+        body.contains(r#""password":"correct horse battery""#),
+        "{body}"
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "x-erpx-context-company"),
+        Some("company-1")
+    );
+    assert_eq!(header_value(&posts[0].1, "idempotency-key"), None);
+}
+
+#[test]
+fn http_enroll_validation_never_reaches_transport() {
+    let map = Map::posting(&[], false);
+    let port = http_map(map.clone());
+    let invalid = LegalPortalError::Invalid("Invalid input.".into());
+    for input in [
+        enroll_input("tok", "   ", "correct horse battery"),
+        enroll_input("tok", &"n".repeat(101), "correct horse battery"),
+        enroll_input("tok", "Ada", "short"),
+        enroll_input("tok", "Ada", &"p".repeat(201)),
+        enroll_input(&"t".repeat(8001), "Ada", "correct horse battery"),
+    ] {
+        assert_eq!(
+            run(port.enroll(&input)),
+            Err(invalid.clone()),
+            "{input:?}"
+        );
+    }
+    let wide_token = "🔑".repeat(4000);
+    assert_eq!(
+        run(port.enroll(&enroll_input(
+            &wide_token,
+            "Ada",
+            &"p".repeat(200)
+        ))),
+        Err(LegalPortalError::Invalid("Request exceeds 16 KB.".into()))
+    );
+    assert!(map.post_calls().is_empty());
+}
+
+#[test]
+fn http_enroll_errors_stay_distinct_and_transport_is_generic() {
+    let input = enroll_input("tok", "Ada", "correct horse battery");
+    let gone = Map::posting(
+        &[(
+            ENROLL_URL,
+            404,
+            r#"{"error":{"code":"LEGAL_INVITATION_UNAVAILABLE","message":"Invitation expired or unavailable."}}"#,
+        )],
+        false,
+    );
+    assert_eq!(
+        run(http_map(gone).enroll(&input)),
+        Err(LegalPortalError::NotFound)
+    );
+    let central = Map::posting(
+        &[(
+            ENROLL_URL,
+            403,
+            r#"{"error":{"code":"LEGAL_ENROLLMENT_ACCOUNT_REQUIRED","message":"Continue invitation enrollment on ERPX Account."}}"#,
+        )],
+        false,
+    );
+    assert_eq!(
+        run(http_map(central).enroll(&input)),
+        Err(LegalPortalError::Forbidden(
+            "Continue invitation enrollment on ERPX Account.".to_owned()
+        ))
+    );
+    let limited = Map::posting(
+        &[(
+            ENROLL_URL,
+            429,
+            r#"{"error":{"code":"INVITATION_RATE_LIMIT","message":"Try again later or use the verification email already sent."}}"#,
+        )],
+        false,
+    );
+    assert_eq!(
+        run(http_map(limited).enroll(&input)),
+        Err(LegalPortalError::Unavailable(
+            "Try again later or use the verification email already sent.".to_owned()
+        ))
+    );
+    let malformed = Map::posting(&[(ENROLL_URL, 200, r#"{"data":{"enrolled":false}}"#)], false);
+    assert!(matches!(
+        run(http_map(malformed).enroll(&input)),
+        Err(LegalPortalError::Unavailable(_))
+    ));
+    let down = Map::failing("connection refused");
+    assert_eq!(
+        run(http_map(down).enroll(&input)),
+        Err(LegalPortalError::Unavailable(
+            "Unable to complete enrollment. Try again.".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn enroll_gates_and_hash_token_are_deterministic() {
+    assert!(enroll_ready("tok", "Ada", "correct horse battery"));
+    assert!(!enroll_ready("", "Ada", "correct horse battery"));
+    assert!(!enroll_ready("tok", "Ada", "short"));
+    assert!(!enroll_ready("tok", "   ", "correct horse battery"));
+    assert_eq!(
+        enroll_token_from_hash("#token=tok%20one&next=%2Fhome"),
+        "tok one"
+    );
+    assert_eq!(enroll_token_from_hash("#token=a+b"), "a b");
+    assert_eq!(enroll_token_from_hash("#other=1"), "");
+    assert_eq!(enroll_token_from_hash(""), "");
+    assert_eq!(
+        central_enroll_href(
+            "https://account.example/legal-portal/enroll",
+            "tok/1"
+        ),
+        Some(
+            "https://account.example/legal-portal/enroll#token=tok%2F1".to_owned()
+        )
+    );
+    assert_eq!(
+        central_enroll_href("https://account.example/legal-portal/enroll/", ""),
+        None
+    );
+    assert_eq!(central_enroll_href("", "tok"), None);
 }

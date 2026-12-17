@@ -407,6 +407,42 @@ pub struct PromiseRecordInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub transfer_date: String,
+    pub reason: String,
+    pub total_value_minor: i64,
+    pub currency: String,
+    pub source_warehouse_id: String,
+    pub source_warehouse_name: String,
+    pub target_warehouse_id: String,
+    pub target_warehouse_name: String,
+    pub delivery_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferPage {
+    pub items: Vec<Transfer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferTransitionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferTransitionReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromiseReceipt {
     pub id: String,
     pub promise_id: String,
@@ -583,6 +619,32 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "warehouse transfers are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_transfer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Transfer>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "warehouse transfer details are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn transition_transfer<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a TransferTransitionInput,
+        _key: &'a str,
+    ) -> Fut<'a, TransferTransitionReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "acting on warehouse transfers is not supported by this port".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -735,6 +797,48 @@ impl<T: Transport> HttpSupplyPort<T> {
         }
         data_of(&reply.body)?;
         Ok(reply)
+    }
+
+    fn send_post_read(&self, suffix: &str, body: &str) -> Result<TransportResponse, FetchError> {
+        if self.slug.is_empty() {
+            return Err(FetchError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
+    }
+
+    fn post_read(&self, suffix: &str, body: &str) -> Result<TransportResponse, SupplyError> {
+        self.send_post_read(suffix, body).map_err(FetchError::into_error)
+    }
+
+    fn post_read_opt(
+        &self,
+        suffix: &str,
+        body: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, SupplyError> {
+        match self.send_post_read(suffix, body) {
+            Ok(reply) => Ok(Some(reply)),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
+        }
     }
 }
 
@@ -1582,6 +1686,129 @@ fn count_receipt_of(
         return Err(bad());
     }
     Ok(StockCountTransitionReceipt {
+        id: rid,
+        status,
+        version,
+    })
+}
+
+fn transfer_of(row: &Value) -> Option<Transfer> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let number = req_text(row, "number")?;
+    let status = req_text(row, "status")?;
+    if number.is_empty()
+        || number.chars().count() > 200
+        || !matches!(
+            status.as_str(),
+            "draft" | "submitted" | "rejected" | "posted" | "cancelled"
+        )
+    {
+        return None;
+    }
+    let version = req_minor(row, "version")?;
+    let transfer_date = req_text(row, "transfer_date")?;
+    let total_value_minor = req_minor(row, "total_value_minor")?;
+    let currency = req_text(row, "currency")?;
+    let source_warehouse_id = req_text(row, "source_warehouse_id")?;
+    let target_warehouse_id = req_text(row, "target_warehouse_id")?;
+    let delivery_mode = req_text(row, "delivery_mode")?;
+    if !(1..=MAX_SAFE).contains(&version)
+        || !valid_date(&transfer_date)
+        || !bounded_at_least_zero(total_value_minor)
+        || currency.is_empty()
+        || currency.chars().count() > 32
+        || !valid_stock_id(&source_warehouse_id)
+        || !valid_stock_id(&target_warehouse_id)
+        || source_warehouse_id == target_warehouse_id
+        || !matches!(delivery_mode.as_str(), "direct" | "transit")
+    {
+        return None;
+    }
+    let reason = req_text(row, "reason")?;
+    if reason.chars().count() > 2000 {
+        return None;
+    }
+    Some(Transfer {
+        id,
+        number,
+        status,
+        version,
+        transfer_date,
+        reason,
+        total_value_minor,
+        currency,
+        source_warehouse_id,
+        source_warehouse_name: req_text(row, "source_warehouse_name")?,
+        target_warehouse_id,
+        target_warehouse_name: req_text(row, "target_warehouse_name")?,
+        delivery_mode,
+    })
+}
+
+fn next_transfer_status(action: &str) -> Option<&'static str> {
+    match action {
+        "submit" => Some("submitted"),
+        "post" => Some("posted"),
+        "reject" => Some("rejected"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+fn transfer_transition_body(
+    input: &TransferTransitionInput,
+    key: &str,
+) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if next_transfer_status(&input.action).is_none() {
+        return Err(invalid("Choose a valid transfer action."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the warehouse transfer before continuing."));
+    }
+    let reason = input
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if input.action != "submit" && reason.is_none() {
+        return Err(invalid("Reason needs between 3 and 2000 characters."));
+    }
+    if let Some(value) = reason {
+        if !(3..=2000).contains(&value.chars().count()) {
+            return Err(invalid("Reason needs between 3 and 2000 characters."));
+        }
+    }
+    let mut body = serde_json::json!({
+        "expectedVersion": input.expected_version,
+    });
+    if let Some(value) = reason {
+        body["reason"] = Value::String(value.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn transfer_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &TransferTransitionInput,
+) -> Result<TransferTransitionReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed warehouse transfer receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let want_status = next_transfer_status(&input.action).ok_or_else(bad)?;
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    if rid != id || version != want_version || status != want_status {
+        return Err(bad());
+    }
+    Ok(TransferTransitionReceipt {
         id: rid,
         status,
         version,
@@ -2656,6 +2883,89 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
             promise_receipt_of(&data, &id, &input, &key)
+        })
+    }
+
+    fn list_transfers<'a>(&'a self) -> Fut<'a, TransferPage> {
+        Box::pin(async move {
+            let reply = self.post_read("/inventory/native-transfer-list/read", "{}")?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SupplyError::Unavailable(error.to_string()))?;
+            let rows = root
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    SupplyError::Unavailable("missing transfers in Supply response".into())
+                })?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                let item = transfer_of(row).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed warehouse transfer row".into())
+                })?;
+                if items.iter().any(|seen: &Transfer| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate warehouse transfer row".into(),
+                    ));
+                }
+                items.push(item);
+            }
+            Ok(TransferPage { items })
+        })
+    }
+
+    fn get_transfer<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Transfer>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current warehouse transfer.".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({ "id": id }).to_string();
+            let Some(reply) =
+                self.post_read_opt("/inventory/native-transfer-detail/read", &body, &["TRANSFER_NOT_FOUND"])?
+            else {
+                return Ok(None);
+            };
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SupplyError::Unavailable(error.to_string()))?;
+            if !root.is_object() {
+                return Err(SupplyError::Unavailable(
+                    "malformed warehouse transfer row".into(),
+                ));
+            }
+            let item = transfer_of(&root).ok_or_else(|| {
+                SupplyError::Unavailable("malformed warehouse transfer row".into())
+            })?;
+            if item.id != id {
+                return Err(SupplyError::Unavailable(
+                    "warehouse transfer id mismatch".into(),
+                ));
+            }
+            Ok(Some(item))
+        })
+    }
+
+    fn transition_transfer<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a TransferTransitionInput,
+        key: &'a str,
+    ) -> Fut<'a, TransferTransitionReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_stock_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the warehouse transfer before continuing.".to_owned(),
+                ));
+            }
+            let body = transfer_transition_body(&input, &key)?;
+            let suffix = format!("/stock-transfers/{}/{}", escape(&id), input.action);
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            transfer_receipt_of(&data, &id, &input)
         })
     }
 }

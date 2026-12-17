@@ -8,6 +8,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, Column, Connection, PgPool, Row, TypeInfo};
+use std::collections::BTreeMap;
 
 pub const MAX_ROWS: usize = 500;
 pub const MAX_TEXT: usize = 1_048_576;
@@ -269,15 +270,61 @@ fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
 }
 
 pub struct PgAgentPlanExecutor {
-    pool: DatabasePool,
+    holdings: BTreeMap<String, DatabasePool>,
+    control: Option<DatabasePool>,
+    fallback: Option<DatabasePool>,
 }
 
 impl PgAgentPlanExecutor {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            holdings: BTreeMap::new(),
+            control: None,
+            fallback: Some(pool),
+        }
+    }
+
+    pub fn scoped(
+        holdings: impl IntoIterator<Item = (String, DatabasePool)>,
+        control: DatabasePool,
+    ) -> Self {
+        Self {
+            holdings: holdings.into_iter().collect(),
+            control: Some(control),
+            fallback: None,
+        }
+    }
+
+    fn pool_for(
+        &self,
+        holding_slug: &str,
+        control: bool,
+    ) -> Result<DatabasePool, BusinessError> {
+        if control {
+            return self
+                .control
+                .clone()
+                .or_else(|| self.fallback.clone())
+                .ok_or_else(unavailable);
+        }
+        self.holdings
+            .get(holding_slug)
+            .cloned()
+            .or_else(|| self.fallback.clone())
+            .ok_or_else(unavailable)
     }
 
     pub async fn execute(&self, kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
+        let pool = self.fallback.clone().ok_or_else(unavailable)?;
+        self.execute_on(pool, kind, values).await
+    }
+
+    async fn execute_on(
+        &self,
+        pool: DatabasePool,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Value, BusinessError> {
         let sql = crate::adapters::native_read_sql::read_statement(kind)
             .map(|statement| statement.sql)
             .or_else(|| crate::adapters::native_lock_sql::lock_statement(kind).map(|lock| lock.sql))
@@ -292,7 +339,7 @@ impl PgAgentPlanExecutor {
             return Err(invalid());
         }
         let values = values.to_vec();
-        PgUnitOfWork::new(self.pool.clone())
+        PgUnitOfWork::new(pool)
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let values = values.clone();
                 Box::pin(async move {
@@ -309,7 +356,8 @@ impl PgAgentPlanExecutor {
 impl AgentPlanExecutePort for PgAgentPlanExecutor {
     fn execute_plan<'a>(&'a self, request: AgentPlanExecuteRequest<'a>) -> OwnerWriteFuture<'a> {
         Box::pin(async move {
-            let value = self.execute(request.kind, request.values).await?;
+            let pool = self.pool_for(request.holding_slug, request.control)?;
+            let value = self.execute_on(pool, request.kind, request.values).await?;
             Ok(value["rows"].clone())
         })
     }
@@ -482,5 +530,109 @@ mod tests {
             );
             assert!(returns_rows(lock.sql) || is_lock(lock.sql), "{kind}");
         }
+    }
+
+    fn lazy_pool(database: &str) -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config =
+            DatabaseConfig::from_url(&format!("postgres://unused.invalid/{database}")).unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn pool_database(pool: &DatabasePool) -> Option<String> {
+        pool.raw()
+            .connect_options()
+            .get_database()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn scoped_executor_selects_holding_and_control_pools() {
+        let executor = PgAgentPlanExecutor::scoped(
+            [
+                ("acme".to_owned(), lazy_pool("acme_plan_db")),
+                ("northstar".to_owned(), lazy_pool("northstar_plan_db")),
+            ],
+            lazy_pool("control_plan_db"),
+        );
+        assert_eq!(
+            pool_database(&executor.pool_for("acme", false).unwrap()).as_deref(),
+            Some("acme_plan_db")
+        );
+        assert_eq!(
+            pool_database(&executor.pool_for("northstar", false).unwrap()).as_deref(),
+            Some("northstar_plan_db")
+        );
+        assert_eq!(
+            pool_database(&executor.pool_for("acme", true).unwrap()).as_deref(),
+            Some("control_plan_db")
+        );
+        assert_eq!(
+            pool_database(&executor.pool_for("missing", true).unwrap()).as_deref(),
+            Some("control_plan_db")
+        );
+        assert_eq!(
+            executor.pool_for("missing", false).err().unwrap().code,
+            "AGENT_PLAN_EXECUTE_UNAVAILABLE"
+        );
+        assert_eq!(
+            executor.pool_for("", false).err().unwrap().code,
+            "AGENT_PLAN_EXECUTE_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn single_pool_executor_keeps_legacy_selection() {
+        let executor = PgAgentPlanExecutor::new(lazy_pool("solo_plan_db"));
+        for (slug, control) in [("acme", false), ("acme", true), ("missing", false)] {
+            assert_eq!(
+                pool_database(&executor.pool_for(slug, control).unwrap()).as_deref(),
+                Some("solo_plan_db")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_execute_without_tenant_context_fails_closed() {
+        let executor = PgAgentPlanExecutor::scoped(
+            [("acme".to_owned(), lazy_pool("acme_plan_db"))],
+            lazy_pool("control_plan_db"),
+        );
+        let error = executor
+            .execute("ag_guard_private_session", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "AGENT_PLAN_EXECUTE_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn scoped_execute_plan_rejects_unknown_holding_and_kind() {
+        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        let executor = PgAgentPlanExecutor::scoped(
+            [("acme".to_owned(), lazy_pool("acme_plan_db"))],
+            lazy_pool("control_plan_db"),
+        );
+        let headers = HeaderMap::new();
+        let request = |slug: &'static str, kind: &'static str| AgentPlanExecuteRequest {
+            host: "acme.example.test",
+            holding_slug: slug,
+            headers: &headers,
+            kind,
+            sql: "",
+            values: &[],
+            control: false,
+        };
+        let unknown = executor
+            .execute_plan(request("missing", "ag_guard_private_session"))
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, "AGENT_PLAN_EXECUTE_UNAVAILABLE");
+        let invalid = executor
+            .execute_plan(request("acme", "ag_bogus_kind"))
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, "AGENT_PLAN_EXECUTE_INVALID");
     }
 }

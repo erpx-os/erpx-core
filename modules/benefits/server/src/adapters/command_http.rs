@@ -10,7 +10,8 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
-use crate::adapters::benefits_plan_execute::{is_guard_sql, returns_rows};
+use crate::adapters::benefits_plan_execute::{PlanDispatch, is_guard_sql, returns_rows};
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use crate::adapters::benefit_source_read_scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
     benefit_source_read_scope_records, benefit_source_read_scope_staff,
@@ -226,6 +227,24 @@ pub fn benefits_command_http_router_with_plan_executor(
             targets: configured,
             plan_executor,
         })))
+}
+
+pub fn benefits_command_http_router_for_holdings(
+    targets: Vec<(BenefitsCommandHttpTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let mut plain = Vec::with_capacity(targets.len());
+    let mut pools = Vec::with_capacity(targets.len());
+    for (target, pool) in targets {
+        pools.push((
+            (target.host.clone(), target.holding_slug.clone()),
+            pool,
+        ));
+        plain.push(target);
+    }
+    benefits_command_http_router_with_plan_executor(
+        plain,
+        Some(Arc::new(PlanDispatch::pools(pools))),
+    )
 }
 
 fn scope_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, BusinessError> {
@@ -747,5 +766,76 @@ mod tests {
         assert!(scope_strings(&permissions("😀".repeat(257)), "permissions").is_err());
         assert!(scope_text(&role("😀".repeat(512)), "role").is_ok());
         assert!(scope_text(&role("😀".repeat(513)), "role").is_err());
+    }
+
+    struct Probe;
+
+    impl BenefitsCommandHttpBackend for Probe {
+        fn command<'a>(
+            &'a self,
+            _request: BenefitsCommandHttpRequest<'a>,
+        ) -> BenefitsCommandHttpFuture<'a, BenefitsCommandHttpResponse> {
+            Box::pin(async {
+                Ok(BenefitsCommandHttpResponse {
+                    data: serde_json::Value::Null,
+                    context: serde_json::Value::Null,
+                })
+            })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::str::FromStr;
+        let options = sqlx::postgres::PgConnectOptions::from_str(
+            "postgres://erpx_test@127.0.0.1:5432/erpx_test_fixture",
+        )
+        .unwrap();
+        let config = DatabaseConfig::from_options(options).unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn holdings_target(host: &str, slug: &str) -> BenefitsCommandHttpTarget {
+        BenefitsCommandHttpTarget {
+            host: host.to_owned(),
+            holding_slug: slug.to_owned(),
+            origin: format!("https://{host}"),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    #[test]
+    fn holdings_router_rejects_empty_and_duplicate_targets() {
+        let empty = benefits_command_http_router_for_holdings(Vec::new()).unwrap_err();
+        assert_eq!(empty.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
+        let duplicate = benefits_command_http_router_for_holdings(vec![
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+        ])
+        .unwrap_err();
+        assert_eq!(duplicate.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn holdings_router_accepts_distinct_targets() {
+        let router = benefits_command_http_router_for_holdings(vec![
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+            (
+                holdings_target("globex.example.test", "globex"),
+                lazy_pool(),
+            ),
+        ]);
+        assert!(router.is_ok());
     }
 }

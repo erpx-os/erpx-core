@@ -8,7 +8,8 @@ use erpx_supply_product_ui::port::{
     CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine, PromiseOrder, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqCurrentOffer, RfqDetail, RfqDetailLine,
     RfqOfferInput, RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
-    StockCountDetail, StockCountOptions, SupplyError, SupplyPort,
+    StockCountDetail, StockCountOptions, SupplyError, SupplyPort, Transfer,
+    TransferTransitionInput,
 };
 use erpx_supply_product_ui::screens::{
     CountSaveLineDraft, bill_rows, count_input, count_problems, count_ready, count_save_input,
@@ -16,7 +17,8 @@ use erpx_supply_product_ui::screens::{
     decide_input, decide_problems, decide_ready, error_line, money, next_count_status,
     promise_input, promise_problems, promise_ready, retryable, rfq_actions, rfq_offer_input,
     rfq_offer_line_label, rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input,
-    rfq_transition_problems, stock_row, supplier_options, tax_bps_of,
+    rfq_transition_problems, stock_row, supplier_options, tax_bps_of, transfer_actions,
+    transfer_input, transfer_problems, transfer_ready, transfer_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2167,4 +2169,269 @@ fn rfq_act_screen_helpers_mirror_server_rules() {
     assert_eq!(transition.action, "submit");
     assert_eq!(transition.offer_id.as_deref(), Some("offer1"));
     assert_eq!(transition.reason, "Ready for award review.");
+}
+
+fn transfer_json(status: &str) -> String {
+    format!(
+        r#"{{"id":"tr1","company_id":"co1","source_warehouse_id":"wh1","target_warehouse_id":"wh2","source_branch_id":"b1","target_branch_id":"b2","number":"TR-1","transfer_date":"2027-01-20","reason":"Rebalance branch stock","status":"{status}","version":2,"total_value_minor":125000,"currency":"THB","source_warehouse_name":"Main","target_warehouse_name":"Branch","delivery_mode":"direct"}}"#
+    )
+}
+
+fn sample_transfer() -> Transfer {
+    Transfer {
+        id: "tr1".to_owned(),
+        number: "TR-1".to_owned(),
+        status: "submitted".to_owned(),
+        version: 2,
+        transfer_date: "2027-01-20".to_owned(),
+        reason: "Rebalance branch stock".to_owned(),
+        total_value_minor: 125_000,
+        currency: "THB".to_owned(),
+        source_warehouse_id: "wh1".to_owned(),
+        source_warehouse_name: "Main".to_owned(),
+        target_warehouse_id: "wh2".to_owned(),
+        target_warehouse_name: "Branch".to_owned(),
+        delivery_mode: "direct".to_owned(),
+    }
+}
+
+#[test]
+fn http_list_transfers_post_read_shape_and_parse() {
+    let body = format!(r#"{{"rows":[{}]}}"#, transfer_json("submitted"));
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_transfers()).expect("transfer page");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.id, "tr1");
+    assert_eq!(item.number, "TR-1");
+    assert_eq!(item.status, "submitted");
+    assert_eq!(item.version, 2);
+    assert_eq!(item.total_value_minor, 125_000);
+    assert_eq!(item.source_warehouse_name, "Main");
+    assert_eq!(item.target_warehouse_name, "Branch");
+    let rows = transfer_rows(&page);
+    assert_eq!(rows[0].title, "TR-1");
+    assert_eq!(rows[0].sub, "Main · Branch · submitted");
+    assert_eq!(rows[0].tag, "1,250.00 THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/native-transfer-list/read"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+}
+
+#[test]
+fn http_get_transfer_parse_bare_row_and_mismatch() {
+    let rec = Rec::new(200, &transfer_json("draft"));
+    let port = http(rec.clone());
+    let got = run(port.get_transfer("tr1")).expect("transfer");
+    let item = got.expect("some transfer");
+    assert_eq!(item.status, "draft");
+    assert_eq!(item.delivery_mode, "direct");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/native-transfer-detail/read"
+    );
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["id"], "tr1");
+    let other = transfer_json("draft").replace("\"tr1\"", "\"tr9\"");
+    let port = http(Rec::new(200, &other));
+    let err = run(port.get_transfer("tr1")).expect_err("id mismatch must fail");
+    assert!(matches!(err, SupplyError::Unavailable(_)));
+}
+
+#[test]
+fn http_transfer_not_found_is_code_aware() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"TRANSFER_NOT_FOUND","message":"Warehouse transfer not found."}}"#,
+    ));
+    assert_eq!(run(port.get_transfer("tr9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_transfer("tr9")).expect_err("generic 404 stays an error"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_transfers()).expect_err("forbidden must surface"),
+        SupplyError::Forbidden
+    );
+}
+
+#[test]
+fn http_transfer_malformed_rows_fail_closed() {
+    let bad_status = format!(r#"{{"rows":[{}]}}"#, transfer_json("archived"));
+    let port = http(Rec::new(200, &bad_status));
+    assert!(matches!(
+        run(port.list_transfers()).expect_err("bad status must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let negative = transfer_json("draft").replace("125000", "-5");
+    let port = http(Rec::new(200, &format!(r#"{{"rows":[{negative}]}}"#)));
+    assert!(matches!(
+        run(port.list_transfers()).expect_err("negative total must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let dup = format!(
+        r#"{{"rows":[{0},{0}]}}"#,
+        transfer_json("draft")
+    );
+    let port = http(Rec::new(200, &dup));
+    assert!(matches!(
+        run(port.list_transfers()).expect_err("duplicate ids must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(200, r#"{"data":[]}"#));
+    assert!(matches!(
+        run(port.list_transfers()).expect_err("missing rows must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(200, &transfer_json("draft")));
+    assert!(matches!(
+        run(port.get_transfer("bad id")).expect_err("bad id must fail"),
+        SupplyError::Invalid(_)
+    ));
+}
+
+#[test]
+fn http_transition_transfer_submit_and_post() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"tr1","status":"submitted","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransferTransitionInput {
+        action: "submit".to_owned(),
+        expected_version: 2,
+        reason: None,
+    };
+    let receipt = run(port.transition_transfer("tr1", &input, "supply-transfer-test-1"))
+        .expect("receipt");
+    assert_eq!(receipt.id, "tr1");
+    assert_eq!(receipt.status, "submitted");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transfers/tr1/submit"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("supply-transfer-test-1")
+    );
+    let sent = posted_body(&calls[0]);
+    assert_eq!(sent["expectedVersion"], 2);
+    assert!(sent.get("reason").is_none());
+
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"tr1","status":"posted","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let input = TransferTransitionInput {
+        action: "post".to_owned(),
+        expected_version: 2,
+        reason: Some("Received at Branch.".to_owned()),
+    };
+    let receipt = run(port.transition_transfer("tr1", &input, "supply-transfer-test-2"))
+        .expect("post receipt");
+    assert_eq!(receipt.status, "posted");
+    let calls = rec.calls();
+    assert!(calls[0].1.ends_with("/stock-transfers/tr1/post"));
+    assert_eq!(posted_body(&calls[0])["reason"], "Received at Branch.");
+}
+
+#[test]
+fn http_transition_transfer_rejects_bad_input_and_receipt() {
+    let port = http(Rec::new(200, r#"{"data":{"id":"tr1","status":"posted","version":3}}"#));
+    let no_reason = TransferTransitionInput {
+        action: "post".to_owned(),
+        expected_version: 2,
+        reason: None,
+    };
+    assert!(matches!(
+        run(port.transition_transfer("tr1", &no_reason, "supply-transfer-test-3"))
+            .expect_err("post needs a reason"),
+        SupplyError::Invalid(_)
+    ));
+    let bad_action = TransferTransitionInput {
+        action: "approve".to_owned(),
+        expected_version: 2,
+        reason: Some("Looks fine to post.".to_owned()),
+    };
+    assert!(matches!(
+        run(port.transition_transfer("tr1", &bad_action, "supply-transfer-test-4"))
+            .expect_err("approve is not a transfer action"),
+        SupplyError::Invalid(_)
+    ));
+    let stale = TransferTransitionInput {
+        action: "post".to_owned(),
+        expected_version: 0,
+        reason: Some("Received at Branch.".to_owned()),
+    };
+    assert!(matches!(
+        run(port.transition_transfer("tr1", &stale, "supply-transfer-test-5"))
+            .expect_err("version must be positive"),
+        SupplyError::Invalid(_)
+    ));
+    let wrong_status = TransferTransitionInput {
+        action: "submit".to_owned(),
+        expected_version: 2,
+        reason: None,
+    };
+    assert!(matches!(
+        run(port.transition_transfer("tr1", &wrong_status, "supply-transfer-test-6"))
+            .expect_err("receipt status must match the action"),
+        SupplyError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn transfer_actions_are_status_gated() {
+    let values = |status: &str| {
+        transfer_actions(status)
+            .iter()
+            .map(|(value, _)| value.clone())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(values("draft"), vec!["submit", "cancel"]);
+    assert_eq!(values("rejected"), vec!["submit", "cancel"]);
+    assert_eq!(values("submitted"), vec!["post", "reject", "cancel"]);
+    assert!(values("posted").is_empty());
+    assert!(values("cancelled").is_empty());
+    assert!(values("archived").is_empty());
+    let mut finished = sample_transfer();
+    finished.status = "posted".to_owned();
+    assert!(!transfer_ready(&finished));
+    assert!(transfer_ready(&sample_transfer()));
+}
+
+#[test]
+fn transfer_problems_and_input_follow_server_reason_rules() {
+    assert!(transfer_problems("submit", "draft", 1, "").is_empty());
+    assert!(transfer_problems("submit", "draft", 1, "Ready now.").is_empty());
+    assert!(!transfer_problems("post", "submitted", 2, "").is_empty());
+    assert!(!transfer_problems("post", "submitted", 2, "ok").is_empty());
+    assert!(transfer_problems("post", "submitted", 2, "Received at Branch.").is_empty());
+    assert!(!transfer_problems("post", "draft", 2, "Received at Branch.").is_empty());
+    assert!(!transfer_problems("submit", "draft", 0, "").is_empty());
+    let submit = transfer_input(" submit ", 2, "  ");
+    assert_eq!(submit.action, "submit");
+    assert_eq!(submit.reason, None);
+    let post = transfer_input("post", 2, " Received at Branch. ");
+    assert_eq!(post.reason.as_deref(), Some("Received at Branch."));
 }

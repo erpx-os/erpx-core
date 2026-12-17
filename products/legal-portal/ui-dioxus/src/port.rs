@@ -33,6 +33,13 @@ pub struct PreferenceInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollInput {
+    pub token: String,
+    pub name: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocSummary {
     pub name: String,
     pub body: String,
@@ -230,6 +237,8 @@ pub trait LegalPortalPort: Send + Sync {
         input: &'a PreferenceInput,
     ) -> Fut<'a, PortalPreference>;
 
+    fn enroll<'a>(&'a self, input: &'a EnrollInput) -> Fut<'a, ()>;
+
     fn continue_target<'a>(&'a self, share_id: &'a str) -> Fut<'a, String>;
 
     fn pending(&self, scope: &str) -> Option<PendingAction>;
@@ -287,6 +296,11 @@ const UPLOAD_DOCX_MEDIA: &str =
 const MAX_PINS: usize = 6;
 const MAX_PIN_UNITS: usize = 240;
 const MAX_PREFERENCE_BODY: usize = 4096;
+const MAX_ENROLL_TOKEN_UNITS: usize = 8000;
+const MAX_ENROLL_NAME_UNITS: usize = 100;
+const MIN_ENROLL_PASSWORD_UNITS: usize = 12;
+const MAX_ENROLL_PASSWORD_UNITS: usize = 200;
+const MAX_ENROLL_BODY: usize = 16000;
 const MAX_SHARES: usize = 100;
 const MAX_COMMENTS: usize = 100;
 const MAX_BILLING: usize = 100;
@@ -505,6 +519,39 @@ impl<T: Transport> HttpLegalPortalPort<T> {
                 LegalPortalError::Unavailable("malformed target in Legal portal response".into())
             })?;
         Ok(target.to_owned())
+    }
+
+    fn fetch_enroll(&self, input: &EnrollInput) -> Result<(), LegalPortalError> {
+        let body = enroll_body(input)?;
+        let mut headers: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+            .collect();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let url = format!("{}/api/legal-portal/enroll", self.base);
+        let reply = match self.transport.post(&url, &headers, &body) {
+            Ok(reply) => reply,
+            Err(_) => {
+                return Err(LegalPortalError::Unavailable(
+                    "Unable to complete enrollment. Try again.".into(),
+                ));
+            }
+        };
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        let data = data_of(&reply.body)?;
+        if !exact_keys(&data, &["enrolled"]) || data.get("enrolled") != Some(&Value::Bool(true)) {
+            return Err(malformed());
+        }
+        Ok(())
     }
 
     fn begin(&self) -> Result<(), LegalPortalError> {
@@ -971,6 +1018,15 @@ impl<T: Transport + UploadTransport + Send + Sync> LegalPortalPort
         Box::pin(async move {
             self.begin()?;
             let result = self.fetch_save_preferences(input);
+            self.end();
+            result
+        })
+    }
+
+    fn enroll<'a>(&'a self, input: &'a EnrollInput) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.begin()?;
+            let result = self.fetch_enroll(input);
             self.end();
             result
         })
@@ -1562,6 +1618,32 @@ fn preference_body(input: &PreferenceInput) -> Result<String, LegalPortalError> 
     let body = Value::Object(object).to_string();
     if body.len() > MAX_PREFERENCE_BODY {
         return Err(LegalPortalError::Invalid("Request exceeds 4 KB.".into()));
+    }
+    Ok(body)
+}
+
+fn enroll_body(input: &EnrollInput) -> Result<String, LegalPortalError> {
+    let name = input.name.trim();
+    if units(&input.token) > MAX_ENROLL_TOKEN_UNITS
+        || !(1..=MAX_ENROLL_NAME_UNITS).contains(&units(name))
+        || !(MIN_ENROLL_PASSWORD_UNITS..=MAX_ENROLL_PASSWORD_UNITS)
+            .contains(&units(&input.password))
+    {
+        return Err(LegalPortalError::Invalid("Invalid input.".into()));
+    }
+    let mut object = Map::new();
+    object.insert(
+        "token".to_owned(),
+        Value::String(input.token.clone()),
+    );
+    object.insert("name".to_owned(), Value::String(name.to_owned()));
+    object.insert(
+        "password".to_owned(),
+        Value::String(input.password.clone()),
+    );
+    let body = Value::Object(object).to_string();
+    if body.len() > MAX_ENROLL_BODY {
+        return Err(LegalPortalError::Invalid("Request exceeds 16 KB.".into()));
     }
     Ok(body)
 }

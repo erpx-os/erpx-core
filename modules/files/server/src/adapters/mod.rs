@@ -136,6 +136,7 @@ pub(crate) mod native_files_lock_sql;
 pub mod native_lane_21;
 pub mod native_lane_22;
 pub mod native_media_publications;
+pub mod native_r3_attachment_sets;
 pub mod native_r3_attestation;
 pub mod native_r3_link_set;
 pub mod native_r3_media_commands;

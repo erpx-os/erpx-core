@@ -12,6 +12,8 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub const MAX_ROWS: usize = 5000;
 pub const MAX_TEXT: usize = 1_048_576;
@@ -420,6 +422,44 @@ impl BenefitsPlanExecutePort for PgBenefitsPlanExecutor {
     }
 }
 
+pub struct PlanDispatch {
+    targets: BTreeMap<(String, String), Arc<dyn BenefitsPlanExecutePort>>,
+}
+
+impl PlanDispatch {
+    pub fn new(
+        targets: Vec<((String, String), Arc<dyn BenefitsPlanExecutePort>)>,
+    ) -> Self {
+        Self {
+            targets: targets.into_iter().collect(),
+        }
+    }
+
+    pub fn pools(targets: Vec<((String, String), DatabasePool)>) -> Self {
+        Self::new(
+            targets
+                .into_iter()
+                .map(|(target, pool)| (target, Arc::new(PgBenefitsPlanExecutor::new(pool)) as Arc<dyn BenefitsPlanExecutePort>))
+                .collect(),
+        )
+    }
+}
+
+impl BenefitsPlanExecutePort for PlanDispatch {
+    fn execute_plan<'a>(
+        &'a self,
+        request: BenefitsPlanExecuteRequest<'a>,
+    ) -> BenefitsPlanExecuteFuture<'a> {
+        match self
+            .targets
+            .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
+        {
+            Some(executor) => executor.execute_plan(request),
+            None => Box::pin(async { Err(unavailable()) }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,5 +635,119 @@ mod tests {
         bad[26] = json!("FALSE; DROP");
         assert!(resolve(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &bad).is_err());
         assert!(resolve(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &values[..26]).is_err());
+    }
+
+    struct Probe {
+        name: &'static str,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl BenefitsPlanExecutePort for Probe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: BenefitsPlanExecuteRequest<'a>,
+        ) -> BenefitsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{}|{}", self.name, request.holding_slug, request.kind));
+                Ok(json!([{"by": self.name}]))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_hits_exact_target_and_fails_closed_elsewhere() {
+        use erpx_platform_runtime_server::public::http_support::HeaderMap;
+        let acme_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let globex_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch = PlanDispatch::new(vec![
+            (
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                Arc::new(Probe {
+                    name: "acme",
+                    seen: acme_seen.clone(),
+                }) as Arc<dyn BenefitsPlanExecutePort>,
+            ),
+            (
+                ("globex.example.test".to_owned(), "globex".to_owned()),
+                Arc::new(Probe {
+                    name: "globex",
+                    seen: globex_seen.clone(),
+                }) as Arc<dyn BenefitsPlanExecutePort>,
+            ),
+        ]);
+        let headers = HeaderMap::new();
+        let values = [json!("company-1")];
+        async fn run(
+            dispatch: &PlanDispatch,
+            headers: &HeaderMap,
+            values: &[Value],
+            host: &str,
+            slug: &str,
+        ) -> Result<Value, BusinessError> {
+            dispatch
+                .execute_plan(BenefitsPlanExecuteRequest {
+                    host,
+                    holding_slug: slug,
+                    headers,
+                    kind: RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                    values,
+                })
+                .await
+        }
+        assert_eq!(
+            run(&dispatch, &headers, &values, "acme.example.test", "acme")
+                .await
+                .unwrap(),
+            json!([{"by": "acme"}])
+        );
+        assert_eq!(
+            run(
+                &dispatch,
+                &headers,
+                &values,
+                "globex.example.test",
+                "globex"
+            )
+            .await
+            .unwrap(),
+            json!([{"by": "globex"}])
+        );
+        assert_eq!(
+            run(
+                &dispatch,
+                &headers,
+                &values,
+                "acme.example.test",
+                "globex"
+            )
+            .await
+            .unwrap_err()
+            .code,
+            unavailable().code
+        );
+        assert_eq!(
+            run(
+                &dispatch,
+                &headers,
+                &values,
+                "unknown.example.test",
+                "acme"
+            )
+            .await
+            .unwrap_err()
+            .code,
+            unavailable().code
+        );
+        assert_eq!(
+            acme_seen.lock().unwrap().as_slice(),
+            [format!("acme|acme|{RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN}")]
+        );
+        assert_eq!(
+            globex_seen.lock().unwrap().as_slice(),
+            [format!("globex|globex|{RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN}")]
+        );
     }
 }

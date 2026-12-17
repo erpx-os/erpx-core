@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use erpx_client::wire::escape;
 
 use crate::port::{
-    BillingInput, CommandSource, EnvelopeRow, LegalPortalError, LegalPortalPort,
+    BillingInput, CommandSource, EnrollInput, EnvelopeRow, LegalPortalError, LegalPortalPort,
     PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share, ShareDetail,
     Snapshot, UploadFile, upload_media_type,
 };
@@ -169,6 +169,69 @@ pub fn continue_ready(share_id: &str) -> bool {
         && share_id.encode_utf16().count() <= 200
         && !share_id.contains('/')
         && !share_id.chars().any(char::is_control)
+}
+
+pub fn enroll_ready(token: &str, name: &str, password: &str) -> bool {
+    !token.is_empty()
+        && token.encode_utf16().count() <= 8000
+        && (1..=100).contains(&name.trim().encode_utf16().count())
+        && (12..=200).contains(&password.encode_utf16().count())
+}
+
+fn form_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let decoded = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+                match decoded {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn enroll_token_from_hash(hash: &str) -> String {
+    let raw = hash.strip_prefix('#').unwrap_or(hash);
+    for pair in raw.split('&') {
+        let (key, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if key == "token" {
+            return form_decode(value);
+        }
+    }
+    String::new()
+}
+
+pub fn central_enroll_href(base: &str, token: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    if base.is_empty() || token.is_empty() {
+        return None;
+    }
+    Some(format!("{base}#token={}", escape(token)))
 }
 
 #[derive(Clone, PartialEq)]
@@ -824,6 +887,151 @@ pub fn Continue(port: Arc<dyn LegalPortalPort>, holding_slug: String, share: Str
                     },
                 }
             }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LegalEnroll(
+    port: Arc<dyn LegalPortalPort>,
+    token: String,
+    central_enrollment_href: Option<String>,
+) -> Element {
+    let mut name = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut intent = use_signal(|| None::<EnrollInput>);
+    let mut notice = use_signal(String::new);
+    let mut problem = use_signal(String::new);
+    let enroll_port = port.clone();
+    let result = use_resource(move || {
+        let p = enroll_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => p.enroll(&input).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        match &*result.read() {
+            Some(Ok(Some(_))) => {
+                notice.set(
+                    "Check your invited email address to verify the account and return to the portal."
+                        .to_owned(),
+                );
+                problem.set(String::new());
+                password.set(String::new());
+                intent.set(None);
+            }
+            Some(Ok(None)) => {
+                intent.set(None);
+            }
+            Some(Err(error)) => {
+                problem.set(error_line(error));
+                intent.set(None);
+            }
+            None => {}
+        }
+    });
+    if let Some(base) = &central_enrollment_href {
+        let href = central_enroll_href(base, &token);
+        return rsx! {
+            div { class: "lp-root",
+                style { "{CSS}" }
+                div { class: "lp-head",
+                    h1 { class: "lp-title", "Accept your Legal invitation" }
+                    p { class: "lp-muted", "Continue on ERPX Account to create and verify the exact invited account. Your document is opened separately through its original invitation policy." }
+                }
+                match &href {
+                    Some(target) => rsx! {
+                        a { href: "{target}", class: "lp-btn lp-btn-ghost", "Continue on ERPX Account" }
+                    },
+                    None => rsx! {
+                        a { class: "lp-btn lp-btn-ghost", aria_disabled: "true", "Continue on ERPX Account" }
+                        p { class: "lp-muted", "Open the complete invitation link from your email." }
+                    },
+                }
+            }
+        };
+    }
+    let token_submit = token.clone();
+    let submit = Callback::new(move |_: MouseEvent| {
+        if intent.read().is_some() {
+            return;
+        }
+        let input = EnrollInput {
+            token: token_submit.clone(),
+            name: name.read().clone(),
+            password: password.read().clone(),
+        };
+        if !enroll_ready(&input.token, &input.name, &input.password) {
+            return;
+        }
+        notice.set(String::new());
+        problem.set(String::new());
+        intent.set(Some(input));
+        let mut r = result;
+        r.restart();
+    });
+    let got_result = result.read();
+    let saving = intent.read().is_some() && (*got_result).is_none();
+    drop(got_result);
+    let name_now = name.read().clone();
+    let password_now = password.read().clone();
+    let notice_now = notice.read().clone();
+    let problem_now = problem.read().clone();
+    let ready_now = enroll_ready(&token, &name_now, &password_now);
+    rsx! {
+        div { class: "lp-root",
+            style { "{CSS}" }
+            div { class: "lp-head",
+                h1 { class: "lp-title", "Accept your Legal invitation" }
+                p { class: "lp-muted", "Create an account for the email address that received this invitation. Verify that email before opening shared documents. Signing also requires MFA." }
+            }
+            if !problem_now.is_empty() {
+                p { class: "lp-error", role: "alert", "{problem_now}" }
+            }
+            if !notice_now.is_empty() {
+                div { class: "lp-notice", role: "status",
+                    p { "{notice_now}" }
+                }
+            } else if token.is_empty() {
+                p { class: "lp-muted", role: "status", "Open the complete invitation link from your email." }
+            }
+            div { class: "lp-field",
+                label { r#for: "lp-enroll-name", "Your name" }
+                input {
+                    id: "lp-enroll-name",
+                    class: "lp-input",
+                    r#type: "text",
+                    autocomplete: "name",
+                    maxlength: "100",
+                    value: "{name_now}",
+                    oninput: move |evt| name.set(evt.value()),
+                }
+            }
+            div { class: "lp-field",
+                label { r#for: "lp-enroll-password", "Choose a password" }
+                input {
+                    id: "lp-enroll-password",
+                    class: "lp-input",
+                    r#type: "password",
+                    autocomplete: "new-password",
+                    minlength: "12",
+                    maxlength: "200",
+                    value: "{password_now}",
+                    oninput: move |evt| password.set(evt.value()),
+                }
+            }
+            div { class: "lp-actions",
+                button {
+                    class: "lp-btn lp-btn-ghost",
+                    disabled: saving || !ready_now,
+                    onclick: submit,
+                    "Create invited account and send verification"
+                }
+            }
+            a { href: "/login", "Already have an ERPX account? Sign in and open the portal link in your invitation." }
         }
     }
 }
