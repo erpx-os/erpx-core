@@ -162,6 +162,8 @@ pub struct MenuImpactAssessment {
     pub published_version: i64,
     pub draft_version: i64,
     pub impact: MenuImpact,
+    #[serde(default)]
+    pub content_hash: String,
 }
 
 impl MenuImpactAssessment {
@@ -353,6 +355,7 @@ pub fn classify_menu_impact(
         published_version: published.version,
         draft_version: draft.version,
         impact: MenuImpact::from_reasons(reasons),
+        content_hash: draft.content_hash(),
     }
 }
 
@@ -889,5 +892,21 @@ mod tests {
             MenuImpactReason::FieldRemoved.level(),
             MenuImpactLevel::Unknown
         );
+    }
+
+    #[test]
+    fn menu_impact_assessment_binds_exact_draft_content() {
+        let mut approved = draft();
+        approved.title = "Shift notes".to_owned();
+        let found = classify(&approved);
+        assert_eq!(found.content_hash, approved.content_hash());
+        let mut substituted = draft();
+        substituted.title = "Other notes".to_owned();
+        let other = classify(&substituted);
+        assert_eq!(found.impact, other.impact);
+        assert_eq!(found.published_version, other.published_version);
+        assert_eq!(found.draft_version, other.draft_version);
+        assert_ne!(found.content_hash, other.content_hash);
+        assert_ne!(found, other);
     }
 }

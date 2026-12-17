@@ -469,12 +469,21 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         })?;
     let pending = ports.pending_review(&draft.id, &draft.company_id).await?;
     let draft = match pending {
-        Some((stored, _)) => {
+        Some((stored, stored_gate)) => {
             if stored != draft {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
                     "MENU_PUBLISH_STORED_DRAFT_MISMATCH",
                     "Publish only the exact stored pending draft; the submitted draft does not match the version under review.",
+                )
+                .into());
+            }
+            let recorded = &stored_gate.assessment.content_hash;
+            if !recorded.is_empty() && *recorded != stored.content_hash() {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "MENU_PUBLISH_CONTENT_HASH_MISMATCH",
+                    "The stored pending draft no longer matches the content recorded at review; publish is refused until the draft is reviewed again.",
                 )
                 .into());
             }
@@ -561,6 +570,7 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
                 level: MenuImpactLevel::Unknown,
                 reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
             },
+            content_hash: draft.content_hash(),
         },
         decision: input.decision,
         actor_id: input.actor_id.clone(),
@@ -600,6 +610,7 @@ mod tests {
                 level,
                 reasons: Vec::new(),
             },
+            content_hash: String::new(),
         }
     }
 
@@ -761,6 +772,38 @@ mod tests {
         let gate = gate_menu_publish(&medium, &record, true);
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::IdentityMismatch);
+    }
+
+    #[test]
+    fn gate_approval_for_one_content_never_gates_substituted_content() {
+        let published = definition(MenuDefinitionState::Published, 1);
+        let mut approved_draft = definition(MenuDefinitionState::Draft, 2);
+        approved_draft.title = "Shift notes".to_owned();
+        let found = classify_menu_impact(&published, &approved_draft);
+        let record = found.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("editor-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            gate_menu_publish(&found, &record, true).outcome,
+            MenuPublishOutcome::Allowed
+        );
+        let mut substituted = definition(MenuDefinitionState::Draft, 2);
+        substituted.title = "Other notes".to_owned();
+        let other = classify_menu_impact(&published, &substituted);
+        assert_eq!(other.impact, found.impact);
+        let gate = gate_menu_publish(&other, &record, true);
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::IdentityMismatch);
+        let reparsed =
+            MenuDefinition::parse(&serde_json::to_value(&approved_draft).unwrap()).unwrap();
+        let same = classify_menu_impact(&published, &reparsed);
+        assert_eq!(same.content_hash, found.content_hash);
+        assert_eq!(
+            gate_menu_publish(&same, &record, true).outcome,
+            MenuPublishOutcome::Allowed
+        );
     }
 
     #[test]
@@ -1119,6 +1162,7 @@ mod tests {
         assert_eq!(gate.decision, MenuHumanDecision::PublishApproved);
         assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
         assert_eq!(gate.version_in_use, 1);
+        assert_eq!(gate.assessment.content_hash, draft.content_hash());
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.version, 2);
         assert_eq!(saved.state, MenuDefinitionState::Published);
@@ -1433,6 +1477,7 @@ mod tests {
         assert_eq!(gate.actor_id.as_deref(), Some("editor-1"));
         assert!(gate.has_publish_permission);
         assert_eq!(gate.version_in_use, 0);
+        assert_eq!(gate.assessment.content_hash, draft.content_hash());
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.version, 1);
         assert_eq!(saved.state, MenuDefinitionState::Published);
@@ -1713,6 +1758,110 @@ mod tests {
         assert_eq!(saved.title, "Shift record");
         assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
         assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_tampered_content_hash_fails_closed_and_persists_nothing() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(
+            pending_before.1.assessment.content_hash,
+            stored.content_hash()
+        );
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.assessment.content_hash = "0".repeat(64);
+        }
+        let tampered = reread_pending(&mut fake).await.unwrap();
+        let error = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "MENU_PUBLISH_CONTENT_HASH_MISMATCH");
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.title, "Shift record");
+        assert_eq!(reread_pending(&mut fake).await.unwrap(), tampered);
+        assert!(fake.published_gate.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_matching_content_hash_publishes_stored_draft() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        let pending_before = reread_pending(&mut fake).await.unwrap();
+        assert_eq!(pending_before.0, stored);
+        assert_eq!(
+            pending_before.1.assessment.content_hash,
+            stored.content_hash()
+        );
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.assessment.content_hash, stored.content_hash());
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, stored.version);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.fields, stored.fields);
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.content_hash, stored.content_hash());
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+    }
+
+    #[tokio::test]
+    async fn publish_with_pending_legacy_empty_content_hash_publishes_via_equality() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.assessment.content_hash = String::new();
+        }
+        assert_eq!(
+            reread_pending(&mut fake).await.unwrap().1.assessment.content_hash,
+            ""
+        );
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.assessment.content_hash, stored.content_hash());
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, stored.version);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_eq!(saved.fields, stored.fields);
+        let record = fake.published_gate.clone().unwrap();
+        assert_eq!(record.assessment.content_hash, stored.content_hash());
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
     }
 
     #[derive(Default)]

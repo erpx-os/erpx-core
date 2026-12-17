@@ -1,7 +1,7 @@
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_ID_LEN: usize = 180;
 const MAX_TITLE_LEN: usize = 200;
@@ -67,6 +67,20 @@ fn default_matches(kind: MenuFieldKind, value: &Value) -> bool {
         MenuFieldKind::Text | MenuFieldKind::Date => value.is_string(),
         MenuFieldKind::Number | MenuFieldKind::Money => value.as_i64().is_some(),
         MenuFieldKind::Boolean => value.is_boolean(),
+    }
+}
+
+fn canonical(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, canonical(value)))
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
+        value => value,
     }
 }
 
@@ -273,6 +287,18 @@ impl MenuDefinition {
         }
         Ok(())
     }
+
+    pub fn content_hash(&self) -> String {
+        let value =
+            serde_json::to_value(self).expect("menu definition must serialize for content hashing");
+        let bytes = serde_json::to_vec(&canonical(value))
+            .expect("canonical menu definition must serialize for content hashing");
+        ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -460,5 +486,67 @@ mod tests {
         let mut definition = valid();
         definition.fields[0].audience = vec!["managers".to_owned(), "managers".to_owned()];
         assert!(definition.validate(&approved()).is_err());
+    }
+
+    #[test]
+    fn content_hash_is_stable_across_json_key_order() {
+        let first = json!({
+            "id": "menu-shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 1,
+            "state": "draft",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true,
+                 "extensionField": "shift.note", "audience": ["managers"]}
+            ]
+        });
+        let reordered = json!({
+            "fields": [
+                {"audience": ["managers"], "extensionField": "shift.note",
+                 "required": true, "kind": "text", "label": "Note", "name": "note"}
+            ],
+            "storage": {"collection": "ext_shift_records"},
+            "state": "draft",
+            "version": 1,
+            "title": "Shift record",
+            "companyId": "company",
+            "id": "menu-shift-record"
+        });
+        let left = MenuDefinition::parse(&first).unwrap();
+        let right = MenuDefinition::parse(&reordered).unwrap();
+        assert_eq!(left, right);
+        assert_eq!(left.content_hash(), right.content_hash());
+        assert_eq!(left.content_hash().len(), 64);
+        assert!(left
+            .content_hash()
+            .chars()
+            .all(|character| character.is_ascii_hexdigit()));
+        let mut left_nested = left.clone();
+        left_nested.fields[0].default = Some(json!({"b": 1, "a": 2}));
+        let mut right_nested = right.clone();
+        right_nested.fields[0].default = Some(json!({"a": 2, "b": 1}));
+        assert_eq!(left_nested.content_hash(), right_nested.content_hash());
+    }
+
+    #[test]
+    fn content_hash_changes_with_any_content_change() {
+        let base = valid().content_hash();
+        let mut title = valid();
+        title.title = "Shift notes".to_owned();
+        assert_ne!(title.content_hash(), base);
+        let mut version = valid();
+        version.version = 2;
+        assert_ne!(version.content_hash(), base);
+        let mut default = valid();
+        default.fields[1].default = Some(json!(8));
+        assert_ne!(default.content_hash(), base);
+        let mut audience = valid();
+        audience.fields[0].audience = vec!["auditors".to_owned(), "managers".to_owned()];
+        assert_ne!(audience.content_hash(), base);
+        let mut reordered_audience = valid();
+        reordered_audience.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        assert_ne!(reordered_audience.content_hash(), audience.content_hash());
     }
 }
