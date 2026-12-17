@@ -44,6 +44,7 @@ pub struct RecordFacts {
     pub version: i64,
     pub state: String,
     pub can_edit: bool,
+    pub can_hold: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +84,14 @@ pub struct DocumentReceipt {
     pub version: i64,
     pub state: String,
     pub document_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub hold_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +360,23 @@ pub fn doc_key(
     ))
 }
 
+pub fn hold_key(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-hold",
+        &[nonce, id, &version, reason],
+    ))
+}
+
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage>;
 
@@ -537,6 +563,33 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, DocumentReceipt> {
         let _ = (expected_version, expected_state, key);
         self.doc_kind(kind, id, name, body)
+    }
+
+    fn hold_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, HoldReceipt> {
+        let _ = (kind, id, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record holds are unavailable".into(),
+            ))
+        })
+    }
+
+    fn hold_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, HoldReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.hold_kind(kind, id, reason)
     }
 }
 
@@ -818,11 +871,18 @@ impl<T: Transport> HttpLegalPort<T> {
             .ok_or_else(|| {
                 LegalError::Unavailable("missing can_edit in Legal response".into())
             })?;
+        let can_hold = data
+            .get("can_hold")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                LegalError::Unavailable("missing can_hold in Legal response".into())
+            })?;
         Ok(Some(RecordFacts {
             id: record.id,
             version,
             state: record.state,
             can_edit,
+            can_hold,
         }))
     }
 
@@ -1507,6 +1567,113 @@ impl<T: Transport> HttpLegalPort<T> {
         })?;
         self.post_doc(kind, id, &name, &body, expected_version, expected_state, key)
     }
+
+    fn fetch_hold(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+    ) -> Result<HoldReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_hold {
+            return Err(LegalError::Invalid(
+                "your role cannot place this record on hold".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| hold_key(id, facts.version, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_hold(kind, id, &reason, facts.version, &facts.state, &key)
+    }
+
+    fn post_hold(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<HoldReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "hold.create",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_hold = data.get("holdId").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+            || seen_hold.is_none_or(|hold| hold.is_empty())
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal hold response".into(),
+            ));
+        }
+        Ok(HoldReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+            hold_id: seen_hold.expect("checked hold id").to_owned(),
+        })
+    }
+
+    fn fetch_hold_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<HoldReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        self.post_hold(kind, id, &reason, expected_version, expected_state, key)
+    }
 }
 
 enum FetchError {
@@ -1760,6 +1927,29 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
     ) -> Fut<'a, DocumentReceipt> {
         Box::pin(async move {
             self.fetch_doc_exact(kind, id, name, body, expected_version, expected_state, key)
+        })
+    }
+
+    fn hold_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, HoldReceipt> {
+        Box::pin(async move { self.fetch_hold(kind, id, reason) })
+    }
+
+    fn hold_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, HoldReceipt> {
+        Box::pin(async move {
+            self.fetch_hold_exact(kind, id, reason, expected_version, expected_state, key)
         })
     }
 }

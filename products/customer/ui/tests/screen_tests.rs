@@ -7,7 +7,9 @@ use erpx_customer_product_ui::port::{
     Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, HttpCustomerPort,
     TimelineDetail, TimelineItem, TimelinePage,
 };
+use erpx_customer_product_ui::legal_portal::{share_ready, snapshot_with_preset};
 use erpx_customer_product_ui::notes::{NoteChangeInput, NoteCreateInput};
+use erpx_customer_product_ui::public_route::PublicRoute;
 use erpx_customer_product_ui::screens::{
     Pick, customer_rows, doc_rows, error_line, find_customer, find_doc, pick_customer, pick_doc,
     retryable, support_note_error, timeline_rows,
@@ -894,4 +896,52 @@ fn mock_notes_default_fails_closed() {
         run(mock.change_note(&change, "note-test-key-0001")),
         Err(unavailable())
     );
+}
+
+const CONTINUE_SNAPSHOT: &str = concat!(
+    r#"{"data":{"initial":[{"id":"share-1","document_id":"doc-1","name":"Agreement","checksum":"sum1","expires_at":1893456000000,"version":1,"user_id":"u1"}],"initialDetail":{"shareId":"share-1","kind":"document","doc":null,"comments":[],"envelopes":[],"billing":[],"signingEnabled":false},"preferences":{"pinnedIds":null,"version":0},"commandScope":""#,
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    r#""}}"#
+);
+
+#[test]
+fn legal_continue_loads_preselected_share_from_real_port() {
+    let route =
+        PublicRoute::parse("/legal-portal/continue?holding=acme&share=share-1").unwrap();
+    let rec = Rec::new(200, CONTINUE_SNAPSHOT);
+    let port = http(rec.clone());
+    let legal = port.legal_port().expect("legal port");
+    let share = route.legal_share().map(str::to_owned);
+    let (got, stale) =
+        run(snapshot_with_preset(legal.as_ref(), share)).expect("continue snapshot");
+    assert_eq!(stale, None);
+    assert!(share_ready(&got, "share-1"));
+    assert_eq!(got.initial.len(), 1);
+    assert_eq!(
+        got.initial_detail.map(|detail| detail.share_id),
+        Some("share-1".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/legal-portal/acme/presentation-snapshot?share=share-1"
+    );
+}
+
+#[test]
+fn legal_continue_without_sign_in_fails_closed() {
+    let route =
+        PublicRoute::parse("/legal-portal/continue?holding=acme&share=share-1").unwrap();
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    );
+    let port = http(rec.clone());
+    let legal = port.legal_port().expect("legal port");
+    let share = route.legal_share().map(str::to_owned);
+    let err = run(snapshot_with_preset(legal.as_ref(), share)).expect_err("must require sign-in");
+    assert_eq!(err, CustomerError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
 }

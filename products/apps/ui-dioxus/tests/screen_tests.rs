@@ -6,7 +6,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
 use erpx_apps_product_ui::port::{
     AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticeAudience, NoticePage, Post,
-    PostPage, PublishedMenu, PublishedMenuPage,
+    PostAudience, PostPage, PostStateReceipt, PostedComment, PostedNotice, PostedPost,
+    PublishedMenu, PublishedMenuPage, SubmittedMenu,
 };
 use erpx_apps_product_ui::screens::{
     NoticeIntent, PostActionIntent, PostActionKind, action_locked, action_notice,
@@ -15,6 +16,7 @@ use erpx_apps_product_ui::screens::{
     post_rows, reaction_label, retryable, same_action_intent, same_notice_intent,
 };
 use erpx_client::{Context, Transport, TransportResponse};
+use serde_json::Value;
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -32,6 +34,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
+    post_reply: Arc<Option<Result<(u16, String), String>>>,
 }
 
 impl Rec {
@@ -39,6 +42,7 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            post_reply: Arc::new(None),
         }
     }
 
@@ -46,6 +50,23 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            post_reply: Arc::new(None),
+        }
+    }
+
+    fn postable(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err("get is not used by writes".to_owned())),
+            post_reply: Arc::new(Some(Ok((status, body.to_owned())))),
+        }
+    }
+
+    fn post_unavailable(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err("get is not used by writes".to_owned())),
+            post_reply: Arc::new(Some(Err(message.to_owned()))),
         }
     }
 
@@ -81,7 +102,14 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.post_reply.as_ref() {
+            Some(Ok((status, reply_body))) => Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            }),
+            Some(Err(message)) => Err(message.clone()),
+            None => Err("post is not used by reads".to_owned()),
+        }
     }
 
     fn patch(
@@ -95,7 +123,14 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("patch is not used by reads".to_owned())
+        match self.post_reply.as_ref() {
+            Some(Ok((status, reply_body))) => Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            }),
+            Some(Err(message)) => Err(message.clone()),
+            None => Err("patch is not used by reads".to_owned()),
+        }
     }
 }
 
@@ -103,6 +138,7 @@ struct Mock {
     posts: Vec<Post>,
     notices: Vec<Notice>,
     fail: Option<AppsError>,
+    act: bool,
 }
 
 impl Mock {
@@ -143,6 +179,7 @@ impl Mock {
                 created_at: 30,
             }],
             fail: None,
+            act: true,
         }
     }
 }
@@ -262,6 +299,158 @@ impl AppsPort for Mock {
                 }),
             }
         })
+    }
+
+    fn publish_post<'a>(
+        &'a self,
+        _body: &'a str,
+        _audience: PostAudience,
+        _key: &'a str,
+    ) -> Fut<'a, PostedPost> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedPost {
+                    id: "post-new".to_owned(),
+                    version: 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn publish_notice<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        _audience: NoticeAudience,
+        _audience_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedNotice {
+                    id: "notice-new".to_owned(),
+                    recipient_count: 3,
+                }),
+            }
+        })
+    }
+
+    fn publish_comment<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PostedComment> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedComment {
+                    id: "comment-new".to_owned(),
+                    version: 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn publish_comment_reply<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _parent_comment_id: &'a str,
+        _body: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PostedComment> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedComment {
+                    id: "comment-new".to_owned(),
+                    version: 1,
+                    status: "published".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn set_post_reaction<'a>(
+        &'a self,
+        post_id: &'a str,
+        active: bool,
+        _key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        let fail = self.fail.clone();
+        let id = post_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostStateReceipt {
+                    id,
+                    version: 1,
+                    status: if active { "active" } else { "inactive" }.to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn set_post_follow<'a>(
+        &'a self,
+        post_id: &'a str,
+        active: bool,
+        _key: &'a str,
+    ) -> Fut<'a, PostStateReceipt> {
+        let fail = self.fail.clone();
+        let id = post_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostStateReceipt {
+                    id,
+                    version: 1,
+                    status: if active { "followed" } else { "unfollowed" }.to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn submit_menu<'a>(
+        &'a self,
+        menu_id: &'a str,
+        expected_version: i64,
+        _values: &'a BTreeMap<String, Value>,
+        _key: &'a str,
+    ) -> Fut<'a, SubmittedMenu> {
+        let fail = self.fail.clone();
+        let menu_id = menu_id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(SubmittedMenu {
+                    menu_id,
+                    company_id: "co1".to_owned(),
+                    version: expected_version,
+                    collection: "ext_new".to_owned(),
+                }),
+            }
+        })
+    }
+
+    fn company_audience(&self) -> Option<String> {
+        self.act.then(|| "co1".to_owned())
+    }
+
+    fn branch_audience(&self) -> Option<String> {
+        self.act.then(|| "bkk".to_owned())
+    }
+
+    fn department_audience(&self) -> Option<String> {
+        self.act.then(|| "ops".to_owned())
     }
 }
 
@@ -937,4 +1126,294 @@ fn notice_revision_bumps_only_its_own_stamp() {
     assert_eq!(notice_revision_of(&map, "acme\u{1f}two"), 0);
     bump_notice_revision(&mut map, "acme\u{1f}one");
     assert_eq!(notice_revision_of(&map, "acme\u{1f}one"), 2);
+}
+
+fn sent_body(calls: &[(String, String, Vec<(String, String)>)]) -> Value {
+    serde_json::from_str(calls[0].0.strip_prefix("POST ").expect("post body"))
+        .expect("json body")
+}
+
+#[test]
+fn http_publish_post_with_context_headers_and_receipt() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_post(
+        "  Hello holding  ",
+        PostAudience::Holding,
+        "key-00000001",
+    ))
+    .expect("posted post");
+    assert_eq!(done.id, "post-1");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.status, "published");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/feed");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-00000001"));
+    assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent = sent_body(&calls);
+    assert_eq!(sent["body"], "Hello holding");
+    assert_eq!(sent["audience"], "holding");
+}
+
+#[test]
+fn http_publish_post_role_forbidden_is_not_success() {
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your current role cannot share with the whole company."}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.publish_post(
+        "Hello",
+        PostAudience::Holding,
+        "key-00000001",
+    ))
+    .expect_err("role denial must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden(
+            "Your current role cannot share with the whole company.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_publish_notice_shape_and_generic_denied() {
+    let rec = Rec::postable(
+        201,
+        r#"{"data":{"id":"notice-1","recipientCount":12}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_notice(
+        "Road closure",
+        "Gate B closed",
+        NoticeAudience::Company,
+        "co1",
+        "key-00000001",
+    ))
+    .expect("posted notice");
+    assert_eq!(done.id, "notice-1");
+    assert_eq!(done.recipient_count, 12);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices"
+    );
+    let sent = sent_body(&calls);
+    assert_eq!(sent["title"], "Road closure");
+    assert_eq!(sent["audience"]["kind"], "company");
+    assert_eq!(sent["audience"]["id"], "co1");
+    let denied = Rec::postable(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let port = http(denied);
+    let err = run(port.publish_notice(
+        "Road closure",
+        "Gate B closed",
+        NoticeAudience::Company,
+        "co1",
+        "key-00000001",
+    ))
+    .expect_err("generic denial must fail");
+    assert_eq!(err, AppsError::Unauthorized);
+}
+
+#[test]
+fn http_comment_reply_and_post_state_receipts() {
+    let rec = Rec::postable(
+        201,
+        r#"{"data":{"id":"c9","version":1,"status":"published"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_comment_reply("post1", "c1", "Thanks", "key-00000001"))
+        .expect("posted reply");
+    assert_eq!(done.id, "c9");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post1/comments"
+    );
+    let sent = sent_body(&calls);
+    assert_eq!(sent["body"], "Thanks");
+    assert_eq!(sent["parentCommentId"], "c1");
+
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":2,"status":"active"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.set_post_reaction("post1", true, "key-00000001"))
+        .expect("reaction receipt");
+    assert_eq!(done.status, "active");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/reactions"
+    );
+    assert_eq!(sent_body(&calls)["active"], true);
+
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post1","version":2,"status":"unfollowed"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.set_post_follow("post1", false, "key-00000001"))
+        .expect("follow receipt");
+    assert_eq!(done.status, "unfollowed");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1/follows"
+    );
+    assert_eq!(sent_body(&calls)["active"], false);
+}
+
+#[test]
+fn http_submit_menu_receipt_with_context() {
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"}}}"#,
+    );
+    let port = http(rec.clone());
+    let mut values = BTreeMap::new();
+    values.insert("note".to_owned(), Value::String("ok".to_owned()));
+    let done = run(port.submit_menu("shift-record", 2, &values, "key-00000001"))
+        .expect("submission receipt");
+    assert_eq!(done.menu_id, "shift-record");
+    assert_eq!(done.company_id, "company");
+    assert_eq!(done.version, 2);
+    assert_eq!(done.collection, "ext_shift_records");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/submissions");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-00000001"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let sent = sent_body(&calls);
+    assert_eq!(sent["expectedVersion"], 2);
+    assert_eq!(sent["values"]["note"], "ok");
+}
+
+#[test]
+fn http_writes_fail_locally_or_unavailable_without_success() {
+    let rec = Rec::postable(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.publish_post("   ", PostAudience::Holding, "key-00000001")),
+        Err(AppsError::Invalid("post text is required".to_owned()))
+    );
+    assert_eq!(
+        run(port.publish_notice(
+            "Road closure",
+            "Gate B closed",
+            NoticeAudience::Company,
+            "co1",
+            "short",
+        )),
+        Err(AppsError::Invalid(
+            "a valid posting key is required".to_owned()
+        ))
+    );
+    let values = BTreeMap::new();
+    assert_eq!(
+        run(port.submit_menu("shift-record", 0, &values, "key-00000001")),
+        Err(AppsError::Invalid(
+            "published menu version is required".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::post_unavailable("connection refused"));
+    assert_eq!(
+        run(port.publish_comment("post1", "Hi", "key-00000001")),
+        Err(AppsError::Unavailable("connection refused".to_owned()))
+    );
+}
+
+#[test]
+fn mock_writes_receipts_failures_and_scope_gate() {
+    let mock = Mock::sample();
+    assert!(mock.in_scope());
+    assert_eq!(
+        run(mock.publish_post("Hi", PostAudience::Holding, "key-00000001"))
+            .expect("post")
+            .status,
+        "published"
+    );
+    assert_eq!(
+        run(mock.publish_notice(
+            "Road closure",
+            "Gate B closed",
+            NoticeAudience::Company,
+            "co1",
+            "key-00000001",
+        ))
+        .expect("notice")
+        .recipient_count,
+        3
+    );
+    assert_eq!(
+        run(mock.publish_comment("post1", "Hi", "key-00000001"))
+            .expect("comment")
+            .id,
+        "comment-new"
+    );
+    assert_eq!(
+        run(mock.publish_comment_reply("post1", "c1", "Thanks", "key-00000001"))
+            .expect("reply")
+            .id,
+        "comment-new"
+    );
+    assert_eq!(
+        run(mock.set_post_reaction("post1", true, "key-00000001"))
+            .expect("reaction")
+            .status,
+        "active"
+    );
+    assert_eq!(
+        run(mock.set_post_reaction("post1", false, "key-00000001"))
+            .expect("reaction off")
+            .status,
+        "inactive"
+    );
+    assert_eq!(
+        run(mock.set_post_follow("post1", true, "key-00000001"))
+            .expect("follow")
+            .status,
+        "followed"
+    );
+    let mut values = BTreeMap::new();
+    values.insert("note".to_owned(), Value::String("ok".to_owned()));
+    assert_eq!(
+        run(mock.submit_menu("shift-record", 2, &values, "key-00000001"))
+            .expect("submission")
+            .version,
+        2
+    );
+    let mut failing = Mock::sample();
+    failing.fail = Some(AppsError::Forbidden("role denied".to_owned()));
+    assert_eq!(
+        run(failing.publish_post("Hi", PostAudience::Holding, "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+    assert_eq!(
+        run(failing.set_post_reaction("post1", true, "key-00000001")),
+        Err(AppsError::Forbidden("role denied".to_owned()))
+    );
+    let mut blind = Mock::sample();
+    blind.act = false;
+    assert!(!blind.in_scope());
+    let plain = HttpAppsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![],
+        Rec::new(200, "{}"),
+    );
+    assert!(!plain.in_scope());
+    assert!(http(Rec::new(200, "{}")).in_scope());
 }

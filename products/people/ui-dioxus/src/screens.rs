@@ -3,11 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    LeaveCancel, LeaveCreate, LeaveDetail, LeaveItem, LeavePreview, LeavePreviewRequest,
-    LeaveSummary, OvertimeCommand, OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview,
-    OvertimePreviewRequest, PayslipDetail, PayslipItem, PayslipPage, PeopleError, PeoplePort,
-    Person, PersonPage, PersonProfile, ProfileFields, Run, RunPage, date_span, key_ok, segment_ok,
-    valid_date, valid_local_time,
+    LEAVE_DECIDE_ACTIONS, LeaveCancel, LeaveCommand, LeaveCreate, LeaveDetail, LeaveItem,
+    LeavePreview, LeavePreviewRequest, LeaveSummary, OvertimeCommand, OvertimeDetails,
+    OvertimeItem, OvertimePage, OvertimePreview, OvertimePreviewRequest, PayslipDetail,
+    PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, PersonProfile,
+    ProfileFields, Run, RunPage, date_span, key_ok, segment_ok, valid_date, valid_local_time,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -1293,6 +1293,82 @@ pub fn plan_cancel(
     Some(LeaveCancelDraft { req, key })
 }
 
+pub fn can_leave_decide(detail: &LeaveDetail, action: &str) -> bool {
+    LEAVE_DECIDE_ACTIONS.contains(&action)
+        && detail
+            .permitted_actions
+            .iter()
+            .any(|seen| seen == action)
+}
+
+pub fn leave_decide_actions(detail: &LeaveDetail) -> Vec<&'static str> {
+    LEAVE_DECIDE_ACTIONS
+        .iter()
+        .copied()
+        .filter(|action| can_leave_decide(detail, action))
+        .collect()
+}
+
+fn leave_decide_label(action: &str) -> &'static str {
+    match action {
+        "approve" => "Approve",
+        "reject" => "Reject",
+        "override_approve" => "Override approve",
+        "override_reject" => "Override reject",
+        "approve_cancellation" => "Approve cancellation",
+        "reject_cancellation" => "Reject cancellation",
+        _ => "Update request",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveDecideDraft {
+    pub req: LeaveCommand,
+    pub key: String,
+}
+
+fn mint_decide_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("people-leave-decide:{nonce}");
+    if key_ok(&key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+pub fn plan_leave_decide(
+    current: &Option<LeaveDecideDraft>,
+    detail: &LeaveDetail,
+    asked_id: &str,
+    action: &str,
+    note: &str,
+) -> Option<LeaveDecideDraft> {
+    if detail.id != asked_id || !can_leave_decide(detail, action) || detail.version < 1 {
+        return None;
+    }
+    let note = note.trim().to_owned();
+    if note.encode_utf16().count() > 2048 {
+        return None;
+    }
+    let req = LeaveCommand {
+        id: detail.id.clone(),
+        action: action.to_owned(),
+        expected_version: detail.version,
+        note,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_decide_key()?;
+    Some(LeaveDecideDraft { req, key })
+}
+
 fn leave_item_row(item: &LeaveItem) -> Row {
     let title = item
         .leave_type_name
@@ -1356,6 +1432,9 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut cancel_reason = use_signal(String::new);
     let mut cancel_held = use_signal(|| None::<LeaveCancelDraft>);
     let mut cancel_error = use_signal(String::new);
+    let mut decide_note = use_signal(String::new);
+    let mut decide_held = use_signal(|| None::<LeaveDecideDraft>);
+    let mut decide_error = use_signal(String::new);
     let fourth = port.clone();
     let detail = use_resource(move || {
         let p = fourth.clone();
@@ -1373,6 +1452,19 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             match cancel_held.read().clone() {
                 Some(draft) => {
                     let result = p.cancel_leave(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let sixth = port.clone();
+    let decide = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match decide_held.read().clone() {
+                Some(draft) => {
+                    let result = p.decide_leave(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -1573,6 +1665,24 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let cancelling = cancel_held_now.is_some() && cancel_result.is_none();
     let cancel_reason_text = cancel_reason.read().clone();
     let cancel_note = cancel_error.read().clone();
+    let decide_held_now = decide_held.read().clone();
+    let got_decide = decide.read();
+    let decide_paired = (*got_decide).clone().flatten();
+    let decide_result = match (&decide_paired, &decide_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let decided = match &decide_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let decide_call_error = match &decide_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let deciding = decide_held_now.is_some() && decide_result.is_none();
+    let decide_note_text = decide_note.read().clone();
+    let decide_note_err = decide_error.read().clone();
     let retry_detail = Callback::new(move |_: ()| {
         let mut r = detail;
         r.restart();
@@ -1581,14 +1691,24 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = cancel;
         r.restart();
     });
+    let retry_decide = Callback::new(move |_: ()| {
+        let mut r = decide;
+        r.restart();
+    });
     let manage_now = {
         let detail_res = detail;
         let cancel_res = cancel;
+        let decide_res = decide;
         Callback::new(move |id: String| {
             manage_for.set(Some(id));
             cancel_reason.set(String::new());
             cancel_held.set(None);
             cancel_error.set(String::new());
+            decide_note.set(String::new());
+            decide_held.set(None);
+            decide_error.set(String::new());
+            let mut e = decide_res;
+            e.restart();
             let mut c = cancel_res;
             c.restart();
             let mut d = detail_res;
@@ -1598,9 +1718,14 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let reload_detail = {
         let detail_res = detail;
         let cancel_res = cancel;
+        let decide_res = decide;
         Callback::new(move |_: ()| {
             cancel_held.set(None);
             cancel_error.set(String::new());
+            decide_held.set(None);
+            decide_error.set(String::new());
+            let mut e = decide_res;
+            e.restart();
             let mut c = cancel_res;
             c.restart();
             let mut d = detail_res;
@@ -1610,12 +1735,18 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let close_manage = {
         let detail_res = detail;
         let cancel_res = cancel;
+        let decide_res = decide;
         let list_res = list;
         Callback::new(move |refresh: bool| {
             manage_for.set(None);
             cancel_reason.set(String::new());
             cancel_held.set(None);
             cancel_error.set(String::new());
+            decide_note.set(String::new());
+            decide_held.set(None);
+            decide_error.set(String::new());
+            let mut e = decide_res;
+            e.restart();
             let mut c = cancel_res;
             c.restart();
             let mut d = detail_res;
@@ -1658,6 +1789,39 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             "This request cannot be cancelled. Reload it and try again."
                         }
                         .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let confirm_decide = {
+        let decide_res = decide;
+        let ready = detail_ready.clone();
+        let want = manage_id.clone();
+        let note_now = decide_note_text.clone();
+        let done_now = decided.clone();
+        Callback::new(move |action: String| {
+            if decide_held.read().is_some() && (*decide_res.read()).is_none() {
+                return;
+            }
+            if done_now.is_some() {
+                return;
+            }
+            decide_error.set(String::new());
+            let (Some(found), Some(want_id)) = (&ready, &want) else {
+                return;
+            };
+            let held_now = decide_held.read().clone();
+            match plan_leave_decide(&held_now, found, want_id, &action, &note_now) {
+                Some(draft) => {
+                    decide_held.set(Some(draft));
+                    let mut r = decide_res;
+                    r.restart();
+                }
+                None => {
+                    decide_error.set(
+                        "This request cannot be updated here. Reload it and try again."
+                            .to_owned(),
                     );
                 }
             }
@@ -1806,7 +1970,23 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                             "Back to your leave"
                                         }
                                     }
-                                } else if can_cancel(found) {
+                                } else if let Some(done) = &decided {
+                                    div { class: "ppl-notice", role: "status",
+                                        p { class: "ppl-notice-title", "Leave request updated" }
+                                        p { class: "ppl-muted",
+                                            "Request {done.id} is {done.state}."
+                                            if let Some(cancel_state) = &done.cancellation_state {
+                                                " Cancellation is {cancel_state}."
+                                            }
+                                        }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| close_manage.call(true),
+                                            "Back to your leave"
+                                        }
+                                    }
+                                } else {
+                                    if can_cancel(found) {
                                     p { class: "ppl-muted",
                                         if cancel_needs_reason(found) {
                                             "Cancelling approved leave sends it for cancellation review."
@@ -1857,10 +2037,56 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                             }
                                         }
                                     }
-                                } else {
-                                    div { class: "ppl-notice", role: "note",
-                                        p { class: "ppl-notice-title", "Cannot cancel here" }
-                                        p { class: "ppl-muted", "This request cannot be cancelled from your leave list." }
+                                    }
+                                    if !leave_decide_actions(found).is_empty() {
+                                        p { class: "ppl-label ppl-section-label", "Decide this request" }
+                                        p { class: "ppl-muted", "Only actions authorized for your role are shown." }
+                                        div { class: "ppl-filter",
+                                            label { class: "ppl-label", r#for: "ppl-leave-decide-note", "Decision note (optional)" }
+                                            textarea {
+                                                id: "ppl-leave-decide-note",
+                                                class: "ppl-input ppl-textarea",
+                                                placeholder: "Add a note for the requester.",
+                                                value: "{decide_note_text}",
+                                                disabled: deciding,
+                                                maxlength: "2048",
+                                                oninput: move |event| decide_note.set(event.value()),
+                                            }
+                                        }
+                                        if !decide_note_err.is_empty() {
+                                            p { class: "ppl-error", role: "alert", "{decide_note_err}" }
+                                        }
+                                        if let Some(error) = &decide_call_error {
+                                            {fail_block(error, retry_decide)}
+                                            p { class: "ppl-muted", "Retrying sends this same decision with the same reference." }
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                disabled: deciding,
+                                                onclick: move |_| reload_detail.call(()),
+                                                "Reload request"
+                                            }
+                                        }
+                                        div { class: "ppl-form-actions",
+                                            for action in leave_decide_actions(found) {
+                                                button {
+                                                    key: "{action}",
+                                                    class: "ppl-btn",
+                                                    disabled: deciding,
+                                                    onclick: move |_| confirm_decide.call(action.to_owned()),
+                                                    if deciding {
+                                                        "Updating…"
+                                                    } else {
+                                                        "{leave_decide_label(action)}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !can_cancel(found) && leave_decide_actions(found).is_empty() {
+                                        div { class: "ppl-notice", role: "note",
+                                            p { class: "ppl-notice-title", "Cannot cancel here" }
+                                            p { class: "ppl-muted", "This request cannot be cancelled from your leave list." }
+                                        }
                                     }
                                 }
                             } else if let Some(error) = &detail_error {

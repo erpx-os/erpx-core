@@ -1516,12 +1516,14 @@ pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) ->
     let count_now = *count.read();
     let validation_now = validation.read().clone();
     let status_now = status_line.read().clone();
+    let scoped_now = port.in_scope();
     let toggle = {
         let locked_now = locked;
         let busy_now = submitting;
+        let open_now = scoped_now;
         let post_id_now = post_id.clone();
         Callback::new(move |kind: PostActionKind| {
-            if busy_now {
+            if busy_now || !open_now {
                 return;
             }
             if locked_now {
@@ -1560,7 +1562,11 @@ pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) ->
     };
     let retry_apply = {
         let locked_now = locked;
+        let open_now = scoped_now;
         Callback::new(move |_: ()| {
+            if !open_now {
+                return;
+            }
             if locked_now {
                 validation.set(String::new());
                 let mut next = apply;
@@ -1598,7 +1604,7 @@ pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) ->
                 button {
                     class: if appreciated_now { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
                     aria_pressed: if appreciated_now { "true" } else { "false" },
-                    disabled: submitting || locked,
+                    disabled: submitting || locked || !scoped_now,
                     onclick: move |_| toggle.call(PostActionKind::Appreciate),
                     if submitting && saving_kind == Some(PostActionKind::Appreciate) { "Saving\u{2026}" }
                     if !(submitting && saving_kind == Some(PostActionKind::Appreciate)) { "{reaction_label(appreciated_now)}" }
@@ -1606,13 +1612,16 @@ pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) ->
                 button {
                     class: if followed_now { "app-btn app-scope-active" } else { "app-btn app-btn-ghost" },
                     aria_pressed: if followed_now { "true" } else { "false" },
-                    disabled: submitting || locked,
+                    disabled: submitting || locked || !scoped_now,
                     onclick: move |_| toggle.call(PostActionKind::Follow),
                     if submitting && saving_kind == Some(PostActionKind::Follow) { "Saving\u{2026}" }
                     if !(submitting && saving_kind == Some(PostActionKind::Follow)) { "{follow_label(followed_now)}" }
                 }
             }
             p { class: "app-muted", role: "status", "{shown_status}" }
+            if !scoped_now {
+                p { class: "app-muted app-compose-hint", "Appreciating and following need a company, branch or department in your work context." }
+            }
             if !validation_now.is_empty() {
                 p { class: "app-error", role: "alert", "{validation_now}" }
             }
@@ -1913,12 +1922,14 @@ pub fn PostComments(
         let mut r = comments;
         r.restart();
     });
+    let scoped_now = port.in_scope();
     let do_publish = {
         let locked_now = locked;
         let busy_now = submitting;
+        let open_now = scoped_now;
         let post_now = post_id.clone();
         Callback::new(move |_: ()| {
-            if busy_now {
+            if busy_now || !open_now {
                 return;
             }
             if locked_now {
@@ -1961,7 +1972,11 @@ pub fn PostComments(
     let retry_publish = {
         let do_publish = do_publish.clone();
         let locked_now = locked;
+        let open_now = scoped_now;
         Callback::new(move |_: ()| {
+            if !open_now {
+                return;
+            }
             if locked_now {
                 validation.set(String::new());
                 let mut next = publish;
@@ -1986,8 +2001,9 @@ pub fn PostComments(
     let pick_reply = {
         let locked_now = locked;
         let busy_now = submitting;
+        let open_now = scoped_now;
         Callback::new(move |target: (String, String)| {
-            if busy_now || locked_now {
+            if busy_now || locked_now || !open_now {
                 return;
             }
             reply_target.set(Some(target));
@@ -1997,6 +2013,7 @@ pub fn PostComments(
     };
     let draft_id = format!("app-comment-{surface}-draft");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
     rsx! {
         section { class: "app-card app-comments", aria_label: "Comments",
             onkeydown: move |evt| {
@@ -2035,7 +2052,7 @@ pub fn PostComments(
                             class: "app-btn app-btn-ghost app-reply-btn",
                             aria_label: "Reply to {target_author}",
                             aria_pressed: if is_target { "true" } else { "false" },
-                            disabled: submitting || locked,
+                            disabled: submitting || locked || !scoped_now,
                             onclick: move |_| pick_reply.call((target_id.clone(), target_author.clone())),
                             "Reply"
                         }
@@ -2069,6 +2086,9 @@ pub fn PostComments(
                     }
                 }
             }
+            if !scoped_now {
+                p { class: "app-muted app-compose-hint", "Commenting needs a company, branch or department in your work context." }
+            }
             div { class: "app-form-field",
                 label { r#for: "{draft_id}", "Write a comment" }
                 textarea {
@@ -2077,7 +2097,7 @@ pub fn PostComments(
                     rows: "3",
                     placeholder: "Write a comment",
                     value: "{draft_now}",
-                    disabled: submitting || locked,
+                    disabled: submitting || locked || !scoped_now,
                     oninput: move |evt| {
                         if submitting || locked {
                             return;
@@ -2102,10 +2122,13 @@ pub fn PostComments(
                 if is_invalid {
                     p { class: "app-muted", "The server rejected this comment, so it was not posted. Correct the text above and try again." }
                 }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot comment on this post. Sign in with an account that has access, or try again later." }
+                }
             }
             button {
                 class: "app-btn",
-                disabled: submitting,
+                disabled: submitting || !scoped_now,
                 onclick: move |_| do_publish.call(()),
                 if submitting { "Posting\u{2026}" }
                 if !submitting && reply_now.is_some() { "Post reply" }
@@ -2466,6 +2489,7 @@ pub fn NoticeCompose(
     let title_id = format!("app-notice-{surface}-title");
     let body_id = format!("app-notice-{surface}-body");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Send a notice",
             h2 { class: "app-h2", "Send a notice" }
@@ -2547,6 +2571,9 @@ pub fn NoticeCompose(
                 {fail_block(error, retry_publish.clone())}
                 if is_invalid {
                     p { class: "app-muted", "The server rejected this notice, so it was not sent. Correct the text above and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot send to that audience. Choose another audience, or try again later." }
                 }
             }
             if denied {
@@ -3148,7 +3175,7 @@ fn offline_like(message: &str) -> bool {
 
 pub fn form_fault(error: &AppsError) -> Option<FormFault> {
     match error {
-        AppsError::Unauthorized => Some(FormFault::Denied),
+        AppsError::Unauthorized | AppsError::Forbidden(_) => Some(FormFault::Denied),
         AppsError::Unavailable(message) if offline_like(message) => Some(FormFault::Offline),
         AppsError::Unavailable(_) => Some(FormFault::Unavailable),
         _ => None,
@@ -4294,6 +4321,9 @@ mod menu_form_tests {
         assert_eq!(form_fault(&AppsError::NotFound), None);
         assert_eq!(form_fault(&AppsError::Invalid("bad".to_owned())), None);
         assert_eq!(form_fault(&AppsError::Conflict("moved".to_owned())), None);
+        let forbidden = AppsError::Forbidden("role denied".to_owned());
+        assert_eq!(form_fault(&forbidden), Some(FormFault::Denied));
+        assert!(form_fault_line(&forbidden, true).unwrap().contains("denied"));
         assert_ne!(
             form_fault_line(&denied, false),
             form_fault_line(&unwired, false)

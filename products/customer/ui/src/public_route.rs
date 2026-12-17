@@ -511,6 +511,14 @@ impl PublicRoute {
         }
     }
 
+    pub fn legal_share(&self) -> Option<&str> {
+        match self {
+            Self::LegalPortal { share_id, .. } => share_id.as_deref(),
+            Self::LegalContinue { share_id, .. } => Some(share_id),
+            _ => None,
+        }
+    }
+
     pub fn path(&self) -> String {
         match self {
             Self::PublicForm {
@@ -783,6 +791,36 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "secret-token"
+        );
+    }
+
+    #[test]
+    fn legal_share_comes_from_portal_and_continue_only() {
+        let cont = PublicRoute::parse("/legal-portal/continue?holding=acme&share=share-1").unwrap();
+        assert_eq!(cont.legal_share(), Some("share-1"));
+        assert_eq!(cont.holding_slug(), Some("acme"));
+        assert!(cont.scoped_to("acme"));
+        assert!(!cont.scoped_to("other"));
+        assert_eq!(
+            PublicRoute::legal_continue("acme", "share-2")
+                .unwrap()
+                .legal_share(),
+            Some("share-2")
+        );
+        assert_eq!(
+            PublicRoute::legal_portal("acme", Some("share-3"))
+                .unwrap()
+                .legal_share(),
+            Some("share-3")
+        );
+        assert_eq!(
+            PublicRoute::legal_portal("acme", None).unwrap().legal_share(),
+            None
+        );
+        assert_eq!(PublicRoute::legal_enroll(None).legal_share(), None);
+        assert_eq!(
+            PublicRoute::booking_catalog("acme").unwrap().legal_share(),
+            None
         );
     }
 

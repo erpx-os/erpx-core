@@ -189,6 +189,31 @@ pub struct LeaveCancelled {
     pub version: i64,
 }
 
+pub const LEAVE_DECIDE_ACTIONS: [&str; 6] = [
+    "approve",
+    "reject",
+    "override_approve",
+    "override_reject",
+    "approve_cancellation",
+    "reject_cancellation",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCommand {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCommanded {
+    pub id: String,
+    pub state: String,
+    pub cancellation_state: Option<String>,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OvertimeDetails {
     pub mode: String,
@@ -417,6 +442,17 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "leave cancel is unavailable".into(),
+            ))
+        })
+    }
+    fn decide_leave<'a>(
+        &'a self,
+        _req: &'a LeaveCommand,
+        _key: &'a str,
+    ) -> Fut<'a, LeaveCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave decision is unavailable".into(),
             ))
         })
     }
@@ -1962,6 +1998,91 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 return Err(PeopleError::Unavailable("malformed cancel result".into()));
             }
             Ok(cancelled)
+        })
+    }
+
+    fn decide_leave<'a>(
+        &'a self,
+        req: &'a LeaveCommand,
+        key: &'a str,
+    ) -> Fut<'a, LeaveCommanded> {
+        Box::pin(async move {
+            if !query_id_ok(&req.id) {
+                return Err(PeopleError::Invalid("leave id is required".into()));
+            }
+            if !LEAVE_DECIDE_ACTIONS.contains(&req.action.as_str()) {
+                return Err(PeopleError::Invalid("Choose a valid action.".into()));
+            }
+            if req.expected_version < 1 {
+                return Err(PeopleError::Invalid(
+                    "Reload this request before acting.".into(),
+                ));
+            }
+            if req.note.encode_utf16().count() > 2048 {
+                return Err(PeopleError::Invalid("Note is too long.".into()));
+            }
+            let (suffix, body) = match req.action.as_str() {
+                "approve" | "override_approve" => (
+                    format!("/leave-requests/{}/approve", escape(&req.id)),
+                    serde_json::json!({
+                        "expectedVersion": req.expected_version,
+                        "note": req.note,
+                        "override": req.action == "override_approve",
+                    })
+                    .to_string(),
+                ),
+                "reject" | "override_reject" => (
+                    format!("/leave-requests/{}/transition", escape(&req.id)),
+                    serde_json::json!({
+                        "action": "reject",
+                        "expectedVersion": req.expected_version,
+                        "note": req.note,
+                        "override": req.action == "override_reject",
+                    })
+                    .to_string(),
+                ),
+                "approve_cancellation" | "reject_cancellation" => (
+                    format!("/leave-requests/{}/cancellation-review", escape(&req.id)),
+                    serde_json::json!({
+                        "decision": if req.action == "approve_cancellation" {
+                            "approve"
+                        } else {
+                            "reject"
+                        },
+                        "expectedVersion": req.expected_version,
+                        "note": req.note,
+                    })
+                    .to_string(),
+                ),
+                _ => {
+                    return Err(PeopleError::Invalid("Choose a valid action.".into()));
+                }
+            };
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let cancellation_state = match opt_text_of(&data, "cancellationState") {
+                Some(value) => value,
+                None => {
+                    return Err(PeopleError::Unavailable(
+                        "malformed decision result".into(),
+                    ));
+                }
+            };
+            let commanded = LeaveCommanded {
+                id: req_str(&data, "id").unwrap_or_default(),
+                state: req_str(&data, "state").unwrap_or_default(),
+                cancellation_state,
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if commanded.id != req.id
+                || commanded.state.trim().is_empty()
+                || commanded.version != req.expected_version + 1
+            {
+                return Err(PeopleError::Unavailable(
+                    "malformed decision result".into(),
+                ));
+            }
+            Ok(commanded)
         })
     }
 

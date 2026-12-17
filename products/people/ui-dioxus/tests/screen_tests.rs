@@ -5,16 +5,18 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    Fut, HttpPeoplePort, LeaveCancel, LeaveCreate, LeavePreviewRequest, OvertimeCommand,
-    OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail, PayslipItem,
-    PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage, valid_local_time,
+    Fut, HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeavePreviewRequest,
+    OvertimeCommand, OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail,
+    PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
+    valid_local_time,
 };
 use erpx_people_product_ui::screens::{
-    OvertimeForm, can_decide_overtime, can_export, can_overtime, component_rows, employees_of,
-    error_line, filter_overtime, filter_payslips, money, net_text, overtime_row, overtime_rows,
-    payment_text, payslip_period, payslip_row, payslip_rows, person_rows, plan_overtime_command,
-    plan_overtime_create, retryable, run_range, run_rows, run_title, selected_payslip,
-    statutory_text,
+    OvertimeForm, can_decide_overtime, can_export, can_leave_decide, can_overtime,
+    component_rows, employees_of, error_line, filter_overtime, filter_payslips,
+    leave_decide_actions, money, net_text, overtime_row, overtime_rows, payment_text,
+    payslip_period, payslip_row, payslip_rows, person_rows, plan_leave_decide,
+    plan_overtime_command, plan_overtime_create, retryable, run_range, run_rows, run_title,
+    selected_payslip, statutory_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1407,6 +1409,205 @@ fn http_cancel_leave_errors() {
     assert_eq!(
         run(port.cancel_leave(&req, "cmd-key-9")).expect_err("missing leave"),
         PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_decide_leave_shapes_and_parse() {
+    let base = "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/leave-1";
+    let approve = LeaveCommand {
+        id: "leave-1".to_owned(),
+        action: "approve".to_owned(),
+        expected_version: 2,
+        note: "Go ahead".to_owned(),
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"approved","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.decide_leave(&approve, "cmd-key-9")).expect("approved");
+    assert_eq!(done.id, "leave-1");
+    assert_eq!(done.state, "approved");
+    assert_eq!(done.cancellation_state, None);
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls[0].1, format!("{base}/approve"));
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["note"], "Go ahead");
+    assert_eq!(body["override"], false);
+    assert!(body.get("action").is_none());
+    let override_reject = LeaveCommand {
+        action: "override_reject".to_owned(),
+        ..approve.clone()
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"rejected","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.decide_leave(&override_reject, "cmd-key-10")).expect("rejected");
+    assert_eq!(done.state, "rejected");
+    let calls = rec.calls();
+    assert_eq!(calls[0].1, format!("{base}/transition"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["action"], "reject");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["override"], true);
+    let approve_cancellation = LeaveCommand {
+        action: "approve_cancellation".to_owned(),
+        ..approve.clone()
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.decide_leave(&approve_cancellation, "cmd-key-11"))
+        .expect("cancellation approved");
+    assert_eq!(done.cancellation_state.as_deref(), Some("approved"));
+    assert_eq!(done.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls[0].1, format!("{base}/cancellation-review"));
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-11"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["decision"], "approve");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["note"], "Go ahead");
+    let reject_cancellation = LeaveCommand {
+        action: "reject_cancellation".to_owned(),
+        ..approve.clone()
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"approved","version":3,"cancellationState":"rejected"}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.decide_leave(&reject_cancellation, "cmd-key-12"))
+        .expect("cancellation rejected");
+    assert_eq!(done.cancellation_state.as_deref(), Some("rejected"));
+    assert_eq!(posted_body(&rec.calls()[0])["decision"], "reject");
+}
+
+#[test]
+fn http_decide_leave_errors() {
+    let req = LeaveCommand {
+        id: "leave-1".to_owned(),
+        action: "approve".to_owned(),
+        expected_version: 2,
+        note: String::new(),
+    };
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"approved","version":2}}"#,
+    ));
+    let err = run(port.decide_leave(&req, "cmd-key-9")).expect_err("stale version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-2","state":"approved","version":3}}"#,
+    ));
+    let err = run(port.decide_leave(&req, "cmd-key-9")).expect_err("wrong id");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","version":3}}"#,
+    ));
+    let err = run(port.decide_leave(&req, "cmd-key-9")).expect_err("missing state");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let not_decide = LeaveCommand {
+        action: "cancel".to_owned(),
+        ..req.clone()
+    };
+    let err = run(port.decide_leave(&not_decide, "cmd-key-9")).expect_err("not a decision");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let stale = LeaveCommand {
+        expected_version: 0,
+        ..req.clone()
+    };
+    let err = run(port.decide_leave(&stale, "cmd-key-9")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.decide_leave(&req, "cmd-key-9")).expect_err("denied decision"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.decide_leave(&req, "cmd-key-9")).expect_err("transport decision"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn leave_decide_plan_gates() {
+    let mut detail = erpx_people_product_ui::port::LeaveDetail {
+        id: "leave-1".to_owned(),
+        number: "LV-1".to_owned(),
+        start_date: "2026-02-02".to_owned(),
+        end_date: Some("2026-02-03".to_owned()),
+        units: Some(2.0),
+        days: 2,
+        state: "pending_approval".to_owned(),
+        cancellation_state: None,
+        decision_note: None,
+        version: 2,
+        permitted_actions: vec![
+            "approve".to_owned(),
+            "override_reject".to_owned(),
+            "cancel".to_owned(),
+        ],
+    };
+    assert!(can_leave_decide(&detail, "approve"));
+    assert!(!can_leave_decide(&detail, "reject"));
+    assert!(!can_leave_decide(&detail, "cancel"));
+    assert!(!can_leave_decide(&detail, "save"));
+    assert_eq!(
+        leave_decide_actions(&detail),
+        vec!["approve", "override_reject"]
+    );
+    let draft =
+        plan_leave_decide(&None, &detail, "leave-1", "approve", " Go ").expect("approve plan");
+    assert_eq!(draft.req.id, "leave-1");
+    assert_eq!(draft.req.action, "approve");
+    assert_eq!(draft.req.note, "Go");
+    assert_eq!(draft.req.expected_version, 2);
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    assert_eq!(
+        plan_leave_decide(&Some(draft.clone()), &detail, "leave-1", "approve", "Go"),
+        Some(draft)
+    );
+    assert_eq!(
+        plan_leave_decide(&None, &detail, "leave-1", "reject", ""),
+        None
+    );
+    assert_eq!(
+        plan_leave_decide(&None, &detail, "leave-1", "cancel", ""),
+        None
+    );
+    assert_eq!(
+        plan_leave_decide(&None, &detail, "leave-2", "approve", ""),
+        None
+    );
+    assert_eq!(
+        plan_leave_decide(&None, &detail, "leave-1", "approve", &"x".repeat(2049)),
+        None
+    );
+    detail.version = 0;
+    assert_eq!(
+        plan_leave_decide(&None, &detail, "leave-1", "approve", ""),
+        None
     );
 }
 

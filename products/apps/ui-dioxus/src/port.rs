@@ -249,17 +249,11 @@ pub trait AppsPort: Send + Sync {
 
     fn submit_menu<'a>(
         &'a self,
-        _menu_id: &'a str,
-        _expected_version: i64,
-        _values: &'a BTreeMap<String, Value>,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, SubmittedMenu> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "published menu submission is unavailable".into(),
-            ))
-        })
-    }
+        menu_id: &'a str,
+        expected_version: i64,
+        values: &'a BTreeMap<String, Value>,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, SubmittedMenu>;
 
     fn list_post_comments<'a>(
         &'a self,
@@ -269,80 +263,48 @@ pub trait AppsPort: Send + Sync {
 
     fn publish_comment<'a>(
         &'a self,
-        _post_id: &'a str,
-        _body: &'a str,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostedComment> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "post comment posting is unavailable".into(),
-            ))
-        })
-    }
+        post_id: &'a str,
+        body: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedComment>;
 
     fn publish_comment_reply<'a>(
         &'a self,
-        _post_id: &'a str,
-        _parent_comment_id: &'a str,
-        _body: &'a str,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostedComment> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "post comment reply posting is unavailable".into(),
-            ))
-        })
-    }
+        post_id: &'a str,
+        parent_comment_id: &'a str,
+        body: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedComment>;
 
     fn publish_post<'a>(
         &'a self,
-        _body: &'a str,
-        _audience: PostAudience,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostedPost> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "feed post posting is unavailable".into(),
-            ))
-        })
-    }
+        body: &'a str,
+        audience: PostAudience,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedPost>;
 
     fn set_post_reaction<'a>(
         &'a self,
-        _post_id: &'a str,
-        _active: bool,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostStateReceipt> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "post appreciation is unavailable".into(),
-            ))
-        })
-    }
+        post_id: &'a str,
+        active: bool,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt>;
 
     fn set_post_follow<'a>(
         &'a self,
-        _post_id: &'a str,
-        _active: bool,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostStateReceipt> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable("post follow is unavailable".into()))
-        })
-    }
+        post_id: &'a str,
+        active: bool,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostStateReceipt>;
 
     fn publish_notice<'a>(
         &'a self,
-        _title: &'a str,
-        _body: &'a str,
-        _audience: NoticeAudience,
-        _audience_id: &'a str,
-        _idempotency_key: &'a str,
-    ) -> Fut<'a, PostedNotice> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable("notice sending is unavailable".into()))
-        })
-    }
+        title: &'a str,
+        body: &'a str,
+        audience: NoticeAudience,
+        audience_id: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedNotice>;
 
     fn company_audience(&self) -> Option<String> {
         None
@@ -363,6 +325,12 @@ pub trait AppsPort: Send + Sync {
 
     fn branch_scoped(&self) -> bool {
         false
+    }
+
+    fn in_scope(&self) -> bool {
+        self.company_audience().is_some()
+            || self.branch_audience().is_some()
+            || self.department_audience().is_some()
     }
 
     fn scope_stamp(&self) -> String {

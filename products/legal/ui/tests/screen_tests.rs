@@ -8,7 +8,8 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
     Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
     RecordFacts, RecordPage, assign_key, checked_name, checked_owner, checked_reason,
-    checked_target, checked_text, comment_key, doc_key, link_key, transition_key, valid_relation,
+    checked_target, checked_text, comment_key, doc_key, hold_key, link_key, transition_key,
+    valid_relation,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
@@ -770,7 +771,7 @@ fn http_map(map: Map) -> HttpLegalPort<Map> {
 }
 
 const ROW_T: &str = r#"{"id":"%id%","kind":"%kind%","title":"Title %id%","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"%state%","version":2}"#;
-const DET_T: &str = r#"{"data":{"item":%row%,"documents":[{"id":"d1"}],"events":[{"id":"e1"},{"id":"e2"}],"comments":[{"id":"c1"},{"id":"c2"},{"id":"c3"}],"can_edit":true},"context":{}}"#;
+const DET_T: &str = r#"{"data":{"item":%row%,"documents":[{"id":"d1"}],"events":[{"id":"e1"},{"id":"e2"}],"comments":[{"id":"c1"},{"id":"c2"},{"id":"c3"}],"can_edit":true,"can_hold":true},"context":{}}"#;
 const LIST_T: &str =
     r#"{"data":{"records":[%row%],"total":%total%,"page":%page%},"context":{}}"#;
 
@@ -922,6 +923,7 @@ fn http_facts_every_kind_by_id_and_errors() {
                 version: 2,
                 state: "active".to_owned(),
                 can_edit: true,
+                can_hold: true,
             }
         );
         let calls = rec.calls();
@@ -959,6 +961,13 @@ fn http_facts_every_kind_by_id_and_errors() {
         assert_eq!(
             err,
             LegalError::Unavailable("missing can_edit in Legal response".to_owned())
+        );
+        let body = det(kind, "x1", "active").replace(",\"can_hold\":true", "");
+        let port = http(Rec::new(200, &body));
+        let err = run(port.facts_kind(kind, "x1")).expect_err("missing can_hold must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("missing can_hold in Legal response".to_owned())
         );
     }
 }
@@ -1960,5 +1969,223 @@ fn mock_default_doc_fails_closed() {
     assert_eq!(
         err,
         LegalError::Invalid("record documents are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn hold_keys_are_fresh_and_fail_closed() {
+    let first = erpx_client::new_intent_nonce().expect("nonce");
+    let second = erpx_client::new_intent_nonce().expect("nonce");
+    let key1 = hold_key("r1", 2, "preserve for review", &first).expect("command key");
+    let key2 = hold_key("r1", 2, "preserve for review", &second).expect("command key");
+    assert_ne!(key1, key2);
+    assert!(valid_command_key(&key1));
+    assert_eq!(
+        key1,
+        hold_key("r1", 2, "preserve for review", &first).expect("held key")
+    );
+    assert_eq!(
+        key1,
+        hold_key("r1", 2, " preserve for review ", &first).expect("trimmed held key")
+    );
+    let transition =
+        transition_key("r1", 2, "preserve for review", "ready for review", &first)
+            .expect("command key");
+    assert_ne!(key1, transition);
+    assert_eq!(hold_key("r1", 2, "preserve for review", ""), None);
+    assert_eq!(hold_key("r1", 2, "preserve for review", "zzzz"), None);
+    assert_eq!(hold_key("r1", 2, "preserve for review", "not a nonce"), None);
+}
+
+fn held_hold_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    hold_key("r1", 2, "preserve for review", &nonce).expect("command key")
+}
+
+#[test]
+fn http_hold_exact_request_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"active","holdId":"legal-hold-1"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_hold_key();
+    let done = run(port.hold_exact(
+        "request",
+        "r1",
+        " preserve for review ",
+        2,
+        "active",
+        &key,
+    ))
+    .expect("hold");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "active");
+    assert_eq!(done.hold_id, "legal-hold-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"hold.create\""));
+    assert!(calls[0].3.contains("\"reason\":\"preserve for review\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_hold_exact_validation_stays_local() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"active","holdId":"legal-hold-1"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_hold_key();
+    let err = run(port.hold_exact("request", "r1", "no", 2, "active", &key))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 4000 characters".to_owned())
+    );
+    let err = run(port.hold_exact("bogus", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.hold_exact("request", "", "preserve for review", 2, "active", &key))
+        .expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record id is required".to_owned())
+    );
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 0, "active", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("check this record before trying again".to_owned())
+    );
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "", &key))
+        .expect_err("empty state must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("check this record before trying again".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_hold_unexpected_receipt_is_unavailable() {
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"active"}}"#,
+    ));
+    let key = held_hold_key();
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("missing hold id must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal hold response".to_owned())
+    );
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"active","holdId":"legal-hold-1"}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("wrong version must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal hold response".to_owned())
+    );
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"draft","holdId":"legal-hold-1"}}"#,
+    ));
+    let err = run(port.hold_exact("request", "r1", "preserve for review", 2, "active", &key))
+        .expect_err("wrong state must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal hold response".to_owned())
+    );
+}
+
+#[test]
+fn can_hold_false_blocks_hold_without_post() {
+    let det_url = api("/records/r1");
+    let denied = det("request", "r1", "active").replace("\"can_hold\":true", "\"can_hold\":false");
+    let map = Map::new(&[(det_url.as_str(), 200, &denied)]);
+    let port = http_map(map.clone());
+    let err = run(port.hold_kind("request", "r1", "preserve for review"))
+        .expect_err("hold must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot place this record on hold".to_owned())
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn http_hold_kind_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft","holdId":"legal-hold-1"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.hold_kind("request", "r1", "preserve for review")).expect("hold");
+    assert_eq!(done.hold_id, "legal-hold-1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert!(calls[1].3.contains("\"action\":\"hold.create\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn mock_default_hold_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.hold_kind("request", "r1", "preserve for review"))
+        .expect_err("default hold must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record holds are unavailable".to_owned())
+    );
+    let err = run(mock.hold_exact(
+        "request",
+        "r1",
+        "preserve for review",
+        2,
+        "draft",
+        "held",
+    ))
+    .expect_err("default exact hold must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record holds are unavailable".to_owned())
     );
 }

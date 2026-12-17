@@ -1523,13 +1523,29 @@ pub fn CustomerPublicRoute(
                 _ => CustomerRouteUnavailable(),
             }
         }
-        PublicRoute::LegalContinue { .. } => rsx! {
-            div { class: "cus-root",
-                style { "{CSS}" }
-                {head("Legal portal", &holding_slug)}
-                p { class: "cus-note", "Continue through your account sign-in, then open the shared document from the legal portal for this workspace." }
+        PublicRoute::LegalContinue {
+            holding_slug: slug,
+            ..
+        } => {
+            let legal = ports.legal.clone().or_else(|| port.legal_port());
+            let share = route.legal_share().map(str::to_owned);
+            let share_key = share.as_deref().unwrap_or("-");
+            match legal {
+                Some(legal) => rsx! {
+                    div { class: "cus-root",
+                        style { "{CSS}" }
+                        {head("Legal portal", slug)}
+                        section { id: "customer-legal", class: "cus-home-section", aria_label: "Legal portal",
+                            h2 { class: "cus-h2", "Legal portal" }
+                            div { key: "legal-{stamp}-continue-{share_key}",
+                                { LegalPortalHomePreselected(legal, slug.clone(), share) }
+                            }
+                        }
+                    }
+                },
+                None => CustomerRouteUnavailable(),
             }
-        },
+        }
     }
 }
 
