@@ -262,7 +262,7 @@ impl<C: Clock + Send + Sync + 'static> ReleaseCommandHttpBackend for PgReleaseCo
                 })
                 .ok_or_else(release_command::context_invalid)?
                 .to_owned();
-            if company.is_empty() || company.len() > 200 {
+            if company.is_empty() || company.chars().count() > 200 {
                 return Err(release_command::context_invalid());
             }
             let actor = header(request.headers, "x-erpx-context-user")

@@ -40,7 +40,7 @@ pub fn valid_slug(value: &str) -> bool {
 }
 
 pub fn valid_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_TEXT && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= MAX_TEXT && !value.contains('\0')
 }
 
 /// The bounded read kinds transported on the one private route.
@@ -216,5 +216,8 @@ mod tests {
         assert!(!valid_slug("ACME"));
         assert!(valid_text("evidence"));
         assert!(!valid_text("a\0b"));
+        assert!(valid_text(&"ก".repeat(MAX_TEXT)));
+        assert!(!valid_text(&"ก".repeat(MAX_TEXT + 1)));
+        assert!(valid_text(&"😀".repeat(MAX_TEXT)));
     }
 }

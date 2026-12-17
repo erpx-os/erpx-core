@@ -210,7 +210,7 @@ async fn decode(request: Request) -> Result<OwnerWriteCommandInput, BusinessErro
         || command.kind.len() > 120
         || command.values.is_empty()
         || command.values.len() > 64
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }
@@ -292,5 +292,27 @@ mod tests {
     fn decode_rejects_unknown_fields_and_oversize_values() {
         let raw = serde_json::json!({"kind":"k","values":[1],"companyId":"c","now":1,"extra":1});
         assert!(serde_json::from_value::<OwnerWriteCommandInput>(raw).is_err());
+    }
+
+    #[tokio::test]
+    async fn decode_company_bound_counts_unicode_scalars() {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let request = |company_id: String| {
+            let body = serde_json::json!({
+                "kind": "platform.write",
+                "values": [1],
+                "companyId": company_id,
+                "now": 1,
+            })
+            .to_string();
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/platform/owner-write")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        assert!(decode(request("ก".repeat(200))).await.is_ok());
+        assert!(decode(request("ก".repeat(201))).await.is_err());
+        assert!(decode(request("😀".repeat(200))).await.is_ok());
     }
 }

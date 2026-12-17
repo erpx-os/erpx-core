@@ -150,7 +150,7 @@ fn values_array(value: Option<&Value>) -> Result<Vec<Value>, BusinessError> {
 
 fn required_string(raw: &Value, field: &str, max: usize) -> Result<String, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= max => Ok(value.clone()),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max => Ok(value.clone()),
         _ => Err(invalid()),
     }
 }
@@ -246,5 +246,17 @@ mod tests {
         raw = sample();
         raw["statements"] = json!([{"kind":"bad kind","values":[1]}]);
         assert!(ReleaseCommand::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn required_string_bounds_count_unicode_scalars() {
+        let mut raw = sample();
+        raw["recordId"] = json!("ก".repeat(200));
+        assert!(ReleaseCommand::parse(&raw).is_ok());
+        raw["recordId"] = json!("ก".repeat(201));
+        assert!(ReleaseCommand::parse(&raw).is_err());
+        raw = sample();
+        raw["recordId"] = json!("😀".repeat(200));
+        assert!(ReleaseCommand::parse(&raw).is_ok());
     }
 }

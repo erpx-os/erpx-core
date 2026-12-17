@@ -458,7 +458,7 @@ impl<'c> PgLegalReleaseReader<'c> {
         catalogue: &'c LegalReleaseCatalogue,
         engineering: Option<&'c EngineeringReadConfiguration>,
     ) -> Result<Self, BusinessError> {
-        if artifact.is_empty() || artifact.len() > 200 {
+        if artifact.is_empty() || artifact.chars().count() > 200 {
             return Err(invalid());
         }
         Ok(Self {

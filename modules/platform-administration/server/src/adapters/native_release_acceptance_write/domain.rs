@@ -412,7 +412,7 @@ pub fn require_reviewer(actor: &ReleaseAcceptanceActor, permission: &str) -> Res
     if valid_company(&actor.company_id)
         && actor.company_scope
         && !actor.user_id.is_empty()
-        && actor.user_id.len() <= MAX_USER
+        && actor.user_id.chars().count() <= MAX_USER
         && actor.has_permission(permission)
     {
         Ok(())
@@ -474,5 +474,21 @@ mod tests {
         assert_eq!(criterion_permission("legal_ai"), Some("legal.manage"));
         assert_eq!(ReleaseScopeVersion::Production.criteria().len(), 15);
         assert_eq!(ReleaseScopeVersion::Legal.criteria().len(), 7);
+    }
+
+    #[test]
+    fn reviewer_user_bound_counts_unicode_scalars() {
+        let actor = |user_id: String| ReleaseAcceptanceActor {
+            company_id: "company-001".into(),
+            user_id,
+            assignment_id: "assignment-1".into(),
+            company_scope: true,
+            permissions: vec!["release.review".into()],
+            software_version: "release-1".into(),
+        };
+        assert!(require_reviewer(&actor("ก".repeat(MAX_USER)), "release.review").is_ok());
+        assert!(require_reviewer(&actor("ก".repeat(MAX_USER + 1)), "release.review").is_err());
+        assert!(require_reviewer(&actor("😀".repeat(MAX_USER)), "release.review").is_ok());
+        assert!(require_reviewer(&actor("user-1".into()), "release.other").is_err());
     }
 }

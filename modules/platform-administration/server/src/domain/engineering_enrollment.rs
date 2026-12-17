@@ -55,7 +55,7 @@ impl EngineeringEnrollmentInput {
                 .company_ids
                 .iter()
                 .chain(&self.disabled_company_ids)
-                .any(|id| id.is_empty() || id.len() > 200)
+                .any(|id| id.is_empty() || id.chars().count() > 200)
         {
             return Err(invalid());
         }
@@ -128,5 +128,16 @@ mod tests {
         let mut value = input();
         value.expires_at = Some(100);
         assert!(value.validate(1_000).is_err());
+    }
+
+    #[test]
+    fn company_bound_counts_unicode_scalars() {
+        let mut value = input();
+        value.company_ids = vec!["ก".repeat(200)];
+        assert!(value.validate(1_000).is_ok());
+        value.company_ids = vec!["ก".repeat(201)];
+        assert!(value.validate(1_000).is_err());
+        value.company_ids = vec!["😀".repeat(200)];
+        assert!(value.validate(1_000).is_ok());
     }
 }

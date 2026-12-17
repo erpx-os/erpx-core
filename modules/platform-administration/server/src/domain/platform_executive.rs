@@ -359,7 +359,7 @@ pub fn validate_source_request(
             "Choose a supported Executive metric.",
         )
     })?;
-    if label.is_empty() || label.len() > EXECUTIVE_LABEL_MAX {
+    if label.is_empty() || label.chars().count() > EXECUTIVE_LABEL_MAX {
         return Err(invalid(
             "PLATFORM_EXECUTIVE_SOURCE_INVALID",
             "Choose an Executive metric group.",
@@ -583,5 +583,33 @@ mod tests {
                 "PLATFORM_METRIC_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn label_bound_counts_unicode_scalars() {
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"ก".repeat(EXECUTIVE_LABEL_MAX),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_ok());
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"ก".repeat(EXECUTIVE_LABEL_MAX + 1),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_err());
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"😀".repeat(EXECUTIVE_LABEL_MAX),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_ok());
     }
 }
