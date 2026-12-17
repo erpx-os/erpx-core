@@ -264,6 +264,7 @@ pub mod attachment_command_boundary;
 pub mod attachment_purchase_scopes;
 pub mod document_history;
 pub mod finance_invoice_read;
+pub mod finance_invoice_by_id_http;
 pub mod invoice_evidence_guard;
 pub mod invoice_flow;
 pub mod invoice_payment_flow;

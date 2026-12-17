@@ -67,6 +67,7 @@ pub(crate) mod finance_expansion_work;
 pub(crate) mod finance_group_edition_workspace;
 pub(crate) mod finance_group_edition_workspace_http;
 pub(crate) mod finance_invoice_read;
+pub(crate) mod finance_invoice_by_id_http;
 pub(crate) mod finance_opening;
 pub(crate) mod finance_ops_workspace;
 pub(crate) mod finance_ops_workspace_http;
