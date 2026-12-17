@@ -1572,6 +1572,18 @@ mod tests {
                 body: self.body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
     }
 
     fn meter_json(requests: i64, bytes: i64, files: i64) -> Value {

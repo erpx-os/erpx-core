@@ -85,6 +85,15 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 struct Mock {
@@ -878,6 +887,15 @@ impl Transport for CmdRec {
             .expect("log lock")
             .push(("GET".to_owned(), url.to_owned(), headers.to_vec(), String::new()));
         Err("reads are not used by command tests".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by command tests".to_owned())
     }
 
     fn post(

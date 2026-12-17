@@ -190,6 +190,86 @@ pub struct LeaveCancelled {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeDetails {
+    pub mode: String,
+    pub start_local: String,
+    pub end_local: String,
+    pub timezone: String,
+    pub break_minutes: i64,
+    pub reason: String,
+    pub late_explanation: String,
+    pub roster_shift_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeItem {
+    pub id: String,
+    pub state: String,
+    pub minutes: i64,
+    pub version: i64,
+    pub details: OvertimeDetails,
+    pub decision_note: String,
+    pub permitted_actions: Vec<String>,
+    pub can_decide: bool,
+    pub can_override: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimePage {
+    pub items: Vec<OvertimeItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimePreviewRequest {
+    pub details: OvertimeDetails,
+    pub actual: bool,
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeReviewer {
+    pub stage: String,
+    pub user_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OvertimePreview {
+    pub details: OvertimeDetails,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub minutes: i64,
+    pub hours: f64,
+    pub blockers: Vec<String>,
+    pub can_submit: bool,
+    pub reviewers: Vec<OvertimeReviewer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeCreated {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeCommand {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub note: String,
+    pub override_decision: bool,
+    pub details: Option<OvertimeDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeCommanded {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileFields {
     pub name: String,
     pub email: String,
@@ -280,6 +360,52 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "leave cancel is unavailable".into(),
+            ))
+        })
+    }
+    fn list_overtime<'a>(&'a self) -> Fut<'a, OvertimePage> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "overtime list is unavailable".into(),
+            ))
+        })
+    }
+    fn get_overtime<'a>(&'a self, _id: &'a str) -> Fut<'a, OvertimeItem> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "overtime detail is unavailable".into(),
+            ))
+        })
+    }
+    fn preview_overtime<'a>(
+        &'a self,
+        _req: &'a OvertimePreviewRequest,
+    ) -> Fut<'a, OvertimePreview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "overtime preview is unavailable".into(),
+            ))
+        })
+    }
+    fn create_overtime<'a>(
+        &'a self,
+        _details: &'a OvertimeDetails,
+        _key: &'a str,
+    ) -> Fut<'a, OvertimeCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "overtime create is unavailable".into(),
+            ))
+        })
+    }
+    fn command_overtime<'a>(
+        &'a self,
+        _req: &'a OvertimeCommand,
+        _key: &'a str,
+    ) -> Fut<'a, OvertimeCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "overtime command is unavailable".into(),
             ))
         })
     }
@@ -1025,6 +1151,272 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
     })
 }
 
+pub fn valid_local_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 16
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+    {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| {
+        let mut number = 0usize;
+        for &byte in &bytes[range] {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            number = number * 10 + usize::from(byte - b'0');
+        }
+        Some(number)
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute)) = (
+        digits(0..4),
+        digits(5..7),
+        digits(8..10),
+        digits(11..13),
+        digits(14..16),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    hour <= 23 && minute <= 59 && (1..=days_in_month).contains(&day)
+}
+
+pub const OVERTIME_ACTIONS: [&str; 9] = [
+    "save",
+    "submit",
+    "authorize",
+    "actuals",
+    "verify",
+    "approve",
+    "return",
+    "reject",
+    "withdraw",
+];
+
+fn check_overtime_details(details: &OvertimeDetails) -> Result<(), PeopleError> {
+    if !matches!(details.mode.as_str(), "advance" | "retrospective") {
+        return Err(PeopleError::Invalid("Choose when this overtime happens.".into()));
+    }
+    if !valid_local_time(&details.start_local) || !valid_local_time(&details.end_local) {
+        return Err(PeopleError::Invalid("Use valid start and end times.".into()));
+    }
+    if details.end_local <= details.start_local {
+        return Err(PeopleError::Invalid("End must be after start.".into()));
+    }
+    if details.timezone.trim().is_empty() || details.timezone.len() > 80 {
+        return Err(PeopleError::Invalid("Choose a valid time zone.".into()));
+    }
+    let reason_len = details.reason.trim().len();
+    if !(3..=2048).contains(&reason_len) {
+        return Err(PeopleError::Invalid("Give a reason of at least 3 characters.".into()));
+    }
+    if details.late_explanation.trim().len() > 2048 {
+        return Err(PeopleError::Invalid("Explanation is too long.".into()));
+    }
+    if !(0..=1439).contains(&details.break_minutes) {
+        return Err(PeopleError::Invalid("Use a valid break length.".into()));
+    }
+    if let Some(shift) = &details.roster_shift_id {
+        if shift.len() > 180 {
+            return Err(PeopleError::Invalid("Use a valid roster shift.".into()));
+        }
+    }
+    Ok(())
+}
+
+fn overtime_minutes_ok(starts_at: i64, ends_at: i64, break_minutes: i64, minutes: i64) -> bool {
+    if ends_at <= starts_at || !(0..=1439).contains(&break_minutes) {
+        return false;
+    }
+    let elapsed_ms = ends_at - starts_at;
+    if elapsed_ms % 60_000 != 0 {
+        return false;
+    }
+    let elapsed = elapsed_ms / 60_000;
+    if elapsed <= 0 || elapsed > 1440 || break_minutes >= elapsed {
+        return false;
+    }
+    minutes == elapsed - break_minutes && (1..=1440).contains(&minutes)
+}
+
+fn overtime_details_of(data: &Value) -> Option<OvertimeDetails> {
+    let roster = match data.get("rosterShiftId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.is_empty() => None,
+        Some(Value::String(value)) if value.len() <= 180 => Some(value.clone()),
+        _ => return None,
+    };
+    let break_minutes = data.get("breakMinutes")?.as_i64()?;
+    if !(0..=1439).contains(&break_minutes) {
+        return None;
+    }
+    let details = OvertimeDetails {
+        mode: req_str(data, "mode")?,
+        start_local: req_str(data, "startLocal")?,
+        end_local: req_str(data, "endLocal")?,
+        timezone: req_str(data, "timezone")?,
+        break_minutes,
+        reason: req_str(data, "reason")?,
+        late_explanation: req_str(data, "lateExplanation").unwrap_or_default(),
+        roster_shift_id: roster,
+    };
+    if !matches!(details.mode.as_str(), "advance" | "retrospective")
+        || !valid_local_time(&details.start_local)
+        || !valid_local_time(&details.end_local)
+        || details.end_local <= details.start_local
+        || details.timezone.is_empty()
+        || details.timezone.len() > 80
+        || !(3..=2048).contains(&details.reason.trim().len())
+        || details.late_explanation.trim().len() > 2048
+    {
+        return None;
+    }
+    Some(details)
+}
+
+fn overtime_item_of(row: &Value) -> Option<OvertimeItem> {
+    let id = id_of(row)?;
+    let state = req_str(row, "state")?;
+    if state.trim().is_empty() {
+        return None;
+    }
+    let starts_at = row.get("starts_at")?.as_i64()?;
+    let ends_at = row.get("ends_at")?.as_i64()?;
+    let minutes = row.get("minutes")?.as_i64()?;
+    let break_minutes = row.get("break_minutes")?.as_i64()?;
+    if !overtime_minutes_ok(starts_at, ends_at, break_minutes, minutes) {
+        return None;
+    }
+    let version = row.get("version")?.as_i64()?;
+    if version < 1 {
+        return None;
+    }
+    let details = overtime_details_of(&row.get("details")?.clone())?;
+    let own = OvertimeDetails {
+        mode: req_str(row, "mode")?,
+        start_local: req_str(row, "start_local")?,
+        end_local: req_str(row, "end_local")?,
+        timezone: req_str(row, "timezone")?,
+        break_minutes,
+        reason: req_str(row, "reason")?,
+        late_explanation: req_str(row, "late_explanation")?,
+        roster_shift_id: match row.get("roster_shift_id") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(value)) => Some(value.clone()),
+            _ => return None,
+        },
+    };
+    if own != details {
+        return None;
+    }
+    let mut permitted_actions = Vec::new();
+    let actions = row.get("permittedActions")?.as_array()?;
+    if actions.len() > OVERTIME_ACTIONS.len() {
+        return None;
+    }
+    for action in actions {
+        let action = action.as_str()?;
+        if !OVERTIME_ACTIONS.contains(&action) || permitted_actions.iter().any(|seen| seen == action) {
+            return None;
+        }
+        permitted_actions.push(action.to_owned());
+    }
+    let approval = row.get("approval")?;
+    if !approval.is_object() {
+        return None;
+    }
+    let can_decide = match approval.get("canDecide") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return None,
+    };
+    let can_override = match approval.get("canOverride") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return None,
+    };
+    if !row.get("handoff").is_some_and(|value| value.is_object() || value.is_null()) {
+        return None;
+    }
+    Some(OvertimeItem {
+        id,
+        state,
+        minutes,
+        version,
+        details,
+        decision_note: req_str(row, "decision_note")?,
+        permitted_actions,
+        can_decide,
+        can_override,
+    })
+}
+
+fn overtime_preview_of(data: &Value, want: &OvertimePreviewRequest) -> Option<OvertimePreview> {
+    let details = overtime_details_of(data)?;
+    if details != want.details {
+        return None;
+    }
+    let starts_at = data.get("startsAt")?.as_i64()?;
+    let ends_at = data.get("endsAt")?.as_i64()?;
+    let minutes = data.get("minutes")?.as_i64()?;
+    if !overtime_minutes_ok(starts_at, ends_at, details.break_minutes, minutes) {
+        return None;
+    }
+    let hours = data.get("hours")?.as_f64()?;
+    if !hours.is_finite() || (hours - minutes as f64 / 60.0).abs() > 0.001 {
+        return None;
+    }
+    let mut blockers = Vec::new();
+    for item in data.get("blockers")?.as_array()? {
+        blockers.push(item.as_str()?.to_owned());
+    }
+    let mut reviewers = Vec::new();
+    for item in data.get("reviewers")?.as_array()? {
+        if !item.is_object() {
+            return None;
+        }
+        reviewers.push(OvertimeReviewer {
+            stage: req_str(item, "stage")?,
+            user_id: req_str(item, "userId")?,
+            name: req_str(item, "name")?,
+        });
+    }
+    Some(OvertimePreview {
+        details,
+        starts_at,
+        ends_at,
+        minutes,
+        hours,
+        blockers,
+        can_submit: data.get("canSubmit")?.as_bool()?,
+        reviewers,
+    })
+}
+
+fn overtime_body(details: &OvertimeDetails) -> String {
+    serde_json::json!({
+        "mode": details.mode,
+        "startLocal": details.start_local,
+        "endLocal": details.end_local,
+        "timezone": details.timezone,
+        "breakMinutes": details.break_minutes,
+        "reason": details.reason,
+        "lateExplanation": details.late_explanation,
+        "rosterShiftId": details.roster_shift_id,
+    })
+    .to_string()
+}
+
 fn check_leave_dates(
     leave_type_id: &str,
     start: &str,
@@ -1296,6 +1688,138 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 return Err(PeopleError::Unavailable("malformed cancel result".into()));
             }
             Ok(cancelled)
+        })
+    }
+
+    fn list_overtime<'a>(&'a self) -> Fut<'a, OvertimePage> {
+        Box::pin(async move {
+            let reply = self.get("/overtime-requests")?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "overtime")?
+                .iter()
+                .map(|row| {
+                    overtime_item_of(row)
+                        .ok_or_else(|| PeopleError::Unavailable("malformed overtime row".into()))
+                })
+                .collect::<Result<Vec<OvertimeItem>, PeopleError>>()?;
+            Ok(OvertimePage { items })
+        })
+    }
+
+    fn get_overtime<'a>(&'a self, id: &'a str) -> Fut<'a, OvertimeItem> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("overtime id is required".into()));
+            }
+            let suffix = format!("/overtime-requests/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let item = overtime_item_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed overtime detail".into()))?;
+            if item.id != id {
+                return Err(PeopleError::Unavailable("overtime id mismatch".into()));
+            }
+            Ok(item)
+        })
+    }
+
+    fn preview_overtime<'a>(
+        &'a self,
+        req: &'a OvertimePreviewRequest,
+    ) -> Fut<'a, OvertimePreview> {
+        Box::pin(async move {
+            check_overtime_details(&req.details)?;
+            if let Some(exclude) = &req.id {
+                if !query_id_ok(exclude) {
+                    return Err(PeopleError::Invalid("overtime id is required".into()));
+                }
+            }
+            let mut value = serde_json::from_str::<Value>(&overtime_body(&req.details))
+                .map_err(|error| PeopleError::Unavailable(error.to_string()))?;
+            value["actual"] = Value::Bool(req.actual);
+            value["id"] = match &req.id {
+                Some(exclude) => Value::String(exclude.clone()),
+                None => Value::Null,
+            };
+            let reply = self.post("/overtime-requests/preview", &value.to_string(), None)?;
+            let data = data_of(&reply.body)?;
+            overtime_preview_of(&data, req)
+                .ok_or_else(|| PeopleError::Unavailable("malformed overtime preview".into()))
+        })
+    }
+
+    fn create_overtime<'a>(
+        &'a self,
+        details: &'a OvertimeDetails,
+        key: &'a str,
+    ) -> Fut<'a, OvertimeCreated> {
+        Box::pin(async move {
+            check_overtime_details(details)?;
+            let reply = self.post("/overtime-requests", &overtime_body(details), Some(key))?;
+            let data = data_of(&reply.body)?;
+            let created = OvertimeCreated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                state: req_str(&data, "state").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if created.id.trim().is_empty()
+                || created.state.trim().is_empty()
+                || created.version < 1
+            {
+                return Err(PeopleError::Unavailable("malformed overtime result".into()));
+            }
+            Ok(created)
+        })
+    }
+
+    fn command_overtime<'a>(
+        &'a self,
+        req: &'a OvertimeCommand,
+        key: &'a str,
+    ) -> Fut<'a, OvertimeCommanded> {
+        Box::pin(async move {
+            if !query_id_ok(&req.id) {
+                return Err(PeopleError::Invalid("overtime id is required".into()));
+            }
+            if !OVERTIME_ACTIONS.contains(&req.action.as_str()) {
+                return Err(PeopleError::Invalid("Choose a valid action.".into()));
+            }
+            if req.expected_version < 1 {
+                return Err(PeopleError::Invalid(
+                    "Reload this request before acting.".into(),
+                ));
+            }
+            if req.note.trim().len() > 2048 {
+                return Err(PeopleError::Invalid("Note is too long.".into()));
+            }
+            if let Some(details) = &req.details {
+                check_overtime_details(details)?;
+            }
+            let mut value = serde_json::json!({
+                "action": req.action,
+                "expectedVersion": req.expected_version,
+                "note": req.note,
+                "override": req.override_decision,
+            });
+            if let Some(details) = &req.details {
+                value["details"] =
+                    serde_json::from_str(&overtime_body(details)).unwrap_or(Value::Null);
+            }
+            let suffix = format!("/overtime-requests/{}", escape(&req.id));
+            let reply = self.post(&suffix, &value.to_string(), Some(key))?;
+            let data = data_of(&reply.body)?;
+            let commanded = OvertimeCommanded {
+                id: req_str(&data, "id").unwrap_or_default(),
+                state: req_str(&data, "state").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if commanded.id != req.id
+                || commanded.state.trim().is_empty()
+                || commanded.version != req.expected_version + 1
+            {
+                return Err(PeopleError::Unavailable("malformed overtime result".into()));
+            }
+            Ok(commanded)
         })
     }
 }

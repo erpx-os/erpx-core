@@ -5,11 +5,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    Fut, HttpPeoplePort, LeaveCancel, LeaveCreate, LeavePreviewRequest, PeopleError, PeoplePort,
-    Person, PersonPage, Run, RunPage,
+    Fut, HttpPeoplePort, LeaveCancel, LeaveCreate, LeavePreviewRequest, OvertimeCommand,
+    OvertimeDetails, OvertimePreviewRequest, PeopleError, PeoplePort, Person, PersonPage, Run,
+    RunPage, valid_local_time,
 };
 use erpx_people_product_ui::screens::{
-    error_line, money, net_text, person_rows, retryable, run_range, run_rows, run_title,
+    OvertimeForm, can_decide_overtime, can_overtime, error_line, filter_overtime, money, net_text,
+    overtime_row, overtime_rows, person_rows, plan_overtime_command, plan_overtime_create,
+    retryable, run_range, run_rows, run_title,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1378,4 +1381,419 @@ fn http_record_reads_preserve_error_semantics() {
         run(port.get_leave("leave-1")).expect_err("transport leave"),
         PeopleError::Unavailable("connection refused".to_owned())
     );
+}
+
+fn http_ot(transport: Rec) -> HttpPeoplePort<Rec> {
+    HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "u-1".to_owned()),
+            ("x-erpx-context-permissions".to_owned(), "people.read".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn overtime_details() -> OvertimeDetails {
+    OvertimeDetails {
+        mode: "advance".to_owned(),
+        start_local: "2026-11-28T08:00".to_owned(),
+        end_local: "2026-11-28T10:00".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        break_minutes: 30,
+        reason: "Release work".to_owned(),
+        late_explanation: String::new(),
+        roster_shift_id: None,
+    }
+}
+
+const OT_ROW: &str = r#"{"id":"ot-1","company_id":"co1","engagement_id":"e-1","person_id":"p-1","branch_id":null,"department_id":null,"created_by":"u-1","mode":"advance","state":"draft","timezone":"Asia/Bangkok","start_local":"2026-11-28T08:00","end_local":"2026-11-28T10:00","starts_at":1796457600000,"ends_at":1796464800000,"break_minutes":30,"minutes":90,"reason":"Release work","late_explanation":"","roster_shift_id":null,"planned_snapshot":null,"actuals_snapshot":null,"decision_note":"","version":1,"created_at":1796400000000,"updated_at":1796400000000,"approval":{"canDecide":false,"canOverride":false,"currentApprover":null,"blockedReason":null},"permittedActions":["save","submit","withdraw"],"handoff":null,"details":{"mode":"advance","startLocal":"2026-11-28T08:00","endLocal":"2026-11-28T10:00","timezone":"Asia/Bangkok","breakMinutes":30,"reason":"Release work","lateExplanation":"","rosterShiftId":null}}"#;
+
+#[test]
+fn http_list_overtime_parse_and_shape() {
+    let body = format!(r#"{{"data":[{OT_ROW}]}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http_ot(rec.clone());
+    let page = run(port.list_overtime()).expect("overtime page");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.id, "ot-1");
+    assert_eq!(item.state, "draft");
+    assert_eq!(item.minutes, 90);
+    assert_eq!(item.version, 1);
+    assert_eq!(item.details, overtime_details());
+    assert_eq!(item.permitted_actions, ["save", "submit", "withdraw"]);
+    assert!(!item.can_decide);
+    assert!(!item.can_override);
+    assert_eq!(overtime_rows(&page).len(), 1);
+    assert_eq!(overtime_row(item).title, "Release work");
+    assert_eq!(overtime_row(item).amount, "90 min");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/overtime-requests"
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-user"), Some("u-1"));
+    assert_eq!(
+        header_on(&calls[0], "x-erpx-context-permissions"),
+        Some("people.read")
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_overtime_parse_decide_detail() {
+    let decide_row = OT_ROW
+        .replace(r#""state":"draft""#, r#""state":"pending_authorization""#)
+        .replace(
+            r#""canDecide":false,"canOverride":false"#,
+            r#""canDecide":true,"canOverride":true"#,
+        )
+        .replace(
+            r#""permittedActions":["save","submit","withdraw"]"#,
+            r#""permittedActions":["authorize","reject"]"#,
+        );
+    let rec = Rec::new(200, &format!(r#"{{"data":{decide_row}}}"#));
+    let port = http_ot(rec.clone());
+    let item = run(port.get_overtime("ot-1")).expect("overtime detail");
+    assert!(item.can_decide);
+    assert!(item.can_override);
+    assert!(can_overtime(&item, "authorize"));
+    assert!(can_decide_overtime(&item, "authorize"));
+    assert!(!can_overtime(&item, "submit"));
+    assert!(!can_decide_overtime(&item, "submit"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/overtime-requests/ot-1"
+    );
+}
+
+#[test]
+fn http_overtime_errors() {
+    let malformed: Vec<String> = vec![
+        OT_ROW.replace(
+            r#""permittedActions":["save","submit","withdraw"]"#,
+            r#""permittedActions":["fly"]"#,
+        ),
+        OT_ROW.replace(r#""minutes":90"#, r#""minutes":91"#),
+        OT_ROW.replace(
+            r#""details":{"mode":"advance""#,
+            r#""details":{"mode":"retrospective""#,
+        ),
+        OT_ROW.replace(r#""id":"ot-1""#, r#""id":"ot-9""#),
+    ];
+    for row in malformed {
+        let port = http_ot(Rec::new(200, &format!(r#"{{"data":{row}}}"#)));
+        let err = run(port.get_overtime("ot-1")).expect_err("malformed overtime");
+        assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    }
+    let port = http_ot(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Overtime request not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_overtime("ot-1")).expect_err("missing overtime"),
+        PeopleError::NotFound
+    );
+    let port = http_ot(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_overtime()).expect_err("denied overtime"),
+        PeopleError::Unauthorized
+    );
+    let port = http_ot(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_overtime()).expect_err("transport overtime"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http_ot(rec.clone());
+    assert_eq!(
+        run(port.get_overtime("")).expect_err("empty id"),
+        PeopleError::Invalid("overtime id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+fn overtime_preview_request() -> OvertimePreviewRequest {
+    OvertimePreviewRequest {
+        details: overtime_details(),
+        actual: false,
+        id: None,
+    }
+}
+
+const OT_PREVIEW_OK: &str = r#"{"data":{"mode":"advance","startLocal":"2026-11-28T08:00","endLocal":"2026-11-28T10:00","timezone":"Asia/Bangkok","breakMinutes":30,"reason":"Release work","lateExplanation":"","rosterShiftId":null,"startsAt":1796457600000,"endsAt":1796464800000,"minutes":90,"hours":1.5,"blockers":[],"canSubmit":true,"reviewers":[{"stage":"Reporting manager","userId":"u-9","name":"Head User"}]}}"#;
+
+#[test]
+fn http_preview_overtime_shape_and_parse() {
+    let rec = Rec::new(200, OT_PREVIEW_OK);
+    let port = http_ot(rec.clone());
+    let preview = run(port.preview_overtime(&overtime_preview_request())).expect("preview");
+    assert_eq!(preview.minutes, 90);
+    assert!((preview.hours - 1.5).abs() < 0.001);
+    assert!(preview.can_submit);
+    assert!(preview.blockers.is_empty());
+    assert_eq!(preview.reviewers.len(), 1);
+    assert_eq!(preview.reviewers[0].name, "Head User");
+    assert_eq!(preview.details, overtime_details());
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/overtime-requests/preview"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), None);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["mode"], "advance");
+    assert_eq!(body["startLocal"], "2026-11-28T08:00");
+    assert_eq!(body["breakMinutes"], 30);
+    assert_eq!(body["actual"], false);
+    assert!(body["id"].is_null());
+}
+
+#[test]
+fn http_preview_overtime_errors() {
+    let echoes: Vec<String> = vec![
+        OT_PREVIEW_OK.replace(r#""reason":"Release work""#, r#""reason":"Other work""#),
+        OT_PREVIEW_OK.replace(r#""hours":1.5"#, r#""hours":2.5"#),
+        OT_PREVIEW_OK.replace(r#""minutes":90"#, r#""minutes":60"#),
+    ];
+    for body in echoes {
+        let port = http_ot(Rec::new(200, &body));
+        let err = run(port.preview_overtime(&overtime_preview_request())).expect_err("malformed preview");
+        assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    }
+    let rec = Rec::new(200, OT_PREVIEW_OK);
+    let port = http_ot(rec.clone());
+    let mut bad = overtime_preview_request();
+    bad.details.start_local = "2026-11-28 08:00".to_owned();
+    let err = run(port.preview_overtime(&bad)).expect_err("bad local time");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http_ot(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.preview_overtime(&overtime_preview_request())).expect_err("transport preview"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_create_overtime_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ot-9","version":1,"state":"draft"}}"#,
+    );
+    let port = http_ot(rec.clone());
+    let created = run(port.create_overtime(&overtime_details(), "cmd-key-1")).expect("created");
+    assert_eq!(created.id, "ot-9");
+    assert_eq!(created.state, "draft");
+    assert_eq!(created.version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/overtime-requests"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["timezone"], "Asia/Bangkok");
+    assert_eq!(body["reason"], "Release work");
+    let rec = Rec::new(200, "{}");
+    let port = http_ot(rec.clone());
+    let err = run(port.create_overtime(&overtime_details(), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http_ot(Rec::new(
+        200,
+        r#"{"data":{"id":"","version":1,"state":"draft"}}"#,
+    ));
+    let err = run(port.create_overtime(&overtime_details(), "cmd-key-1")).expect_err("malformed create");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+}
+
+#[test]
+fn http_command_overtime_shape_and_parse() {
+    let req = OvertimeCommand {
+        id: "ot-1".to_owned(),
+        action: "submit".to_owned(),
+        expected_version: 1,
+        note: "Ready".to_owned(),
+        override_decision: false,
+        details: None,
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ot-1","state":"pending_authorization","version":2}}"#,
+    );
+    let port = http_ot(rec.clone());
+    let done = run(port.command_overtime(&req, "cmd-key-9")).expect("submitted");
+    assert_eq!(done.state, "pending_authorization");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/overtime-requests/ot-1"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["action"], "submit");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(body["note"], "Ready");
+    assert_eq!(body["override"], false);
+    assert!(body.get("details").is_none());
+    let decide = OvertimeCommand {
+        action: "authorize".to_owned(),
+        override_decision: true,
+        ..req.clone()
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ot-1","state":"authorized","version":2}}"#,
+    );
+    let port = http_ot(rec.clone());
+    let done = run(port.command_overtime(&decide, "cmd-key-10")).expect("authorized");
+    assert_eq!(done.state, "authorized");
+    assert_eq!(posted_body(&rec.calls()[0])["override"], true);
+}
+
+#[test]
+fn http_command_overtime_errors() {
+    let req = OvertimeCommand {
+        id: "ot-1".to_owned(),
+        action: "submit".to_owned(),
+        expected_version: 1,
+        note: String::new(),
+        override_decision: false,
+        details: None,
+    };
+    let port = http_ot(Rec::new(
+        200,
+        r#"{"data":{"id":"ot-1","state":"pending_authorization","version":5}}"#,
+    ));
+    let err = run(port.command_overtime(&req, "cmd-key-9")).expect_err("stale version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, "{}");
+    let port = http_ot(rec.clone());
+    let bad_action = OvertimeCommand {
+        action: "fly".to_owned(),
+        ..req.clone()
+    };
+    let err = run(port.command_overtime(&bad_action, "cmd-key-9")).expect_err("bad action");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http_ot(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.command_overtime(&req, "cmd-key-9")).expect_err("denied command"),
+        PeopleError::Unauthorized
+    );
+    let port = http_ot(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.command_overtime(&req, "cmd-key-9")).expect_err("transport command"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn overtime_form_and_plan_gates() {
+    assert!(valid_local_time("2024-02-29T23:59"));
+    assert!(!valid_local_time("2026-02-29T08:00"));
+    assert!(!valid_local_time("2026-11-28T24:00"));
+    assert!(!valid_local_time("2026-11-28"));
+    let mut form = OvertimeForm {
+        mode: "advance".to_owned(),
+        start_local: "2026-11-28T08:00".to_owned(),
+        end_local: "2026-11-28T10:00".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        break_minutes: "30".to_owned(),
+        reason: "Release work".to_owned(),
+        late_explanation: String::new(),
+    };
+    assert!(form.error().is_none());
+    assert!(form.ok());
+    assert_eq!(form.details(), Some(overtime_details()));
+    form.reason = "ab".to_owned();
+    assert!(form.error().is_some());
+    form.reason = "Release work".to_owned();
+    form.break_minutes = "1440".to_owned();
+    assert!(form.error().is_some());
+    form.break_minutes = "x".to_owned();
+    assert!(form.error().is_some());
+    assert_eq!(form.details(), None);
+    form.break_minutes = "30".to_owned();
+    form.end_local = "2026-11-28T08:00".to_owned();
+    assert!(form.error().is_some());
+    form.end_local = "2026-11-28T10:00".to_owned();
+
+    let details = overtime_details();
+    let mut preview = erpx_people_product_ui::port::OvertimePreview {
+        details: details.clone(),
+        starts_at: 1796457600000,
+        ends_at: 1796464800000,
+        minutes: 90,
+        hours: 1.5,
+        blockers: Vec::new(),
+        can_submit: true,
+        reviewers: Vec::new(),
+    };
+    let draft = plan_overtime_create(&None, &details, &preview).expect("create draft");
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    let held = Some(draft.clone());
+    assert_eq!(plan_overtime_create(&held, &details, &preview), held);
+    preview.can_submit = false;
+    assert_eq!(plan_overtime_create(&None, &details, &preview), None);
+    preview.can_submit = true;
+    let mut shifted = details.clone();
+    shifted.reason = "Other work".to_owned();
+    assert_eq!(plan_overtime_create(&None, &shifted, &preview), None);
+
+    let mut item = erpx_people_product_ui::port::OvertimeItem {
+        id: "ot-1".to_owned(),
+        state: "draft".to_owned(),
+        minutes: 90,
+        version: 2,
+        details: details.clone(),
+        decision_note: String::new(),
+        permitted_actions: vec!["save".to_owned(), "submit".to_owned(), "withdraw".to_owned()],
+        can_decide: false,
+        can_override: false,
+    };
+    let submit = plan_overtime_command(&None, &item, "submit", " Go ", false).expect("submit plan");
+    assert_eq!(submit.req.note, "Go");
+    assert_eq!(submit.req.expected_version, 2);
+    assert!(erpx_people_product_ui::port::key_ok(&submit.key));
+    assert_eq!(plan_overtime_command(&Some(submit.clone()), &item, "submit", "Go", false), Some(submit));
+    assert_eq!(plan_overtime_command(&None, &item, "approve", "", false), None);
+    item.permitted_actions = vec!["authorize".to_owned()];
+    assert_eq!(plan_overtime_command(&None, &item, "authorize", "", false), None);
+    item.can_decide = true;
+    assert!(plan_overtime_command(&None, &item, "authorize", "", false).is_some());
+    assert_eq!(plan_overtime_command(&None, &item, "authorize", "", true), None);
+    item.can_override = true;
+    assert!(plan_overtime_command(&None, &item, "authorize", "", true).is_some());
+}
+
+#[test]
+fn overtime_filter_and_rows() {
+    let port = http_ot(Rec::new(
+        200,
+        &format!(r#"{{"data":[{OT_ROW}]}}"#),
+    ));
+    let page = run(port.list_overtime()).expect("page");
+    assert_eq!(filter_overtime(&page, "release", "").len(), 1);
+    assert_eq!(filter_overtime(&page, "", "draft").len(), 1);
+    assert_eq!(filter_overtime(&page, "", "approved").len(), 0);
+    assert_eq!(filter_overtime(&page, "missing", "").len(), 0);
+    let rows = overtime_rows(&page);
+    assert_eq!(rows[0].sub, "draft · 2026-11-28T08:00 – 2026-11-28T10:00 · advance");
 }

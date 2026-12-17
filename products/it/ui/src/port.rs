@@ -725,6 +725,15 @@ impl<T: Transport> Transport for SharedTransport<'_, T> {
     ) -> Result<TransportResponse, String> {
         self.inner.transport.post(url, headers, body)
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.inner.transport.patch(url, headers, body)
+    }
 }
 
 impl<T: Transport> HttpItPort<T> {
@@ -3002,6 +3011,27 @@ mod agent_tests {
                 body: self.post_body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.post_headers
+                .lock()
+                .expect("log lock")
+                .push(headers.to_vec());
+            self.log.lock().expect("log lock").push((
+                "PATCH".to_owned(),
+                url.to_owned(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.post_body.clone(),
+            })
+        }
     }
 
     fn workspace_body() -> String {
@@ -3144,6 +3174,7 @@ mod agent_tests {
     fn rec_at(status: u16, get_body: &str, post_body: &str) -> Rec {
         Rec {
             log: Arc::new(Mutex::new(Vec::new())),
+            post_headers: Arc::new(Mutex::new(Vec::new())),
             get_body: get_body.to_owned(),
             post_body: post_body.to_owned(),
             status,
@@ -3162,6 +3193,15 @@ mod agent_tests {
         }
 
         fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+
+        fn patch(
             &self,
             _url: &str,
             _headers: &[(String, String)],

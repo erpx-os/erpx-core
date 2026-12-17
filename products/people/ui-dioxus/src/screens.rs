@@ -4,8 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     LeaveCancel, LeaveCreate, LeaveDetail, LeaveItem, LeavePreview, LeavePreviewRequest,
-    LeaveSummary, PeopleError, PeoplePort, Person, PersonPage, PersonProfile, ProfileFields, Run,
-    RunPage, date_span, key_ok, segment_ok, valid_date,
+    LeaveSummary, OvertimeCommand, OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview,
+    OvertimePreviewRequest, PeopleError, PeoplePort, Person, PersonPage, PersonProfile,
+    ProfileFields, Run, RunPage, date_span, key_ok, segment_ok, valid_date, valid_local_time,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -2132,6 +2133,966 @@ fn leave_group(
                             onclick: move |_| manage.call(item.id.clone()),
                             "Manage"
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn overtime_range(item: &OvertimeItem) -> String {
+    let start = item.details.start_local.as_str();
+    let end = item.details.end_local.as_str();
+    if end.is_empty() || end == start {
+        start.to_owned()
+    } else {
+        format!("{start} – {end}")
+    }
+}
+
+pub fn overtime_minutes_text(minutes: i64) -> String {
+    format!("{minutes} min")
+}
+
+pub fn overtime_row(item: &OvertimeItem) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.details.reason.clone(),
+        sub: join_bits(&[&item.state, &overtime_range(item), &item.details.mode]),
+        amount: overtime_minutes_text(item.minutes),
+    }
+}
+
+pub fn overtime_rows(page: &OvertimePage) -> Vec<Row> {
+    page.items.iter().map(overtime_row).collect()
+}
+
+pub fn overtime_states_of(page: &OvertimePage) -> Vec<String> {
+    distinct(page.items.iter().map(|item| item.state.clone()))
+}
+
+pub fn filter_overtime(page: &OvertimePage, query: &str, state: &str) -> Vec<OvertimeItem> {
+    let needle = query.trim().to_lowercase();
+    let state = state.trim();
+    page.items
+        .iter()
+        .filter(|item| state.is_empty() || item.state.eq_ignore_ascii_case(state))
+        .filter(|item| {
+            needle.is_empty()
+                || [
+                    item.id.as_str(),
+                    item.state.as_str(),
+                    item.details.mode.as_str(),
+                    item.details.start_local.as_str(),
+                    item.details.end_local.as_str(),
+                    item.details.timezone.as_str(),
+                    item.details.reason.as_str(),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn selected_overtime(item: &OvertimeItem, id: &str) -> bool {
+    item.id == id
+}
+
+pub const DECIDE_ACTIONS: [&str; 5] = ["authorize", "verify", "approve", "return", "reject"];
+
+pub fn can_overtime(item: &OvertimeItem, action: &str) -> bool {
+    item.permitted_actions.iter().any(|seen| seen == action)
+}
+
+pub fn can_decide_overtime(item: &OvertimeItem, action: &str) -> bool {
+    can_overtime(item, action) && item.can_decide && DECIDE_ACTIONS.contains(&action)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeForm {
+    pub mode: String,
+    pub start_local: String,
+    pub end_local: String,
+    pub timezone: String,
+    pub break_minutes: String,
+    pub reason: String,
+    pub late_explanation: String,
+}
+
+impl OvertimeForm {
+    pub fn new() -> Self {
+        Self {
+            mode: "advance".to_owned(),
+            start_local: String::new(),
+            end_local: String::new(),
+            timezone: String::new(),
+            break_minutes: "0".to_owned(),
+            reason: String::new(),
+            late_explanation: String::new(),
+        }
+    }
+
+    pub fn details(&self) -> Option<OvertimeDetails> {
+        let break_minutes = self.break_minutes.trim().parse::<i64>().ok()?;
+        Some(OvertimeDetails {
+            mode: self.mode.trim().to_owned(),
+            start_local: self.start_local.trim().to_owned(),
+            end_local: self.end_local.trim().to_owned(),
+            timezone: self.timezone.trim().to_owned(),
+            break_minutes,
+            reason: self.reason.trim().to_owned(),
+            late_explanation: self.late_explanation.trim().to_owned(),
+            roster_shift_id: None,
+        })
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if !matches!(self.mode.trim(), "advance" | "retrospective") {
+            return Some("Choose when this overtime happens.".to_owned());
+        }
+        if !valid_local_time(self.start_local.trim()) || !valid_local_time(self.end_local.trim()) {
+            return Some("Use valid start and end times.".to_owned());
+        }
+        if self.end_local.trim() <= self.start_local.trim() {
+            return Some("End must be after start.".to_owned());
+        }
+        if self.timezone.trim().is_empty() || self.timezone.trim().len() > 80 {
+            return Some("Choose a valid time zone.".to_owned());
+        }
+        if !(3..=2048).contains(&self.reason.trim().len()) {
+            return Some("Give a reason of at least 3 characters.".to_owned());
+        }
+        if self.late_explanation.trim().len() > 2048 {
+            return Some("Explanation is too long.".to_owned());
+        }
+        match self.break_minutes.trim().parse::<i64>() {
+            Ok(value) if (0..=1439).contains(&value) => None,
+            _ => Some("Use a valid break length.".to_owned()),
+        }
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self) -> Option<OvertimePreviewRequest> {
+        self.details().map(|details| OvertimePreviewRequest {
+            details,
+            actual: false,
+            id: None,
+        })
+    }
+}
+
+impl Default for OvertimeForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeCreateDraft {
+    pub details: OvertimeDetails,
+    pub key: String,
+}
+
+fn mint_overtime_key(prefix: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("{prefix}:{nonce}");
+    if key_ok(&key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+pub fn plan_overtime_create(
+    current: &Option<OvertimeCreateDraft>,
+    details: &OvertimeDetails,
+    preview: &OvertimePreview,
+) -> Option<OvertimeCreateDraft> {
+    if !preview.can_submit || preview.details != *details {
+        return None;
+    }
+    if let Some(held) = current {
+        if held.details == *details && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_overtime_key("people-overtime")?;
+    Some(OvertimeCreateDraft {
+        details: details.clone(),
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OvertimeCommandDraft {
+    pub req: OvertimeCommand,
+    pub key: String,
+}
+
+pub fn plan_overtime_command(
+    current: &Option<OvertimeCommandDraft>,
+    item: &OvertimeItem,
+    action: &str,
+    note: &str,
+    override_decision: bool,
+) -> Option<OvertimeCommandDraft> {
+    if !can_overtime(item, action) || item.version < 1 {
+        return None;
+    }
+    if DECIDE_ACTIONS.contains(&action) && !item.can_decide {
+        return None;
+    }
+    if override_decision && !item.can_override {
+        return None;
+    }
+    let note = note.trim().to_owned();
+    if note.len() > 2048 {
+        return None;
+    }
+    let req = OvertimeCommand {
+        id: item.id.clone(),
+        action: action.to_owned(),
+        expected_version: item.version,
+        note,
+        override_decision,
+        details: None,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_overtime_key("people-overtime-cmd")?;
+    Some(OvertimeCommandDraft { req, key })
+}
+
+fn overtime_detail(item: &OvertimeItem) -> Element {
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "When" } dd { "{overtime_range(item)}" } }
+            div { class: "ppl-field", dt { "Mode" } dd { "{item.details.mode}" } }
+            div { class: "ppl-field", dt { "Time zone" } dd { "{item.details.timezone}" } }
+            div { class: "ppl-field", dt { "Duration" } dd { "{overtime_minutes_text(item.minutes)}" } }
+            div { class: "ppl-field", dt { "Break" } dd { "{item.details.break_minutes} min" } }
+            div { class: "ppl-field", dt { "Reason" } dd { "{item.details.reason}" } }
+            if !item.details.late_explanation.trim().is_empty() {
+                div { class: "ppl-field", dt { "Explanation" } dd { "{item.details.late_explanation}" } }
+            }
+            div { class: "ppl-field", dt { "State" } dd { "{item.state}" } }
+            if !item.decision_note.trim().is_empty() {
+                div { class: "ppl-field", dt { "Decision note" } dd { "{item.decision_note}" } }
+            }
+        }
+    }
+}
+
+fn overtime_action_label(action: &str) -> &'static str {
+    match action {
+        "submit" => "Submit",
+        "withdraw" => "Withdraw",
+        "authorize" => "Authorize",
+        "verify" => "Verify",
+        "approve" => "Approve",
+        "return" => "Return",
+        "reject" => "Reject",
+        _ => "Act",
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_overtime().await }
+    });
+    let mut query = use_signal(String::new);
+    let mut state_pick = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
+    let mut manage_for = use_signal(|| None::<String>);
+    let second = port.clone();
+    let detail = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match manage_for.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_overtime(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let mut mode_pick = use_signal(|| "advance".to_owned());
+    let mut start_text = use_signal(String::new);
+    let mut end_text = use_signal(String::new);
+    let mut tz_text = use_signal(String::new);
+    let mut break_text = use_signal(|| "0".to_owned());
+    let mut reason_text = use_signal(String::new);
+    let mut late_text = use_signal(String::new);
+    let mut preview_req = use_signal(|| None::<OvertimePreviewRequest>);
+    let mut held = use_signal(|| None::<OvertimeCreateDraft>);
+    let mut action_error = use_signal(String::new);
+    let third = port.clone();
+    let preview = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match preview_req.read().clone() {
+                Some(req) => Some((req.clone(), p.preview_overtime(&req).await)),
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let create = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_overtime(&draft.details, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut note_text = use_signal(String::new);
+    let mut override_pick = use_signal(|| false);
+    let mut cmd_held = use_signal(|| None::<OvertimeCommandDraft>);
+    let mut cmd_error = use_signal(String::new);
+    let fifth = port.clone();
+    let command = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match cmd_held.read().clone() {
+                Some(draft) => {
+                    let result = p.command_overtime(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let query_text = query.read().clone();
+    let state_text = state_pick.read().clone();
+    let filtered_active = !query_text.trim().is_empty() || !state_text.trim().is_empty();
+    let (page_items, state_options) = match view((*got).as_ref()) {
+        View::Ready(page) => (filter_overtime(page, &query_text, &state_text), overtime_states_of(page)),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let total = match view((*got).as_ref()) {
+        View::Ready(page) => page.items.len(),
+        _ => 0,
+    };
+    let filtered_total = page_items.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
+    let (rows, list_error) = match view((*got).as_ref()) {
+        View::Ready(_) => (
+            page_slice(&page_items, page_now).iter().map(overtime_row).collect::<Vec<Row>>(),
+            None,
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let manage_id = manage_for.read().clone();
+    let got_detail = detail.read();
+    let detail_paired = (*got_detail).clone().flatten();
+    let detail_match = match (&detail_paired, &manage_id) {
+        (Some((mid, result)), Some(want)) if mid == want => Some(result.clone()),
+        _ => None,
+    };
+    let detail_ready = match &detail_match {
+        Some(Ok(found)) if manage_id.as_deref() == Some(found.id.as_str()) => Some(found.clone()),
+        _ => None,
+    };
+    let detail_error = match &detail_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let detail_waiting = manage_id.is_some() && (*got_detail).is_none();
+    let form = OvertimeForm {
+        mode: mode_pick.read().clone(),
+        start_local: start_text.read().clone(),
+        end_local: end_text.read().clone(),
+        timezone: tz_text.read().clone(),
+        break_minutes: break_text.read().clone(),
+        reason: reason_text.read().clone(),
+        late_explanation: late_text.read().clone(),
+    };
+    let want_req = form.request();
+    let got_preview = preview.read();
+    let preview_value = (*got_preview).clone().flatten();
+    let preview_match = match (&preview_value, &want_req) {
+        (Some((snap, result)), Some(want)) if snap == want => Some(result.clone()),
+        _ => None,
+    };
+    let preview_ready = match &preview_match {
+        Some(Ok(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let preview_error = match &preview_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let preview_waiting = preview_req.read().is_some() && (*got_preview).is_none();
+    let held_now = held.read().clone();
+    let got_create = create.read();
+    let create_paired = (*got_create).clone().flatten();
+    let create_result = match (&create_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let created = match &create_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let create_error = match &create_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let creating = held_now.is_some() && create_result.is_none();
+    let busy = preview_waiting || creating;
+    let form_hint = if !form.start_local.trim().is_empty()
+        || !form.end_local.trim().is_empty()
+        || !form.reason.trim().is_empty()
+    {
+        form.error()
+    } else {
+        None
+    };
+    let action_text = action_error.read().clone();
+    let cmd_held_now = cmd_held.read().clone();
+    let got_command = command.read();
+    let command_paired = (*got_command).clone().flatten();
+    let command_result = match (&command_paired, &cmd_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let commanded = match &command_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let command_call_error = match &command_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let commanding = cmd_held_now.is_some() && command_result.is_none();
+    let note_now = note_text.read().clone();
+    let override_now = *override_pick.read();
+    let cmd_note = cmd_error.read().clone();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail;
+        r.restart();
+    });
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = preview;
+        r.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut r = create;
+        r.restart();
+    });
+    let retry_command = Callback::new(move |_: ()| {
+        let mut r = command;
+        r.restart();
+    });
+    let manage_now = {
+        let detail_res = detail;
+        let command_res = command;
+        Callback::new(move |id: String| {
+            manage_for.set(Some(id));
+            note_text.set(String::new());
+            override_pick.set(false);
+            cmd_held.set(None);
+            cmd_error.set(String::new());
+            let mut c = command_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let close_manage = {
+        let detail_res = detail;
+        let command_res = command;
+        let list_res = list;
+        Callback::new(move |refresh: bool| {
+            manage_for.set(None);
+            cmd_held.set(None);
+            cmd_error.set(String::new());
+            let mut c = command_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+            if refresh {
+                let mut l = list_res;
+                l.restart();
+            }
+        })
+    };
+    let review_now = {
+        let form_now = form.clone();
+        let preview_res = preview;
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            action_error.set(String::new());
+            if !form_now.ok() {
+                return;
+            }
+            preview_req.set(form_now.request());
+            held.set(None);
+            let mut c = create_res;
+            c.restart();
+            let mut r = preview_res;
+            r.restart();
+        })
+    };
+    let edit_details = {
+        let preview_res = preview;
+        Callback::new(move |_: ()| {
+            preview_req.set(None);
+            let mut r = preview_res;
+            r.restart();
+        })
+    };
+    let submit_now = {
+        let form_now = form.clone();
+        let preview_now = preview_ready.clone();
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*create_res.read()).is_none() {
+                return;
+            }
+            action_error.set(String::new());
+            let (Some(preview_val), Some(details)) = (preview_now.clone(), form_now.details()) else {
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_overtime_create(&held_now, &details, &preview_val) {
+                Some(draft) => {
+                    held.set(Some(draft));
+                    let mut r = create_res;
+                    r.restart();
+                }
+                None => {
+                    action_error.set(
+                        "This request cannot be sent yet. Review the calculation and try again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let act_now = {
+        let command_res = command;
+        let ready = detail_ready.clone();
+        let want = manage_id.clone();
+        let note_snapshot = note_now.clone();
+        Callback::new(move |action: String| {
+            if cmd_held.read().is_some() && (*command_res.read()).is_none() {
+                return;
+            }
+            cmd_error.set(String::new());
+            let (Some(found), Some(want_id)) = (&ready, &want) else {
+                return;
+            };
+            if !selected_overtime(found, want_id) {
+                return;
+            }
+            let held_now = cmd_held.read().clone();
+            match plan_overtime_command(&held_now, found, &action, &note_snapshot, override_now) {
+                Some(draft) => {
+                    cmd_held.set(Some(draft));
+                    let mut r = command_res;
+                    r.restart();
+                }
+                None => {
+                    cmd_error.set("This action is not available for this request. Reload and try again.".to_owned());
+                }
+            }
+        })
+    };
+    let reload_detail = {
+        let detail_res = detail;
+        let command_res = command;
+        Callback::new(move |_: ()| {
+            cmd_held.set(None);
+            cmd_error.set(String::new());
+            let mut c = command_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Overtime", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Overtime requests",
+                h2 { class: "ppl-h2", "Overtime requests" }
+                if waiting {
+                    p { class: "ppl-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && total > 0 {
+                    div { class: "ppl-filters", role: "search",
+                        div { class: "ppl-filter",
+                            label { class: "ppl-label", r#for: "ot-search", "Search overtime" }
+                            input {
+                                id: "ot-search",
+                                class: "ppl-input",
+                                r#type: "search",
+                                placeholder: "Reason, state, mode or time",
+                                value: "{query_text}",
+                                oninput: move |event| {
+                                    query.set(event.value());
+                                    page_no.set(0);
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Escape) {
+                                        query.set(String::new());
+                                        page_no.set(0);
+                                    }
+                                },
+                            }
+                        }
+                        if state_options.len() > 1 {
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ot-state", "State" }
+                                select {
+                                    id: "ot-state",
+                                    class: "ppl-input",
+                                    value: "{state_text}",
+                                    onchange: move |event| {
+                                        state_pick.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    option { value: "", "All states" }
+                                    for state in state_options.clone() {
+                                        option { key: "{state}", value: "{state}", "{state}" }
+                                    }
+                                }
+                            }
+                        }
+                        if filtered_active {
+                            button {
+                                class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                onclick: move |_| clear_filters.call(()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                    p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {total} overtime requests" }
+                }
+                if !waiting && list_error.is_none() && total == 0 {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "No overtime requests yet" }
+                        p { class: "ppl-muted", "Overtime requests will appear here as soon as they arrive." }
+                    }
+                }
+                if !waiting && list_error.is_none() && total > 0 && rows.is_empty() {
+                    div { class: "ppl-empty",
+                        p { class: "ppl-empty-title", "No overtime requests match" }
+                        p { class: "ppl-muted", "Try a different search or clear the filters." }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| clear_filters.call(()),
+                            "Clear search"
+                        }
+                    }
+                }
+                div { class: "ppl-rows",
+                    for row in rows.clone() {
+                        div { class: if manage_id.as_ref() == Some(&row.id) { "ppl-row ppl-row-active ppl-row-static" } else { "ppl-row ppl-row-static" }, key: "{row.id}",
+                            span {
+                                span { class: "ppl-row-title", "{row.title}" }
+                                span { class: "ppl-row-sub", "{row.sub}" }
+                            }
+                            span { class: "ppl-row-amount", "{row.amount}" }
+                            button {
+                                class: "ppl-btn ppl-btn-ghost",
+                                disabled: commanding,
+                                aria_pressed: if manage_id.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| manage_now.call(row.id.clone()),
+                                "Manage"
+                            }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() {
+                    {pager(filtered_total, page_now, prev_page, next_page)}
+                }
+            }
+            if manage_id.is_some() {
+                section { class: "ppl-card ppl-detail", aria_label: "Overtime record",
+                    div { class: "ppl-detail-head",
+                        h2 { class: "ppl-h2", "Overtime request" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            disabled: commanding,
+                            onclick: move |_| close_manage.call(commanded.is_some()),
+                            "Close"
+                        }
+                    }
+                    if detail_waiting {
+                        p { class: "ppl-muted", "Loading…" }
+                    }
+                    if let Some(error) = &detail_error {
+                        {fail_block(error, retry_detail)}
+                    }
+                    if let Some(found) = &detail_ready {
+                        {overtime_detail(found)}
+                        if commanded.is_some() && command_call_error.is_none() {
+                            p { class: "ppl-muted", aria_live: "polite", "Updated. Reload to see the latest state." }
+                        }
+                        if let Some(error) = &command_call_error {
+                            {fail_block(error, retry_command)}
+                            p { class: "ppl-muted", "Retrying sends this same action with the same reference." }
+                        }
+                        if !cmd_note.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{cmd_note}" }
+                        }
+                        {
+                            let show_submit = can_overtime(found, "submit");
+                            let show_withdraw = can_overtime(found, "withdraw");
+                            let decide: Vec<&str> = DECIDE_ACTIONS.iter().copied().filter(|action| can_decide_overtime(found, action)).collect();
+                            rsx! {
+                                if show_submit || show_withdraw || !decide.is_empty() {
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ot-note", "Note" }
+                                        textarea {
+                                            id: "ot-note",
+                                            class: "ppl-input ppl-textarea",
+                                            value: "{note_now}",
+                                            disabled: commanding,
+                                            oninput: move |event| note_text.set(event.value()),
+                                        }
+                                    }
+                                    if found.can_override {
+                                        label { class: "ppl-check",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: override_now,
+                                                disabled: commanding,
+                                                onchange: move |event| override_pick.set(event.checked()),
+                                            }
+                                            "Override"
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        if show_submit {
+                                            button {
+                                                class: "ppl-btn",
+                                                disabled: commanding,
+                                                onclick: move |_| act_now.call("submit".to_owned()),
+                                                if commanding { "Sending…" } else { "Submit" }
+                                            }
+                                        }
+                                        for action in decide.clone() {
+                                            button {
+                                                key: "{action}",
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                disabled: commanding,
+                                                onclick: move |_| act_now.call(action.to_owned()),
+                                                "{overtime_action_label(action)}"
+                                            }
+                                        }
+                                        if show_withdraw {
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                disabled: commanding,
+                                                onclick: move |_| act_now.call("withdraw".to_owned()),
+                                                if commanding { "Sending…" } else { "Withdraw" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            disabled: commanding,
+                            onclick: move |_| reload_detail.call(()),
+                            "Reload"
+                        }
+                    }
+                }
+            }
+            section { class: "ppl-card", aria_label: "New overtime request",
+                h2 { class: "ppl-h2", "New overtime request" }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-mode", "When" }
+                    select {
+                        id: "ot-mode",
+                        class: "ppl-input",
+                        value: "{form.mode}",
+                        disabled: busy,
+                        onchange: move |event| mode_pick.set(event.value()),
+                        option { value: "advance", "Planned ahead" }
+                        option { value: "retrospective", "Already worked" }
+                    }
+                }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-start", "Start" }
+                    input {
+                        id: "ot-start",
+                        class: "ppl-input",
+                        r#type: "datetime-local",
+                        value: "{form.start_local}",
+                        disabled: busy,
+                        oninput: move |event| start_text.set(event.value()),
+                    }
+                }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-end", "End" }
+                    input {
+                        id: "ot-end",
+                        class: "ppl-input",
+                        r#type: "datetime-local",
+                        value: "{form.end_local}",
+                        disabled: busy,
+                        oninput: move |event| end_text.set(event.value()),
+                    }
+                }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-tz", "Time zone" }
+                    input {
+                        id: "ot-tz",
+                        class: "ppl-input",
+                        r#type: "text",
+                        placeholder: "Asia/Bangkok",
+                        value: "{form.timezone}",
+                        disabled: busy,
+                        oninput: move |event| tz_text.set(event.value()),
+                    }
+                }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-break", "Break (minutes)" }
+                    input {
+                        id: "ot-break",
+                        class: "ppl-input",
+                        r#type: "number",
+                        min: "0",
+                        max: "1439",
+                        value: "{form.break_minutes}",
+                        disabled: busy,
+                        oninput: move |event| break_text.set(event.value()),
+                    }
+                }
+                div { class: "ppl-filter",
+                    label { class: "ppl-label", r#for: "ot-reason", "Reason" }
+                    textarea {
+                        id: "ot-reason",
+                        class: "ppl-input ppl-textarea",
+                        value: "{form.reason}",
+                        disabled: busy,
+                        oninput: move |event| reason_text.set(event.value()),
+                    }
+                }
+                if form.mode == "retrospective" {
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ot-late", "Explanation" }
+                        textarea {
+                            id: "ot-late",
+                            class: "ppl-input ppl-textarea",
+                            value: "{form.late_explanation}",
+                            disabled: busy,
+                            oninput: move |event| late_text.set(event.value()),
+                        }
+                    }
+                }
+                if let Some(hint) = &form_hint {
+                    p { class: "ppl-muted", "{hint}" }
+                }
+                if !action_text.is_empty() {
+                    p { class: "ppl-error", role: "alert", "{action_text}" }
+                }
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        disabled: busy || !form.ok(),
+                        onclick: move |_| review_now.call(()),
+                        if preview_waiting { "Checking…" } else { "Check calculation" }
+                    }
+                }
+                if preview_waiting {
+                    p { class: "ppl-muted", "Checking your overtime…" }
+                }
+                if let Some(error) = &preview_error {
+                    {fail_block(error, retry_preview)}
+                }
+                if let Some(found) = &preview_ready {
+                    div { class: "ppl-preview",
+                        p { class: "ppl-muted", aria_live: "polite", "{found.minutes} minutes" }
+                        if !found.blockers.is_empty() {
+                            ul { class: "ppl-blockers",
+                                for blocker in found.blockers.clone() {
+                                    li { key: "{blocker}", "{blocker}" }
+                                }
+                            }
+                        }
+                        if !found.reviewers.is_empty() {
+                            p { class: "ppl-label", "Reviewers" }
+                            ul { class: "ppl-blockers",
+                                for reviewer in found.reviewers.clone() {
+                                    li { key: "{reviewer.user_id}", "{reviewer.stage}: {reviewer.name}" }
+                                }
+                            }
+                        }
+                        if found.can_submit {
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy,
+                                    onclick: move |_| submit_now.call(()),
+                                    if creating { "Sending…" } else { "Create draft" }
+                                }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    disabled: busy,
+                                    onclick: move |_| edit_details.call(()),
+                                    "Edit details"
+                                }
+                            }
+                        } else {
+                            p { class: "ppl-muted", "Resolve the blockers above, then check the calculation again." }
+                        }
+                    }
+                }
+                if let Some(done) = &created {
+                    p { class: "ppl-muted", aria_live: "polite", "Draft {done.id} created." }
+                }
+                if creating {
+                    p { class: "ppl-muted", "Sending your request…" }
+                }
+                if let Some(error) = &create_error {
+                    {fail_block(error, retry_create)}
+                    if held_now.is_some() {
+                        p { class: "ppl-muted", "Retrying sends this same request with the same reference, so it cannot create a duplicate." }
                     }
                 }
             }

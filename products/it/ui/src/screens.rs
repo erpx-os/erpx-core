@@ -162,16 +162,28 @@ pub enum Section {
     Assignments,
     Agents,
     AccessSetup,
+    Approvals,
+    AiProviders,
+    Notifications,
+    ExecutiveReports,
+    Readiness,
+    Usage,
 }
 
 impl Section {
-    pub fn all() -> [Section; 5] {
+    pub fn all() -> [Section; 11] {
         [
             Section::Home,
             Section::Entries,
             Section::Assignments,
             Section::Agents,
             Section::AccessSetup,
+            Section::Approvals,
+            Section::AiProviders,
+            Section::Notifications,
+            Section::ExecutiveReports,
+            Section::Readiness,
+            Section::Usage,
         ]
     }
 
@@ -182,6 +194,12 @@ impl Section {
             Section::Assignments => "Assignments",
             Section::Agents => "Agents",
             Section::AccessSetup => "Access setup",
+            Section::Approvals => "Approvals",
+            Section::AiProviders => "AI providers",
+            Section::Notifications => "Notifications",
+            Section::ExecutiveReports => "Executive reports",
+            Section::Readiness => "Readiness",
+            Section::Usage => "Usage",
         }
     }
 }
@@ -206,6 +224,12 @@ pub fn tab_id(section: Section) -> String {
         Section::Assignments => "it-tab-assignments".to_owned(),
         Section::Agents => "it-tab-agents".to_owned(),
         Section::AccessSetup => "it-tab-access-setup".to_owned(),
+        Section::Approvals => "it-tab-approvals".to_owned(),
+        Section::AiProviders => "it-tab-ai-providers".to_owned(),
+        Section::Notifications => "it-tab-notifications".to_owned(),
+        Section::ExecutiveReports => "it-tab-executive-reports".to_owned(),
+        Section::Readiness => "it-tab-readiness".to_owned(),
+        Section::Usage => "it-tab-usage".to_owned(),
     }
 }
 
@@ -237,6 +261,12 @@ pub fn section_grant(
         Section::Entries => probe_grant(entries),
         Section::Assignments => probe_grant(assignments),
         Section::Agents => probe_grant(agents),
+        Section::Approvals
+        | Section::AiProviders
+        | Section::Notifications
+        | Section::ExecutiveReports
+        | Section::Readiness
+        | Section::Usage => Grant::Pending,
         Section::AccessSetup => match snapshot {
             Some(Ok(snap)) if snap.can_apply => Grant::Granted,
             Some(Ok(_)) => Grant::Denied,
@@ -280,6 +310,57 @@ pub fn readiness_grant(readiness: Option<&Result<Readiness, ItError>>) -> Grant 
 
 pub fn usage_grant(report: Option<&Result<UsageReport, ItError>>) -> Grant {
     probe_grant(report)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Probes<'a> {
+    pub entries: Option<&'a Result<EntryPage, ItError>>,
+    pub assignments: Option<&'a Result<AssignmentPage, ItError>>,
+    pub agents: Option<&'a Result<AgentPage, ItError>>,
+    pub snapshot: Option<&'a Result<AccessSnapshot, ItError>>,
+    pub approvals: Option<&'a Result<ApprovalQueue, ItError>>,
+    pub ai: Option<&'a Result<AiOverview, ItError>>,
+    pub notif: Option<&'a Result<PushSettings, ItError>>,
+    pub exec: Option<&'a Result<ExecutiveLibrary, ItError>>,
+    pub ready: Option<&'a Result<Readiness, ItError>>,
+    pub usage_month: &'a str,
+    pub usage: Option<&'a Result<UsageReport, ItError>>,
+}
+
+pub fn suite_grant(section: Section, probes: Probes) -> Grant {
+    match section {
+        Section::Approvals => approval_grant(probes.approvals),
+        Section::AiProviders => ai_grant(probes.ai),
+        Section::Notifications => notification_grant(probes.notif),
+        Section::ExecutiveReports => executive_grant(probes.exec),
+        Section::Readiness => readiness_grant(probes.ready),
+        Section::Usage => {
+            if probes.usage_month.is_empty() {
+                Grant::Denied
+            } else {
+                usage_grant(probes.usage)
+            }
+        }
+        _ => section_grant(
+            section,
+            probes.entries,
+            probes.assignments,
+            probes.agents,
+            probes.snapshot,
+        ),
+    }
+}
+
+pub fn suite_open(probes: Probes) -> Vec<Section> {
+    Section::all()
+        .into_iter()
+        .filter(|sec| {
+            matches!(
+                suite_grant(*sec, probes),
+                Grant::Granted | Grant::Unknown
+            )
+        })
+        .collect()
 }
 
 pub fn tile_open(grant: Grant) -> bool {
@@ -4063,14 +4144,74 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = snap_port.clone();
         async move { p.get_access_snapshot().await }
     });
+    let apv_port = port.clone();
+    let apv_probe = use_resource(move || {
+        let p = apv_port.clone();
+        async move { p.list_approvals().await }
+    });
+    let ai_port = port.clone();
+    let ai_probe = use_resource(move || {
+        let p = ai_port.clone();
+        async move { p.ai_overview().await }
+    });
+    let ntf_port = port.clone();
+    let ntf_probe = use_resource(move || {
+        let p = ntf_port.clone();
+        async move { p.get_notification_settings().await }
+    });
+    let exc_port = port.clone();
+    let exc_probe = use_resource(move || {
+        let p = exc_port.clone();
+        async move { p.list_executive_reports().await }
+    });
+    let rdy_port = port.clone();
+    let rdy_probe = use_resource(move || {
+        let p = rdy_port.clone();
+        async move { p.get_readiness().await }
+    });
+    let usg_port = port.clone();
+    let usg_probe = use_resource(move || {
+        let p = usg_port.clone();
+        async move {
+            let m = bangkok_month().await;
+            if m.is_empty() {
+                (m, Err(ItError::Invalid("month is required".to_owned())))
+            } else {
+                let outcome = p.get_usage(&m).await;
+                (m, outcome)
+            }
+        }
+    });
     let mut section = use_signal(|| Section::Home);
     use_effect(move || {
-        let list = open_sections(
-            (*ent_probe.read()).as_ref(),
-            (*asg_probe.read()).as_ref(),
-            (*agt_probe.read()).as_ref(),
-            (*snap_probe.read()).as_ref(),
-        );
+        let got_ent = ent_probe.read();
+        let got_asg = asg_probe.read();
+        let got_agt = agt_probe.read();
+        let got_snap = snap_probe.read();
+        let got_apv = apv_probe.read();
+        let got_ai = ai_probe.read();
+        let got_ntf = ntf_probe.read();
+        let got_exc = exc_probe.read();
+        let got_rdy = rdy_probe.read();
+        let got_usg = usg_probe.read();
+        let (usage_month, usage_outcome): (String, Option<Result<UsageReport, ItError>>) =
+            match &*got_usg {
+                Some((month, outcome)) => (month.clone(), Some(outcome.clone())),
+                None => (String::new(), None),
+            };
+        let list = suite_open(Probes {
+            entries: (*got_ent).as_ref(),
+            assignments: (*got_asg).as_ref(),
+            agents: (*got_agt).as_ref(),
+            snapshot: (*got_snap).as_ref(),
+            approvals: (*got_apv).as_ref(),
+            ai: (*got_ai).as_ref(),
+            notif: (*got_ntf).as_ref(),
+            exec: (*got_exc).as_ref(),
+            ready: (*got_rdy).as_ref(),
+            usage_month: &usage_month,
+            usage: usage_outcome.as_ref(),
+        });
         let cur = *section.read();
         if !list.contains(&cur) {
             if let Some(first) = list.first() {
@@ -4083,24 +4224,43 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let got_asg = asg_probe.read();
     let got_agt = agt_probe.read();
     let got_snap = snap_probe.read();
-    let open = open_sections(
-        (*got_ent).as_ref(),
-        (*got_asg).as_ref(),
-        (*got_agt).as_ref(),
-        (*got_snap).as_ref(),
-    );
+    let got_apv = apv_probe.read();
+    let got_ai = ai_probe.read();
+    let got_ntf = ntf_probe.read();
+    let got_exc = exc_probe.read();
+    let got_rdy = rdy_probe.read();
+    let got_usg = usg_probe.read();
+    let (usage_month, usage_outcome): (String, Option<Result<UsageReport, ItError>>) =
+        match &*got_usg {
+            Some((month, outcome)) => (month.clone(), Some(outcome.clone())),
+            None => (String::new(), None),
+        };
+    let probes_now = Probes {
+        entries: (*got_ent).as_ref(),
+        assignments: (*got_asg).as_ref(),
+        agents: (*got_agt).as_ref(),
+        snapshot: (*got_snap).as_ref(),
+        approvals: (*got_apv).as_ref(),
+        ai: (*got_ai).as_ref(),
+        notif: (*got_ntf).as_ref(),
+        exec: (*got_exc).as_ref(),
+        ready: (*got_rdy).as_ref(),
+        usage_month: &usage_month,
+        usage: usage_outcome.as_ref(),
+    };
+    let open = suite_open(probes_now);
     let settled = (*got_ent).is_some()
         && (*got_asg).is_some()
         && (*got_agt).is_some()
-        && (*got_snap).is_some();
+        && (*got_snap).is_some()
+        && (*got_apv).is_some()
+        && (*got_ai).is_some()
+        && (*got_ntf).is_some()
+        && (*got_exc).is_some()
+        && (*got_rdy).is_some()
+        && (*got_usg).is_some();
     let cur = *section.read();
-    let cur_grant = section_grant(
-        cur,
-        (*got_ent).as_ref(),
-        (*got_asg).as_ref(),
-        (*got_agt).as_ref(),
-        (*got_snap).as_ref(),
-    );
+    let cur_grant = suite_grant(cur, probes_now);
     let cur_error = match cur {
         Section::Home => match (&*got_ent, &*got_asg) {
             (Some(Err(error)), _) => error_line(error),
@@ -4120,6 +4280,30 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             _ => "Something went wrong. Try again.".to_owned(),
         },
         Section::AccessSetup => match &*got_snap {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Approvals => match &*got_apv {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::AiProviders => match &*got_ai {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Notifications => match &*got_ntf {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::ExecutiveReports => match &*got_exc {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Readiness => match &*got_rdy {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Usage => match &usage_outcome {
             Some(Err(error)) => error_line(error),
             _ => "Something went wrong. Try again.".to_owned(),
         },
@@ -4152,6 +4336,12 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         None,
         (*got_snap).as_ref(),
     ));
+    let apv_unknown = section_retry(approval_grant((*got_apv).as_ref()));
+    let ai_unknown = section_retry(ai_grant((*got_ai).as_ref()));
+    let ntf_unknown = section_retry(notification_grant((*got_ntf).as_ref()));
+    let exc_unknown = section_retry(executive_grant((*got_exc).as_ref()));
+    let rdy_unknown = section_retry(readiness_grant((*got_rdy).as_ref()));
+    let usg_unknown = section_retry(suite_grant(Section::Usage, probes_now));
     rsx! {
         div { class: "it-root",
             style { "{CSS}" }
@@ -4166,12 +4356,38 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         tabindex: if sec == cur { "0" } else { "-1" },
                         onclick: move |_| section.set(sec),
                         onkeydown: move |evt| {
-                            let list = open_sections(
-                                (*ent_probe.read()).as_ref(),
-                                (*asg_probe.read()).as_ref(),
-                                (*agt_probe.read()).as_ref(),
-                                (*snap_probe.read()).as_ref(),
-                            );
+                            let got_ent = ent_probe.read();
+                            let got_asg = asg_probe.read();
+                            let got_agt = agt_probe.read();
+                            let got_snap = snap_probe.read();
+                            let got_apv = apv_probe.read();
+                            let got_ai = ai_probe.read();
+                            let got_ntf = ntf_probe.read();
+                            let got_exc = exc_probe.read();
+                            let got_rdy = rdy_probe.read();
+                            let got_usg = usg_probe.read();
+                            let (usage_month, usage_outcome): (
+                                String,
+                                Option<Result<UsageReport, ItError>>,
+                            ) = match &*got_usg {
+                                Some((month, outcome)) => {
+                                    (month.clone(), Some(outcome.clone()))
+                                }
+                                None => (String::new(), None),
+                            };
+                            let list = suite_open(Probes {
+                                entries: (*got_ent).as_ref(),
+                                assignments: (*got_asg).as_ref(),
+                                agents: (*got_agt).as_ref(),
+                                snapshot: (*got_snap).as_ref(),
+                                approvals: (*got_apv).as_ref(),
+                                ai: (*got_ai).as_ref(),
+                                notif: (*got_ntf).as_ref(),
+                                exec: (*got_exc).as_ref(),
+                                ready: (*got_rdy).as_ref(),
+                                usage_month: &usage_month,
+                                usage: usage_outcome.as_ref(),
+                            });
                             let next = match evt.key() {
                                 Key::Named(NamedKey::ArrowRight) => step_in(&list, sec, true),
                                 Key::Named(NamedKey::ArrowLeft) => step_in(&list, sec, false),
@@ -4196,7 +4412,7 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 section { class: "it-card", aria_label: "Technology sections",
                     div { class: "it-empty",
                         p { class: "it-empty-title", "No Technology sections are open to your access" }
-                        p { class: "it-muted", "Your access does not open the access entries, assignments, agents, or access setup reads. Ask a holding administrator if this access is required." }
+                        p { class: "it-muted", "Your access does not open any Technology sections. Ask a holding administrator if access to Technology administration is required." }
                     }
                 }
             }
@@ -4211,6 +4427,12 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         Section::Assignments => rsx! { { AssignmentList(port.clone(), holding_slug.clone()) } },
                         Section::Agents => rsx! { { AgentList(port.clone(), holding_slug.clone()) } },
                         Section::AccessSetup => rsx! { { AccessSetup(port.clone(), holding_slug.clone()) } },
+                        Section::Approvals => rsx! { { ApprovalSection(port.clone(), holding_slug.clone()) } },
+                        Section::AiProviders => rsx! { { AiAdminSection(port.clone(), holding_slug.clone()) } },
+                        Section::Notifications => rsx! { { NotificationsSection(port.clone(), holding_slug.clone()) } },
+                        Section::ExecutiveReports => rsx! { { ExecutiveSection(port.clone(), holding_slug.clone()) } },
+                        Section::Readiness => rsx! { { ReadinessSection(port.clone(), holding_slug.clone()) } },
+                        Section::Usage => rsx! { { UsageSection(port.clone(), holding_slug.clone(), usage_month.clone()) } },
                     }
                 }
             }
@@ -4235,6 +4457,30 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             if snap_unknown {
                                 let mut snap = snap_probe;
                                 snap.restart();
+                            }
+                            if apv_unknown {
+                                let mut apv = apv_probe;
+                                apv.restart();
+                            }
+                            if ai_unknown {
+                                let mut ai = ai_probe;
+                                ai.restart();
+                            }
+                            if ntf_unknown {
+                                let mut ntf = ntf_probe;
+                                ntf.restart();
+                            }
+                            if exc_unknown {
+                                let mut exc = exc_probe;
+                                exc.restart();
+                            }
+                            if rdy_unknown {
+                                let mut rdy = rdy_probe;
+                                rdy.restart();
+                            }
+                            if usg_unknown {
+                                let mut usg = usg_probe;
+                                usg.restart();
                             }
                         },
                         "Try again"
@@ -4273,8 +4519,24 @@ mod suite_tests {
         assert_eq!(section_step(Section::Entries, true), Section::Assignments);
         assert_eq!(section_step(Section::Assignments, true), Section::Agents);
         assert_eq!(section_step(Section::Agents, true), Section::AccessSetup);
-        assert_eq!(section_step(Section::AccessSetup, true), Section::Home);
-        assert_eq!(section_step(Section::Home, false), Section::AccessSetup);
+        assert_eq!(section_step(Section::AccessSetup, true), Section::Approvals);
+        assert_eq!(section_step(Section::Approvals, true), Section::AiProviders);
+        assert_eq!(
+            section_step(Section::AiProviders, true),
+            Section::Notifications
+        );
+        assert_eq!(
+            section_step(Section::Notifications, true),
+            Section::ExecutiveReports
+        );
+        assert_eq!(
+            section_step(Section::ExecutiveReports, true),
+            Section::Readiness
+        );
+        assert_eq!(section_step(Section::Readiness, true), Section::Usage);
+        assert_eq!(section_step(Section::Usage, true), Section::Home);
+        assert_eq!(section_step(Section::Home, false), Section::Usage);
+        assert_eq!(section_step(Section::Usage, false), Section::Readiness);
         assert_eq!(section_step(Section::AccessSetup, false), Section::Agents);
         assert_eq!(section_step(Section::Agents, false), Section::Assignments);
         assert_eq!(section_step(Section::Entries, false), Section::Home);
@@ -4282,6 +4544,7 @@ mod suite_tests {
 
     #[test]
     fn tab_ids_are_stable_and_unique() {
+        assert_eq!(Section::all().len(), 11);
         let ids: Vec<String> = Section::all().iter().map(|sec| tab_id(*sec)).collect();
         assert_eq!(
             ids,
@@ -4290,7 +4553,13 @@ mod suite_tests {
                 "it-tab-entries",
                 "it-tab-assignments",
                 "it-tab-agents",
-                "it-tab-access-setup"
+                "it-tab-access-setup",
+                "it-tab-approvals",
+                "it-tab-ai-providers",
+                "it-tab-notifications",
+                "it-tab-executive-reports",
+                "it-tab-readiness",
+                "it-tab-usage"
             ]
         );
     }
@@ -4449,6 +4718,121 @@ mod suite_tests {
         assert_eq!(usage_grant(Some(&Err(missing.clone()))), Grant::Denied);
         assert_eq!(usage_grant(Some(&Err(down.clone()))), Grant::Unknown);
         assert_eq!(usage_grant(None), Grant::Pending);
+    }
+
+    #[test]
+    fn suite_open_starts_empty_without_probes() {
+        assert!(suite_open(Probes::default()).is_empty());
+        assert_eq!(
+            suite_grant(Section::Usage, Probes::default()),
+            Grant::Denied
+        );
+    }
+
+    #[test]
+    fn suite_grant_routes_approval_probe() {
+        let queue = Ok(ApprovalQueue {
+            evaluated_at: 0,
+            approvals: Vec::new(),
+        });
+        let probes = Probes {
+            approvals: Some(&queue),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Approvals, probes), Grant::Granted);
+        assert!(suite_open(probes).contains(&Section::Approvals));
+        let denied = Err(ItError::Unauthorized);
+        let probes = Probes {
+            approvals: Some(&denied),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Approvals, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Approvals));
+        let down = Err(ItError::Unavailable("down".to_owned()));
+        let probes = Probes {
+            approvals: Some(&down),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Approvals, probes), Grant::Unknown);
+        assert!(suite_open(probes).contains(&Section::Approvals));
+    }
+
+    #[test]
+    fn suite_grant_routes_each_admin_section() {
+        let ai_down: Result<AiOverview, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        let probes = Probes {
+            ai: Some(&ai_down),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::AiProviders, probes), Grant::Unknown);
+        let ntf_down: Result<PushSettings, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        let probes = Probes {
+            notif: Some(&ntf_down),
+            ..Default::default()
+        };
+        assert_eq!(
+            suite_grant(Section::Notifications, probes),
+            Grant::Unknown
+        );
+        let exc_down: Result<ExecutiveLibrary, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        let probes = Probes {
+            exec: Some(&exc_down),
+            ..Default::default()
+        };
+        assert_eq!(
+            suite_grant(Section::ExecutiveReports, probes),
+            Grant::Unknown
+        );
+        let rdy_down: Result<Readiness, ItError> =
+            Err(ItError::Unavailable("down".to_owned()));
+        let probes = Probes {
+            ready: Some(&rdy_down),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Readiness, probes), Grant::Unknown);
+    }
+
+    #[test]
+    fn suite_usage_needs_a_month() {
+        let down = Err(ItError::Unavailable("down".to_owned()));
+        let no_month = Probes {
+            usage: Some(&down),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Usage, no_month), Grant::Denied);
+        assert!(!suite_open(no_month).contains(&Section::Usage));
+        let with_month = Probes {
+            usage_month: "2026-12",
+            usage: Some(&down),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Usage, with_month), Grant::Unknown);
+        assert!(suite_open(with_month).contains(&Section::Usage));
+    }
+
+    #[test]
+    fn suite_grant_keeps_legacy_sections_on_section_grant() {
+        let denied = Err(ItError::Unauthorized);
+        let probes = Probes {
+            entries: Some(&denied),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Entries, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Entries));
+        let granted = Ok(EntryPage {
+            items: Vec::new(),
+            total: 0,
+            next_cursor: None,
+        });
+        let probes = Probes {
+            entries: Some(&granted),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Entries, probes), Grant::Granted);
+        assert!(suite_open(probes).contains(&Section::Entries));
     }
 
     #[test]

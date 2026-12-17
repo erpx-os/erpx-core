@@ -1545,6 +1545,27 @@ mod tests {
                 Err(message) => Err(message.clone()),
             }
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "PATCH".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            match self.reply.as_ref() {
+                Ok((status, text)) => Ok(TransportResponse {
+                    status: *status,
+                    body: text.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
     }
 
     fn port(rec: Rec) -> HttpReadiness<Rec> {

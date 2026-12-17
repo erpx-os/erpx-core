@@ -33,10 +33,10 @@ pub use readiness::{HttpReadiness, ReadinessPort, ReadinessSuite};
 pub use screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
     AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, Grant, HeldApply, ItSuite,
-    NotificationsSection, ReadinessSection, Section, UsageSection, agent_row, agent_row_matches,
-    agent_rows, ai_grant, approval_grant, executive_grant, it_home, notification_grant, open_sections,
-    pick_agent, readiness_grant, section_grant, section_open, section_retry, tile_open,
-    usage_grant, visible_agent_rows,
+    NotificationsSection, Probes, ReadinessSection, Section, UsageSection, agent_row,
+    agent_row_matches, agent_rows, ai_grant, approval_grant, executive_grant, it_home,
+    notification_grant, open_sections, pick_agent, readiness_grant, section_grant, section_open,
+    section_retry, suite_grant, suite_open, tile_open, usage_grant, visible_agent_rows,
 };
 pub use screens::it_home as ItHome;
 pub use usage::{HttpUsagePort, PlatformUsageList, UsageList, UsagePort, UsageRecord};

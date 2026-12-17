@@ -78,6 +78,20 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 fn sample_entry() -> Entry {
@@ -829,4 +843,49 @@ fn adapter_surfaces_carry_company_context() {
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+}
+
+#[test]
+fn css_fallbacks_are_canonical_horizon_pulse_values() {
+    let css = format!(
+        "{}{}",
+        include_str!("../src/it.css"),
+        include_str!("../src/administration.css")
+    );
+    for want in [
+        "var(--ui-ink-strong,#182534)",
+        "var(--ui-muted,#586577)",
+        "var(--ui-card,#fff)",
+        "var(--ui-line,#dce2e9)",
+        "var(--ui-line-strong,#b9c4d1)",
+        "var(--ui-brand,#2f69f5)",
+        "var(--ui-brand-strong,#2457d6)",
+        "var(--ui-brand-soft,#eaf0ff)",
+        "var(--ui-on-brand,#fff)",
+        "var(--ui-red,#a43f39)",
+        "var(--ui-green,#306746)",
+        "var(--ui-control-height,44px)",
+        "var(--ui-motion-fast,140ms)",
+        "var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))",
+        "var(--ui-radius-md,9px)",
+        "var(--ui-radius-lg,12px)",
+    ] {
+        assert!(css.contains(want), "{want}");
+    }
+    for legacy in [
+        "#1d5fb8",
+        "#17202b",
+        "#62748a",
+        "#d8e0ea",
+        "#e6ecf2",
+        "#b9cbdf",
+        "#eef4fc",
+        "#b3261e",
+        "#137333",
+        "var(--ui-ease-standard,ease)",
+    ] {
+        assert!(!css.contains(legacy), "{legacy}");
+    }
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains(":focus-visible"));
 }

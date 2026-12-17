@@ -2345,6 +2345,29 @@ mod ai_admin_tests {
                     body: String::new(),
                 }))
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.requests.lock().expect("fake lock").push((
+                "PATCH".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(self
+                .replies
+                .lock()
+                .expect("fake lock")
+                .pop_front()
+                .unwrap_or(TransportResponse {
+                    status: 500,
+                    body: String::new(),
+                }))
+        }
     }
 
     fn port(fake: Fake) -> HttpAiAdminPort<Fake> {

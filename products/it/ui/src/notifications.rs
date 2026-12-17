@@ -769,6 +769,27 @@ mod tests {
                 body: self.post_body.clone(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "PATCH".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            if self.fail_post {
+                return Err("connection lost".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.post_body.clone(),
+            })
+        }
     }
 
     fn settings_body() -> String {

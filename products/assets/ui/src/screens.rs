@@ -4,8 +4,10 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    ConditionRequest, CreateRequest, FinanceOption, LinkFinanceRequest, NodeOption, PlaceRequest,
-    RetireRequest, Work, WorkPage, decimal_cost_ok, valid_date,
+    CompleteRequest, ConditionRequest, CreateRequest, CreateWorkRequest, FinanceOption,
+    LinkFinanceRequest, NodeOption, PlaceRequest, RetireRequest, ScheduleRequest, Work,
+    WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView,
+    decimal_cost_ok, valid_date,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -522,6 +524,296 @@ pub fn create_key() -> Option<String> {
     } else {
         None
     }
+}
+
+pub fn work_reason_error(reason: &str) -> Option<&'static str> {
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        Some("Enter a reason between 3 and 2000 characters.")
+    } else {
+        None
+    }
+}
+
+pub fn work_is_owner(view: &WorkDetailView) -> bool {
+    !view.actor_id.trim().is_empty() && view.work.owner_id == view.actor_id
+}
+
+pub fn work_can_act(view: &WorkDetailView) -> bool {
+    view.can_create
+        && (view.work.can_review || (work_is_owner(view) && view.work.owner_eligible))
+}
+
+pub fn work_allowed_actions(state: &str) -> Vec<&'static str> {
+    match state {
+        "open" | "scheduled" => vec!["schedule", "start", "cancel"],
+        "in_progress" => vec!["block", "complete", "cancel"],
+        "blocked" => vec!["resume", "cancel"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn work_after_status(action: &str) -> &'static str {
+    match action {
+        "schedule" => "scheduled",
+        "start" | "resume" => "in_progress",
+        "block" => "blocked",
+        "complete" => "completed",
+        "cancel" => "cancelled",
+        _ => "",
+    }
+}
+
+pub fn work_action_label(action: &str) -> &'static str {
+    match action {
+        "schedule" => "Schedule work",
+        "start" => "Start work",
+        "block" => "Block work",
+        "resume" => "Resume work",
+        "complete" => "Complete work",
+        "cancel" => "Cancel work",
+        _ => "Record action",
+    }
+}
+
+pub fn work_action_blocker(view: &WorkDetailView, action: &str) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to change work in this workspace.".to_owned(),
+        );
+    }
+    if view.work.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if !work_can_act(view) {
+        return Some(
+            "Only the current owner or an eligible reviewer can perform this action."
+                .to_owned(),
+        );
+    }
+    if !work_allowed_actions(&view.work.state).contains(&action) {
+        return Some(format!(
+            "Work in state {} cannot be {}. Refresh to review the current work.",
+            view.work.state, action
+        ));
+    }
+    None
+}
+
+pub fn work_blocker(view: &WorkDetailView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to change work in this workspace.".to_owned(),
+        );
+    }
+    if view.work.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if !work_can_act(view) {
+        return Some(
+            "Only the current owner or an eligible reviewer can perform this action."
+                .to_owned(),
+        );
+    }
+    if work_allowed_actions(&view.work.state).is_empty() {
+        return Some(format!(
+            "This work is {} and cannot change further.",
+            view.work.state
+        ));
+    }
+    None
+}
+
+pub fn schedule_input_error(
+    owner_id: &str,
+    scheduled_at: i64,
+    reason: &str,
+) -> Option<&'static str> {
+    if owner_id.trim().is_empty() {
+        Some("Choose an owner.")
+    } else if scheduled_at < 1 {
+        Some("Enter a valid scheduled time.")
+    } else {
+        work_reason_error(reason)
+    }
+}
+
+pub fn complete_input_error(
+    condition: &str,
+    evidence: &str,
+    reason: &str,
+) -> Option<&'static str> {
+    if !matches!(condition, "good" | "degraded" | "unsafe") {
+        Some("Choose a resulting condition.")
+    } else if !(3..=4000).contains(&evidence.trim().chars().count()) {
+        Some("Enter completion evidence between 3 and 4000 characters.")
+    } else {
+        work_reason_error(reason)
+    }
+}
+
+pub fn work_key(action: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-work-{action}-{nonce}"))
+    } else {
+        None
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub fn work_datetime_ms(value: &str) -> Option<i64> {
+    let text = value.trim();
+    let bytes = text.as_bytes();
+    if !matches!(bytes.len(), 16 | 19)
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || (bytes.len() == 19 && bytes[16] != b':')
+    {
+        return None;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if !matches!(index, 4 | 7 | 10 | 13 | 16) && !byte.is_ascii_digit() {
+            return None;
+        }
+    }
+    if !valid_date(&text[0..10]) {
+        return None;
+    }
+    let hour: i64 = text[11..13].parse().ok()?;
+    let minute: i64 = text[14..16].parse().ok()?;
+    let second: i64 = if bytes.len() == 19 {
+        text[17..19].parse().ok()?
+    } else {
+        0
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: i64 = text[5..7].parse().ok()?;
+    let day: i64 = text[8..10].parse().ok()?;
+    let ms = ((days_from_civil(year, month, day) * 24 + hour) * 60 + minute) * 60_000
+        + second * 1000;
+    (ms >= 1).then_some(ms)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkIntent {
+    Change(&'static str, WorkChangeRequest),
+    Schedule(ScheduleRequest),
+    Complete(CompleteRequest),
+}
+
+impl WorkIntent {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Change(action, _) => action,
+            Self::Schedule(_) => "schedule",
+            Self::Complete(_) => "complete",
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Change(_, request) => request.expected_version,
+            Self::Schedule(request) => request.expected_version,
+            Self::Complete(request) => request.expected_version,
+        }
+    }
+}
+
+pub fn same_work_intent(held: &WorkIntent, candidate: &WorkIntent) -> bool {
+    match (held, candidate) {
+        (WorkIntent::Change(a1, r1), WorkIntent::Change(a2, r2)) => {
+            a1 == a2
+                && r1.expected_version == r2.expected_version
+                && r1.reason.trim() == r2.reason.trim()
+        }
+        (WorkIntent::Schedule(r1), WorkIntent::Schedule(r2)) => {
+            r1.expected_version == r2.expected_version
+                && r1.owner_id.trim() == r2.owner_id.trim()
+                && r1.scheduled_at == r2.scheduled_at
+                && r1.reason.trim() == r2.reason.trim()
+        }
+        (WorkIntent::Complete(r1), WorkIntent::Complete(r2)) => {
+            r1.expected_version == r2.expected_version
+                && r1.resulting_condition == r2.resulting_condition
+                && r1.evidence.trim() == r2.evidence.trim()
+                && r1.reason.trim() == r2.reason.trim()
+        }
+        _ => false,
+    }
+}
+
+pub fn create_work_blocker(view: &WorkWorkspaceView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to open work in this workspace.".to_owned(),
+        );
+    }
+    if view.assets.is_empty() {
+        return Some("No available asset can take new work right now.".to_owned());
+    }
+    if view.people.is_empty() {
+        return Some("No active people are available as work owner.".to_owned());
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_work_input_error(
+    asset_id: &str,
+    asset_version: i64,
+    title: &str,
+    priority: &str,
+    owner_id: &str,
+    scheduled_text: &str,
+    reason: &str,
+) -> Option<&'static str> {
+    if asset_id.trim().is_empty() || asset_version < 1 {
+        Some("Choose an asset.")
+    } else if !(3..=160).contains(&title.trim().chars().count()) {
+        Some("Enter a title between 3 and 160 characters.")
+    } else if !matches!(priority, "normal" | "high" | "critical") {
+        Some("Choose a priority.")
+    } else if owner_id.trim().is_empty() {
+        Some("Choose an owner.")
+    } else if !scheduled_text.trim().is_empty() && work_datetime_ms(scheduled_text).is_none() {
+        Some("Enter a valid scheduled time, or leave it empty.")
+    } else {
+        work_reason_error(reason)
+    }
+}
+
+pub fn same_create_work(held: &CreateWorkRequest, candidate: &CreateWorkRequest) -> bool {
+    held.asset_id.trim() == candidate.asset_id.trim()
+        && held.asset_version == candidate.asset_version
+        && held.title.trim() == candidate.title.trim()
+        && held.priority == candidate.priority
+        && held.owner_id.trim() == candidate.owner_id.trim()
+        && held.scheduled_at == candidate.scheduled_at
+        && held.reason.trim() == candidate.reason.trim()
+}
+
+pub fn work_asset_label(option: &WorkAssetOption) -> String {
+    join_bits(&[&option.code, &option.name])
 }
 
 pub fn custody_row(asset: &Asset) -> Row {
@@ -1872,8 +2164,8 @@ fn RegisterCustody(
     }
 }
 
-pub fn scheduled_label(work: &Work) -> String {
-    let Some(ms) = work.scheduled_at else {
+pub fn scheduled_text(scheduled_at: Option<i64>) -> String {
+    let Some(ms) = scheduled_at else {
         return "Not scheduled".to_owned();
     };
     let secs = ms.div_euclid(1000);
@@ -1892,17 +2184,379 @@ pub fn scheduled_label(work: &Work) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", tod / 3600, (tod % 3600) / 60)
 }
 
-fn work_detail(work: &Work) -> Element {
+pub fn scheduled_label(work: &Work) -> String {
+    scheduled_text(work.scheduled_at)
+}
+
+fn work_detail_view(view: &WorkDetailView) -> Element {
+    let work = &view.work;
     let asset_label = join_bits(&[&work.asset_code, &work.asset_name]);
-    let scheduled = scheduled_label(work);
+    let owner_label = if work.owner.trim().is_empty() {
+        work.owner_id.trim()
+    } else {
+        work.owner.trim()
+    };
+    let scheduled = scheduled_text(work.scheduled_at);
     rsx! {
-        dl { class: "ast-fields",
-            div { class: "ast-field", dt { "Title" } dd { "{work.title}" } }
-            div { class: "ast-field", dt { "Asset" } dd { "{asset_label}" } }
-            div { class: "ast-field", dt { "Priority" } dd { "{work.priority}" } }
-            div { class: "ast-field", dt { "State" } dd { "{work.state}" } }
-            div { class: "ast-field", dt { "Owner" } dd { "{work.owner}" } }
-            div { class: "ast-field", dt { "Scheduled" } dd { "{scheduled}" } }
+        div {
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Title" } dd { "{work.title}" } }
+                div { class: "ast-field", dt { "Asset" } dd { "{asset_label}" } }
+                div { class: "ast-field", dt { "Priority" } dd { "{work.priority}" } }
+                div { class: "ast-field", dt { "State" } dd { "{work.state}" } }
+                div { class: "ast-field", dt { "Owner" } dd { "{owner_label}" } }
+                div { class: "ast-field", dt { "Scheduled" } dd { "{scheduled}" } }
+                div { class: "ast-field", dt { "Version" } dd { "{work.version}" } }
+            }
+            h3 { class: "ast-h3", "History" }
+            if view.history.is_empty() {
+                p { class: "ast-muted", "No history yet." }
+            }
+            div { class: "ast-rows",
+                for event in view.history.clone() {
+                    div { key: "work-event-{event.version}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{event.action} · {event.status}" }
+                            span { class: "ast-row-sub", "{event.reason}" }
+                        }
+                        span { class: "ast-row-amount", "v{event.version}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkActionPanel(
+    port: AssignPort,
+    view: WorkDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    WorkActions(port.0, view, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn WorkActions(
+    port: Arc<dyn AssetsPort>,
+    view: WorkDetailView,
+    on_saved: Callback<()>,
+) -> Element {
+    let allowed = work_allowed_actions(&view.work.state);
+    let first_action = allowed.first().copied().unwrap_or("").to_owned();
+    let mut action = use_signal(|| first_action);
+    let mut owner = use_signal(String::new);
+    let mut when_text = use_signal(String::new);
+    let mut condition = use_signal(|| "good".to_owned());
+    let mut evidence = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<WorkIntent>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.work.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(WorkIntent::Change("start", request)) => {
+                    p.start_work(&submit_id, &request).await.map(Some)
+                }
+                Some(WorkIntent::Change("block", request)) => {
+                    p.block_work(&submit_id, &request).await.map(Some)
+                }
+                Some(WorkIntent::Change("resume", request)) => {
+                    p.resume_work(&submit_id, &request).await.map(Some)
+                }
+                Some(WorkIntent::Change("cancel", request)) => {
+                    p.cancel_work(&submit_id, &request).await.map(Some)
+                }
+                Some(WorkIntent::Change(_, _)) => {
+                    Err(AssetsError::Invalid("Choose an action.".to_owned()))
+                }
+                Some(WorkIntent::Schedule(request)) => {
+                    p.schedule_work(&submit_id, &request).await.map(Some)
+                }
+                Some(WorkIntent::Complete(request)) => {
+                    p.complete_work(&submit_id, &request).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held)) if done.id == view.work.id && held.expected_version().checked_add(1) == Some(done.version) && done.status == work_after_status(held.action()) => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable(
+                "work command receipt mismatch".into(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let action_now = action.read().clone();
+    let owner_now = owner.read().clone();
+    let when_now = when_text.read().clone();
+    let condition_now = condition.read().clone();
+    let evidence_now = evidence.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        owner.set(String::new());
+        when_text.set(String::new());
+        condition.set("good".to_owned());
+        evidence.set(String::new());
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = work_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Work actions",
+                h3 { class: "ast-h3", "Work actions" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Work actions",
+            h3 { class: "ast-h3", "Work actions" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Work updated" }
+                    p { class: "ast-muted", "Work {done.id} is now version {done.version} ({done.status}). Reload to review the updated work order." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Only the current owner or an eligible reviewer can record these actions. Your permission is checked again when the action is recorded." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh work order"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-work-action",
+                    "Action"
+                    select {
+                        id: "ast-work-action",
+                        class: "ast-input",
+                        value: "{action_now}",
+                        onchange: move |event| action.set(event.value()),
+                        for name in allowed.clone() {
+                            option { key: "{name}", value: "{name}", "{work_action_label(name)}" }
+                        }
+                    }
+                }
+                if action_now == "schedule" {
+                    label { class: "ast-form-label", r#for: "ast-work-owner",
+                        "Owner"
+                        select {
+                            id: "ast-work-owner",
+                            class: "ast-input",
+                            value: "{owner_now}",
+                            onchange: move |event| owner.set(event.value()),
+                            option { value: "", "Choose an owner" }
+                            for person in view.people.clone() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-work-when",
+                        "Scheduled time (UTC)"
+                        input {
+                            id: "ast-work-when",
+                            class: "ast-input",
+                            r#type: "datetime-local",
+                            value: "{when_now}",
+                            oninput: move |event| when_text.set(event.value()),
+                        }
+                    }
+                }
+                if action_now == "complete" {
+                    label { class: "ast-form-label", r#for: "ast-work-condition",
+                        "Resulting condition"
+                        select {
+                            id: "ast-work-condition",
+                            class: "ast-input",
+                            value: "{condition_now}",
+                            onchange: move |event| condition.set(event.value()),
+                            option { value: "good", "Good" }
+                            option { value: "degraded", "Degraded" }
+                            option { value: "unsafe", "Unsafe" }
+                        }
+                    }
+                    label { class: "ast-form-label", r#for: "ast-work-evidence",
+                        "Completion evidence"
+                        textarea {
+                            id: "ast-work-evidence",
+                            class: "ast-input",
+                            rows: 3,
+                            value: "{evidence_now}",
+                            oninput: move |event| evidence.set(event.value()),
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "ast-work-reason",
+                    "Reason"
+                    textarea {
+                        id: "ast-work-reason",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let chosen = action.read().clone();
+                        let reason_text = reason.read().clone();
+                        let owner_text = owner.read().clone();
+                        let at = work_datetime_ms(&when_text.read()).unwrap_or(0);
+                        let condition_text = condition.read().clone();
+                        let evidence_text = evidence.read().clone();
+                        let version = view_for_submit.work.version;
+                        let input_error = match chosen.as_str() {
+                            "schedule" => schedule_input_error(&owner_text, at, &reason_text),
+                            "complete" => {
+                                complete_input_error(&condition_text, &evidence_text, &reason_text)
+                            }
+                            _ => work_reason_error(&reason_text),
+                        };
+                        match input_error {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                let candidate = match chosen.as_str() {
+                                    "schedule" => work_key("schedule").map(|key| {
+                                        WorkIntent::Schedule(ScheduleRequest {
+                                            expected_version: version,
+                                            owner_id: owner_text.trim().to_owned(),
+                                            scheduled_at: at,
+                                            reason: reason_text.trim().to_owned(),
+                                            idempotency_key: key,
+                                        })
+                                    }),
+                                    "complete" => work_key("complete").map(|key| {
+                                        WorkIntent::Complete(CompleteRequest {
+                                            expected_version: version,
+                                            resulting_condition: condition_text.clone(),
+                                            evidence: evidence_text.trim().to_owned(),
+                                            reason: reason_text.trim().to_owned(),
+                                            idempotency_key: key,
+                                        })
+                                    }),
+                                    "start" => work_key("start").map(|key| {
+                                        WorkIntent::Change(
+                                            "start",
+                                            WorkChangeRequest {
+                                                expected_version: version,
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            },
+                                        )
+                                    }),
+                                    "block" => work_key("block").map(|key| {
+                                        WorkIntent::Change(
+                                            "block",
+                                            WorkChangeRequest {
+                                                expected_version: version,
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            },
+                                        )
+                                    }),
+                                    "resume" => work_key("resume").map(|key| {
+                                        WorkIntent::Change(
+                                            "resume",
+                                            WorkChangeRequest {
+                                                expected_version: version,
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            },
+                                        )
+                                    }),
+                                    "cancel" => work_key("cancel").map(|key| {
+                                        WorkIntent::Change(
+                                            "cancel",
+                                            WorkChangeRequest {
+                                                expected_version: version,
+                                                reason: reason_text.trim().to_owned(),
+                                                idempotency_key: key,
+                                            },
+                                        )
+                                    }),
+                                    _ => None,
+                                };
+                                match candidate {
+                                    Some(candidate) => {
+                                        if let Some(held) = intent.read().clone() {
+                                            if same_work_intent(&held, &candidate) {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                validation.set(Some(
+                                                    "Retry the submitted work action first, or refresh the record to start again.".to_owned(),
+                                                ));
+                                            }
+                                        } else {
+                                            validation.set(None);
+                                            intent.set(Some(candidate));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                    None => validation.set(Some(
+                                        "Use a valid command key for this action.".to_owned(),
+                                    )),
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Recording…" } else { "{work_action_label(&action_now)}" }
+                }
+            }
         }
     }
 }

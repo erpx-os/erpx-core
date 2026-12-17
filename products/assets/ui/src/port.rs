@@ -177,6 +177,101 @@ pub struct CreateOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkDetail {
+    pub id: String,
+    pub title: String,
+    pub asset_id: String,
+    pub asset_code: String,
+    pub asset_name: String,
+    pub priority: String,
+    pub state: String,
+    pub owner: String,
+    pub owner_id: String,
+    pub scheduled_at: Option<i64>,
+    pub version: i64,
+    pub owner_eligible: bool,
+    pub can_review: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkEvent {
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAssetOption {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkWorkspaceView {
+    pub can_create: bool,
+    pub people: Vec<PersonOption>,
+    pub assets: Vec<WorkAssetOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkDetailView {
+    pub work: WorkDetail,
+    pub can_create: bool,
+    pub people: Vec<PersonOption>,
+    pub assets: Vec<WorkAssetOption>,
+    pub actor_id: String,
+    pub history: Vec<WorkEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkChangeRequest {
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRequest {
+    pub expected_version: i64,
+    pub owner_id: String,
+    pub scheduled_at: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteRequest {
+    pub expected_version: i64,
+    pub resulting_condition: String,
+    pub evidence: String,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateWorkRequest {
+    pub asset_id: String,
+    pub asset_version: i64,
+    pub title: String,
+    pub priority: String,
+    pub owner_id: String,
+    pub scheduled_at: Option<i64>,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkOutcome {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
     Forbidden,
@@ -290,6 +385,105 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Asset registration is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_work_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<WorkDetailView>> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Work detail read is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_work_workspace<'a>(&'a self) -> Fut<'a, WorkWorkspaceView> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Work workspace read is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn create_work<'a>(
+        &'a self,
+        _request: &'a CreateWorkRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Opening work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn schedule_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a ScheduleRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Scheduling work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn start_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Starting work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn block_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Blocking work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn resume_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Resuming work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn complete_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a CompleteRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Completing work is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_work<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Cancelling work is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -595,6 +789,58 @@ impl<T: Transport> HttpAssetsPort<T> {
         Ok(outcome)
     }
 
+    fn work_post(
+        &self,
+        id: &str,
+        action: &str,
+        expected_status: &str,
+        expected_version: i64,
+        reason: &str,
+        idempotency_key: &str,
+        extra: &str,
+    ) -> Result<WorkOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("work id is required".into()));
+        }
+        if expected_version < 1 {
+            return Err(AssetsError::Invalid(
+                "Refresh to load the current work version.".into(),
+            ));
+        }
+        if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2000 {
+            return Err(AssetsError::Invalid(
+                "Enter a reason between 3 and 2000 characters.".into(),
+            ));
+        }
+        if !valid_command_key(idempotency_key) {
+            return Err(AssetsError::Invalid(
+                "Use a valid command key for this action.".into(),
+            ));
+        }
+        let body = format!(
+            "{{\"id\":{},\"action\":{},\"expectedVersion\":{},\"reason\":{}{}}}",
+            quoted(id),
+            quoted(action),
+            expected_version,
+            quoted(reason.trim()),
+            extra,
+        );
+        let reply = self.post("/maintenance", idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = WorkOutcome {
+            id: req_text(&data, "id", "work command")?,
+            version: req_minor(&data, "version", "work command")?,
+            status: req_text(&data, "status", "work command")?,
+        };
+        if outcome.id != id
+            || expected_version.checked_add(1) != Some(outcome.version)
+            || outcome.status != expected_status
+        {
+            return Err(AssetsError::Unavailable("work command receipt mismatch".into()));
+        }
+        Ok(outcome)
+    }
+
     fn get_opt(
         &self,
         suffix: &str,
@@ -839,6 +1085,78 @@ fn work_of(row: &Value) -> Result<Work, AssetsError> {
         owner: opt_text(row, "owner_name", "work")?,
         scheduled_at: opt_minor(row, "scheduled_at", "work")?,
     })
+}
+
+fn flag_of(row: &Value, key: &str, kind: &str) -> Result<bool, AssetsError> {
+    match req_minor(row, key, kind)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn work_detail_of(row: &Value) -> Result<WorkDetail, AssetsError> {
+    let id = req_text(row, "id", "work")?;
+    if id.is_empty() {
+        return Err(malformed("work"));
+    }
+    let version = req_minor(row, "version", "work")?;
+    if version < 1 {
+        return Err(malformed("work"));
+    }
+    Ok(WorkDetail {
+        id,
+        title: req_text(row, "title", "work")?,
+        asset_id: req_text(row, "asset_id", "work")?,
+        asset_code: req_text(row, "asset_code", "work")?,
+        asset_name: req_text(row, "asset_name", "work")?,
+        priority: req_text(row, "priority", "work")?,
+        state: req_text(row, "status", "work")?,
+        owner: opt_text(row, "owner_name", "work")?,
+        owner_id: req_text(row, "owner_id", "work")?,
+        scheduled_at: opt_minor(row, "scheduled_at", "work")?,
+        version,
+        owner_eligible: flag_of(row, "owner_eligible", "work")?,
+        can_review: flag_of(row, "can_review", "work")?,
+    })
+}
+
+fn work_asset_of(row: &Value) -> Result<WorkAssetOption, AssetsError> {
+    let id = req_text(row, "id", "work asset")?;
+    let version = req_minor(row, "version", "work asset")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("work asset"));
+    }
+    Ok(WorkAssetOption {
+        id,
+        code: req_text(row, "code", "work asset")?,
+        name: req_text(row, "name", "work asset")?,
+        version,
+    })
+}
+
+fn work_event_of(row: &Value) -> Result<WorkEvent, AssetsError> {
+    let version = req_minor(row, "version", "work")?;
+    if version < 1 {
+        return Err(malformed("work"));
+    }
+    Ok(WorkEvent {
+        action: req_text(row, "action", "work")?,
+        actor_id: req_text(row, "actor_id", "work")?,
+        reason: req_text(row, "reason", "work")?,
+        status: req_text(row, "status", "work")?,
+        version,
+    })
+}
+
+fn actor_of(body: &str) -> Result<String, AssetsError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| AssetsError::Unavailable(error.to_string()))?;
+    match root.get("context").and_then(|context| context.get("userId")) {
+        Some(Value::String(value)) => Ok(value.clone()),
+        Some(Value::Null) | None => Ok(String::new()),
+        Some(_) => Err(malformed("work")),
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, AssetsError> {
@@ -1233,6 +1551,291 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Unavailable("work id mismatch".into()));
             }
             Ok(Some(work))
+        })
+    }
+
+    fn get_work_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<WorkDetailView>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid("work id is required".into()));
+            }
+            let suffix = format!("/maintenance?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["MAINTENANCE_WORK_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let work = work_detail_of(row_of(&data, "work", "work")?)?;
+            if work.id != id {
+                return Err(AssetsError::Unavailable("work id mismatch".into()));
+            }
+            let can_create = data
+                .get("canCreate")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("work"))?;
+            let people = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing people list".into()))?
+                .iter()
+                .map(person_of)
+                .collect::<Result<Vec<PersonOption>, AssetsError>>()?;
+            let assets = data
+                .get("assets")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing asset list".into()))?
+                .iter()
+                .map(work_asset_of)
+                .collect::<Result<Vec<WorkAssetOption>, AssetsError>>()?;
+            let history = data
+                .get("history")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing history list".into()))?
+                .iter()
+                .map(work_event_of)
+                .collect::<Result<Vec<WorkEvent>, AssetsError>>()?;
+            Ok(Some(WorkDetailView {
+                work,
+                can_create,
+                people,
+                assets,
+                actor_id: actor_of(&reply.body)?,
+                history,
+            }))
+        })
+    }
+
+    fn get_work_workspace<'a>(&'a self) -> Fut<'a, WorkWorkspaceView> {
+        Box::pin(async move {
+            let reply = self.get("/maintenance")?;
+            let data = data_of(&reply.body)?;
+            let can_create = data
+                .get("canCreate")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("work"))?;
+            let people = data
+                .get("people")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing people list".into()))?
+                .iter()
+                .map(person_of)
+                .collect::<Result<Vec<PersonOption>, AssetsError>>()?;
+            let assets = data
+                .get("assets")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing asset list".into()))?
+                .iter()
+                .map(work_asset_of)
+                .collect::<Result<Vec<WorkAssetOption>, AssetsError>>()?;
+            Ok(WorkWorkspaceView {
+                can_create,
+                people,
+                assets,
+            })
+        })
+    }
+
+    fn create_work<'a>(
+        &'a self,
+        request: &'a CreateWorkRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            if request.asset_id.trim().is_empty() || request.asset_version < 1 {
+                return Err(AssetsError::Invalid("Choose an asset.".into()));
+            }
+            if !(3..=160).contains(&request.title.trim().chars().count()) {
+                return Err(AssetsError::Invalid(
+                    "Enter a title between 3 and 160 characters.".into(),
+                ));
+            }
+            if !matches!(request.priority.as_str(), "normal" | "high" | "critical") {
+                return Err(AssetsError::Invalid("Choose a priority.".into()));
+            }
+            if request.owner_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose an owner.".into()));
+            }
+            if request.scheduled_at.is_some_and(|value| value < 1) {
+                return Err(AssetsError::Invalid("Enter a valid scheduled time.".into()));
+            }
+            if request.reason.trim().chars().count() < 3
+                || request.reason.trim().chars().count() > 2000
+            {
+                return Err(AssetsError::Invalid(
+                    "Enter a reason between 3 and 2000 characters.".into(),
+                ));
+            }
+            if !valid_command_key(&request.idempotency_key) {
+                return Err(AssetsError::Invalid(
+                    "Use a valid command key for this action.".into(),
+                ));
+            }
+            let scheduled = match request.scheduled_at {
+                Some(value) => format!(",\"scheduledAt\":{value}"),
+                None => String::new(),
+            };
+            let body = format!(
+                "{{\"assetId\":{},\"assetVersion\":{},\"title\":{},\"priority\":{},\"ownerId\":{},\"reason\":{}{}}}",
+                quoted(request.asset_id.trim()),
+                request.asset_version,
+                quoted(request.title.trim()),
+                quoted(request.priority.trim()),
+                quoted(request.owner_id.trim()),
+                quoted(request.reason.trim()),
+                scheduled,
+            );
+            let reply = self.post("/maintenance", &request.idempotency_key, &body)?;
+            let data = data_of(&reply.body)?;
+            let outcome = WorkOutcome {
+                id: req_text(&data, "id", "work command")?,
+                version: req_minor(&data, "version", "work command")?,
+                status: req_text(&data, "status", "work command")?,
+            };
+            let expected_id = format!("maintenance-{}", request.idempotency_key);
+            let expected_status = if request.scheduled_at.is_some() {
+                "scheduled"
+            } else {
+                "open"
+            };
+            if outcome.id != expected_id || outcome.version != 1 || outcome.status != expected_status {
+                return Err(AssetsError::Unavailable("work command receipt mismatch".into()));
+            }
+            Ok(outcome)
+        })
+    }
+
+    fn schedule_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a ScheduleRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            if request.owner_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose an owner.".into()));
+            }
+            if request.scheduled_at < 1 {
+                return Err(AssetsError::Invalid("Enter a valid scheduled time.".into()));
+            }
+            let extra = format!(
+                ",\"ownerId\":{},\"scheduledAt\":{}",
+                quoted(request.owner_id.trim()),
+                request.scheduled_at,
+            );
+            Ok(self.work_post(
+                id,
+                "schedule",
+                "scheduled",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                &extra,
+            )?)
+        })
+    }
+
+    fn start_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Ok(self.work_post(
+                id,
+                "start",
+                "in_progress",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                "",
+            )?)
+        })
+    }
+
+    fn block_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Ok(self.work_post(
+                id,
+                "block",
+                "blocked",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                "",
+            )?)
+        })
+    }
+
+    fn resume_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Ok(self.work_post(
+                id,
+                "resume",
+                "in_progress",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                "",
+            )?)
+        })
+    }
+
+    fn complete_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a CompleteRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            if !matches!(
+                request.resulting_condition.as_str(),
+                "good" | "degraded" | "unsafe"
+            ) {
+                return Err(AssetsError::Invalid("Choose a resulting condition.".into()));
+            }
+            if request.evidence.trim().chars().count() < 3
+                || request.evidence.trim().chars().count() > 4000
+            {
+                return Err(AssetsError::Invalid(
+                    "Enter completion evidence between 3 and 4000 characters.".into(),
+                ));
+            }
+            let extra = format!(
+                ",\"resultingCondition\":{},\"evidence\":{}",
+                quoted(request.resulting_condition.trim()),
+                quoted(request.evidence.trim()),
+            );
+            Ok(self.work_post(
+                id,
+                "complete",
+                "completed",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                &extra,
+            )?)
+        })
+    }
+
+    fn cancel_work<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a WorkChangeRequest,
+    ) -> Fut<'a, WorkOutcome> {
+        Box::pin(async move {
+            Ok(self.work_post(
+                id,
+                "cancel",
+                "cancelled",
+                request.expected_version,
+                &request.reason,
+                &request.idempotency_key,
+                "",
+            )?)
         })
     }
 }
