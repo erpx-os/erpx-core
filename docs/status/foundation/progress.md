@@ -11,9 +11,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
 | P05 | 18/95 | 0 | 0 | 1 | 72 | 4 |
-| P06 | 0/5 | 0 | 0 | 1 | 1 | 3 |
+| P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
-| P08 | 0/4 | 0 | 0 | 0 | 2 | 2 |
+| P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
 
 ## M00
 
@@ -169,8 +169,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P06-LINK · [in_progress](delivery/p06-link.md) · Pair companies and define per-app permissions, data types, and fields
 - [ ] P06-OFF · planned · Simulate a branch losing contact with head office while per-field policies change
 - [ ] P06-RETRY · [review](delivery/p06-retry.md) · Test single-database transaction rollback and automated cross-server result verification
-- [ ] P06-REVOKE · planned · Verify that revoked shared data does not return via stale queues or backup recovery
-- [ ] P06-EXIT · planned · Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions
+- [ ] P06-REVOKE · in_progress · Verify that revoked shared data does not return via stale queues or backup recovery
+- [ ] P06-EXIT · in_progress · Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions
 
 ## P07
 
@@ -182,6 +182,6 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 ## P08
 
 - [ ] P08-MATRIX · [review](delivery/p08-matrix.md) · Build a readiness matrix by app, version, operating system, and install mode
-- [ ] P08-UPGRADE · planned · Rehearse install, upgrade to N and N−1, restore, and data verification
+- [ ] P08-UPGRADE · in_progress · Rehearse install, upgrade to N and N−1, restore, and data verification
 - [ ] P08-NOTES · [review](delivery/p08-notes.md) · Prepare release notes, install guide, known issues, and issue reporting
 - [ ] P08-RELEASE · planned · Separate release approval from development completion

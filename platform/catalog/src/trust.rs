@@ -123,6 +123,14 @@ pub struct PackageTrust<'a> {
 
 impl TrustPort for PackageTrust<'_> {
     fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+        if self
+            .authority
+            .pinned(manifest)
+            .iter()
+            .any(|entry| entry.revoked)
+        {
+            return Err(TrustError::Revoked);
+        }
         if self.digest != manifest.digest {
             return Err(TrustError::DigestMismatch);
         }
@@ -131,24 +139,21 @@ impl TrustPort for PackageTrust<'_> {
 }
 
 impl Ed25519Trust {
-    pub fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
-        let signature = manifest.signature.as_deref().ok_or(TrustError::Unsigned)?;
-        let publisher = manifest.publisher.clone();
-        let unknown = || TrustError::UnknownSigner(publisher.clone());
-        let payload = signing_payload(manifest).map_err(|_| unknown())?;
-        let signature_bytes = hex::decode(signature).map_err(|_| unknown())?;
-        if signature_bytes.len() != 64 {
-            return Err(unknown());
-        }
-        let pinned: Vec<&TrustedEntry> = self
-            .entries
+    fn pinned(&self, manifest: &Manifest) -> Vec<&TrustedEntry> {
+        self.entries
             .iter()
             .filter(|entry| {
                 entry.publisher == manifest.publisher
                     && entry.owner == manifest.owner
                     && entry.product_id == manifest.product_id
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+        let publisher = manifest.publisher.clone();
+        let unknown = || TrustError::UnknownSigner(publisher.clone());
+        let pinned = self.pinned(manifest);
         if pinned.is_empty() {
             return Err(unknown());
         }
@@ -161,6 +166,12 @@ impl Ed25519Trust {
             .collect();
         if live.is_empty() {
             return Err(TrustError::Expired);
+        }
+        let signature = manifest.signature.as_deref().ok_or(TrustError::Unsigned)?;
+        let payload = signing_payload(manifest).map_err(|_| unknown())?;
+        let signature_bytes = hex::decode(signature).map_err(|_| unknown())?;
+        if signature_bytes.len() != 64 {
+            return Err(unknown());
         }
         for entry in &live {
             let key = UnparsedPublicKey::new(&ED25519, entry.public_key);

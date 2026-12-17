@@ -1,10 +1,12 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    Fut, HttpPeoplePort, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
+    Fut, HttpPeoplePort, LeaveCancel, LeaveCreate, LeavePreviewRequest, PeopleError, PeoplePort,
+    Person, PersonPage, Run, RunPage,
 };
 use erpx_people_product_ui::screens::{
     Pick, error_line, find_person, find_run, money, net_text, person_rows, pick_person, pick_run,
@@ -26,26 +28,37 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 #[derive(Clone)]
 struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
-    reply: Arc<Result<(u16, String), String>>,
+    replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
 }
 
 impl Rec {
     fn new(status: u16, body: &str) -> Self {
-        Self {
-            log: Arc::new(Mutex::new(Vec::new())),
-            reply: Arc::new(Ok((status, body.to_owned()))),
-        }
+        Self::queued(vec![Ok((status, body.to_owned()))])
     }
 
     fn down(message: &str) -> Self {
+        Self::queued(vec![Err(message.to_owned())])
+    }
+
+    fn queued(replies: Vec<Result<(u16, String), String>>) -> Self {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
-            reply: Arc::new(Err(message.to_owned())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
         }
     }
 
     fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
         self.log.lock().expect("log lock").clone()
+    }
+
+    fn step(&self) -> Result<TransportResponse, String> {
+        let next = self
+            .replies
+            .lock()
+            .expect("replies lock")
+            .pop_front()
+            .unwrap_or_else(|| Err("no reply queued".to_owned()));
+        next.map(|(status, body)| TransportResponse { status, body })
     }
 }
 
@@ -56,13 +69,7 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        match self.reply.as_ref() {
-            Ok((status, body)) => Ok(TransportResponse {
-                status: *status,
-                body: body.clone(),
-            }),
-            Err(message) => Err(message.clone()),
-        }
+        self.step()
     }
 
     fn post(
@@ -76,7 +83,7 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        self.step()
     }
 }
 
@@ -668,5 +675,600 @@ fn http_detail_transport_is_unavailable() {
     assert_eq!(
         run(port.get_run("run-1")).expect_err("transport must fail"),
         PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+const PERSON_FULL: &str = r#"{"id":"person-1","user_id":"usr-1","company_id":"co1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","phone":null,"work_email":"ada@work.test","work_phone":null,"status":"active","version":2,"job_title":"Engineer","branch_id":"branch-1","department_id":"dept-1","engagement_id":"eng-1","engagement_version":3,"worker_type":"employee","employment_type":"full_time","start_date":"2026-01-01","end_date":null,"currency":"THB","engagement_status":"active","pay_group_id":"group-1","level_name":"L5"}"#;
+
+fn person_leg(person: &str) -> String {
+    format!(r#"{{"data":{{"person":{person},"leave":[],"time":[]}},"context":{{}}}}"#)
+}
+
+fn explorer_leg(private_person: &str) -> String {
+    format!(
+        r#"{{"data":{{"selection":{{"kind":"person","id":"eng-1"}},"tab":"Profile","tabs":["Profile","Employment","History"],"privatePerson":{private_person},"organization":null,"groups":[],"editorNodes":[],"staffOptions":null,"lifecycle":null,"history":[],"branding":null,"authority":null}},"context":{{}}}}"#
+    )
+}
+
+fn ok(body: String) -> Result<(u16, String), String> {
+    Ok((200, body))
+}
+
+fn header_on<'a>(call: &'a (String, String, Vec<(String, String)>), name: &str) -> Option<&'a str> {
+    header(&call.2, name)
+}
+
+fn posted_body(call: &(String, String, Vec<(String, String)>)) -> serde_json::Value {
+    let body = call.0.strip_prefix("POST ").expect("post call");
+    serde_json::from_str(body).expect("post body json")
+}
+
+#[test]
+fn http_get_person_profile_full_two_leg() {
+    let private = format!(
+        r#"{{"person":{PERSON_FULL},"leave":[],"time":[],"revisions":[],"recommendedPay":null}}"#
+    );
+    let rec = Rec::queued(vec![
+        ok(person_leg(PERSON_FULL)),
+        ok(explorer_leg(&private)),
+    ]);
+    let port = http(rec.clone());
+    let profile = run(port.get_person_profile("person-1")).expect("profile");
+    assert_eq!(profile.person_id, "person-1");
+    assert_eq!(profile.engagement_id, "eng-1");
+    assert_eq!(profile.tabs, vec!["Profile", "Employment", "History"]);
+    let fields = profile.fields.expect("full fields");
+    assert_eq!(fields.name, "Ada Lovelace");
+    assert_eq!(fields.email, "ada@example.test");
+    assert_eq!(fields.work_email, "ada@work.test");
+    assert_eq!(fields.phone, "");
+    assert_eq!(fields.job_title, "Engineer");
+    assert_eq!(fields.worker_type, "employee");
+    assert_eq!(fields.employment_type, "full_time");
+    assert_eq!(fields.start_date, "2026-01-01");
+    assert_eq!(fields.end_date, "");
+    assert_eq!(fields.level_name, "L5");
+    assert_eq!(fields.engagement_status, "active");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/person-1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/explorer-detail?kind=person&id=eng-1&tab=Profile"
+    );
+    assert_eq!(header_on(&calls[1], "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_person_profile_archived_flag_from_status() {
+    for (status, engagement_status) in [("archived", "ended"), ("active", "ended")] {
+        let person = PERSON_FULL
+            .replace(r#""status":"active""#, &format!(r#""status":"{status}""#))
+            .replace(
+                r#""engagement_status":"active""#,
+                &format!(r#""engagement_status":"{engagement_status}""#),
+            );
+        let rec = Rec::queued(vec![ok(person_leg(&person)), ok(explorer_leg("null"))]);
+        let port = http(rec.clone());
+        let profile = run(port.get_person_profile("person-1")).expect("profile");
+        assert!(profile.fields.is_none());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[1].1.ends_with("&tab=Profile&archived=true"),
+            "url {}",
+            calls[1].1
+        );
+    }
+}
+
+#[test]
+fn http_get_person_profile_trimmed_leg_and_restricted_private() {
+    let trimmed = r#"{"id":"person-1","engagement_id":"eng-1","engagement_version":3,"pay_group_id":"group-1","currency":"THB"}"#;
+    let rec = Rec::queued(vec![ok(person_leg(trimmed)), ok(explorer_leg("null"))]);
+    let port = http(rec.clone());
+    let profile = run(port.get_person_profile("person-1")).expect("profile");
+    assert!(profile.fields.is_none());
+    assert_eq!(profile.engagement_id, "eng-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        !calls[1].1.contains("archived"),
+        "trimmed leg has no status to claim archived: {}",
+        calls[1].1
+    );
+    let pay_only = r#"{"person":{"id":"person-1","engagement_id":"eng-1","engagement_version":3,"pay_group_id":"group-1","currency":"THB"},"leave":[],"time":[]}"#;
+    let rec = Rec::queued(vec![ok(person_leg(trimmed)), ok(explorer_leg(pay_only))]);
+    let port = http(rec);
+    let profile = run(port.get_person_profile("person-1")).expect("profile");
+    assert!(profile.fields.is_none());
+    assert_eq!(profile.tabs.len(), 3);
+}
+
+#[test]
+fn http_get_person_profile_not_found_legs() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"PERSON_NOT_FOUND","message":"Person not found in this workspace."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_person_profile("person-9")).expect_err("leg1 missing"),
+        PeopleError::NotFound
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::queued(vec![
+        ok(person_leg(PERSON_FULL)),
+        Err("connection refused".to_owned()),
+    ]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_person_profile("person-1")).expect_err("leg2 transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+    for code in ["EXPLORER_ITEM_NOT_FOUND", "NOT_FOUND"] {
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"gone"}}}}"#);
+        let rec = Rec::queued(vec![ok(person_leg(PERSON_FULL)), Ok((404, body))]);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.get_person_profile("person-1")).expect_err("leg2 missing"),
+            PeopleError::NotFound
+        );
+        assert_eq!(rec.calls().len(), 2);
+    }
+    let rec = Rec::queued(vec![Err("connection refused".to_owned())]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_person_profile("person-1")).expect_err("leg1 transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_person_profile_denied_and_malformed_legs() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERSON_DETAILS_FORBIDDEN","message":"Open the Holding directory."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_person_profile("person-1")).expect_err("leg1 denied"),
+        PeopleError::Unauthorized
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::queued(vec![
+        ok(person_leg(PERSON_FULL)),
+        Ok((
+            403,
+            r#"{"error":{"code":"EXPLORER_TAB_FORBIDDEN","message":"No section."}}"#.to_owned(),
+        )),
+    ]);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_person_profile("person-1")).expect_err("leg2 denied"),
+        PeopleError::Unauthorized
+    );
+    let no_engagement =
+        PERSON_FULL.replace(r#""engagement_id":"eng-1","engagement_version":3,"#, "");
+    let rec = Rec::new(200, &person_leg(&no_engagement));
+    let port = http(rec.clone());
+    let err = run(port.get_person_profile("person-1")).expect_err("missing engagement");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    assert_eq!(rec.calls().len(), 1);
+    let bad_selection = explorer_leg("null").replace(r#""id":"eng-1""#, r#""id":"eng-9""#);
+    let bad_tab = explorer_leg("null").replace(r#""tab":"Profile""#, r#""tab":"Overview""#);
+    let bad_tabs = explorer_leg("null").replace(
+        r#""tabs":["Profile","Employment","History"]"#,
+        r#""tabs":["Overview"]"#,
+    );
+    let bad_person = format!(
+        r#"{{"person":{{"id":"person-9","engagement_id":"eng-1","legal_name":"Ada","preferred_name":null}}}}"#
+    );
+    for body in [bad_selection, bad_tab, bad_tabs, explorer_leg(&bad_person)] {
+        let rec = Rec::queued(vec![ok(person_leg(PERSON_FULL)), ok(body.clone())]);
+        let port = http(rec);
+        let err = run(port.get_person_profile("person-1")).expect_err("malformed profile");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_person_profile("")).expect_err("empty id");
+    assert_eq!(
+        err,
+        PeopleError::Invalid("person id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+const LEAVE_ITEM: &str = r#"{"id":"leave-1","number":"LV-1","start_date":"2026-12-20","end_date":"2026-12-22","start_segment":null,"end_segment":null,"calculated_units":3.0,"days":3,"state":"approved","cancellation_state":null,"version":2,"created_at":1763000000000,"updated_at":1763000000000,"decision_note":null,"leave_type_name":"Annual leave"}"#;
+
+#[test]
+fn http_get_leave_summary_parse_and_setup() {
+    let body = format!(
+        r#"{{"data":{{"asOf":1763000000000,"setupRequired":false,"setupMessage":null,"policy":{{"id":"polver-1","name":"Annual Policy","version":4,"timezone":"Asia/Bangkok"}},"balances":[{{"type":{{"id":"type-1","code":"ANNUAL","name":"Annual leave","tracked":true}},"available":10.0,"reserved":2.0,"used":3.0,"accrued":15.0}}],"upcoming":[{LEAVE_ITEM}],"pending":[],"history":[],"holidays":[{{"holiday_date":"2026-12-25","name":"Founders Day"}}]}},"context":{{}}}}"#
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let summary = run(port.get_leave_summary()).expect("summary");
+    assert!(!summary.setup_required);
+    assert_eq!(summary.setup_message, None);
+    assert_eq!(summary.policy_id.as_deref(), Some("polver-1"));
+    assert_eq!(summary.policy_name, "Annual Policy");
+    assert_eq!(summary.policy_version, 4);
+    assert_eq!(summary.balances.len(), 1);
+    assert_eq!(summary.balances[0].code, "ANNUAL");
+    assert!(summary.balances[0].tracked);
+    assert_eq!(summary.balances[0].available, 10.0);
+    assert_eq!(summary.upcoming.len(), 1);
+    assert_eq!(summary.upcoming[0].id, "leave-1");
+    assert_eq!(summary.upcoming[0].units, Some(3.0));
+    assert_eq!(summary.holidays[0].date, "2026-12-25");
+    assert_eq!(summary.holidays[0].name, "Founders Day");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave/summary"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"asOf":1,"setupRequired":true,"setupMessage":"Finish setup.","policy":null,"balances":[],"upcoming":[],"pending":[],"history":[],"holidays":[]}}"#,
+    );
+    let port = http(rec);
+    let summary = run(port.get_leave_summary()).expect("setup summary");
+    assert!(summary.setup_required);
+    assert_eq!(summary.setup_message.as_deref(), Some("Finish setup."));
+    assert_eq!(summary.policy_id, None);
+    assert_eq!(summary.policy_version, 0);
+}
+
+#[test]
+fn http_get_leave_summary_errors() {
+    for body in [
+        r#"{"data":{"balances":[]}}"#,
+        r#"{"data":{"setupRequired":false,"balances":[{"type":{"id":"t","code":"A","name":"A"},"available":1.0,"reserved":0.0,"used":0.0,"accrued":1.0}],"upcoming":[],"pending":[],"history":[],"holidays":[]}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_leave_summary()).expect_err("malformed summary");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_leave_summary()).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_leave_summary()).expect_err("denied"),
+        PeopleError::Unauthorized
+    );
+}
+
+const LEAVE_DETAIL: &str = r#"{"id":"leave-1","number":"LV-1","start_date":"2026-12-20","end_date":"2026-12-22","calculated_units":3.0,"days":3,"state":"approved","cancellation_state":null,"decision_note":"ok","version":2,"approval":{"canView":true,"canDecide":false,"canOverride":false,"blockedReason":null},"permittedActions":["cancel"]}"#;
+
+#[test]
+fn http_get_leave_parse_detail() {
+    let body = format!(r#"{{"data":{LEAVE_DETAIL},"context":{{}}}}"#);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let detail = run(port.get_leave("leave-1")).expect("detail");
+    assert_eq!(detail.id, "leave-1");
+    assert_eq!(detail.number, "LV-1");
+    assert_eq!(detail.start_date, "2026-12-20");
+    assert_eq!(detail.end_date.as_deref(), Some("2026-12-22"));
+    assert_eq!(detail.units, Some(3.0));
+    assert_eq!(detail.days, 3);
+    assert_eq!(detail.state, "approved");
+    assert_eq!(detail.cancellation_state, None);
+    assert_eq!(detail.decision_note.as_deref(), Some("ok"));
+    assert_eq!(detail.version, 2);
+    assert_eq!(detail.permitted_actions, vec!["cancel"]);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/leave-1"
+    );
+}
+
+#[test]
+fn http_get_leave_errors() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_leave("leave-9")).expect_err("missing leave"),
+        PeopleError::NotFound
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_leave("leave-1")).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_leave("leave-1")).expect_err("denied"),
+        PeopleError::Unauthorized
+    );
+    for body in [
+        LEAVE_DETAIL.replace(r#""version":2"#, r#""version":0"#),
+        LEAVE_DETAIL.replace(
+            r#""permittedActions":["cancel"]"#,
+            r#""permittedActions":["explode"]"#,
+        ),
+        LEAVE_DETAIL.replace(r#""days":3,"#, ""),
+        LEAVE_DETAIL.replace(r#""id":"leave-1""#, r#""id":"leave-2""#),
+    ] {
+        let wrapped = format!(r#"{{"data":{body}}}"#);
+        let port = http(Rec::new(200, &wrapped));
+        let err = run(port.get_leave("leave-1")).expect_err("malformed detail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_leave("")).expect_err("empty id");
+    assert_eq!(err, PeopleError::Invalid("leave id is required".to_owned()));
+    assert!(rec.calls().is_empty());
+}
+
+fn preview_request() -> LeavePreviewRequest {
+    LeavePreviewRequest {
+        leave_type_id: "type-1".to_owned(),
+        start_date: "2026-12-20".to_owned(),
+        end_date: "2026-12-22".to_owned(),
+        start_segment: "full".to_owned(),
+        end_segment: "full".to_owned(),
+    }
+}
+
+const PREVIEW_OK: &str = r#"{"data":{"accounts":[{"year":2026,"units":15.0,"available":10.0,"reserved":2.0,"used":3.0,"accrued":15.0}],"leaveType":{"id":"type-1","code":"ANNUAL","name":"Annual leave","tracked":true},"policy":{"id":"polver-1","name":"Annual Policy","version":4,"timezone":"Asia/Bangkok"},"days":[{"date":"2026-12-20","segment":"full","units":1.0,"source":"workday"},{"date":"2026-12-21","segment":"full","units":1.0,"source":"workday"},{"date":"2026-12-22","segment":"full","units":1.0,"source":"workday"}],"units":3.0,"balanceBefore":10.0,"balanceAfter":7.0,"evidence":{"required":true,"minimumUnits":null,"purposeKey":null,"minimumCount":1,"dueStage":"before_final_approval","graceDays":0,"privacy":"requester_approvers_hr","note":""},"evidenceRequired":true,"evidenceNote":"","overlaps":[],"approverRoute":[{"stage":"Manager review","userId":"u-9","name":"Boss"}],"blockers":[],"canSubmit":true}}"#;
+
+#[test]
+fn http_preview_leave_request_shape_and_parse() {
+    let rec = Rec::new(200, PREVIEW_OK);
+    let port = http(rec.clone());
+    let preview = run(port.preview_leave(&preview_request())).expect("preview");
+    assert_eq!(preview.units, 3.0);
+    assert_eq!(preview.days.len(), 3);
+    assert_eq!(preview.accounts.len(), 1);
+    assert_eq!(preview.balance_before, Some(10.0));
+    assert_eq!(preview.balance_after, Some(7.0));
+    assert!(preview.can_submit);
+    assert!(preview.blockers.is_empty());
+    assert!(preview.evidence_required);
+    assert_eq!(preview.evidence_due_stage, "before_final_approval");
+    assert_eq!(preview.policy_id, "polver-1");
+    assert_eq!(preview.policy_version, 4);
+    assert_eq!(preview.leave_type_id, "type-1");
+    assert!(preview.tracked);
+    assert_eq!(preview.approvers.len(), 1);
+    assert_eq!(preview.approvers[0].stage, "Manager review");
+    assert_eq!(preview.approvers[0].name, "Boss");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/preview"
+    );
+    assert_eq!(
+        header_on(&calls[0], "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), None);
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["leaveTypeId"], "type-1");
+    assert_eq!(body["startDate"], "2026-12-20");
+    assert_eq!(body["endDate"], "2026-12-22");
+    assert_eq!(body["startSegment"], "full");
+    assert_eq!(body["endSegment"], "full");
+}
+
+#[test]
+fn http_preview_leave_errors() {
+    let short_days = PREVIEW_OK.replace(
+        r#"{"date":"2026-12-22","segment":"full","units":1.0,"source":"workday"}"#,
+        r#"{"date":"2026-12-22","segment":"full","units":0.5,"source":"workday"}"#,
+    );
+    let wrong_type = PREVIEW_OK.replace(
+        r#""leaveType":{"id":"type-1""#,
+        r#""leaveType":{"id":"type-9""#,
+    );
+    for body in [short_days, wrong_type] {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.preview_leave(&preview_request())).expect_err("malformed preview");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut bad = preview_request();
+    bad.end_date = "2026-12-19".to_owned();
+    let err = run(port.preview_leave(&bad)).expect_err("reversed range");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.preview_leave(&preview_request())).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEAVE_DATE_RANGE","message":"End date must be on or after the start date."}}"#,
+    ));
+    assert_eq!(
+        run(port.preview_leave(&preview_request())).expect_err("server invalid"),
+        PeopleError::Invalid("End date must be on or after the start date.".to_owned())
+    );
+}
+
+fn create_request(submit: bool) -> LeaveCreate {
+    LeaveCreate {
+        leave_type_id: "type-1".to_owned(),
+        start_date: "2026-12-20".to_owned(),
+        end_date: "2026-12-22".to_owned(),
+        start_segment: "full".to_owned(),
+        end_segment: "full".to_owned(),
+        handover_note: "handoff done".to_owned(),
+        days: 3,
+        calculated_units: 3.0,
+        policy_version_id: "polver-1".to_owned(),
+        evidence: serde_json::json!({"required": false}),
+        submit,
+    }
+}
+
+#[test]
+fn http_create_leave_request_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-9","state":"pending_approval","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let created = run(port.create_leave(&create_request(true), "cmd-key-1")).expect("created");
+    assert_eq!(created.id, "leave-9");
+    assert_eq!(created.state, "pending_approval");
+    assert_eq!(created.version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-1"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["leaveTypeId"], "type-1");
+    assert_eq!(body["days"], 3);
+    assert_eq!(body["calculatedUnits"], 3.0);
+    assert_eq!(body["policyVersionId"], "polver-1");
+    assert_eq!(body["evidencePolicy"]["required"], false);
+    assert_eq!(body["submit"], true);
+    assert_eq!(body["saveOnly"], false);
+    assert_eq!(body["handoverNote"], "handoff done");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-10","state":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let created = run(port.create_leave(&create_request(false), "cmd-key-2")).expect("draft");
+    assert_eq!(created.state, "draft");
+    let calls = rec.calls();
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["submit"], false);
+    assert_eq!(body["saveOnly"], true);
+}
+
+#[test]
+fn http_create_leave_errors() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-9","state":"pending_approval","version":0}}"#,
+    ));
+    let err = run(port.create_leave(&create_request(true), "cmd-key-1")).expect_err("bad version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-9","state":"draft","version":1}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.create_leave(&create_request(true), "bad key")).expect_err("bad key");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.create_leave(&create_request(true), "cmd-key-1")).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_cancel_leave_request_shape_and_parse() {
+    let req = LeaveCancel {
+        id: "leave-1".to_owned(),
+        reason: "plans changed".to_owned(),
+        expected_version: 2,
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"cancelled","version":3,"cancellationState":"approved"}}"#,
+    );
+    let port = http(rec.clone());
+    let cancelled = run(port.cancel_leave(&req, "cmd-key-9")).expect("cancelled");
+    assert_eq!(cancelled.id, "leave-1");
+    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.cancellation_state.as_deref(), Some("approved"));
+    assert_eq!(cancelled.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/leave-1/transition"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["action"], "cancel");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["note"], "plans changed");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"cancelled","version":3}}"#,
+    );
+    let port = http(rec);
+    let cancelled = run(port.cancel_leave(&req, "cmd-key-9")).expect("cancelled without state");
+    assert_eq!(cancelled.cancellation_state, None);
+}
+
+#[test]
+fn http_cancel_leave_errors() {
+    let req = LeaveCancel {
+        id: "leave-1".to_owned(),
+        reason: "plans changed".to_owned(),
+        expected_version: 2,
+    };
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"cancelled","version":2,"cancellationState":"approved"}}"#,
+    ));
+    let err = run(port.cancel_leave(&req, "cmd-key-9")).expect_err("stale version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let stale = LeaveCancel {
+        expected_version: 0,
+        ..req.clone()
+    };
+    let err = run(port.cancel_leave(&stale, "cmd-key-9")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.cancel_leave(&req, "cmd-key-9")).expect_err("transport"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.cancel_leave(&req, "cmd-key-9")).expect_err("missing leave"),
+        PeopleError::NotFound
     );
 }

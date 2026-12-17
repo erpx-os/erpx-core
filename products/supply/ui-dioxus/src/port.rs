@@ -381,16 +381,11 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
-    fn get_bill_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillDetail>> {
+    fn get_bill_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<BillDetail>> {
         Box::pin(async move {
-            let bill = self.get_bill(id).await?;
-            Ok(bill.map(|bill| BillDetail {
-                bill,
-                version: 0,
-                can_review: false,
-                can_prepare: false,
-                accounts: Vec::new(),
-            }))
+            Err(SupplyError::Unavailable(
+                "supplier bill details are not supported by this port".to_owned(),
+            ))
         })
     }
     fn decide_bill<'a>(
@@ -412,19 +407,11 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
-    fn get_stock_count_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
+    fn get_stock_count_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
         Box::pin(async move {
-            let page = self.list_stock_counts().await?;
-            Ok(page
-                .items
-                .into_iter()
-                .find(|count| count.id == id)
-                .map(|count| StockCountDetail {
-                    count,
-                    currency: String::new(),
-                    quality_hold_id: None,
-                    lines: Vec::new(),
-                }))
+            Err(SupplyError::Unavailable(
+                "stock count details are not supported by this port".to_owned(),
+            ))
         })
     }
     fn transition_stock_count<'a>(
@@ -2043,7 +2030,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 ));
             }
             let suffix = format!("/stock-counts/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND", "NOT_FOUND"])? else {
+            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
@@ -2166,7 +2153,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 ));
             }
             let suffix = format!("/stock-counts/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND", "NOT_FOUND"])? else {
+            let Some(reply) = self.get_opt(&suffix, &["COUNT_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
@@ -2182,8 +2169,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 ));
             }
             let suffix = format!("/supplier-promises/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["PURCHASE_ORDER_NOT_FOUND", "NOT_FOUND"])?
-            else {
+            let Some(reply) = self.get_opt(&suffix, &["PURCHASE_ORDER_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;

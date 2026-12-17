@@ -241,12 +241,20 @@
     {
       "id": "P06-REVOKE",
       "title": "Verify that revoked shared data does not return via stale queues or backup recovery",
-      "status": "in_progress"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p06-revoke.md"
+      ]
     },
     {
       "id": "P06-EXIT",
       "title": "Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions",
-      "status": "in_progress"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p06-exit.md"
+      ]
     },
     {
       "id": "P07-MENU",
@@ -298,7 +306,11 @@
     {
       "id": "P08-UPGRADE",
       "title": "Rehearse install, upgrade to N and N−1, restore, and data verification",
-      "status": "in_progress"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p08-upgrade.md"
+      ]
     },
     {
       "id": "P08-NOTES",

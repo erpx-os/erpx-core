@@ -2,8 +2,10 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use erpx_apps_product_ui::calendar::{CalendarPage, Milestone};
 use erpx_apps_product_ui::port::{
-    AppsError, AppsPort, Fut, HttpAppsPort, Notice, NoticePage, Post, PostPage,
+    AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticePage, Post, PostPage,
+    PublishedMenu, PublishedMenuPage,
 };
 use erpx_apps_product_ui::screens::{
     Pick, error_line, find_notice, find_post, notice_rows, pick_notice, pick_post, post_rows,
@@ -168,6 +170,73 @@ impl AppsPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_published_menu<'a>(&'a self, _menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn list_published_menus<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PublishedMenuPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn list_post_comments<'a>(
+        &'a self,
+        _post_id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, CommentPage> {
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CommentPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn list_milestones<'a>(&'a self, tag: Option<&'a str>) -> Fut<'a, CalendarPage> {
+        let milestones: Vec<Milestone> = self
+            .posts
+            .iter()
+            .filter(|post| post.kind == "milestone" && tag.is_none_or(|tag| post.kind == tag))
+            .map(|post| Milestone {
+                id: post.id.clone(),
+                kind: post.kind.clone(),
+                author_name: post.author_name.clone(),
+                body: post.body.clone(),
+                audience_label: post.audience.clone(),
+                comment_count: post.comment_count,
+                created_at: post.created_at,
+            })
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CalendarPage {
+                    milestones,
+                    source_only: false,
+                }),
             }
         })
     }
@@ -582,5 +651,37 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         AppsError::Invalid("notice id is required".to_owned())
+    );
+}
+
+#[test]
+fn mock_record_kinds_derive_from_fixture_stores() {
+    let mock = Mock::sample();
+    assert_eq!(run(mock.get_published_menu("shift-record")), Ok(None));
+    let menus = run(mock.list_published_menus(None)).expect("menu page");
+    assert!(menus.items.is_empty());
+    assert_eq!(menus.next_cursor, None);
+    let comments = run(mock.list_post_comments("post1", None)).expect("comment page");
+    assert!(comments.items.is_empty());
+    assert_eq!(comments.next_cursor, None);
+    let page = run(mock.list_milestones(None)).expect("milestone page");
+    assert!(!page.source_only);
+    assert_eq!(page.milestones.len(), 1);
+    assert_eq!(page.milestones[0].id, "post2");
+    assert_eq!(page.milestones[0].kind, "milestone");
+    assert_eq!(page.milestones[0].body, "Shipped");
+    assert_eq!(page.milestones[0].audience_label, "branch");
+    let tagged = run(mock.list_milestones(Some("ops"))).expect("tagged page");
+    assert!(tagged.milestones.is_empty());
+
+    let mut failing = Mock::sample();
+    failing.fail = Some(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.get_published_menu("shift-record")),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+    assert_eq!(
+        run(failing.list_milestones(None)),
+        Err(AppsError::Unavailable("down".to_owned()))
     );
 }

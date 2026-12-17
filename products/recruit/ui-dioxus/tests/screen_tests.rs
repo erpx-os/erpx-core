@@ -4,8 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
-    Application, ApplicationPage, Fut, HttpRecruitPort, RecruitError, RecruitPort, Requisition,
-    RequisitionPage,
+    Application, ApplicationDetail, ApplicationPage, Fut, HttpRecruitPort, RecruitError,
+    RecruitPort, Requisition, RequisitionPage,
 };
 use erpx_recruit_product_ui::screens::{
     Pick, application_rows, error_line, find_application, find_requisition, pick_application,
@@ -172,6 +172,32 @@ impl RecruitPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>> {
+        let found = self.applications.iter().find(|app| app.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.map(|application| ApplicationDetail {
+                    application,
+                    requisition_id: None,
+                    candidate_email: None,
+                    retention_until: None,
+                    owner_eligible: None,
+                    version: None,
+                    can_write: None,
+                    proposal_status: None,
+                    owners: Vec::new(),
+                    proposal: None,
+                    offer: None,
+                    can_review: None,
+                    actor_id: None,
+                    owner_id: None,
+                })),
             }
         })
     }
@@ -672,4 +698,112 @@ fn http_validation_errors_stay_local() {
         err,
         RecruitError::Invalid("application id is required".to_owned())
     );
+}
+
+#[test]
+fn http_get_application_detail_request_and_full_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","company_id":"co1","requisition_id":"req1","candidate_id":"cand1","status":"selected","owner_id":"user-2","version":4,"job_title":"Engineer","candidate_name":"Jane Doe","candidate_email":"jane@example.test","retention_until":"2028-01-01","owner_eligible":1},"history":[],"proposal":{"id":"talent-proposal-1","application_id":"app1","application_version":4,"recommendation":"hire","score_bps":8750,"evidence":"Strong interview evidence","status":"accepted","submitted_by":"user-1","version":2},"offer":{"id":"talent-offer-1","company_id":"co1","application_id":"app1","application_version":4,"currency":"THB","base_amount_minor":4500050,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"draft","created_by":"user-1","approved_by":null,"accepted_evidence":null,"version":1},"handoff":null,"owners":[{"id":"user-2","name":"Recruiter"}],"actorId":"user-2","canReview":true,"canWrite":true,"purchases":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_application_detail("app1")).expect("application detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.application.id, "app1");
+    assert_eq!(detail.application.candidate, "Jane Doe");
+    assert_eq!(detail.requisition_id.as_deref(), Some("req1"));
+    assert_eq!(detail.candidate_email.as_deref(), Some("jane@example.test"));
+    assert_eq!(detail.retention_until.as_deref(), Some("2028-01-01"));
+    assert_eq!(detail.owner_eligible, Some(true));
+    assert_eq!(detail.version, Some(4));
+    assert_eq!(detail.owner_id.as_deref(), Some("user-2"));
+    assert_eq!(detail.can_write, Some(true));
+    assert_eq!(detail.can_review, Some(true));
+    assert_eq!(detail.actor_id.as_deref(), Some("user-2"));
+    assert_eq!(detail.proposal_status.as_deref(), Some("accepted"));
+    assert_eq!(detail.owners.len(), 1);
+    assert_eq!(detail.owners[0].id, "user-2");
+    let proposal = detail.proposal.expect("proposal");
+    assert_eq!(proposal.id, "talent-proposal-1");
+    assert_eq!(proposal.recommendation, "hire");
+    assert_eq!(proposal.score_bps, 8750);
+    assert_eq!(proposal.version, 2);
+    let offer = detail.offer.expect("offer");
+    assert_eq!(offer.id, "talent-offer-1");
+    assert_eq!(offer.application_version, 4);
+    assert_eq!(offer.currency, "THB");
+    assert_eq!(offer.base_amount_minor, 4500050);
+    assert_eq!(offer.status, "draft");
+    assert_eq!(offer.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/applications/app1/detail"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_application_detail_not_found_and_transport_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"TALENT_APPLICATION_NOT_FOUND","message":"Application not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_application_detail("app9")).expect("missing detail"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_application_detail("app9")).expect_err("generic 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_application_detail("app1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_requisitions()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_application_detail("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("application id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_application_detail_malformed_payloads_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app2","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"}},"context":{}}"#,
+    ));
+    let err = run(port.get_application_detail("app1")).expect_err("id mismatch must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("application id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"},"proposal":{"id":"p1","recommendation":"maybe","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}},"context":{}}"#,
+    ));
+    let err = run(port.get_application_detail("app1")).expect_err("malformed proposal must fail");
+    assert_eq!(err, RecruitError::Unavailable("malformed proposal".to_owned()));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"selected","candidate_name":"Jane Doe"},"offer":{"id":"o1","application_id":"app1","application_version":1,"currency":"THB","base_amount_minor":100,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"pending","version":1}},"context":{}}"#,
+    ));
+    let err = run(port.get_application_detail("app1")).expect_err("malformed offer must fail");
+    assert_eq!(err, RecruitError::Unavailable("malformed offer".to_owned()));
 }

@@ -4,7 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
-    Assignment, AssignmentPage, Course, CoursePage, Fut, HttpLearnPort, LearnError, LearnPort,
+    Assignment, AssignmentPage, Course, CoursePage, EligibilityQuery, Fut, HttpLearnPort,
+    LearnError, LearnPort,
 };
 use erpx_learn_product_ui::screens::{
     Pick, assignment_rows, course_rows, dur_text, error_line, find_assignment, find_course,
@@ -98,6 +99,8 @@ impl Mock {
                     duration_min: 45,
                     required_for: "All staff".to_owned(),
                     state: "published".to_owned(),
+                    version: 1,
+                    created_by: "u1".to_owned(),
                 },
                 Course {
                     id: "c2".to_owned(),
@@ -107,6 +110,8 @@ impl Mock {
                     duration_min: 30,
                     required_for: String::new(),
                     state: "draft".to_owned(),
+                    version: 1,
+                    created_by: "u1".to_owned(),
                 },
             ],
             assignments: vec![
@@ -472,7 +477,8 @@ fn http_validation_errors_stay_local() {
         LearnError::Invalid("holding slug is required".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let port = http(Rec::new(200, "{}"));
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
     let err = run(port.get_course("")).expect_err("empty id must fail");
     assert_eq!(
         err,
@@ -483,6 +489,7 @@ fn http_validation_errors_stay_local() {
         err,
         LearnError::Invalid("assignment id is required".to_owned())
     );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]
@@ -628,5 +635,437 @@ fn http_denied_list_is_unauthorized_not_empty() {
     assert_eq!(
         err,
         LearnError::Unavailable("connection refused".to_owned())
+    );
+}
+
+const DETAIL_FULL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[{"id":"ev1","assignment_id":"a1","version":2,"action":"complete","actor_id":"u2","reason":"done","status":"completed","created_at":10}],"handoff":{"id":"h1","assignment_id":"a1","company_id":"co1","person_id":"p1","eligibility_code":"BC1","source_assignment_version":3,"status":"open","created_at":9},"certificate":{"id":"cert1","handoff_id":"h1","company_id":"co1","branch_id":"b1","department_id":null,"person_id":"p1","assignment_id":"a1","source_assignment_version":3,"eligibility_code":"BC1","valid_from":"2026-01-15","expires_on":null,"completion_kind":"completed","evidence_ref":"sheet-1","issued_by":"u2","created_at":11,"revocation_id":null},"benefitContinuation":{"eligibilityCode":"BC1"}},"context":{}}"#;
+
+#[test]
+fn http_get_assignment_detail_full_fidelity() {
+    let rec = Rec::new(200, DETAIL_FULL_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_assignment_detail("a1")).expect("detail read");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.assignment.id, "a1");
+    assert_eq!(detail.assignment.state, "completed");
+    assert_eq!(detail.assignment.score_bps, Some(9050));
+    assert_eq!(detail.assignment.learner_name, "Niran");
+    assert_eq!(detail.attendance, "attended");
+    assert_eq!(detail.result_evidence, "sheet");
+    assert_eq!(detail.completion_reason, "done");
+    assert_eq!(detail.required_for, "All staff");
+    assert_eq!(detail.version, 3);
+    assert_eq!(detail.learner_id, "p1");
+    assert!(detail.learner_eligible);
+    assert!(detail.can_write);
+    assert!(!detail.can_review);
+    assert_eq!(detail.actor_id, "u1");
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].id, "ev1");
+    assert_eq!(detail.history[0].action, "complete");
+    assert_eq!(detail.history[0].actor_id, "u2");
+    assert_eq!(detail.history[0].reason, "done");
+    assert_eq!(detail.history[0].state, "completed");
+    assert_eq!(detail.history[0].created_at, 10);
+    let handoff = detail.handoff.expect("some handoff");
+    assert_eq!(handoff.id, "h1");
+    assert_eq!(handoff.status, "open");
+    assert_eq!(handoff.eligibility_code, "BC1");
+    assert_eq!(handoff.source_assignment_version, 3);
+    let cert = detail.certificate.expect("some certificate");
+    assert_eq!(cert.id, "cert1");
+    assert_eq!(cert.completion_kind, "completed");
+    assert_eq!(cert.eligibility_code, "BC1");
+    assert_eq!(cert.valid_from, "2026-01-15");
+    assert_eq!(cert.expires_on, "");
+    assert_eq!(cert.evidence_ref, "sheet-1");
+    assert_eq!(cert.source_assignment_version, 3);
+    assert_eq!(cert.revocation_id, "");
+    assert_eq!(detail.benefit_code.as_deref(), Some("BC1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a1"
+    );
+}
+
+#[test]
+fn http_get_assignment_detail_not_found_and_errors() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_assignment_detail("a9")).expect("read"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a9"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_assignment_detail("a1")).expect_err("generic 404 must fail");
+    assert_eq!(err, LearnError::NotFound);
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.get_assignment_detail("a1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_assignment_detail("a1")).expect_err("denied detail must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+    let rec = Rec::new(200, DETAIL_FULL_BODY);
+    let port = http(rec.clone());
+    let err = run(port.get_assignment_detail("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("assignment id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_assignment_detail_missing_fields_are_unavailable_not_fabricated() {
+    let cases: Vec<(String, LearnError)> = vec![
+        (
+            DETAIL_FULL_BODY.replace(r#""attendance":"attended","#, ""),
+            LearnError::Unavailable("malformed assignment row".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#","benefitContinuation":{"eligibilityCode":"BC1"}"#, ""),
+            LearnError::Unavailable(
+                "missing benefit continuation in Learning detail".to_owned(),
+            ),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""benefitContinuation":{"eligibilityCode":"BC1"}"#, r#""benefitContinuation":{"eligibilityCode":""}"#),
+            LearnError::Unavailable("malformed benefit continuation".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""handoff":{"id":"h1","assignment_id":"a1","company_id":"co1","person_id":"p1","eligibility_code":"BC1","source_assignment_version":3,"status":"open","created_at":9},"#, ""),
+            LearnError::Unavailable("missing handoff in Learning detail".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""canWrite":true,"#, ""),
+            LearnError::Unavailable("missing canWrite in Learning detail".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""reason":"done","#, ""),
+            LearnError::Unavailable("malformed history event".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""expires_on":null,"#, ""),
+            LearnError::Unavailable("malformed certificate".to_owned()),
+        ),
+        (
+            DETAIL_FULL_BODY.replace(r#""source_assignment_version":3,"status":"open""#, r#""source_assignment_version":0,"status":"open""#),
+            LearnError::Unavailable("malformed handoff".to_owned()),
+        ),
+    ];
+    for (body, want) in cases {
+        assert_ne!(body, DETAIL_FULL_BODY);
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_assignment_detail("a1")).expect_err("malformed detail must fail");
+        assert_eq!(err, want);
+    }
+}
+
+#[test]
+fn http_get_course_transport_and_denied_are_errors_not_none() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.get_course("c1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Learning work requires its purchased capability or retained history."}}"#,
+    ));
+    let err = run(port.get_course("c1")).expect_err("denied workspace must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+}
+
+#[test]
+fn http_get_assignment_malformed_row_is_unavailable() {
+    let body = r#"{"data":{"assignment":{"id":"a1","course_id":"c1","course_title":"Safety basics","learner_id":"p1","due_date":"2026-01-15","status":"completed","score_bps":9050}},"context":{}}"#;
+    let port = http(Rec::new(200, body));
+    let err = run(port.get_assignment("a1")).expect_err("missing learner_name must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed assignment row".to_owned())
+    );
+}
+
+#[test]
+fn http_get_workspace_access_request_and_strictness() {
+    let body = r#"{"data":{"courses":[],"assignments":[],"people":[{"id":"p1","name":"Niran","branch_id":"b1","department_id":null},{"id":"p2","name":"Mali","branch_id":null,"department_id":null}],"canWrite":true,"canReview":true,"actorId":"u1"},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let access = run(port.get_workspace_access()).expect("access read");
+    assert!(access.can_write);
+    assert!(access.can_review);
+    assert_eq!(access.actor_id, "u1");
+    assert_eq!(access.people.len(), 2);
+    assert_eq!(access.people[0].id, "p1");
+    assert_eq!(access.people[0].name, "Niran");
+    assert_eq!(access.people[1].name, "Mali");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"courses":[],"assignments":[],"people":[],"canReview":false,"actorId":"u1"},"context":{}}"#,
+    ));
+    let err = run(port.get_workspace_access()).expect_err("missing canWrite must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing canWrite in Learning workspace".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"courses":[],"assignments":[],"people":[{"id":"p1"}],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#,
+    ));
+    let err = run(port.get_workspace_access()).expect_err("malformed person must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed person row".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_workspace_access()).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_workspace_access()).expect_err("denied access must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+}
+
+#[test]
+fn http_list_assignments_personal_request_shape() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_assignments_personal(true)).expect("personal page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "a1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace?personal=true"
+    );
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_assignments_personal(false)).expect("workspace page");
+    assert_eq!(page.items.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_assignments_personal(true)).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+}
+
+fn eligibility_query() -> EligibilityQuery {
+    EligibilityQuery {
+        person_id: "p1".to_owned(),
+        eligibility_code: "BC1".to_owned(),
+        effective_date: "2026-12-01".to_owned(),
+    }
+}
+
+const ELIGIBILITY_BODY: &str = r#"{"data":{"person_id":"p1","eligibility_code":"BC1","effective_date":"2026-12-01","eligible":true,"certificates":[{"id":"cert1","valid_from":"2026-01-15","expires_on":null,"completion_kind":"completed","current":true,"consumptions":[{"id":"cons1","election_id":"e1","purpose":"Benefits eligibility at election creation","created_at":5}]}]},"context":{}}"#;
+
+#[test]
+fn http_get_eligibility_facts_full_fidelity() {
+    let rec = Rec::new(200, ELIGIBILITY_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_eligibility_facts(&eligibility_query())).expect("eligibility read");
+    let facts = got.expect("some facts");
+    assert_eq!(facts.person_id, "p1");
+    assert_eq!(facts.eligibility_code, "BC1");
+    assert_eq!(facts.effective_date, "2026-12-01");
+    assert!(facts.eligible);
+    assert_eq!(facts.certificates.len(), 1);
+    let cert = &facts.certificates[0];
+    assert_eq!(cert.id, "cert1");
+    assert_eq!(cert.valid_from, "2026-01-15");
+    assert_eq!(cert.expires_on, "");
+    assert_eq!(cert.completion_kind, "completed");
+    assert!(cert.current);
+    assert_eq!(cert.consumptions.len(), 1);
+    assert_eq!(cert.consumptions[0].id, "cons1");
+    assert_eq!(cert.consumptions[0].election_id, "e1");
+    assert_eq!(
+        cert.consumptions[0].purpose,
+        "Benefits eligibility at election creation"
+    );
+    assert_eq!(cert.consumptions[0].created_at, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/eligibility/p1?code=BC1&effectiveDate=2026-12-01"
+    );
+}
+
+#[test]
+fn http_get_eligibility_facts_not_found_and_errors() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"LEARNING_ELIGIBILITY_NOT_FOUND","message":"Learning eligibility handoff not found in this scope."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_eligibility_facts(&eligibility_query())).expect("read"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/eligibility/p1?code=BC1&effectiveDate=2026-12-01"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("generic 404 must fail");
+    assert_eq!(err, LearnError::NotFound);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("denied must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+}
+
+#[test]
+fn http_get_eligibility_facts_mismatch_and_malformed_are_unavailable() {
+    let mismatched = ELIGIBILITY_BODY.replace(r#""person_id":"p1""#, r#""person_id":"p2""#);
+    assert_ne!(mismatched, ELIGIBILITY_BODY);
+    let port = http(Rec::new(200, &mismatched));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("mismatch must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Eligibility response did not match this learner, code and date. Check again."
+                .to_owned()
+        )
+    );
+    let missing_expires = ELIGIBILITY_BODY.replace(r#""expires_on":null,"#, "");
+    assert_ne!(missing_expires, ELIGIBILITY_BODY);
+    let port = http(Rec::new(200, &missing_expires));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("missing expires_on must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed eligibility response".to_owned())
+    );
+    let empty = r#"{"data":{"person_id":"p1","eligibility_code":"BC1","effective_date":"2026-12-01","eligible":false,"certificates":[]},"context":{}}"#;
+    let port = http(Rec::new(200, empty));
+    let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("empty certificates must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed eligibility response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_eligibility_facts_validation_stays_local() {
+    let cases: Vec<(EligibilityQuery, LearnError)> = vec![
+        (
+            EligibilityQuery {
+                person_id: String::new(),
+                eligibility_code: "BC1".to_owned(),
+                effective_date: "2026-12-01".to_owned(),
+            },
+            LearnError::Invalid(
+                "Open an enrollment before checking eligibility.".to_owned(),
+            ),
+        ),
+        (
+            EligibilityQuery {
+                person_id: "p1".to_owned(),
+                eligibility_code: String::new(),
+                effective_date: "2026-12-01".to_owned(),
+            },
+            LearnError::Invalid(
+                "No benefit eligibility code is available for this enrollment.".to_owned(),
+            ),
+        ),
+        (
+            EligibilityQuery {
+                person_id: "p1".to_owned(),
+                eligibility_code: "BC1".to_owned(),
+                effective_date: "2026-13-01".to_owned(),
+            },
+            LearnError::Invalid("Enter an effective date as YYYY-MM-DD.".to_owned()),
+        ),
+    ];
+    for (query, want) in cases {
+        let rec = Rec::new(200, ELIGIBILITY_BODY);
+        let port = http(rec.clone());
+        let err = run(port.get_eligibility_facts(&query)).expect_err("invalid query must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+}
+
+#[test]
+fn mock_detail_and_access_defaults_are_unavailable_not_fabricated() {
+    let mock = Mock::sample();
+    let err = run(mock.get_assignment_detail("a1")).expect_err("detail default must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Assignment detail is not available in this workspace.".to_owned()
+        )
+    );
+    let err = run(mock.get_workspace_access()).expect_err("access default must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable(
+            "Learning workspace access is not available in this workspace.".to_owned()
+        )
     );
 }

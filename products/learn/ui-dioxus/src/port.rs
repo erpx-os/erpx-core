@@ -324,27 +324,12 @@ pub trait LearnPort: Send + Sync {
 
     fn get_assignment_detail<'a>(
         &'a self,
-        id: &'a str,
+        _id: &'a str,
     ) -> Fut<'a, Option<AssignmentDetail>> {
         Box::pin(async move {
-            let assignment = self.get_assignment(id).await?;
-            Ok(assignment.map(|assignment| AssignmentDetail {
-                assignment,
-                attendance: String::new(),
-                result_evidence: String::new(),
-                completion_reason: String::new(),
-                required_for: String::new(),
-                history: Vec::new(),
-                handoff: None,
-                certificate: None,
-                benefit_code: None,
-                version: 0,
-                learner_id: String::new(),
-                learner_eligible: false,
-                can_write: false,
-                can_review: false,
-                actor_id: String::new(),
-            }))
+            Err(LearnError::Unavailable(
+                "Assignment detail is not available in this workspace.".into(),
+            ))
         })
     }
 
@@ -377,12 +362,9 @@ pub trait LearnPort: Send + Sync {
 
     fn get_workspace_access<'a>(&'a self) -> Fut<'a, WorkspaceAccess> {
         Box::pin(async move {
-            Ok(WorkspaceAccess {
-                can_write: false,
-                can_review: false,
-                actor_id: String::new(),
-                people: Vec::new(),
-            })
+            Err(LearnError::Unavailable(
+                "Learning workspace access is not available in this workspace.".into(),
+            ))
         })
     }
 
@@ -976,7 +958,7 @@ fn eligibility_certificate_of(row: &Value) -> Option<EligibilityCertificate> {
     Some(EligibilityCertificate {
         id,
         valid_from: req_text(row, "valid_from")?,
-        expires_on: opt_nullable_text(row, "expires_on")?,
+        expires_on: req_nullable_text(row, "expires_on")?,
         completion_kind: req_text(row, "completion_kind")?,
         current,
         consumptions,
@@ -1161,14 +1143,6 @@ fn assignment_of(row: &Value) -> Option<Assignment> {
     })
 }
 
-fn opt_nullable_text(row: &Value, key: &str) -> Option<String> {
-    match row.get(key) {
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Null) | None => Some(String::new()),
-        Some(_) => None,
-    }
-}
-
 fn event_of(row: &Value) -> Option<HistoryEvent> {
     let id = req_text(row, "id")?;
     if id.is_empty() {
@@ -1180,7 +1154,10 @@ fn event_of(row: &Value) -> Option<HistoryEvent> {
         actor_id: req_text(row, "actor_id")?,
         reason: req_text(row, "reason")?,
         state: req_text(row, "status")?,
-        created_at: row.get("created_at").and_then(Value::as_i64)?,
+        created_at: row
+            .get("created_at")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)?,
     })
 }
 
@@ -1195,7 +1172,8 @@ fn handoff_of(row: &Value) -> Option<Handoff> {
         eligibility_code: req_text(row, "eligibility_code")?,
         source_assignment_version: row
             .get("source_assignment_version")
-            .and_then(Value::as_i64)?,
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 1)?,
     })
 }
 
@@ -1209,13 +1187,13 @@ fn certificate_of(row: &Value) -> Option<Certificate> {
         completion_kind: req_text(row, "completion_kind")?,
         eligibility_code: req_text(row, "eligibility_code")?,
         valid_from: req_text(row, "valid_from")?,
-        expires_on: opt_nullable_text(row, "expires_on")?,
+        expires_on: req_nullable_text(row, "expires_on")?,
         evidence_ref: req_text(row, "evidence_ref")?,
         source_assignment_version: row
             .get("source_assignment_version")
             .and_then(Value::as_i64)
             .filter(|value| *value >= 1)?,
-        revocation_id: opt_nullable_text(row, "revocation_id")?,
+        revocation_id: req_nullable_text(row, "revocation_id")?,
     })
 }
 
@@ -1339,12 +1317,12 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 return Err(LearnError::Unavailable("assignment id mismatch".into()));
             }
             let malformed = || LearnError::Unavailable("malformed assignment row".into());
-            let attendance = opt_nullable_text(raw, "attendance").ok_or_else(malformed)?;
+            let attendance = req_nullable_text(raw, "attendance").ok_or_else(malformed)?;
             let result_evidence =
-                opt_nullable_text(raw, "result_evidence").ok_or_else(malformed)?;
+                req_nullable_text(raw, "result_evidence").ok_or_else(malformed)?;
             let completion_reason =
-                opt_nullable_text(raw, "completion_reason").ok_or_else(malformed)?;
-            let required_for = opt_nullable_text(raw, "required_for").ok_or_else(malformed)?;
+                req_nullable_text(raw, "completion_reason").ok_or_else(malformed)?;
+            let required_for = req_nullable_text(raw, "required_for").ok_or_else(malformed)?;
             let version = raw
                 .get("version")
                 .and_then(Value::as_i64)
@@ -1413,16 +1391,22 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 }
             };
             let benefit_code = match data.get("benefitContinuation") {
-                Some(Value::Null) | None => None,
+                Some(Value::Null) => None,
                 Some(value) => Some(
                     value
                         .get("eligibilityCode")
                         .and_then(Value::as_str)
+                        .filter(|code| !code.is_empty())
                         .map(str::to_owned)
                         .ok_or_else(|| {
                             LearnError::Unavailable("malformed benefit continuation".into())
                         })?,
                 ),
+                None => {
+                    return Err(LearnError::Unavailable(
+                        "missing benefit continuation in Learning detail".into(),
+                    ))
+                }
             };
             Ok(Some(AssignmentDetail {
                 assignment,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use erpx_catalog::{
     Ed25519Trust, Error, FileStore, Manifest, ProductId, Registry, RegistryStore, Surface,
-    TrustError, TrustPort, TrustedEntry, Version, signing_payload,
+    TrustError, TrustPort, TrustSnapshot, TrustedEntry, Version, signing_payload,
 };
 
 const SAMPLE: &str = include_str!("fixtures/external-product.json");
@@ -203,10 +203,7 @@ fn snapshot_age_below_max_age_verifies() {
     let at_issue = snapshot_trust(vec![entry()], NOW, 3600, NOW).unwrap();
     assert_eq!(at_issue.verify(&manifest), Ok(PUBLISHER.to_string()));
     let before_boundary = snapshot_trust(vec![entry()], NOW, 3600, NOW + 3599).unwrap();
-    assert_eq!(
-        before_boundary.verify(&manifest),
-        Ok(PUBLISHER.to_string())
-    );
+    assert_eq!(before_boundary.verify(&manifest), Ok(PUBLISHER.to_string()));
 }
 
 #[test]
@@ -318,6 +315,134 @@ fn snapshot_without_matching_entry_denies() {
     assert_eq!(
         fresh_trust(vec![wrong_product]).verify(&manifest),
         Err(TrustError::UnknownSigner(PUBLISHER.to_string()))
+    );
+}
+
+#[test]
+fn snapshot_verify_fresh_pins_bounds() {
+    let snapshot = TrustSnapshot::new(vec![entry()], NOW, 3600);
+    assert_eq!(snapshot.verify_fresh(NOW), Ok(()));
+    assert_eq!(snapshot.verify_fresh(NOW + 3599), Ok(()));
+    assert_eq!(snapshot.verify_fresh(NOW + 3600), Err(TrustError::Expired));
+    assert_eq!(snapshot.verify_fresh(NOW + 7200), Err(TrustError::Expired));
+    assert_eq!(snapshot.verify_fresh(NOW - 1), Err(TrustError::Expired));
+    let future = TrustSnapshot::new(vec![entry()], NOW + 3600, 3600);
+    assert_eq!(future.verify_fresh(NOW), Err(TrustError::Expired));
+    let zero = TrustSnapshot::new(vec![entry()], NOW, 0);
+    assert_eq!(zero.verify_fresh(NOW), Err(TrustError::Expired));
+}
+
+#[test]
+fn snapshot_verify_fresh_at_extreme_bounds() {
+    let at_max = TrustSnapshot::new(vec![entry()], u64::MAX, u64::MAX);
+    assert_eq!(at_max.verify_fresh(u64::MAX), Ok(()));
+    assert_eq!(at_max.verify_fresh(0), Err(TrustError::Expired));
+    let wide = TrustSnapshot::new(vec![entry()], 0, u64::MAX);
+    assert_eq!(wide.verify_fresh(u64::MAX - 1), Ok(()));
+    assert_eq!(wide.verify_fresh(u64::MAX), Err(TrustError::Expired));
+    let epoch = TrustSnapshot::new(vec![entry()], 0, 1);
+    assert_eq!(epoch.verify_fresh(0), Ok(()));
+    assert_eq!(epoch.verify_fresh(1), Err(TrustError::Expired));
+}
+
+#[test]
+fn host_supplied_snapshot_future_and_stale_rejected() {
+    assert!(matches!(
+        Ed25519Trust::from_snapshot(TrustSnapshot::new(vec![entry()], NOW + 1, 3600), NOW),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        Ed25519Trust::from_snapshot(TrustSnapshot::new(vec![entry()], NOW + 3600, 3600), NOW),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        Ed25519Trust::from_snapshot(TrustSnapshot::new(vec![entry()], NOW, 3600), NOW + 3600),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        Ed25519Trust::from_snapshot(TrustSnapshot::new(vec![entry()], NOW, 0), NOW),
+        Err(TrustError::Expired)
+    ));
+}
+
+#[test]
+fn host_supplied_snapshot_valid_installs_enables_and_opens() {
+    let snapshot = TrustSnapshot {
+        entries: vec![entry()],
+        issued_at_unix: NOW,
+        max_age_secs: 3600,
+    };
+    let authority = Ed25519Trust::from_snapshot(snapshot, NOW + 3599).unwrap();
+    assert_eq!(authority.verify(&signed()), Ok(PUBLISHER.to_string()));
+    let trust = authority.package(PACKAGE);
+    let mut registry = registry();
+    registry
+        .install(&trust, "install-host-supplied", package_manifest())
+        .unwrap();
+    registry.enable(&trust, &product()).unwrap();
+    let opened = registry
+        .open(&product(), Surface::Shell, &granted(), Some("acme"))
+        .unwrap();
+    assert_eq!(opened.version, Version::new(1, 4, 0));
+    assert_eq!(opened.route, "/kitchen");
+}
+
+#[test]
+fn snapshot_disposition_wins_over_signature_state() {
+    let unknown = Err(TrustError::UnknownSigner(PUBLISHER.to_string()));
+    let mut unsigned = signed();
+    unsigned.signature = None;
+    assert_eq!(trust(vec![]).verify(&unsigned), unknown);
+    assert_eq!(
+        trust(vec![entry().revoked()]).verify(&unsigned),
+        Err(TrustError::Revoked)
+    );
+    assert_eq!(
+        trust(vec![entry().expires_at(NOW)]).verify(&unsigned),
+        Err(TrustError::Expired)
+    );
+    let mut malformed = signed();
+    malformed.signature = Some("abcd".to_string());
+    assert_eq!(
+        trust(vec![entry().expires_at(NOW)]).verify(&malformed),
+        Err(TrustError::Expired)
+    );
+    assert_eq!(
+        trust(vec![entry().revoked()]).verify(&malformed),
+        Err(TrustError::Revoked)
+    );
+}
+
+#[test]
+fn revoked_wins_over_package_digest_mismatch() {
+    let authority = fresh_trust(vec![entry(), entry().revoked()]);
+    assert_eq!(
+        authority
+            .package(b"example-kitchen-package-v2")
+            .verify(&package_manifest()),
+        Err(TrustError::Revoked)
+    );
+    let mut registry = registry();
+    assert_eq!(
+        registry.install(
+            &authority.package(b"example-kitchen-package-v2"),
+            "install-revoked-digest",
+            package_manifest()
+        ),
+        Err(Error::Trust(TrustError::Revoked))
+    );
+    assert_eq!(registry.staged_version(&product()), None);
+    let live = fresh_trust(vec![entry()]);
+    registry
+        .install(
+            &live.package(PACKAGE),
+            "install-revoked-digest",
+            package_manifest(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.staged_version(&product()),
+        Some(Version::new(1, 4, 0))
     );
 }
 

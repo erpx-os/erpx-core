@@ -264,29 +264,7 @@ pub trait RecruitPort: Send + Sync {
     }
     fn list_applications<'a>(&'a self) -> Fut<'a, ApplicationPage>;
     fn get_application<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Application>>;
-    fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>> {
-        Box::pin(async move {
-            Ok(self
-                .get_application(id)
-                .await?
-                .map(|application| ApplicationDetail {
-                    application,
-                    requisition_id: None,
-                    candidate_email: None,
-                    retention_until: None,
-                    owner_eligible: None,
-                    version: None,
-                    can_write: None,
-                    proposal_status: None,
-                    owners: Vec::new(),
-                    proposal: None,
-                    offer: None,
-                    can_review: None,
-                    actor_id: None,
-                    owner_id: None,
-                }))
-        })
-    }
+    fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>>;
     #[allow(clippy::too_many_arguments)]
     fn change_application<'a>(
         &'a self,
@@ -1550,12 +1528,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApplicationAction, OfferAction, ProposalAction, Recommendation, change_body, detail_full,
-        detail_of, offer_body, offer_change_body, offer_change_receipt_of, offer_create_receipt_of,
-        proposal_body, proposal_change_body, proposal_create_receipt_of,
+        ApplicationAction, OfferAction, ProposalAction, Recommendation, RecruitError, change_body,
+        detail_full, detail_of, offer_body, offer_change_body, offer_change_receipt_of,
+        offer_create_receipt_of, proposal_body, proposal_change_body, proposal_create_receipt_of,
         proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
-        requisition_create_receipt_of,
-        valid_command_key,
+        requisition_create_receipt_of, valid_command_key,
     };
 
     #[test]

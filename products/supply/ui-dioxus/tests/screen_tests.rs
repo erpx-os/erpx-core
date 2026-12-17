@@ -586,3 +586,282 @@ fn http_validation_errors_stay_local() {
     let err = run(port.get_bill("")).expect_err("empty id must fail");
     assert_eq!(err, SupplyError::Invalid("bill id is required".to_owned()));
 }
+
+#[test]
+fn http_get_bill_detail_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3},"lines":[],"receipts":[],"events":[],"accounts":[{"id":"acc1","code":"6000","name":"Freight"}],"canReview":true,"canPrepare":false}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_bill_detail("bill1")).expect("bill detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.bill.id, "bill1");
+    assert_eq!(detail.version, 3);
+    assert!(detail.can_review);
+    assert!(!detail.can_prepare);
+    assert_eq!(detail.accounts.len(), 1);
+    assert_eq!(detail.accounts[0].code, "6000");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills/bill1"
+    );
+}
+
+#[test]
+fn http_get_stock_count_detail_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[{"product_id":"prod1","description":"Chairs","unit":"pcs","snapshot_quantity_milli":10000,"counted_quantity_milli":9000,"snapshot_value_minor":600,"counted_value_minor":540}],"lotLines":[],"history":[],"decisions":[]}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_stock_count_detail("cnt1")).expect("count detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.count.id, "cnt1");
+    assert_eq!(detail.count.version, 2);
+    assert_eq!(detail.currency, "THB");
+    assert_eq!(detail.quality_hold_id, None);
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].counted_quantity_milli, 9000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/cnt1"
+    );
+}
+
+#[test]
+fn http_get_stock_count_save_seed_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB","warehouse_id":"wh1"},"lines":[{"id":"line1","product_id":"prod1","counted_quantity_milli":9000,"unit_cost_minor":60}],"lotLines":[{"count_line_id":"line1","tracking_mode":"lot","source_lot_id":"lot1","lot_code":"LOT-1","counted_quantity_milli":9000,"unit_cost_minor":60}],"history":[],"decisions":[]}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_stock_count_save_seed("cnt1")).expect("save seed");
+    let seed = got.expect("some seed");
+    assert_eq!(seed.warehouse_id, "wh1");
+    assert_eq!(seed.lines.len(), 1);
+    assert_eq!(seed.lines[0].product_id, "prod1");
+    assert_eq!(seed.lines[0].lots.len(), 1);
+    assert_eq!(seed.lines[0].lots[0].lot_code.as_deref(), Some("LOT-1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/cnt1"
+    );
+}
+
+#[test]
+fn http_get_promise_detail_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"order":{"id":"ord1","number":"PO-1","supplier_name":"Acme","state":"open","currency":"THB","due_date":"2027-03-01","version":4},"lines":[{"id":"line1","product_id":"prod1","order_id":"ord1","sku":"SKU-1","description":"Chairs","quantity_milli":10000,"fulfilled_milli":4000,"outstanding_milli":6000,"unconfirmed_milli":1000}],"history":[],"schedule":[],"open":[],"canRecord":true}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_promise_detail("ord1")).expect("promise detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.order.id, "ord1");
+    assert_eq!(detail.order.version, 4);
+    assert!(detail.can_record);
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].outstanding_milli, 6000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-promises/ord1"
+    );
+}
+
+#[test]
+fn http_record_kind_specific_404_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPLIER_BILL_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.get_bill_detail("bill9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"COUNT_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt9")).expect("read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"COUNT_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stock_count_save_seed("cnt9")).expect("read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PURCHASE_ORDER_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.get_promise_detail("ord9")).expect("read"), None);
+}
+
+#[test]
+fn http_record_kind_generic_and_codeless_404_are_errors() {
+    let generic = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+    let port = http(Rec::new(404, generic));
+    assert_eq!(
+        run(port.get_bill_detail("bill9")).expect_err("generic 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, generic));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt9")).expect_err("generic 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, generic));
+    assert_eq!(
+        run(port.get_stock_count_save_seed("cnt9")).expect_err("generic 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, generic));
+    assert_eq!(
+        run(port.get_promise_detail("ord9")).expect_err("generic 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt9")).expect_err("codeless 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    assert_eq!(
+        run(port.get_promise_detail("ord9")).expect_err("codeless 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"RFQ_NOT_FOUND","message":"foreign"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt9")).expect_err("foreign code must fail"),
+        SupplyError::NotFound
+    );
+}
+
+#[test]
+fn http_record_kind_transport_and_server_errors_stay_errors() {
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_bill_detail("bill1")).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_stock_count_save_seed("cnt1")).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_promise_detail("ord1")).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"COUNT_UNAVAILABLE","message":"count workspace down"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("503 must fail"),
+        SupplyError::Unavailable("count workspace down".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_promise_detail("ord1")).expect_err("denied must fail"),
+        SupplyError::Unauthorized
+    );
+}
+
+#[test]
+fn http_record_kind_malformed_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},"lines":[],"receipts":[],"events":[],"accounts":[],"canReview":true,"canPrepare":false}}"#,
+    ));
+    assert!(matches!(
+        run(port.get_bill_detail("bill1")).expect_err("missing version must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500},"lines":[],"lotLines":[],"history":[],"decisions":[]}}"#,
+    ));
+    assert!(matches!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("missing currency must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"order":{"id":"ord1","number":"PO-1","supplier_name":"Acme","state":"open","currency":"THB","due_date":"2027-03-01","version":4},"lines":[],"history":[],"schedule":[],"open":[]}}"#,
+    ));
+    assert!(matches!(
+        run(port.get_promise_detail("ord1")).expect_err("missing canRecord must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB","warehouse_id":"wh1"},"lines":[{"id":"line1","product_id":"prod1","counted_quantity_milli":9000,"unit_cost_minor":60}],"lotLines":[{"count_line_id":"other","tracking_mode":"lot","counted_quantity_milli":1}],"history":[],"decisions":[]}}"#,
+    ));
+    assert_eq!(
+        run(port.get_stock_count_save_seed("cnt1")).expect_err("orphan lot must fail"),
+        SupplyError::Unavailable("malformed stock count save seed".to_owned())
+    );
+}
+
+#[test]
+fn http_record_kind_invalid_id_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_stock_count_detail("bad id")).expect_err("invalid id must fail"),
+        SupplyError::Invalid("Use a current stock count.".to_owned())
+    );
+    assert_eq!(
+        run(port.get_stock_count_save_seed("bad id")).expect_err("invalid id must fail"),
+        SupplyError::Invalid("Use a current stock count.".to_owned())
+    );
+    assert_eq!(
+        run(port.get_promise_detail("")).expect_err("invalid id must fail"),
+        SupplyError::Invalid("Use a current purchase order.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn trait_detail_defaults_do_not_fabricate() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.get_bill_detail("bill1")).expect_err("default must not fabricate"),
+        SupplyError::Unavailable("supplier bill details are not supported by this port".to_owned())
+    );
+    assert_eq!(
+        run(mock.get_stock_count_detail("cnt1")).expect_err("default must not fabricate"),
+        SupplyError::Unavailable("stock count details are not supported by this port".to_owned())
+    );
+    assert_eq!(
+        run(mock.get_stock_count_save_seed("cnt1")).expect_err("default must fail"),
+        SupplyError::Unavailable("stock count save seed is not supported by this port".to_owned())
+    );
+    assert_eq!(
+        run(mock.get_promise_detail("ord1")).expect_err("default must fail"),
+        SupplyError::Unavailable("supplier promises are not supported by this port".to_owned())
+    );
+}

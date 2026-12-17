@@ -210,21 +210,9 @@ pub trait AppsPort: Send + Sync {
     fn list_notices<'a>(&'a self) -> Fut<'a, NoticePage>;
     fn get_notice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Notice>>;
 
-    fn get_published_menu<'a>(&'a self, _menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "published menu discovery is unavailable".into(),
-            ))
-        })
-    }
+    fn get_published_menu<'a>(&'a self, menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>>;
 
-    fn list_published_menus<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "published menu list is unavailable".into(),
-            ))
-        })
-    }
+    fn list_published_menus<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage>;
 
     fn submit_menu<'a>(
         &'a self,
@@ -242,15 +230,9 @@ pub trait AppsPort: Send + Sync {
 
     fn list_post_comments<'a>(
         &'a self,
-        _post_id: &'a str,
-        _cursor: Option<&'a str>,
-    ) -> Fut<'a, CommentPage> {
-        Box::pin(async move {
-            Err(AppsError::Unavailable(
-                "post comments are unavailable".into(),
-            ))
-        })
-    }
+        post_id: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, CommentPage>;
 
     fn publish_comment<'a>(
         &'a self,
@@ -294,10 +276,8 @@ pub trait AppsPort: Send + Sync {
 
     fn list_milestones<'a>(
         &'a self,
-        _tag: Option<&'a str>,
-    ) -> Fut<'a, crate::calendar::CalendarPage> {
-        Box::pin(async move { Err(AppsError::Unavailable("calendar is unavailable".into())) })
-    }
+        tag: Option<&'a str>,
+    ) -> Fut<'a, crate::calendar::CalendarPage>;
 
     fn branch_scoped(&self) -> bool {
         false
@@ -1987,5 +1967,123 @@ mod menu_tests {
             Err(AppsError::Invalid("comment text is required".into()))
         );
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn comments_map_transport_denied_and_server_errors() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::Unavailable("no stub reply".into()))
+        );
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "GET");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1/comments"
+        );
+        drop(logged);
+
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        assert_eq!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::Unauthorized)
+        );
+
+        let missing = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], missing);
+        assert_eq!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::NotFound)
+        );
+
+        let down = Stub::new(vec![reply(
+            503,
+            r#"{"error":{"code":"COLLABORATION_UNAVAILABLE","message":"The Collaboration service is unavailable."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], down);
+        assert_eq!(
+            run(port.list_post_comments("post-1", None)),
+            Err(AppsError::Unavailable(
+                "The Collaboration service is unavailable.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn menu_and_milestone_reads_map_transport_and_server_errors() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.get_published_menu("shift-record")),
+            Err(AppsError::Unavailable("no stub reply".into()))
+        );
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/published"
+        );
+        drop(logged);
+
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![]),
+        );
+        assert_eq!(
+            run(port.list_published_menus(None)),
+            Err(AppsError::Unavailable("no stub reply".into()))
+        );
+
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![]),
+        );
+        assert_eq!(
+            run(port.list_milestones(None)),
+            Err(AppsError::Unavailable("no stub reply".into()))
+        );
+
+        let missing = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], missing);
+        assert_eq!(run(port.list_milestones(None)), Err(AppsError::NotFound));
+
+        let gated = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"No access"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], gated);
+        assert_eq!(
+            run(port.list_milestones(None)),
+            Err(AppsError::Forbidden("No access".into()))
+        );
+
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        assert_eq!(
+            run(port.get_published_menu("shift-record")),
+            Err(AppsError::Unauthorized)
+        );
     }
 }
