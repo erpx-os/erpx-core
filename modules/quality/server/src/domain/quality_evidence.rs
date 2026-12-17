@@ -152,7 +152,7 @@ pub fn validate(query: &InspectionEvidenceQuery) -> Result<(), BusinessError> {
     };
     if !safe_id(&query.company)
         || query.branch.as_deref().is_some_and(|value| !safe_id(value))
-        || query.currency.len() != 3
+        || query.currency.chars().count() != 3
         || !query.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || query.query.chars().count() > MAX_QUERY_CHARS
         || query.query.chars().any(char::is_control)

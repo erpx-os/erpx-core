@@ -101,6 +101,14 @@ pub struct QualityHttpAlertQueueRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct QualityHttpPlanRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+
 pub struct QualityHistoryCursor {
     pub before: Option<i64>,
     pub head: Option<i64>,
@@ -250,6 +258,18 @@ pub trait QualityHttpBackend: Send + Sync {
             ))
         })
     }
+    fn execute_read_plan<'a>(
+        &'a self,
+        _request: QualityHttpPlanRequest<'a>,
+    ) -> QualityHttpFuture<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn execute_lock_plan<'a>(
+        &'a self,
+        _request: QualityHttpPlanRequest<'a>,
+    ) -> QualityHttpFuture<'a, Option<()>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct QualityHttpTarget {
@@ -283,6 +303,14 @@ fn lock_plan_invalid() -> BusinessError {
     BusinessError::invalid("QUALITY_LOCK_PLAN_INVALID", "Review the Quality owner lock plan.")
 }
 
+fn plan_source_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "QUALITY_PLAN_SOURCE_INVALID",
+        "Review the Quality owner plan source.",
+    )
+}
+
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
@@ -312,7 +340,8 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -456,8 +485,8 @@ async fn read_plan(
         Ok(bytes) => bytes,
         Err(_) => return error_response(read_plan_invalid()),
     };
-    let result = (|| {
-        let _target = target(&state, &parts.headers, &slug)?;
+    let result = async {
+        let target = target(&state, &parts.headers, &slug)?;
         if parts.uri.query().is_some_and(|value| !value.is_empty()) {
             return Err(read_plan_invalid());
         }
@@ -465,7 +494,8 @@ async fn read_plan(
         let kind = value
             .get("kind")
             .and_then(Value::as_str)
-            .ok_or_else(read_plan_invalid)?;
+            .ok_or_else(read_plan_invalid)?
+            .to_owned();
         let values = value
             .get("values")
             .and_then(Value::as_array)
@@ -473,13 +503,31 @@ async fn read_plan(
         if values.len() > 64 {
             return Err(read_plan_invalid());
         }
-        let plan = crate::adapters::native_quality_read_sql::plan_statement(kind)
+        let plan = crate::adapters::native_quality_read_sql::plan_statement(&kind)
             .ok_or_else(read_plan_invalid)?;
         if values.len() != plan.bind_count {
             return Err(read_plan_invalid());
         }
+        let values = values.clone();
+        let executed = target
+            .backend
+            .execute_read_plan(QualityHttpPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &parts.headers,
+                kind: &kind,
+                values: &values,
+            })
+            .await?;
+        if let Some(rows) = executed {
+            if rows.len() > 500 || !rows.iter().all(Value::is_object) {
+                return Err(plan_source_invalid());
+            }
+            return Ok(json!({"rows": rows}));
+        }
         Ok(json!({"statements": [{"sql": plan.sql, "values": values}]}))
-    })();
+    }
+    .await;
     match result {
         Ok(data) => bounded(json!({"data": data})),
         Err(error) => error_response(error),
@@ -500,8 +548,8 @@ async fn lock_plan(
         Ok(bytes) => bytes,
         Err(_) => return error_response(lock_plan_invalid()),
     };
-    let result = (|| {
-        let _target = target(&state, &parts.headers, &slug)?;
+    let result = async {
+        let target = target(&state, &parts.headers, &slug)?;
         if parts.uri.query().is_some_and(|value| !value.is_empty()) {
             return Err(lock_plan_invalid());
         }
@@ -509,7 +557,8 @@ async fn lock_plan(
         let kind = value
             .get("kind")
             .and_then(Value::as_str)
-            .ok_or_else(lock_plan_invalid)?;
+            .ok_or_else(lock_plan_invalid)?
+            .to_owned();
         let values = value
             .get("values")
             .and_then(Value::as_array)
@@ -517,10 +566,24 @@ async fn lock_plan(
         if !values.is_empty() {
             return Err(lock_plan_invalid());
         }
-        let sql = crate::adapters::native_quality_lock_sql::lock_plan(kind)
+        let sql = crate::adapters::native_quality_lock_sql::lock_plan(&kind)
             .ok_or_else(lock_plan_invalid)?;
+        let executed = target
+            .backend
+            .execute_lock_plan(QualityHttpPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &parts.headers,
+                kind: &kind,
+                values,
+            })
+            .await?;
+        if executed.is_some() {
+            return Ok(json!({"kind": kind, "executed": true}));
+        }
         Ok(json!({"statements": [{"sql": sql, "values": []}]}))
-    })();
+    }
+    .await;
     match result {
         Ok(data) => bounded(json!({"data": data})),
         Err(error) => error_response(error),
@@ -703,6 +766,189 @@ fn inspection_attachment_ids_count_unicode_scalars() {
         "attachmentIds": ["ก".repeat(201)],
     });
     assert!(parse_inspection(&over_limit, "hold-1", key()).is_err());
+}
+
+#[cfg(test)]
+struct PlanProbe {
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    execute: bool,
+}
+
+#[cfg(test)]
+impl QualityHttpBackend for PlanProbe {
+    fn read<'a>(
+        &'a self,
+        _request: QualityHttpReadRequest<'a>,
+    ) -> QualityHttpFuture<'a, QualityHttpReadReply> {
+        Box::pin(async move { Err(missing()) })
+    }
+    fn cancel<'a>(
+        &'a self,
+        _request: QualityHttpCommandRequest<'a>,
+    ) -> QualityHttpFuture<'a, QualityCancellationReceipt> {
+        Box::pin(async move { Err(missing()) })
+    }
+    fn execute_read_plan<'a>(
+        &'a self,
+        request: QualityHttpPlanRequest<'a>,
+    ) -> QualityHttpFuture<'a, Option<Vec<Value>>> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(format!(
+                "read:{}:{}:{}:{}",
+                request.host,
+                request.holding_slug,
+                request.kind,
+                serde_json::to_string(request.values).unwrap()
+            ));
+            Ok(self
+                .execute
+                .then(|| vec![json!({"id": "hold-1", "version": 2})]))
+        })
+    }
+    fn execute_lock_plan<'a>(
+        &'a self,
+        request: QualityHttpPlanRequest<'a>,
+    ) -> QualityHttpFuture<'a, Option<()>> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(format!(
+                "lock:{}:{}:{}",
+                request.host,
+                request.holding_slug,
+                request.kind
+            ));
+            Ok(self.execute.then_some(()))
+        })
+    }
+}
+
+#[cfg(test)]
+async fn plan_http(
+    addr: std::net::SocketAddr,
+    raw: String,
+) -> (u16, serde_json::Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse().ok())
+        .unwrap();
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[cfg(test)]
+fn plan_target(
+    execute: bool,
+) -> (Router, Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let router = quality_router(vec![QualityHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: Arc::new(PlanProbe {
+            seen: seen.clone(),
+            execute,
+        }),
+    }])
+    .unwrap();
+    (router, seen)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn read_and_lock_plan_routes_execute_with_full_payload() {
+    let (router, seen) = plan_target(true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ =
+            erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+    });
+    let read_body = r#"{"kind":"quality_rd_legacy_attachment_scope","values":["hold-1"]}"#;
+    let read = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{read_body}",
+            read_body.len()
+        ),
+    )
+    .await;
+    assert_eq!(read.0, 200);
+    assert_eq!(read.1["data"]["rows"][0]["id"], "hold-1");
+    assert_eq!(read.1["data"]["rows"][0]["version"], 2);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["read:acme.example.test:acme:quality_rd_legacy_attachment_scope:[\"hold-1\"]"]
+    );
+    let lock_body = r#"{"kind":"quality_lock_supply_obligations","values":[]}"#;
+    let lock = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/lock-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{lock_body}",
+            lock_body.len()
+        ),
+    )
+    .await;
+    assert_eq!(lock.0, 200);
+    assert_eq!(lock.1["data"]["executed"], true);
+    assert_eq!(lock.1["data"]["kind"], "quality_lock_supply_obligations");
+    let missing_target = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/other/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{read_body}",
+            read_body.len()
+        ),
+    )
+    .await;
+    assert_eq!(missing_target.0, 404);
+    let unknown_kind = r#"{"kind":"quality_rd_missing","values":[]}"#;
+    let unknown = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{unknown_kind}",
+            unknown_kind.len()
+        ),
+    )
+    .await;
+    assert_eq!(unknown.0, 422);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let _ = server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn read_plan_route_falls_back_to_statement_when_backend_defers() {
+    let (router, seen) = plan_target(false);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ =
+            erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+    });
+    let body = r#"{"kind":"quality_rd_legacy_attachment_scope","values":["hold-9"]}"#;
+    let response = plan_http(
+        addr,
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert_eq!(response.0, 200);
+    let sql = response.1["data"]["statements"][0]["sql"].as_str().unwrap();
+    assert!(sql.contains("inventory_quality_holds"));
+    assert_eq!(response.1["data"]["statements"][0]["values"][0], "hold-9");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let _ = server.abort();
 }
 
 fn inspection(row: &QualityInspection) -> Value {
@@ -1225,7 +1471,7 @@ pub fn parse_quality_history_query(
         Ok(number)
     };
     let revision = values.get("revision").ok_or_else(invalid)?;
-    if revision.len() != 69
+    if revision.chars().count() != 69
         || !revision.starts_with("qch1:")
         || !revision[5..]
             .bytes()

@@ -828,7 +828,7 @@ pub async fn read_quality_cancellation_history_page(
         || before.is_some_and(|v| safe_signed(v).is_err())
         || expected_head.is_some_and(|v| v < 1 || safe(v).is_err())
         || expected_revision.is_some_and(|v| {
-            v.len() != 69
+            v.chars().count() != 69
                 || !v.starts_with("qch1:")
                 || !v[5..]
                     .bytes()
