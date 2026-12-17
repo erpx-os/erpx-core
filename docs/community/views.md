@@ -14,6 +14,18 @@ never report progress from a view — the engineering source of truth remains
 [`queue.json`](../status/foundation/queue.json), and the five-dimension counts
 live in [progress.md](progress.md).
 
+State at source revision `553be661c898b77fb7499aefaf4a3b6e56b6ac60` on
+branch `codex/erpx-dioxus-foundation`: this document remains procedure
+only. The queue at that revision has no task that records view creation,
+so whether any of the fifteen views exists in the live project is
+unknown from this repository until a maintainer opens the project,
+creates the missing views, verifies each one renders its intended
+items, and records the date and creator in the handoff. Do not treat
+the names below as existing views in the meantime, and do not derive
+any progress count from them. GitHub Pages enablement for the public
+site is separate maintainer work and is likewise unknown from the
+queue at this revision.
+
 ## Before creating any view
 
 1. Sign in as a maintainer with write access to the `erpx-os` organization
@@ -23,11 +35,12 @@ live in [progress.md](progress.md).
    are linked. If the project is missing or has a different title, stop and
    reconcile with the lead instead of creating a replacement under a personal
    account.
-3. Open the project settings and read the live field list first. The project
-   was created with 29 fields, including a seven-state `Status`, `Priority`,
-   `Phase`, `Product`, `Work Type`, `Risk`, `Implementation Status`,
-   `Verification Status`, `Release Readiness`, `Migration Status` and
-   `Stable Task ID`. Use the field and option names exactly as they appear in
+3. Open the project settings and read the live field list first. A prior
+   recording listed 29 fields at creation, including a seven-state
+   `Status`, `Priority`, `Phase`, `Product`, `Work Type`, `Risk`,
+   `Implementation Status`, `Verification Status`, `Release Readiness`,
+   `Migration Status` and `Stable Task ID`; that recording is not live
+   proof, so recheck it against the settings now. Use the field and option names exactly as they appear in
    the live settings when you build filters. If a field or option below does
    not exist, fix the field first through the normal sync loop or stop and
    ask the lead — do not invent a look-alike field in a view.
@@ -66,9 +79,21 @@ Purpose: the whole M00 and P00 to P08 sequence in dependency order.
 
 Purpose: the eighteen P05 product families and their five-step order.
 
+At source revision `553be661c898b77fb7499aefaf4a3b6e56b6ac60` the queue
+carries eighteen P05 families (Apps, Assets, CRM, Customer, Finance,
+IT, Learn, Legal, Manufacturing, People, PMS, POS, Projects, Recruit,
+Sales, Service, Supply, Support), each with a scope task closed and its
+four later steps in `review`. That is a queue statement about product
+steps only; several module servers outside those families also ship
+with focused tests at this revision (see [progress.md](progress.md)),
+and they must not be folded into this view as closed product steps.
+
 1. Add a view named `Roadmap — Product families` with the **Roadmap** layout.
 2. Filter to `Phase` = P05.
-3. Group by `Product`. Each family stays in its own lane; do not merge
+3. Group by `Product`, using the live `Product` option names exactly as
+   they appear in project settings; the family names above are queue
+   names, so confirm the mapping in the UI instead of inventing
+   look-alike options. Each family stays in its own lane; do not merge
    families into one bar, because each family closes only through its own
    scope, standalone, Shell, correctness and release-review steps.
 
