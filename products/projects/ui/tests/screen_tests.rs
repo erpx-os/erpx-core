@@ -4,8 +4,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_projects_product_ui::port::{
-    Fut, HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage, ProjectsError,
-    ProjectsPort, SaveProject, Wbs, save_command_key,
+    DecideCost, Fut, HttpProjectsPort, Milestone, MilestonePage, Project, ProjectPage,
+    ProjectsError, ProjectsPort, SaveProject, Wbs, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
     Pick, day_text, error_line, find_milestone, find_project, first_project_id, milestone_rows,
@@ -940,7 +940,7 @@ fn http_save_post_sends_context_and_idempotency_once() {
 }
 
 const LOG_JSON: &str = r#"{"id":"log-1","project_id":"project-1","user_id":"user-2","work_date":"2026-01-14","minutes":480,"state":"submitted","version":1,"reviewed_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"is_actor":false,"can_review":true}"#;
-const COST_JSON: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"submitted","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
+const COST_JSON: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"draft","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
 
 #[test]
 fn http_list_work_logs_parse_page_and_context() {
@@ -980,6 +980,7 @@ fn http_list_cost_allocations_parse_and_finance_gate() {
     assert_eq!(page.items.len(), 1);
     let found = &page.items[0];
     assert_eq!(found.amount, "150.00");
+    assert_eq!(found.state, "draft");
     assert_eq!(found.currency, "THB");
     assert_eq!(found.journal_number, "JV-7");
     assert!(found.can_review);
@@ -1013,4 +1014,67 @@ fn http_list_cost_allocations_parse_and_finance_gate() {
             "malformed cost allocation row in projects response".to_owned()
         )
     );
+}
+
+#[test]
+fn http_decide_cost_posts_and_reads_receipt() {
+    let input = DecideCost {
+        project_id: "project-1".to_owned(),
+        allocation_id: "alloc-1".to_owned(),
+        action: "reject".to_owned(),
+        expected_version: 1,
+        reason: "  Amount does not match the journal  ".to_owned(),
+        key: "proj-cost-decide-0123456789abcdef0123456789abcdef-v1".to_owned(),
+    };
+    let rec = Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"alloc-1","version":2,"state":"rejected"}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.decide_cost(&input)).expect("decision");
+    assert_eq!(receipt.id, "alloc-1");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(receipt.state, "rejected");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""action":"reject""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(
+        calls[0].0.contains(r#""reason":"Amount does not match the journal""#)
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations/alloc-1/decision"
+    );
+    assert_ctx(&calls[0].2, "co1", Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("proj-cost-decide-0123456789abcdef0123456789abcdef-v1")
+    );
+    let port = http(Rec::posting(
+        200,
+        "{}",
+        200,
+        r#"{"data":{"id":"alloc-1","version":2,"state":"approved"}}"#,
+    ));
+    let err = run(port.decide_cost(&input)).expect_err("wrong state must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable(
+            "malformed cost decision row in projects response".to_owned()
+        )
+    );
+    let rec = Rec::posting(200, "{}", 200, "{}");
+    let port = http(rec.clone());
+    let mut bad = input.clone();
+    bad.reason = " no ".to_owned();
+    let err = run(port.decide_cost(&bad)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }

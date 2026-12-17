@@ -209,6 +209,23 @@ pub struct DecideReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideCost {
+    pub project_id: String,
+    pub allocation_id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideCostReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     Forbidden(String),
@@ -315,6 +332,13 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "work log decision is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn decide_cost<'a>(&'a self, _input: &'a DecideCost) -> Fut<'a, DecideCostReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "cost decision is unavailable".to_owned(),
             ))
         })
     }
@@ -593,7 +617,7 @@ fn work_log_of(row: &Value) -> Result<WorkLog, ProjectsError> {
 
 fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
     let state = req_text(row, "state", "cost allocation")?;
-    if !matches!(state.as_str(), "submitted" | "approved" | "rejected") {
+    if !matches!(state.as_str(), "draft" | "approved" | "rejected") {
         return Err(malformed("cost allocation"));
     }
     let entry_date = req_text(row, "entry_date", "cost allocation")?;
@@ -1261,6 +1285,59 @@ fn decide_receipt_of(
     Ok(DecideReceipt { id, version, state })
 }
 
+pub fn validate_decide_cost(input: &DecideCost) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) || !bare_id(&input.allocation_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the cost allocation and try again.".to_owned(),
+        ));
+    }
+    if decide_next_state(&input.action).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Choose approve or reject.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the cost allocation and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the cost allocations and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn decide_cost_body(input: &DecideCost) -> String {
+    serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn decide_cost_receipt_of(
+    data: &Value,
+    input: &DecideCost,
+) -> Result<DecideCostReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "cost decision")?;
+    let version = req_num(data, "version", "cost decision")?;
+    let state = req_text(data, "state", "cost decision")?;
+    let want_version = input.expected_version.checked_add(1).unwrap_or(-1);
+    let want_state = decide_next_state(&input.action).unwrap_or_default();
+    if id != input.allocation_id || version != want_version || state != want_state {
+        return Err(malformed("cost decision"));
+    }
+    Ok(DecideCostReceipt { id, version, state })
+}
 
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
@@ -1483,6 +1560,20 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.post(&suffix, &decide_work_log_body(input), &input.key)?;
             let data = data_of(&reply.body)?;
             decide_receipt_of(&data, input)
+        })
+    }
+
+    fn decide_cost<'a>(&'a self, input: &'a DecideCost) -> Fut<'a, DecideCostReceipt> {
+        Box::pin(async move {
+            validate_decide_cost(input)?;
+            let suffix = format!(
+                "/{}/cost-allocations/{}/decision",
+                escape(&input.project_id),
+                escape(&input.allocation_id)
+            );
+            let reply = self.post(&suffix, &decide_cost_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            decide_cost_receipt_of(&data, input)
         })
     }
 
@@ -2290,7 +2381,7 @@ mod tests {
     }
 
     const LOG_ROW: &str = r#"{"id":"log-1","project_id":"project-1","user_id":"user-2","work_date":"2026-01-14","minutes":480,"state":"submitted","version":1,"reviewed_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"is_actor":false,"can_review":true}"#;
-    const COST_ROW: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"submitted","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
+    const COST_ROW: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"draft","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
 
     #[test]
     fn list_work_logs_reads_rows_in_wire_order() {
@@ -2360,6 +2451,7 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         let found = &page.items[0];
         assert_eq!(found.amount, "150.00");
+        assert_eq!(found.state, "draft");
         assert_eq!(found.currency, "THB");
         assert_eq!(found.account_code, "5100");
         assert_eq!(found.approved_by, "");
@@ -2387,7 +2479,7 @@ mod tests {
         );
         for body in [
             format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""amount_minor":"15000""#, r#""amount_minor":"soon""#)),
-            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""state":"submitted""#, r#""state":"open""#)),
+            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""state":"draft""#, r#""state":"submitted""#)),
             format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""entry_date":"2026-01-10""#, r#""entry_date":"10/01/2026""#)),
         ] {
             let err = run(http(Rec {
@@ -2601,6 +2693,144 @@ mod tests {
         assert_eq!(
             err,
             ProjectsError::Invalid("Choose approve or reject.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_decide_cost() -> DecideCost {
+        DecideCost {
+            project_id: "project-1".to_owned(),
+            allocation_id: "alloc-1".to_owned(),
+            action: "approve".to_owned(),
+            expected_version: 1,
+            reason: "  Checked against posted journal  ".to_owned(),
+            key: "proj-cost-decide-0123456789abcdef0123456789abcdef-v1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn decide_cost_posts_and_reads_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"alloc-1","version":2,"state":"approved"}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).decide_cost(&sample_decide_cost())).expect("decision");
+        assert_eq!(
+            receipt,
+            DecideCostReceipt {
+                id: "alloc-1".to_owned(),
+                version: 2,
+                state: "approved".to_owned(),
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert!(
+            seen[0].starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/cost-allocations/alloc-1/decision | "
+            ),
+            "{}",
+            seen[0]
+        );
+        for fragment in [
+            r#""action":"approve""#,
+            r#""expectedVersion":1"#,
+            r#""reason":"Checked against posted journal""#,
+            "idempotency-key:proj-cost-decide-0123456789abcdef0123456789abcdef-v1",
+        ] {
+            assert!(seen[0].contains(fragment), "{}", seen[0]);
+        }
+        for body in [
+            r#"{"data":{"id":"alloc-1","version":2,"state":"rejected"}}"#,
+            r#"{"data":{"id":"alloc-2","version":2,"state":"approved"}}"#,
+            r#"{"data":{"id":"alloc-1","version":3,"state":"approved"}}"#,
+            r#"{"data":{"id":"alloc-1","version":2,"state":"draft"}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .decide_cost(&sample_decide_cost()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed cost decision row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"The finance permission is required to approve project costs."}}"#.to_owned(),
+        })
+        .decide_cost(&sample_decide_cost()))
+        .expect_err("denied must fail");
+        assert_eq!(
+            denied,
+            ProjectsError::Forbidden(
+                "The finance permission is required to approve project costs.".to_owned()
+            )
+        );
+        let stale = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"PROJECT_COST_REVIEW_STALE","message":"This allocation changed. Reload and try again."}}"#.to_owned(),
+        })
+        .decide_cost(&sample_decide_cost()))
+        .expect_err("stale must fail");
+        assert_eq!(
+            stale,
+            ProjectsError::Conflict(
+                "This allocation changed. Reload and try again.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn decide_cost_validates_before_any_request() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut bad = sample_decide_cost();
+        bad.reason = " no ".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .decide_cost(&bad))
+        .expect_err("short reason must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
+        );
+        let mut bad = sample_decide_cost();
+        bad.action = "cancel".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .decide_cost(&bad))
+        .expect_err("bad action must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Choose approve or reject.".to_owned())
+        );
+        let mut bad = sample_decide_cost();
+        bad.allocation_id = "a/b".to_owned();
+        let err = run(http(Rec {
+            log: log.clone(),
+            status: 200,
+            body: "{}".to_owned(),
+        })
+        .decide_cost(&bad))
+        .expect_err("path id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Reload the cost allocation and try again.".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
     }

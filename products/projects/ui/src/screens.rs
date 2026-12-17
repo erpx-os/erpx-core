@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CostAllocation, CostAllocationPage, CreateMilestone, DecideWorkLog, MemberPage, Milestone,
-    MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError, ProjectsPort,
+    CostAllocation, CostAllocationPage, CreateMilestone, DecideCost, DecideWorkLog, MemberPage,
+    Milestone, MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError, ProjectsPort,
     ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, Wbs, WorkLog, WorkLogPage,
     js_trim,
 };
@@ -356,6 +356,51 @@ pub fn decide_draft(
         log_id: log.id.clone(),
         action: action.to_owned(),
         expected_version: log.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+pub fn cost_actions(alloc: &CostAllocation) -> Vec<&'static str> {
+    if alloc.can_review && alloc.state == "draft" {
+        vec!["approve", "reject"]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn cost_decide_key(nonce: &str, expected_version: i64) -> String {
+    format!("proj-cost-decide-{nonce}-v{expected_version}")
+}
+
+pub fn cost_decide_draft(
+    project_id: &str,
+    alloc: &CostAllocation,
+    action: &str,
+    reason: &str,
+    key: &str,
+) -> Result<DecideCost, String> {
+    if project_id.is_empty() || alloc.version < 1 {
+        return Err("Reload the cost allocation and try again.".to_owned());
+    }
+    if !cost_actions(alloc).iter().any(|seen| *seen == action) {
+        return Err("Choose an action available for this cost allocation.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the cost allocations and try again.".to_owned());
+    }
+    Ok(DecideCost {
+        project_id: project_id.to_owned(),
+        allocation_id: alloc.id.clone(),
+        action: action.to_owned(),
+        expected_version: alloc.version,
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
@@ -2124,6 +2169,167 @@ fn WorkLogDecide(
 }
 
 #[component]
+fn CostDecidePanel(
+    port: EditorPort,
+    project_id: String,
+    alloc: CostAllocation,
+    on_saved: Callback<()>,
+) -> Element {
+    CostDecide(port.0, project_id, alloc, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn CostDecide(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    alloc: CostAllocation,
+    on_saved: Callback<()>,
+) -> Element {
+    let actions = cost_actions(&alloc);
+    let seed_action = actions
+        .first()
+        .map(|seen| seen.to_string())
+        .unwrap_or_default();
+    let mut action = use_signal(|| seed_action.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<DecideCost>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.decide_cost(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let alloc_id = alloc.id.clone();
+    let alloc_version = alloc.version;
+    let alloc_state = alloc.state.clone();
+    let draft_project = project_id.clone();
+    let draft_alloc = alloc.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Review cost allocation",
+            h3 { class: "proj-h3", "Review cost allocation" }
+            p { class: "proj-muted", "State {alloc_state} · Version {alloc_version} · Only a finance reviewer who did not create this allocation may review a draft allocation. The server re-checks finance permission, version and self-review." }
+            if actions.is_empty() {
+                p { class: "proj-muted", role: "status", "This allocation cannot be reviewed from your access or its current state." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Cost allocation reviewed" }
+                    p { class: "proj-muted", "Allocation {done.id} is now {done.state} (version {done.version}). Reload to review cost allocations." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload cost allocations"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload cost allocations"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if !actions.is_empty() {
+                div { class: "proj-form",
+                    span { class: "proj-label", "Decision" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Cost allocation decisions",
+                        for act in actions.clone() {
+                            button {
+                                key: "{act}",
+                                class: if action_now == act { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if action_now == act { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| action.set(act.to_owned()),
+                                "{decide_label(act)}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "cost-decide-reason-{alloc_id}", "Reason" }
+                    textarea {
+                        id: "cost-decide-reason-{alloc_id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: fields_blocked,
+                        onclick: move |_| {
+                            if intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            match transition_nonce() {
+                                Some(nonce) => {
+                                    let key = cost_decide_key(&nonce, alloc_version);
+                                    match cost_decide_draft(
+                                        &draft_project,
+                                        &draft_alloc,
+                                        &action.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Refresh the page and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if submitting { "Reviewing…" } else { "Review allocation" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn WorkLogRevisePanel(
     port: EditorPort,
     project_id: String,
@@ -2415,7 +2621,17 @@ fn Actuals(
                     }
                     if let Some(id) = &want_cost {
                         match find_cost(page, id) {
-                            Some(alloc) => cost_allocation_detail(alloc),
+                            Some(alloc) => rsx! {
+                                div { key: "cost-{alloc.id}-v{alloc.version}-{alloc.state}",
+                                    {cost_allocation_detail(alloc)}
+                                    CostDecidePanel {
+                                        port: EditorPort(port.clone()),
+                                        project_id: project_id.clone(),
+                                        alloc: alloc.clone(),
+                                        on_saved: reload_actuals,
+                                    }
+                                }
+                            },
                             None => not_found("Cost allocation not found"),
                         }
                     }
@@ -3978,7 +4194,7 @@ mod tests {
             journal_line_id: "line-1".to_owned(),
             amount: amount.to_owned(),
             currency: "THB".to_owned(),
-            state: "submitted".to_owned(),
+            state: "draft".to_owned(),
             version: 1,
             created_by: "user-2".to_owned(),
             approved_by: String::new(),
@@ -4012,7 +4228,7 @@ mod tests {
         };
         let rows = cost_rows(&costs);
         assert_eq!(rows[0].title, "150.00 · THB");
-        assert_eq!(rows[0].sub, "submitted · JV-7 · 2026-01-10");
+        assert_eq!(rows[0].sub, "draft · JV-7 · 2026-01-10");
         assert_eq!(pick_cost(&costs, "alloc-1"), Pick::Show("alloc-1".to_owned()));
         assert_eq!(cost_rows(&CostAllocationPage { items: Vec::new() }).len(), 0);
         let mut bare = alloc("");
@@ -4109,6 +4325,91 @@ mod tests {
             decide_draft("project-1", &own_entry, "approve", "Checked diary", &key)
                 .expect_err("self review"),
             "Choose an action available for this time entry."
+        );
+    }
+
+    #[test]
+    fn cost_review_gate_follows_creator_flag_and_state() {
+        assert_eq!(
+            cost_actions(&alloc("150.00")),
+            vec!["approve", "reject"]
+        );
+        let own = CostAllocation {
+            can_review: false,
+            is_creator: true,
+            ..alloc("150.00")
+        };
+        assert!(cost_actions(&own).is_empty());
+        let decided = CostAllocation {
+            state: "approved".to_owned(),
+            version: 2,
+            ..alloc("150.00")
+        };
+        assert!(cost_actions(&decided).is_empty());
+        let rejected = CostAllocation {
+            state: "rejected".to_owned(),
+            version: 2,
+            ..alloc("150.00")
+        };
+        assert!(cost_actions(&rejected).is_empty());
+    }
+
+    #[test]
+    fn cost_decide_draft_builds_or_rejects_locally() {
+        let key = cost_decide_key("0123456789abcdef0123456789abcdef", 1);
+        let draft_alloc = alloc("150.00");
+        let draft = cost_decide_draft(
+            "project-1",
+            &draft_alloc,
+            "approve",
+            "Checked against posted journal",
+            &key,
+        )
+        .expect("draft");
+        assert_eq!(draft.allocation_id, "alloc-1");
+        assert_eq!(draft.expected_version, 1);
+        assert_eq!(
+            cost_decide_draft(
+                "project-1",
+                &draft_alloc,
+                "cancel",
+                "Checked against posted journal",
+                &key,
+            )
+            .expect_err("bad action"),
+            "Choose an action available for this cost allocation."
+        );
+        assert_eq!(
+            cost_decide_draft("project-1", &draft_alloc, "reject", " no ", &key)
+                .expect_err("short reason"),
+            "Enter a reason of 3 to 2000 characters."
+        );
+        let own = CostAllocation {
+            can_review: false,
+            is_creator: true,
+            ..alloc("150.00")
+        };
+        assert_eq!(
+            cost_decide_draft(
+                "project-1",
+                &own,
+                "approve",
+                "Checked against posted journal",
+                &key,
+            )
+            .expect_err("self review"),
+            "Choose an action available for this cost allocation."
+        );
+        assert_eq!(
+            cost_decide_draft(
+                "",
+                &draft_alloc,
+                "approve",
+                "Checked against posted journal",
+                &key,
+            )
+            .expect_err("missing project"),
+            "Reload the cost allocation and try again."
         );
     }
 }
