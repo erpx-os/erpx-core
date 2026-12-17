@@ -40,6 +40,7 @@ pub enum MenuImpactReason {
     FieldOrderChanged,
     FieldAdded,
     AudienceWidened,
+    AudienceWidenedToUniversal,
     CoreStorageBinding,
     CoreFieldBinding,
     FieldRemoved,
@@ -67,6 +68,7 @@ impl MenuImpactReason {
             Self::FieldOrderChanged => "field-order-changed",
             Self::FieldAdded => "field-added",
             Self::AudienceWidened => "audience-widened",
+            Self::AudienceWidenedToUniversal => "audience-widened-to-universal",
             Self::CoreStorageBinding => "core-storage-binding",
             Self::CoreFieldBinding => "core-field-binding",
             Self::FieldRemoved => "field-removed",
@@ -102,6 +104,7 @@ impl MenuImpactReason {
             | Self::FieldDefaultChanged
             | Self::FieldBindingChanged
             | Self::AudienceNarrowed
+            | Self::AudienceWidenedToUniversal
             | Self::StorageChanged
             | Self::MenuMismatch
             | Self::CompanyMismatch
@@ -328,13 +331,20 @@ pub fn classify_menu_impact(
         }
         let before_audience: BTreeSet<&str> = before.audience.iter().map(String::as_str).collect();
         let after_audience: BTreeSet<&str> = after.audience.iter().map(String::as_str).collect();
-        let added = after_audience.difference(&before_audience).next().is_some();
-        let removed = before_audience.difference(&after_audience).next().is_some();
-        if added {
-            push(&mut reasons, MenuImpactReason::AudienceWidened);
-        }
-        if removed {
+        if before_audience.is_empty() && !after_audience.is_empty() {
             push(&mut reasons, MenuImpactReason::AudienceNarrowed);
+        } else if !before_audience.is_empty() && after_audience.is_empty() {
+            push(&mut reasons, MenuImpactReason::AudienceWidened);
+            push(&mut reasons, MenuImpactReason::AudienceWidenedToUniversal);
+        } else {
+            let added = after_audience.difference(&before_audience).next().is_some();
+            let removed = before_audience.difference(&after_audience).next().is_some();
+            if added {
+                push(&mut reasons, MenuImpactReason::AudienceWidened);
+            }
+            if removed {
+                push(&mut reasons, MenuImpactReason::AudienceNarrowed);
+            }
         }
     }
     let before_names: Vec<&str> = published.fields.iter().map(|field| field.name.as_str()).collect();
@@ -509,13 +519,12 @@ mod tests {
         assert!(assessment
             .impact
             .contains(MenuImpactReason::AudienceWidened));
-        let mut from_empty = draft();
-        from_empty.fields[1].audience = vec!["managers".to_owned()];
-        let assessment = classify(&from_empty);
-        assert_eq!(assessment.impact.level, MenuImpactLevel::Medium);
-        assert!(assessment
+        assert!(!assessment
             .impact
-            .contains(MenuImpactReason::AudienceWidened));
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
     }
 
     #[test]
@@ -671,13 +680,18 @@ mod tests {
 
     #[test]
     fn menu_impact_audience_narrowed_is_unknown() {
-        let mut changed = draft();
-        changed.fields[0].audience = Vec::new();
-        let assessment = classify(&changed);
+        let mut base = published();
+        base.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut subset = draft();
+        subset.fields[0].audience = vec!["managers".to_owned()];
+        let assessment = classify_menu_impact(&base, &subset);
         assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
         assert!(assessment
             .impact
             .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
         let mut swapped = draft();
         swapped.fields[0].audience = vec!["auditors".to_owned()];
         let assessment = classify(&swapped);
@@ -688,6 +702,48 @@ mod tests {
         assert!(assessment
             .impact
             .contains(MenuImpactReason::AudienceNarrowed));
+    }
+
+    #[test]
+    fn menu_impact_universal_to_named_is_unknown_narrowed() {
+        let mut changed = draft();
+        changed.fields[1].audience = vec!["managers".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+    }
+
+    #[test]
+    fn menu_impact_named_to_universal_is_unknown_widened() {
+        let mut changed = draft();
+        changed.fields[0].audience = Vec::new();
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert_eq!(
+            MenuImpactReason::AudienceWidenedToUniversal.as_str(),
+            "audience-widened-to-universal"
+        );
+        assert_eq!(
+            MenuImpactReason::AudienceWidenedToUniversal.level(),
+            MenuImpactLevel::Unknown
+        );
     }
 
     #[test]
@@ -908,5 +964,104 @@ mod tests {
         assert_eq!(found.draft_version, other.draft_version);
         assert_ne!(found.content_hash, other.content_hash);
         assert_ne!(found, other);
+    }
+
+    #[test]
+    fn menu_impact_role_expansion_across_fields_is_unknown() {
+        let mut changed = draft();
+        changed.fields[0].audience = Vec::new();
+        changed.fields[1].audience = vec!["auditors".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment.impact.contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        let mut partial_and_narrowed = draft();
+        partial_and_narrowed.fields[0].audience =
+            vec!["managers".to_owned(), "auditors".to_owned()];
+        partial_and_narrowed.fields[2].audience = vec!["auditors".to_owned()];
+        let assessment = classify(&partial_and_narrowed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment.impact.contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+    }
+
+    #[test]
+    fn menu_impact_audience_reorder_only_is_no_change() {
+        let mut base = published();
+        base.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut reordered = draft();
+        reordered.fields[0].audience = vec!["auditors".to_owned(), "managers".to_owned()];
+        let assessment = classify_menu_impact(&base, &reordered);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Low);
+        assert_eq!(assessment.impact.reasons, vec![MenuImpactReason::NoChange]);
+    }
+
+    #[test]
+    fn menu_impact_named_to_universal_with_cosmetic_change_stays_unknown() {
+        let mut changed = draft();
+        changed.fields[0].label = "Shift note".to_owned();
+        changed.fields[0].audience = Vec::new();
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldLabelChanged));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+    }
+
+    #[test]
+    fn menu_impact_approval_preserves_role_expansion_assessment() {
+        let mut widened = draft();
+        widened.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let found = classify(&widened);
+        let expected = found.clone();
+        let record = found.decide(
+            MenuHumanDecision::PublishApproved,
+            Some("reviewer-1".to_owned()),
+            1,
+        );
+        assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
+        assert_eq!(record.actor_id.as_deref(), Some("reviewer-1"));
+        assert_eq!(record.version_in_use, 1);
+        assert_eq!(record.assessment, expected);
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Medium);
+        let mut universal = draft();
+        universal.fields[0].audience = Vec::new();
+        let found = classify(&universal);
+        let expected = found.clone();
+        let record = found.decide(
+            MenuHumanDecision::PublishApproved,
+            Some("reviewer-1".to_owned()),
+            1,
+        );
+        assert_eq!(record.assessment, expected);
+        assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(record
+            .assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidenedToUniversal));
+        let denied_expected = expected.clone();
+        let denied = expected.decide(
+            MenuHumanDecision::PublishDenied,
+            Some("reviewer-1".to_owned()),
+            1,
+        );
+        assert_eq!(denied.decision, MenuHumanDecision::PublishDenied);
+        assert_eq!(denied.assessment, denied_expected);
     }
 }
