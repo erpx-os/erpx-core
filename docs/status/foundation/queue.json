@@ -681,7 +681,7 @@
     {
       "id": "P05-ASSETS-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-assets.md",
       "resources": [
