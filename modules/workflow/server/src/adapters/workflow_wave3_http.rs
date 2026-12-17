@@ -41,8 +41,18 @@ pub struct WorkflowWave3Request<'a> {
     pub key: &'a str,
 }
 
+pub type WorkflowWave3ExecutePlanFuture<'a> = Pin<
+    Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>,
+>;
+
 pub trait WorkflowWave3Backend: Send + Sync {
     fn statement<'a>(&'a self, request: WorkflowWave3Request<'a>) -> WorkflowWave3Future<'a>;
+    fn execute_plan<'a>(
+        &'a self,
+        _request: WorkflowWave3Request<'a>,
+    ) -> WorkflowWave3ExecutePlanFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// Composition-owned executor that runs the owner statement in Rust on the
@@ -113,7 +123,7 @@ fn unique_header(
 }
 fn valid_origin(value: &str) -> bool {
     value.starts_with("https://")
-        && value.len() <= 512
+        && value.chars().count() <= 512
         && !value
             .bytes()
             .any(|byte| matches!(byte, b' ' | b'<' | b'>' | b'\r' | b'\n'))
@@ -148,20 +158,6 @@ fn error_response(error: BusinessError) -> Response {
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response()
-}
-fn success(statement: WorkflowWave3Statement) -> Response {
-    let mut response =
-        (StatusCode::OK, Json(serde_json::json!({"data": statement}))).into_response();
-    for (name, value) in [
-        (header::CACHE_CONTROL, "private, no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ] {
-        response
-            .headers_mut()
-            .insert(name, header::HeaderValue::from_static(value));
-    }
-    response
 }
 fn success_value(value: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, Json(serde_json::json!({"data": value}))).into_response();
@@ -217,7 +213,7 @@ async fn execute_write(
             .or(state.default_execute.as_ref())
             .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
@@ -244,14 +240,26 @@ async fn browser_write(
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
         )?;
-        target
+        let request = WorkflowWave3Request {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+            now: command.now,
+            key,
+        };
+        if let Some(value) = target.backend.execute_plan(request).await? {
+            return Ok(value);
+        }
+        let statement = target
             .backend
             .statement(WorkflowWave3Request {
                 host: &target.host,
@@ -262,11 +270,12 @@ async fn browser_write(
                 now: command.now,
                 key,
             })
-            .await
+            .await?;
+        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
     }
     .await;
     match result {
-        Ok(statement) => success(statement),
+        Ok(value) => success_value(value),
         Err(error) => error_response(error),
     }
 }
@@ -280,14 +289,26 @@ async fn holding_write(
     let result = async {
         let backend = state.holding_targets.get(&holding_id).ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
         )?;
-        backend
+        let request = WorkflowWave3Request {
+            host: "",
+            holding_slug: &holding_id,
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+            now: command.now,
+            key,
+        };
+        if let Some(value) = backend.execute_plan(request).await? {
+            return Ok(value);
+        }
+        let statement = backend
             .statement(WorkflowWave3Request {
                 host: "",
                 holding_slug: &holding_id,
@@ -297,11 +318,12 @@ async fn holding_write(
                 now: command.now,
                 key,
             })
-            .await
+            .await?;
+        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
     }
     .await;
     match result {
-        Ok(statement) => success(statement),
+        Ok(value) => success_value(value),
         Err(error) => error_response(error),
     }
 }
@@ -319,14 +341,26 @@ async fn company_write(
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
         )?;
-        backend
+        let request = WorkflowWave3Request {
+            host: "",
+            holding_slug: "",
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+            now: command.now,
+            key,
+        };
+        if let Some(value) = backend.execute_plan(request).await? {
+            return Ok(value);
+        }
+        let statement = backend
             .statement(WorkflowWave3Request {
                 host: "",
                 holding_slug: "",
@@ -336,11 +370,12 @@ async fn company_write(
                 now: command.now,
                 key,
             })
-            .await
+            .await?;
+        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
     }
     .await;
     match result {
-        Ok(statement) => success(statement),
+        Ok(value) => success_value(value),
         Err(error) => error_response(error),
     }
 }
@@ -474,6 +509,77 @@ mod tests {
         }
         assert!(decode(br#"{"kind":"wf_command_receipt","values":[],"now":1}"#).is_err());
         assert!(decode(br#"{"kind":"not_a_kind","values":[],"now":1}"#).is_err());
+    }
+
+    struct ExecutingBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        statements: Arc<std::sync::Mutex<usize>>,
+        fail: Arc<std::sync::Mutex<Option<BusinessError>>>,
+    }
+    impl ExecutingBackend {
+        fn new() -> Self {
+            Self {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                statements: Arc::new(std::sync::Mutex::new(0)),
+                fail: Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
+    }
+    impl WorkflowWave3Backend for ExecutingBackend {
+        fn statement<'a>(
+            &'a self,
+            _request: WorkflowWave3Request<'a>,
+        ) -> WorkflowWave3Future<'a> {
+            *self.statements.lock().unwrap() += 1;
+            Box::pin(async move {
+                Ok(WorkflowWave3Statement {
+                    sql: "UPDATE customer_access_bindings SET version=version+1".to_owned(),
+                    values: vec![serde_json::json!(1)],
+                })
+            })
+        }
+        fn execute_plan<'a>(
+            &'a self,
+            request: WorkflowWave3Request<'a>,
+        ) -> WorkflowWave3ExecutePlanFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap(),
+                    request.now,
+                    request.key
+                ));
+                if let Some(error) = self.fail.lock().unwrap().clone() {
+                    return Err(error);
+                }
+                Ok(Some(serde_json::json!({
+                    "rows": [{"id": "record-1", "version": 2}],
+                    "kind": request.kind,
+                })))
+            })
+        }
+    }
+
+    fn executing_browser_state(backend: Arc<ExecutingBackend>) -> Arc<AppState> {
+        Arc::new(AppState {
+            targets: BTreeMap::from([(
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                WorkflowWave3Target {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                    origin: "https://acme.example.test".into(),
+                    backend: backend.clone() as Arc<dyn WorkflowWave3Backend>,
+                },
+            )]),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        })
     }
 
     struct FakeBackend;
@@ -659,6 +765,174 @@ mod tests {
             body_text(response).await,
             (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
         );
+    }
+
+    #[test]
+    fn valid_origin_counts_unicode_scalars() {
+        let at_limit = format!("https://{}", "é".repeat(504));
+        assert_eq!(at_limit.chars().count(), 512);
+        assert!(valid_origin(&at_limit));
+        let over_limit = format!("https://{}", "é".repeat(505));
+        assert!(!valid_origin(&over_limit));
+    }
+
+    #[tokio::test]
+    async fn browser_write_executes_with_full_payload_before_planning() {
+        let backend = Arc::new(ExecutingBackend::new());
+        let state = executing_browser_state(backend.clone());
+        let response = browser_write(
+            State(state.clone()),
+            Path("acme".into()),
+            request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
+        )
+        .await;
+        let (status, body) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["rows"][0]["id"], "record-1");
+        assert_eq!(value["data"]["rows"][0]["version"], 2);
+        assert_eq!(value["data"]["kind"], "wf_command_receipt");
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|wf_command_receipt|[1]|1|workflow-key-0001"]
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+        let response = browser_write(
+            State(state.clone()),
+            Path("unknown".into()),
+            request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+        );
+        let response = browser_write(
+            State(state.clone()),
+            Path("acme".into()),
+            request(Some("https://evil.test"), Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())
+        );
+        let response = browser_write(
+            State(state),
+            Path("acme".into()),
+            request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                r#"{"kind":"not_a_kind","values":[1]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
+        );
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn company_and_holding_writes_execute_with_full_payload() {
+        let backend = Arc::new(ExecutingBackend::new());
+        let company = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn WorkflowWave3Backend>,
+            )]),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        });
+        let response = company_write(
+            State(company),
+            Path("company-1".into()),
+            request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        let (status, body) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["rows"][0]["id"], "record-1");
+        let holding = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                backend.clone() as Arc<dyn WorkflowWave3Backend>,
+            )]),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        });
+        let response = holding_write(
+            State(holding.clone()),
+            Path("holding-1".into()),
+            request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let missing = holding_write(
+            State(holding),
+            Path("unknown-holding".into()),
+            request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(
+            body_text(missing).await,
+            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+        );
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            [
+                "||wf_command_receipt|[1]|1|workflow-key-0001",
+                "|holding-1|wf_command_receipt|[1]|1|workflow-key-0001"
+            ]
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn execute_plan_failure_maps_without_planning_fallback() {
+        let backend = Arc::new(ExecutingBackend::new());
+        *backend.fail.lock().unwrap() = Some(BusinessError::new(
+            FailureKind::Conflict,
+            "WORKFLOW_WAVE3_CONFLICT",
+            "Conflicting Workflow write.",
+        ));
+        let state = executing_browser_state(backend.clone());
+        let response = browser_write(
+            State(state),
+            Path("acme".into()),
+            request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (
+                StatusCode::CONFLICT,
+                r#"{"error":{"code":"WORKFLOW_WAVE3_CONFLICT","message":"Conflicting Workflow write."}}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
     }
 }
 

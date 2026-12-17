@@ -852,7 +852,7 @@ pub fn supported(kind: &str) -> bool {
 
 fn frag_span_ok(span: &str) -> bool {
     !span.trim().is_empty()
-        && span.len() <= 32768
+        && span.chars().count() <= 32768
         && !span.contains(';')
         && !span.contains("--")
         && !span.contains("/*")
@@ -1243,7 +1243,7 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
             selected
         };
         if condition.trim().is_empty()
-            || condition.len() > 32768
+            || condition.chars().count() > 32768
             || condition.contains(';')
             || condition.contains("--")
             || condition.contains("/*")
@@ -1628,6 +1628,22 @@ mod tests {
             plan(WF_NATIVE_COMMAND_ASSERTIONS_3, inexact).is_err(),
             "placeholder-inexact condition must be rejected"
         );
+    }
+
+    #[test]
+    fn assertion_condition_bound_counts_unicode_scalars() {
+        let at_limit = vec![
+            json!("command-1"),
+            json!(1),
+            json!("é".repeat(32768)),
+        ];
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, at_limit).is_ok());
+        let over_limit = vec![
+            json!("command-1"),
+            json!(1),
+            json!("é".repeat(32769)),
+        ];
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTIONS_3, over_limit).is_err());
     }
 
     /// Route-check assertions are closed to the four byte-exact producer

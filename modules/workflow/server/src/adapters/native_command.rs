@@ -140,11 +140,11 @@ pub fn admit(command: &NativeCommand) -> Result<(), BusinessError> {
     }
     if let Some(receipt) = &command.receipt
         && (receipt.operation.is_empty()
-            || receipt.operation.len() > 180
+            || receipt.operation.chars().count() > 180
             || receipt.record_id.is_empty()
-            || receipt.record_id.len() > 200
+            || receipt.record_id.chars().count() > 200
             || !receipt.request_hash.chars().all(|c| c.is_ascii_hexdigit())
-            || receipt.request_hash.len() != 64)
+            || receipt.request_hash.chars().count() != 64)
     {
         return Err(invalid());
     }
@@ -208,7 +208,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -392,7 +392,7 @@ pub async fn execute_native_command(
     now: i64,
 ) -> Result<Value, Error> {
     admit(command).map_err(Error::Business)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "WORKFLOW_NATIVE_COMPANY_REQUIRED",
@@ -538,6 +538,28 @@ mod tests {
             statements: vec![bad],
         };
         assert!(admit(&cmd).is_err());
+    }
+
+    #[test]
+    fn receipt_text_bounds_count_unicode_scalars() {
+        let receipt = |operation: String, record_id: String| NativeCommand {
+            kind: statement().kind,
+            values: statement().values,
+            now: 0,
+            receipt: Some(NativeReceipt {
+                operation,
+                record_id,
+                request_hash: "f".repeat(64),
+                result: json!({}),
+                authority: json!({}),
+                version: 1,
+            }),
+            statements: vec![],
+        };
+        assert!(admit(&receipt("é".repeat(180), "record-1".into())).is_ok());
+        assert!(admit(&receipt("é".repeat(181), "record-1".into())).is_err());
+        assert!(admit(&receipt("flow.assign".into(), "é".repeat(200))).is_ok());
+        assert!(admit(&receipt("flow.assign".into(), "é".repeat(201))).is_err());
     }
 
     #[test]
