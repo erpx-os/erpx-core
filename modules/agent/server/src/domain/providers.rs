@@ -248,6 +248,81 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
     Ok(value.trim_end_matches('/').to_owned())
 }
 
+pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
+    let value = value.trim();
+    if value.len() > 500 || !value.starts_with("http://") {
+        return Err(validation(
+            "AI_URL_INVALID",
+            "Enter the local provider's HTTP loopback base URL.",
+        ));
+    }
+    let rest = &value["http://".len()..];
+    if rest.is_empty()
+        || rest.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains(' ')
+        || rest.contains('\\')
+        || rest.chars().any(char::is_control)
+    {
+        return Err(validation(
+            "AI_URL_INVALID",
+            "Use a loopback HTTP address (127.0.0.1, [::1], or localhost) with an explicit port, without credentials, a query, or a fragment.",
+        ));
+    }
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let valid_port = |port: &str| -> bool {
+        !port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && !(port.len() > 1 && port.starts_with('0'))
+            && port
+                .parse::<u32>()
+                .is_ok_and(|value| (1..=65535).contains(&value))
+    };
+    let authority_ok = if let Some(inner) = authority.strip_prefix('[') {
+        match inner.split_once(']') {
+            Some((host, tail)) => {
+                host.eq_ignore_ascii_case("::1") && tail.strip_prefix(':').is_some_and(valid_port)
+            }
+            None => false,
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => {
+                (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")) && valid_port(port)
+            }
+            None => false,
+        }
+    };
+    if !authority_ok {
+        return Err(validation(
+            "AI_URL_INVALID",
+            "Use a loopback HTTP address (127.0.0.1, [::1], or localhost) with an explicit port, without credentials, a query, or a fragment.",
+        ));
+    }
+    let path = path.trim_end_matches('/');
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+        || path.to_ascii_lowercase().contains("%2e")
+    {
+        return Err(validation(
+            "AI_URL_INVALID",
+            "Use a loopback HTTP address (127.0.0.1, [::1], or localhost) with an explicit port, without credentials, a query, or a fragment.",
+        ));
+    }
+    for suffix in ["chat/completions", "responses", "messages", "models"] {
+        if path == suffix || path.ends_with(&format!("/{suffix}")) {
+            return Err(validation(
+                "AI_BASE_URL_REQUIRED",
+                "Enter the base URL, such as http://127.0.0.1:11434/v1, without /chat/completions or /models.",
+            ));
+        }
+    }
+    Ok(value.trim_end_matches('/').to_owned())
+}
+
 /// The retained model/protocol decision surface. The full model catalogue is a
 /// separate bounded follow-up; this contract accepts any non-empty model for
 /// Custom API and applies the preset's protocol family.
@@ -313,12 +388,35 @@ impl AiConnectionInput {
                 "Use an AI connection name of 2 to 100 characters.",
             ));
         }
+        let provider_preset = match root.get("providerPreset") {
+            None | Some(Value::Null) => ProviderPreset::Custom,
+            Some(Value::String(value)) => ProviderPreset::parse(value).ok_or_else(|| {
+                validation(
+                    "AI_REQUEST_INVALID",
+                    "Choose a supported AI provider preset.",
+                )
+            })?,
+            _ => {
+                return Err(validation(
+                    "AI_REQUEST_INVALID",
+                    "Choose a supported AI provider preset.",
+                ));
+            }
+        };
         let base_url = text(
             root.get("baseUrl"),
             "AI_REQUEST_INVALID",
-            "Enter the provider's HTTPS base URL.",
+            if provider_preset == ProviderPreset::Local {
+                "Enter the local provider's HTTP loopback base URL."
+            } else {
+                "Enter the provider's HTTPS base URL."
+            },
         )?;
-        let base_url = ai_base_url(base_url)?;
+        let base_url = if provider_preset == ProviderPreset::Local {
+            local_base_url(base_url)?
+        } else {
+            ai_base_url(base_url)?
+        };
         let auth_mode = match root.get("authMode") {
             None | Some(Value::Null) => AuthMode::Bearer,
             Some(Value::String(value)) if value == "bearer" => AuthMode::Bearer,
@@ -344,21 +442,6 @@ impl AiConnectionInput {
                 return Err(validation(
                     "AI_REQUEST_INVALID",
                     "Choose whether to remove the stored key.",
-                ));
-            }
-        };
-        let provider_preset = match root.get("providerPreset") {
-            None | Some(Value::Null) => ProviderPreset::Custom,
-            Some(Value::String(value)) => ProviderPreset::parse(value).ok_or_else(|| {
-                validation(
-                    "AI_REQUEST_INVALID",
-                    "Choose a supported AI provider preset.",
-                )
-            })?,
-            _ => {
-                return Err(validation(
-                    "AI_REQUEST_INVALID",
-                    "Choose a supported AI provider preset.",
                 ));
             }
         };
@@ -748,4 +831,157 @@ pub fn revision_unavailable() -> BusinessError {
         "AI_REVISION_UNAVAILABLE",
         "This connection has no usable configuration revision.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn code<T: std::fmt::Debug>(result: Result<T, BusinessError>) -> String {
+        result.unwrap_err().code.to_owned()
+    }
+
+    #[test]
+    fn local_validator_accepts_loopback_literals_with_ports() {
+        for (input, expected) in [
+            ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+            ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+            ("http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1"),
+            ("http://localhost:1234/v1", "http://localhost:1234/v1"),
+            ("http://LOCALHOST:1234/v1", "http://LOCALHOST:1234/v1"),
+            ("http://[::1]:11434", "http://[::1]:11434"),
+            ("http://[::1]:8080/v1/", "http://[::1]:8080/v1"),
+            ("  http://127.0.0.1:11434/v1  ", "http://127.0.0.1:11434/v1"),
+        ] {
+            assert_eq!(local_base_url(input).unwrap(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn local_validator_rejects_non_loopback_and_tricks() {
+        for input in [
+            "https://127.0.0.1:11434/v1",
+            "https://api.example.com/v1",
+            "http://api.example.com:11434/v1",
+            "http://127.0.0.1/v1",
+            "http://localhost/v1",
+            "http://[::1]/v1",
+            "http://0.0.0.0:11434/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://10.0.0.5:11434/v1",
+            "http://172.16.0.5:11434/v1",
+            "http://127.0.0.2:11434/v1",
+            "http://2130706433:11434/v1",
+            "http://[::ffff:127.0.0.1]:11434/v1",
+            "http://user:pass@127.0.0.1:11434/v1",
+            "http://127.0.0.1@evil.example.com:11434/v1",
+            "http://foo.local:11434/v1",
+            "http://localhost.:11434/v1",
+            "http://sub.localhost:11434/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:65536/v1",
+            "http://127.0.0.1:/v1",
+            "http://127.0.0.1:11434/v1?debug=1",
+            "http://127.0.0.1:11434/v1#frag",
+            "http://127.0.0.1:11434/../v1",
+            "http://127.0.0.1:11434/v1/../v2",
+            "http://127.0.0.1:11434/%2e%2e/v1",
+            "http://127.0.0.1:11434\\v1",
+        ] {
+            assert_eq!(code(local_base_url(input)), "AI_URL_INVALID", "{input}");
+        }
+        assert_eq!(
+            code(local_base_url("http://127.0.0.1:11434/v1/chat/completions")),
+            "AI_BASE_URL_REQUIRED"
+        );
+        assert_eq!(
+            code(local_base_url("http://127.0.0.1:11434/models")),
+            "AI_BASE_URL_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn remote_validator_is_unchanged() {
+        assert_eq!(
+            ai_base_url("https://api.example.com/v1").unwrap(),
+            "https://api.example.com/v1"
+        );
+        for input in [
+            "http://api.example.com/v1",
+            "http://127.0.0.1:11434/v1",
+            "https://127.0.0.1:11434/v1",
+            "https://localhost/v1",
+            "https://foo.local/v1",
+        ] {
+            assert_eq!(code(ai_base_url(input)), "AI_URL_INVALID", "{input}");
+        }
+    }
+
+    #[test]
+    fn connection_parse_routes_local_preset_to_loopback_validator() {
+        let local = AiConnectionInput::parse(&json!({
+            "name": "Local LLM",
+            "baseUrl": "http://127.0.0.1:11434/v1",
+            "providerPreset": "local",
+            "textModel": "llama3",
+        }))
+        .unwrap();
+        assert_eq!(local.provider_preset, ProviderPreset::Local);
+        assert_eq!(local.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(local.text_protocol(), AiProtocol::ChatCompletions);
+
+        let localhost = AiConnectionInput::parse(&json!({
+            "name": "Local LLM",
+            "baseUrl": "http://localhost:1234/v1/",
+            "providerPreset": "local",
+            "textModel": "llama3",
+        }))
+        .unwrap();
+        assert_eq!(localhost.base_url, "http://localhost:1234/v1");
+
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Local LLM",
+                "baseUrl": "https://api.example.com/v1",
+                "providerPreset": "local",
+                "textModel": "llama3",
+            }))),
+            "AI_URL_INVALID"
+        );
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Local LLM",
+                "baseUrl": "http://192.168.1.5:11434/v1",
+                "providerPreset": "local",
+                "textModel": "llama3",
+            }))),
+            "AI_URL_INVALID"
+        );
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Local LLM",
+                "baseUrl": "http://127.0.0.1:11434/v1",
+                "providerPreset": "custom",
+                "textModel": "llama3",
+            }))),
+            "AI_URL_INVALID"
+        );
+
+        let remote = AiConnectionInput::parse(&json!({
+            "name": "Remote API",
+            "baseUrl": "https://api.example.com/v1",
+            "textModel": "model-1",
+        }))
+        .unwrap();
+        assert_eq!(remote.provider_preset, ProviderPreset::Custom);
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Remote API",
+                "baseUrl": "http://api.example.com/v1",
+                "textModel": "model-1",
+            }))),
+            "AI_URL_INVALID"
+        );
+    }
 }

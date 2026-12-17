@@ -664,8 +664,7 @@ impl AiProviderFunding {
         match self {
             Self::Erpx => Some(FundingSource::Erpx),
             Self::Byok => Some(FundingSource::Byok),
-            Self::Local => Some(FundingSource::Local),
-            Self::Simulation | Self::Unknown => None,
+            Self::Local | Self::Simulation | Self::Unknown => None,
         }
     }
 }
@@ -688,6 +687,9 @@ pub struct AiProviderSnapshot {
 
 impl AiProviderSnapshot {
     pub fn billable_funding(&self) -> FundingSource {
+        if self.funding_source == AiProviderFunding::Local {
+            return FundingSource::Local;
+        }
         self.funding_source.billable().unwrap_or_else(|| {
             if self.connection_id.is_some() {
                 FundingSource::Byok
@@ -735,6 +737,15 @@ enum EndpointFacts {
         api_key: String,
     },
     Byok {
+        base_url: String,
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        text_protocol: AiProtocol,
+        image_protocol: AiProtocol,
+        text_model: String,
+        image_model: Option<String>,
+    },
+    Local {
         base_url: String,
         auth_mode: AuthMode,
         credential_json: Option<String>,
@@ -947,14 +958,31 @@ async fn resolve_ai_provider_facts(
     };
     let preset = ProviderPreset::parse(&revision_row.try_get::<String, _>("provider_preset")?)
         .unwrap_or(ProviderPreset::Custom);
-    let facts = EndpointFacts::Byok {
-        base_url: revision_row.try_get("base_url")?,
-        auth_mode: parse_auth(&revision_row.try_get::<String, _>("auth_mode")?),
-        credential_json: revision_row.try_get("credential_json")?,
-        text_protocol: parse_protocol(&revision_row.try_get::<String, _>("text_protocol")?),
-        image_protocol: parse_protocol(&revision_row.try_get::<String, _>("image_protocol")?),
-        text_model,
-        image_model,
+    let base_url: String = revision_row.try_get("base_url")?;
+    let auth_mode = parse_auth(&revision_row.try_get::<String, _>("auth_mode")?);
+    let credential_json: Option<String> = revision_row.try_get("credential_json")?;
+    let text_protocol = parse_protocol(&revision_row.try_get::<String, _>("text_protocol")?);
+    let image_protocol = parse_protocol(&revision_row.try_get::<String, _>("image_protocol")?);
+    let facts = if preset == ProviderPreset::Local {
+        EndpointFacts::Local {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
+    } else {
+        EndpointFacts::Byok {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
     };
     Ok((
         AiProviderSnapshot {
@@ -1025,6 +1053,15 @@ fn endpoint_for_facts(
             Ok(endpoint)
         }
         EndpointFacts::Byok {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
+        | EndpointFacts::Local {
             base_url,
             auth_mode,
             credential_json,
@@ -1583,7 +1620,7 @@ mod tests {
         local.funding_source = AiProviderFunding::Local;
         assert_eq!(usage_funding_source(&local), "local");
         assert_eq!(local.billable_funding(), FundingSource::Local);
-        assert_eq!(local.funding_source.billable(), Some(FundingSource::Local));
+        assert_eq!(local.funding_source.billable(), None);
 
         let byok = snapshot(Some("conn"), None);
         assert_eq!(usage_funding_source(&byok), "byok");
@@ -1822,5 +1859,89 @@ mod tests {
         assert_eq!(endpoint.base_url, "simulation://thai-hotel-v1");
         assert_eq!(endpoint.model, THAI_HOTEL_AI_MOCK_MODEL);
         assert_eq!(endpoint.api_key, None);
+    }
+
+    fn local_facts(
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        image_model: Option<String>,
+    ) -> EndpointFacts {
+        EndpointFacts::Local {
+            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+            auth_mode,
+            credential_json,
+            text_protocol: AiProtocol::ChatCompletions,
+            image_protocol: AiProtocol::Responses,
+            text_model: "llama3".to_owned(),
+            image_model,
+        }
+    }
+
+    fn local_snapshot() -> AiProviderSnapshot {
+        AiProviderSnapshot {
+            company_id: "company".to_owned(),
+            connection_id: Some("ai-local".to_owned()),
+            revision: 1,
+            settings_version: 3,
+            model: "llama3".to_owned(),
+            kind: AiProviderKind::Text,
+            funding_source: AiProviderFunding::Local,
+            deployment_digest: None,
+        }
+    }
+
+    #[test]
+    fn local_endpoint_facts_build_the_loopback_endpoint() {
+        let facts = local_facts(AuthMode::None, None, Some("vision-1".to_owned()));
+        let endpoint = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Text,
+            None,
+        )
+        .unwrap();
+        assert_eq!(endpoint.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(endpoint.model, "llama3");
+        assert_eq!(endpoint.protocol, AiProtocol::ChatCompletions);
+        assert_eq!(endpoint.api_key, None);
+
+        let image = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Image,
+            None,
+        )
+        .unwrap();
+        assert_eq!(image.model, "vision-1");
+        assert_eq!(image.protocol, AiProtocol::Responses);
+    }
+
+    #[test]
+    fn local_bearer_endpoint_opens_the_sealed_key() {
+        use crate::adapters::credential::seal_ai_key_random;
+        let keys = ring_keys();
+        let sealed = seal_ai_key_random(&keys, "company", "ai-local", "local-key").unwrap();
+        let facts = local_facts(AuthMode::Bearer, Some(sealed), None);
+        let endpoint = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Text,
+            Some(&keys),
+        )
+        .unwrap();
+        assert_eq!(endpoint.api_key.as_deref(), Some("local-key"));
+        assert!(!format!("{endpoint:?}").contains("local-key"));
+    }
+
+    #[test]
+    fn local_funding_is_non_billable_but_stays_local() {
+        assert_eq!(AiProviderFunding::Local.billable(), None);
+        assert_eq!(AiProviderFunding::Simulation.billable(), None);
+        let snapshot = local_snapshot();
+        assert_eq!(snapshot.billable_funding(), FundingSource::Local);
+        assert_eq!(usage_funding_source(&snapshot), "local");
     }
 }

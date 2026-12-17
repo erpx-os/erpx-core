@@ -16,7 +16,7 @@ pub use crate::application::providers::{
 pub use crate::domain::providers::{
     AiConnection, AiConnectionInput, AiDisableInput, AiDiscoveryInput, AiGeneration, AiProtocol,
     AiRevision, AiSelection, AiSelectionInput, AiVersionInput, AuthMode, DEFAULT_AI_NAME,
-    ImageMode, ProviderPreset, SelectionMode, ai_base_url, connection_not_found,
+    ImageMode, ProviderPreset, SelectionMode, ai_base_url, connection_not_found, local_base_url,
     credential_unavailable, revision_unavailable, supported_model_protocol, transport_unavailable,
     unsupported_model,
 };
