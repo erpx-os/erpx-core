@@ -720,8 +720,20 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if id.is_empty() {
                 return Err(PosError::Invalid("shift id is required".into()));
             }
-            let page = self.list_shifts().await?;
-            Ok(page.items.into_iter().find(|shift| shift.id == id))
+            let suffix = format!("?tab=shifts&shift={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix)? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
+            let mut matching = items.into_iter().filter(|shift| shift.id == id);
+            let shift = matching
+                .next()
+                .ok_or_else(|| PosError::Unavailable("missing shift".to_owned()))?;
+            if matching.next().is_some() {
+                return Err(PosError::Unavailable("duplicate shift".to_owned()));
+            }
+            Ok(Some(shift))
         })
     }
 

@@ -379,22 +379,81 @@ fn http_list_shifts_parse_page() {
 }
 
 #[test]
-fn http_get_shift_selects_from_list() {
+fn http_get_shift_by_id_request_shape() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null}]},"context":{}}"#,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"expected_minor":null,"variance_minor":null}],"cashMovements":[]},"context":{}}"#,
     );
-    let port = http(rec);
+    let port = http(rec.clone());
     let got = run(port.get_shift("sh1")).expect("shift");
+    let shift = got.expect("some shift");
+    assert_eq!(shift.register_name, "Counter 1");
+    assert_eq!(shift.state, "closed");
+    assert_eq!(shift.opening_minor, 10_000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
     assert_eq!(
-        got.map(|shift| shift.register_name),
-        Some("Counter 1".to_owned())
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts&shift=sh1"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh/1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.get_shift("sh/1")).expect("shift");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts&shift=sh%2F1"
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_shift("")).expect_err("empty id must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_shift_malformed_success_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("mismatched shift must fail"),
+        PosError::Unavailable("missing shift".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"shifts":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("empty by-id rows must fail"),
+        PosError::Unavailable("missing shift".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[]},"context":{}}"#,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
     ));
-    assert_eq!(run(port.get_shift("gone")).expect("read"), None);
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("duplicate shifts must fail"),
+        PosError::Unavailable("duplicate shift".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("missing shifts must fail"),
+        PosError::Unavailable("missing shifts list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("id-less shift must fail"),
+        PosError::Unavailable("malformed shift row".to_owned())
+    );
 }
 
 #[test]
@@ -428,10 +487,9 @@ fn http_not_found_detail_is_none() {
     assert_eq!(err, PosError::NotFound);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"Record not found in this workspace."}}"#,
     ));
-    let err = run(port.get_shift("sh9")).expect_err("record 404 must fail");
-    assert_eq!(err, PosError::NotFound);
+    assert_eq!(run(port.get_shift("sh9")).expect("read"), None);
 }
 
 #[test]
