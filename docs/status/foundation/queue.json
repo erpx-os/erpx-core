@@ -276,8 +276,9 @@
     {
       "id": "P07-ENT",
       "title": "Check central commands by app, module, and field, separating Enterprise and Community permissions",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
+      "evidence": "delivery/p07-ent.md",
       "resources": [
         "modules/identity-access/server"
       ]
@@ -1151,8 +1152,14 @@
     {
       "id": "P05-EXIT-NEXT-MAP",
       "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
-      "status": "review",
-      "evidence": "delivery/p05-exit-next.md"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-exit-next.md",
+      "resources": [
+        "docs/status/foundation/inventory/background-candidates.csv",
+        "scripts/docs/foundation-trace.py",
+        "docs/status/foundation/delivery/p05-exit-next.md"
+      ]
     },
     {
       "id": "P05-EXIT-NEXT-RUNTIME",
