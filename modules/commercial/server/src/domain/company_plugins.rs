@@ -87,7 +87,7 @@ fn invalid() -> BusinessError {
 }
 
 fn valid_repo_piece(piece: &str) -> bool {
-    (1..=100).contains(&piece.len())
+    (1..=100).contains(&piece.chars().count())
         && piece.bytes().any(|byte| byte.is_ascii_alphanumeric())
         && piece
             .bytes()
@@ -107,7 +107,7 @@ pub fn github_repository(value: &str) -> Option<String> {
 }
 
 fn fixed_hex(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -125,7 +125,7 @@ fn version(value: &str) -> bool {
 }
 
 fn valid_pin(pin: &PluginPin) -> bool {
-    (1..=60).contains(&pin.id.len())
+    (1..=60).contains(&pin.id.chars().count())
         && pin.id.starts_with(|c: char| c.is_ascii_lowercase())
         && pin
             .id

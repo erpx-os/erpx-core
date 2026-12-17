@@ -158,7 +158,7 @@ fn admission_kind(query: Option<&str>) -> Result<CompanyPackageReadHttpKind, Bus
             "Choose a bounded set of owner capabilities.",
         ));
     };
-    if query.len() > 8192 {
+    if query.chars().count() > 8192 {
         return Err(request_invalid());
     }
     let mut capabilities = Vec::new();
@@ -365,5 +365,27 @@ async fn read(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_query_counts_bounds_in_unicode_scalars() {
+        let pairs: Vec<String> = (0..100)
+            .map(|index| format!("capability={}cap{index}", "ก".repeat(64)))
+            .collect();
+        let within = pairs.join("&");
+        assert!(within.chars().count() <= 8192 && within.len() > 8192);
+        assert!(admission_kind(Some(&within)).is_ok());
+        let over = format!(
+            "{within}&capability={}cap100&capability={}cap101",
+            "ก".repeat(64),
+            "ก".repeat(64)
+        );
+        assert!(over.chars().count() > 8192);
+        assert!(admission_kind(Some(&over)).is_err());
     }
 }

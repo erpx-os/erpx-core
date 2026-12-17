@@ -30,7 +30,7 @@ const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-hold
 
 /// Bounded companies statement, byte-identical in shape to the Organization
 /// owner read (`organization_nodes`, active companies only, label limit).
-pub const SQL_COMPANIES_PG: &str = "SELECT CASE WHEN octet_length(id)<=128 THEN id END id,CASE WHEN octet_length(slug)<=128 THEN slug END slug,CASE WHEN octet_length(display_name)<=8192 THEN display_name END name FROM organization_nodes WHERE kind='company' AND status='active' ORDER BY display_name,id LIMIT 1001";
+pub const SQL_COMPANIES_PG: &str = "SELECT CASE WHEN char_length(id)<=128 THEN id END id,CASE WHEN char_length(slug)<=128 THEN slug END slug,CASE WHEN char_length(display_name)<=8192 THEN display_name END name FROM organization_nodes WHERE kind='company' AND status='active' ORDER BY display_name,id LIMIT 1001";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,7 +272,7 @@ fn packages_query(query: Option<&str>) -> Result<(String, String), BusinessError
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Err(required());
     };
-    if query.len() > 512 {
+    if query.chars().count() > 512 {
         return Err(required());
     }
     let (mut holding, mut company) = (None, None);
@@ -403,6 +403,18 @@ mod tests {
                 overview: Some(serde_json::json!({"companyId": "company-1"})),
             }),
         }
+    }
+
+    #[test]
+    fn companies_sql_counts_bounds_in_unicode_scalars() {
+        for column in ["id", "slug"] {
+            assert!(
+                SQL_COMPANIES_PG.contains(&format!("char_length({column})<=128")),
+                "{column}"
+            );
+        }
+        assert!(SQL_COMPANIES_PG.contains("char_length(display_name)<=8192"));
+        assert!(!SQL_COMPANIES_PG.contains("octet_length"));
     }
 
     #[test]

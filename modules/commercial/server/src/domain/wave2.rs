@@ -68,7 +68,7 @@ impl GrantSaveInput {
         let updated_at = integer(raw, "updatedAt")?;
         let actor_id = text(raw, "actorId", MAX_ID)?;
         let idempotency_key = text(raw, "idempotencyKey", 128)?;
-        if idempotency_key.len() < 16
+        if idempotency_key.chars().count() < 16
             || !idempotency_key
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -76,7 +76,9 @@ impl GrantSaveInput {
             return Err(invalid());
         }
         let request_hash = text(raw, "requestHash", 128)?;
-        if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if request_hash.chars().count() != 64
+            || !request_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(invalid());
         }
         let before_json = match raw.get("beforeJson") {

@@ -43,7 +43,7 @@ pub fn normalize_lifecycle_batch(mut input: GrantBatch) -> Result<GrantBatch, Bu
     if !bounded(&input.company_id, 1, 100)
         || input.changes.is_empty()
         || input.changes.len() > 100
-        || input.expected_revision.len() != 64
+        || input.expected_revision.chars().count() != 64
         || !input
             .expected_revision
             .bytes()
@@ -137,7 +137,7 @@ pub fn normalize_grant_batch(
     input: &GrantBatch,
 ) -> Result<NormalizedGrantBatch, BusinessError> {
     if input.company_id.is_empty()
-        || input.expected_revision.len() != 64
+        || input.expected_revision.chars().count() != 64
         || !input
             .expected_revision
             .bytes()

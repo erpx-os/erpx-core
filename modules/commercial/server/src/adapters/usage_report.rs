@@ -1962,7 +1962,7 @@ fn report_query(
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok((None, None));
     };
-    if query.len() > 256 {
+    if query.chars().count() > 256 {
         return Err(request_invalid());
     }
     for pair in query.split('&') {
@@ -2808,6 +2808,16 @@ mod tests {
         assert_eq!((month.as_deref(), holding.as_deref()), (None, None));
         let (_, holding) = report_query(Some("holdingId"), true).expect("bare holding");
         assert_eq!(holding.as_deref(), None);
+        let wide = format!("holdingId={}", "ก".repeat(200));
+        assert!(wide.chars().count() <= 256 && wide.len() > 256);
+        let (_, holding) = report_query(Some(&wide), true).expect("scalar query bound");
+        assert_eq!(holding.as_deref(), Some("ก".repeat(200).as_str()));
+        let over = format!("holdingId={}&month={}", "ก".repeat(200), "ก".repeat(60));
+        assert!(over.chars().count() > 256);
+        assert_eq!(
+            report_query(Some(&over), true).unwrap_err().code,
+            "USAGE_REPORT_REQUEST_INVALID"
+        );
         for bad in [
             "month=2026-10&month=2026-10",
             "month=2026-10&scope=x",

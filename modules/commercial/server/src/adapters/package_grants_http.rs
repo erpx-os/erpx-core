@@ -514,7 +514,7 @@ fn decode(
                 serde_json::from_value(value).map_err(|_| input_invalid())?;
             if !valid_holding(&request.holding_id)
                 || request.token.is_empty()
-                || request.token.len() > 8192
+                || request.token.chars().count() > 8192
             {
                 return Err(input_invalid());
             }
@@ -553,7 +553,7 @@ fn decode(
                 serde_json::from_value(value).map_err(|_| input_invalid())?;
             if !valid_holding(&request.holding_id)
                 || request.token.is_empty()
-                || request.token.len() > 8192
+                || request.token.chars().count() > 8192
             {
                 return Err(input_invalid());
             }
