@@ -31,14 +31,22 @@ ops/macos/install-local-api.sh --dry-run --lan-listen 192.168.1.50:3443 --lan-da
 
 ops/macos/install-local-api.sh                 # install only, do not load
 ops/macos/install-local-api.sh --load          # install and bootstrap the agent
+ops/macos/install-local-api.sh --verify        # read-only checks of an existing install
+ops/macos/install-local-api.sh --verify --lan-listen 192.168.1.50:3443   # also compare LAN settings
 ops/macos/install-local-api.sh --data-home "$HOME/Library/Application Support/ERPX Local" --listen 127.0.0.1:3320
 ```
+
+`--dry-run` and `--verify` are read-only on any host OS (off macOS they
+print `WARN` lines and change nothing); a real install still requires
+macOS and still aborts inside a dev workspace. See Verification.
 
 Options: `--data-home PATH` (default
 `$HOME/Library/Application Support/ERPX Local`), `--listen ADDR` (loopback
 only, default `127.0.0.1:3320`), `--lan-listen IP:PORT` (private IPv4
 only, opt-in LAN sharing), `--lan-days N` (sharing expiry; requires
-`--lan-listen`), `--binary PATH`, `--load`, `--dry-run`, `--help`.
+`--lan-listen`), `--binary PATH`, `--load`, `--dry-run`, `--verify`
+(read-only; cannot be combined with `--load` or `--dry-run`), `--help`.
+Each option may be given at most once.
 
 ## What it creates
 
@@ -57,10 +65,13 @@ Under the data home (mode `0700`, enforced again by the server at startup):
 - `private.json` (mode `0600`) — the Local document the server reads. It
   carries the same passwords in its database URLs; treat both files as
   secrets and never commit them.
-- `.erpx-local-cluster` — ownership marker. If `127.0.0.1:5432` already
-  accepts connections and this marker (or `pgdata/PG_VERSION`) is absent,
-  the installer aborts instead of sharing a foreign cluster. Do not
-  delete the marker from a live installation.
+- `.erpx-local-cluster` — ownership marker; it is the only ownership
+  proof. If `127.0.0.1:5432` already accepts connections and this marker
+  is absent, the installer aborts instead of sharing a foreign cluster.
+  Existing cluster data (`pgdata/PG_VERSION`) without this marker is
+  likewise refused before anything is changed: `PG_VERSION` alone is
+  not ownership, so an unrelated existing cluster is never adopted or
+  mutated. Do not delete the marker from a live installation.
 - `logs/` — `postgres.log`, `local-api.log`, `local-api.error.log`.
 - `lan.crt` / `lan.key` (key mode `0600`) — only with `--lan-listen`; a
   self-signed certificate with SAN `IP:<lan ip>,DNS:local.erpx.local`.
@@ -68,8 +79,11 @@ Under the data home (mode `0700`, enforced again by the server at startup):
 - `~/Library/LaunchAgents/com.erpx.local-api.plist` — rendered from
   `com.erpx.local-api.plist` in this directory with the binary path,
   config path, log paths, working directory (the data home), and the
-  invoking user/group substituted at install time. It is written but not
-  loaded unless `--load` is given.
+  invoking user/group substituted at install time. It is linted before
+  it is written (`plutil` when present, else python3 plistlib; a parse
+  failure aborts the install) and published by rename from a temporary
+  file in the same directory. It is written but not loaded unless
+  `--load` is given.
 
 ## Holding binding seed
 
@@ -97,6 +111,60 @@ start it again with `pg_ctl -D <data-home>/pgdata -l <data-home>/logs/postgres.l
 before bootstrapping the agent. A future lane should add a supervised
 PostgreSQL plist.
 
+## Verification
+
+Dry-run is the reproducible preview on any host (including a Linux
+container): it prints every planned action, renders the plist
+between `PLIST_BEGIN`/`PLIST_END`, lints the rendered plist when
+python3 is available, and creates or modifies nothing. Off macOS, or with PostgreSQL tools or the server
+binary missing, it prints `DRY-RUN: WARN` lines but still exits 0 —
+treat any `DRY-RUN: WARN` as a failed verification on a provisioned
+Mac. Two consecutive runs differ only in `lanExpiresAt` (derived from
+the current time with `--lan-days`); normalize it before diffing:
+
+```sh
+ops/macos/install-local-api.sh --dry-run --lan-listen 192.168.1.50:3443 --lan-days 30 > /tmp/run1.txt
+ops/macos/install-local-api.sh --dry-run --lan-listen 192.168.1.50:3443 --lan-days 30 > /tmp/run2.txt
+sed 's/lanExpiresAt=[0-9]*/lanExpiresAt=N/' /tmp/run1.txt > /tmp/run1n.txt
+sed 's/lanExpiresAt=[0-9]*/lanExpiresAt=N/' /tmp/run2.txt > /tmp/run2n.txt
+diff /tmp/run1n.txt /tmp/run2n.txt   # expect no output
+grep -c '^DRY-RUN: WARN' /tmp/run1.txt   # expect 0 on a provisioned Mac
+```
+
+`--verify` checks an existing install without changing anything and
+without printing secret values (passwords are shape-checked only):
+
+```sh
+ops/macos/install-local-api.sh --verify
+ops/macos/install-local-api.sh --verify --listen 127.0.0.1:3320 --lan-listen 192.168.1.50:3443
+```
+
+It prints one `OK:`/`FAIL:`/`WARN:` line per check and exits 1 if any
+check failed: data-home existence, symlink state and mode `0700`;
+unrelated top-level entries; cluster marker and `PG_VERSION`;
+`secrets.env` presence, mode `0600`, and both passwords being 64 hex
+chars; `private.json` presence, mode `0600`, `listen` and `dataHome`
+matching the requested values, and both database URLs targeting the
+owned loopback databases; LAN sharing consistency (config fields
+versus `--lan-listen`, cert/key paths, cert/key public-key match, and
+the recomputed SHA-256 fingerprint); the LaunchAgent plist existing,
+linting, containing no unsubstituted template placeholders, and
+referencing the expected config path. Cluster data without the
+marker is a `FAIL` (`PG_VERSION` alone is not ownership). When
+`pgdata/postmaster.pid` exists it also probes the cluster socket
+(`FAIL` if the pid file exists but the socket refuses); with no pid
+file that probe degrades to a `WARN`, so `--verify` of a stopped but
+correctly installed home still passes.
+`WARN` lines never fail the run; `FAIL` lines do. `--verify` cannot be
+combined with `--load` or `--dry-run`.
+
+The install run itself verifies as it goes: both roles must log in
+over TCP with the passwords from `secrets.env`, both databases must
+be owned by their roles, an existing LAN cert/key pair must match
+(public-key comparison) before reuse, and existing `private.json`
+listen/LAN values that differ from the requested ones produce a
+warning instead of a silent no-op.
+
 ## LAN sharing
 
 Off unless `--lan-listen` is given. The installer then writes
@@ -123,8 +191,32 @@ clients reach only the TLS listener. Omit `--lan-days` for no expiry
   cluster data, roles, databases, certificates, and `private.json`
   (printed as `SKIPPED`), and never overwrites `secrets.env` or
   `private.json`. LAN/listen changes therefore need a new data home or a
-  manual config edit. To remove an installation, boot out the agent,
-  stop PostgreSQL with `pg_ctl`, and delete the data home manually.
+  manual config edit; when they differ from the preserved config the
+  installer warns with both values instead of silently keeping the old
+  ones. `secrets.env` and `private.json` are published atomically
+  (temporary file in the data home, then a no-overwrite link), so an
+  interrupted write cannot leave a truncated secret or config behind,
+  and a reused password must be exactly 64 hex chars — the shape this
+  installer generates.
+- Argument and path hardening: every option may appear at most once,
+  option values starting with `-` are refused, the binary path must be
+  absolute, and ports and IPv4 octets with leading zeros are refused
+  (so `03100` cannot bypass the reserved-port list and `10.0.0.01`
+  cannot be misread as octal). The data home is used exactly as given
+  and is never rewritten to its physical path, so `private.json`, the
+  rendered plist, installs, and `--verify` all see the same path; its
+  longest existing ancestor is resolved read-only (`pwd -P`) only to
+  re-check the components, so a symlinked ancestor cannot smuggle in
+  a shared dev cluster path. The data home itself must not be a
+  symlink, must not be the home directory, and must not already
+  contain unrelated top-level entries unless it is already an ERPX
+  Local install. Existing cluster data without the ownership marker
+  is refused before anything is changed. Role passwords are sent
+  to PostgreSQL over stdin, never as a process argument, and both
+  roles' TCP logins plus both database owners are verified before the
+  install proceeds.
+- To remove an installation, boot out the agent, stop PostgreSQL
+  with `pg_ctl`, and delete the data home manually.
 
 ## Troubleshooting
 
@@ -137,3 +229,17 @@ clients reach only the TLS listener. Omit `--lan-days` for no expiry
 - Agent fails to start — check `<data-home>/logs/local-api.error.log` and
   `<data-home>/logs/postgres.log`; the database must be running before
   the agent applies migrations.
+- Installer refuses cluster data without the marker — `pgdata/PG_VERSION`
+  exists but `.erpx-local-cluster` is absent, so ownership is not proven
+  (`PG_VERSION` alone is never ownership). Choose a new `--data-home`, or
+  restore the marker manually only after confirming the cluster really
+  is your ERPX Local cluster.
+- `role ... cannot log in over TCP` or `database ... is owned by ...` —
+  the database-side password or owner drifted from `secrets.env`.
+  Reset the role password from `secrets.env` (`ALTER ROLE`) or fix
+  ownership (`ALTER DATABASE ... OWNER TO ...`), then re-run; run
+  `--verify` to see which checks fail without changing anything.
+- `--verify` prints `FAIL` lines — each names the exact file or value;
+  fix that item (modes are `0700`/`0600`) and re-run `--verify` until
+  it exits 0. `WARN` lines (stopped cluster, missing validator) are
+  non-fatal by design.
