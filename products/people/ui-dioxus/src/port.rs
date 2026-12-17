@@ -376,6 +376,175 @@ pub struct PayslipDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitPlan {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub coverage_type: String,
+    pub currency: String,
+    pub employee_deduction_minor: i64,
+    pub employer_cost_minor: i64,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub required_eligibility_code: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitWindow {
+    pub id: String,
+    pub name: String,
+    pub opens_on: String,
+    pub closes_on: String,
+    pub effective_on: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitDependent {
+    pub id: String,
+    pub person_id: String,
+    pub name: String,
+    pub relationship: String,
+    pub birth_date: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitElection {
+    pub id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    pub employee_name: String,
+    pub plan_version: i64,
+    pub window_id: String,
+    pub window_version: i64,
+    pub coverage_type: String,
+    pub currency: String,
+    pub employee_deduction_minor: i64,
+    pub employer_cost_minor: i64,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitPurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenefitWorkspace {
+    pub actor_id: String,
+    pub can_write: bool,
+    pub can_review: bool,
+    pub can_manage_documents: bool,
+    pub work_context: String,
+    pub plans: Vec<BenefitPlan>,
+    pub windows: Vec<BenefitWindow>,
+    pub dependents: Vec<BenefitDependent>,
+    pub elections: Vec<BenefitElection>,
+    pub purchase: Option<BenefitPurchase>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitDetailElection {
+    pub id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    pub employee_name: String,
+    pub plan_version: i64,
+    pub plan_current_version: i64,
+    pub plan_status: String,
+    pub window_id: String,
+    pub window_version: i64,
+    pub coverage_type: String,
+    pub dependent_ids: Vec<String>,
+    pub currency: String,
+    pub employee_deduction_minor: i64,
+    pub employer_cost_minor: i64,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub status: String,
+    pub created_by: String,
+    pub submitted_by: Option<String>,
+    pub provider_reference: Option<String>,
+    pub acknowledged_by: Option<String>,
+    pub released_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitEvent {
+    pub id: String,
+    pub election_id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitPayrollInput {
+    pub id: String,
+    pub election_id: String,
+    pub person_id: String,
+    pub engagement_id: String,
+    pub currency: String,
+    pub employee_deduction_minor: i64,
+    pub employer_cost_minor: i64,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub source_election_version: i64,
+    pub status: String,
+    pub released_by: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenefitDetail {
+    pub election: BenefitDetailElection,
+    pub history: Vec<BenefitEvent>,
+    pub payroll: Option<BenefitPayrollInput>,
+    pub can_review: bool,
+    pub can_manage_documents: bool,
+    pub is_owner: bool,
+    pub actor_id: String,
+    pub can_write: bool,
+    pub work_context: String,
+    pub purchase: Option<BenefitPurchase>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeopleError {
     Unauthorized,
     NotFound,
@@ -530,6 +699,20 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "benefits workspace is unavailable".into(),
+            ))
+        })
+    }
+    fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "benefit detail is unavailable".into(),
+            ))
+        })
+    }
 }
 
 pub fn valid_date(value: &str) -> bool {
@@ -669,13 +852,32 @@ impl<T: Transport> HttpPeoplePort<T> {
         )
     }
 
+    fn send_headers_with(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
+        let mut out = self.send_headers();
+        out.retain(|(name, _)| {
+            !extra
+                .iter()
+                .any(|(seen, _)| seen.eq_ignore_ascii_case(name))
+        });
+        out.extend(extra.iter().cloned());
+        out
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        self.send_with(suffix, &[])
+    }
+
+    fn send_with(
+        &self,
+        suffix: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(&self.url(suffix), &self.send_headers_with(extra))
             .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -690,6 +892,15 @@ impl<T: Transport> HttpPeoplePort<T> {
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, PeopleError> {
         self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_with(
+        &self,
+        suffix: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, PeopleError> {
+        self.send_with(suffix, extra)
+            .map_err(FetchError::into_error)
     }
 
     fn get_opt(
@@ -1759,6 +1970,372 @@ fn payslip_detail_of(data: &Value, want_id: &str) -> Option<PayslipDetail> {
     })
 }
 
+fn int_of(row: &Value, key: &str) -> Option<i64> {
+    row.get(key)?.as_i64()
+}
+
+fn bool_of(row: &Value, key: &str) -> Option<bool> {
+    row.get(key)?.as_bool()
+}
+
+fn word_of(row: &Value, key: &str) -> Option<String> {
+    let value = req_str(row, key)?;
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn minor_of(row: &Value, key: &str) -> Option<i64> {
+    let value = int_of(row, key)?;
+    if value < 0 { None } else { Some(value) }
+}
+
+fn version_of(row: &Value, key: &str) -> Option<i64> {
+    let value = int_of(row, key)?;
+    if value < 1 { None } else { Some(value) }
+}
+
+fn stamp_of(row: &Value, key: &str) -> Option<i64> {
+    minor_of(row, key)
+}
+
+fn date_of(row: &Value, key: &str) -> Option<String> {
+    let value = req_str(row, key)?;
+    if valid_date(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn currency_ok(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn work_context_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn eff_to_of(row: &Value, key: &str, from: &str) -> Option<Option<String>> {
+    match opt_text_of(row, key)? {
+        None => Some(None),
+        Some(value) if valid_date(&value) && value.as_str() >= from => Some(Some(value)),
+        Some(_) => None,
+    }
+}
+
+fn opt_id_of(row: &Value, key: &str) -> Option<Option<String>> {
+    match opt_text_of(row, key)? {
+        None => Some(None),
+        Some(value) if !value.is_empty() => Some(Some(value)),
+        Some(_) => None,
+    }
+}
+
+fn benefit_plan_of(row: &Value) -> Option<BenefitPlan> {
+    word_of(row, "company_id")?;
+    let effective_from = date_of(row, "effective_from")?;
+    let coverage_type = req_str(row, "coverage_type")?;
+    let currency = req_str(row, "currency")?;
+    let status = req_str(row, "status")?;
+    if !matches!(coverage_type.as_str(), "employee" | "family")
+        || !currency_ok(&currency)
+        || !matches!(status.as_str(), "draft" | "published" | "rejected" | "retired")
+    {
+        return None;
+    }
+    Some(BenefitPlan {
+        id: id_of(row)?,
+        name: word_of(row, "name")?,
+        provider: word_of(row, "provider")?,
+        coverage_type,
+        currency,
+        employee_deduction_minor: minor_of(row, "employee_deduction_minor")?,
+        employer_cost_minor: minor_of(row, "employer_cost_minor")?,
+        effective_from: effective_from.clone(),
+        effective_to: eff_to_of(row, "effective_to", &effective_from)?,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        created_at: stamp_of(row, "created_at")?,
+        updated_at: stamp_of(row, "updated_at")?,
+        required_eligibility_code: opt_text_of(row, "required_eligibility_code")?,
+    })
+}
+
+fn benefit_window_of(row: &Value) -> Option<BenefitWindow> {
+    word_of(row, "company_id")?;
+    let opens_on = date_of(row, "opens_on")?;
+    let closes_on = date_of(row, "closes_on")?;
+    let status = req_str(row, "status")?;
+    if opens_on > closes_on
+        || !matches!(status.as_str(), "draft" | "open" | "closed" | "cancelled")
+    {
+        return None;
+    }
+    Some(BenefitWindow {
+        id: id_of(row)?,
+        name: word_of(row, "name")?,
+        opens_on,
+        closes_on,
+        effective_on: date_of(row, "effective_on")?,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        created_at: stamp_of(row, "created_at")?,
+        updated_at: stamp_of(row, "updated_at")?,
+    })
+}
+
+fn benefit_dependent_of(row: &Value) -> Option<BenefitDependent> {
+    word_of(row, "company_id")?;
+    let status = req_str(row, "status")?;
+    if !matches!(status.as_str(), "pending" | "verified" | "rejected" | "removed") {
+        return None;
+    }
+    Some(BenefitDependent {
+        id: id_of(row)?,
+        person_id: word_of(row, "person_id")?,
+        name: word_of(row, "name")?,
+        relationship: word_of(row, "relationship")?,
+        birth_date: date_of(row, "birth_date")?,
+        status,
+        version: version_of(row, "version")?,
+        created_by: word_of(row, "created_by")?,
+        reviewed_by: opt_id_of(row, "reviewed_by")?,
+        created_at: stamp_of(row, "created_at")?,
+        updated_at: stamp_of(row, "updated_at")?,
+    })
+}
+
+fn benefit_election_of(row: &Value) -> Option<BenefitElection> {
+    word_of(row, "company_id")?;
+    let effective_from = date_of(row, "effective_from")?;
+    let coverage_type = req_str(row, "coverage_type")?;
+    let currency = req_str(row, "currency")?;
+    let status = req_str(row, "status")?;
+    if !matches!(coverage_type.as_str(), "employee" | "family")
+        || !currency_ok(&currency)
+        || !matches!(
+            status.as_str(),
+            "elected" | "submitted" | "acknowledged" | "released" | "cancelled"
+        )
+    {
+        return None;
+    }
+    Some(BenefitElection {
+        id: id_of(row)?,
+        person_id: word_of(row, "person_id")?,
+        engagement_id: word_of(row, "engagement_id")?,
+        plan_id: word_of(row, "plan_id")?,
+        plan_name: word_of(row, "plan_name")?,
+        employee_name: word_of(row, "employee_name")?,
+        plan_version: version_of(row, "plan_version")?,
+        window_id: word_of(row, "window_id")?,
+        window_version: version_of(row, "window_version")?,
+        coverage_type,
+        currency,
+        employee_deduction_minor: minor_of(row, "employee_deduction_minor")?,
+        employer_cost_minor: minor_of(row, "employer_cost_minor")?,
+        effective_from: effective_from.clone(),
+        effective_to: eff_to_of(row, "effective_to", &effective_from)?,
+        status,
+        version: version_of(row, "version")?,
+        created_at: stamp_of(row, "created_at")?,
+        updated_at: stamp_of(row, "updated_at")?,
+    })
+}
+
+fn benefit_purchase_of(row: &Value) -> Option<Option<BenefitPurchase>> {
+    match row.get("purchase") {
+        None | Some(Value::Null) => Some(None),
+        Some(purchase) if purchase.is_object() => {
+            let revision = word_of(purchase, "revision")?;
+            Some(Some(BenefitPurchase {
+                new_work: bool_of(purchase, "newWork")?,
+                settle_existing: bool_of(purchase, "settleExisting")?,
+                history: bool_of(purchase, "history")?,
+                revision,
+            }))
+        }
+        Some(_) => None,
+    }
+}
+
+fn benefit_rows<T>(
+    data: &Value,
+    key: &str,
+    limit: usize,
+    parse: fn(&Value) -> Option<T>,
+) -> Option<Vec<T>> {
+    let rows = data.get(key)?.as_array()?;
+    if rows.len() > limit {
+        return None;
+    }
+    rows.iter().map(parse).collect()
+}
+
+fn benefit_workspace_of(data: &Value) -> Option<BenefitWorkspace> {
+    let work_context = req_str(data, "workContext")?;
+    if !work_context_ok(&work_context) {
+        return None;
+    }
+    Some(BenefitWorkspace {
+        actor_id: word_of(data, "actorId")?,
+        can_write: bool_of(data, "canWrite")?,
+        can_review: bool_of(data, "canReview")?,
+        can_manage_documents: bool_of(data, "canManageDocuments")?,
+        work_context,
+        plans: benefit_rows(data, "plans", 500, benefit_plan_of)?,
+        windows: benefit_rows(data, "windows", 500, benefit_window_of)?,
+        dependents: benefit_rows(data, "dependents", 200, benefit_dependent_of)?,
+        elections: benefit_rows(data, "elections", 1_000, benefit_election_of)?,
+        purchase: benefit_purchase_of(data)?,
+    })
+}
+
+fn benefit_detail_election_of(row: &Value) -> Option<BenefitDetailElection> {
+    word_of(row, "company_id")?;
+    let effective_from = date_of(row, "effective_from")?;
+    let coverage_type = req_str(row, "coverage_type")?;
+    let currency = req_str(row, "currency")?;
+    let status = req_str(row, "status")?;
+    if !matches!(coverage_type.as_str(), "employee" | "family")
+        || !currency_ok(&currency)
+        || !matches!(
+            status.as_str(),
+            "elected" | "submitted" | "acknowledged" | "released" | "cancelled"
+        )
+    {
+        return None;
+    }
+    let mut dependent_ids = Vec::new();
+    for value in row.get("dependent_ids")?.as_array()? {
+        let id = value.as_str()?;
+        if id.is_empty() {
+            return None;
+        }
+        dependent_ids.push(id.to_owned());
+    }
+    Some(BenefitDetailElection {
+        id: id_of(row)?,
+        person_id: word_of(row, "person_id")?,
+        engagement_id: word_of(row, "engagement_id")?,
+        plan_id: word_of(row, "plan_id")?,
+        plan_name: word_of(row, "plan_name")?,
+        employee_name: word_of(row, "employee_name")?,
+        plan_version: version_of(row, "plan_version")?,
+        plan_current_version: version_of(row, "plan_current_version")?,
+        plan_status: word_of(row, "plan_status")?,
+        window_id: word_of(row, "window_id")?,
+        window_version: version_of(row, "window_version")?,
+        coverage_type,
+        dependent_ids,
+        currency,
+        employee_deduction_minor: minor_of(row, "employee_deduction_minor")?,
+        employer_cost_minor: minor_of(row, "employer_cost_minor")?,
+        effective_from: effective_from.clone(),
+        effective_to: eff_to_of(row, "effective_to", &effective_from)?,
+        status,
+        created_by: word_of(row, "created_by")?,
+        submitted_by: opt_id_of(row, "submitted_by")?,
+        provider_reference: opt_text_of(row, "provider_reference")?,
+        acknowledged_by: opt_id_of(row, "acknowledged_by")?,
+        released_by: opt_id_of(row, "released_by")?,
+        version: version_of(row, "version")?,
+        created_at: stamp_of(row, "created_at")?,
+        updated_at: stamp_of(row, "updated_at")?,
+    })
+}
+
+fn benefit_event_of(row: &Value, want_id: &str) -> Option<BenefitEvent> {
+    let election_id = word_of(row, "election_id")?;
+    if election_id != want_id {
+        return None;
+    }
+    Some(BenefitEvent {
+        id: id_of(row)?,
+        election_id,
+        version: version_of(row, "version")?,
+        action: word_of(row, "action")?,
+        actor_id: word_of(row, "actor_id")?,
+        reason: req_str(row, "reason")?,
+        status: word_of(row, "status")?,
+        created_at: stamp_of(row, "created_at")?,
+    })
+}
+
+fn benefit_payroll_of(row: &Value, want_id: &str) -> Option<BenefitPayrollInput> {
+    word_of(row, "company_id")?;
+    let election_id = word_of(row, "election_id")?;
+    if election_id != want_id {
+        return None;
+    }
+    let effective_from = date_of(row, "effective_from")?;
+    let currency = req_str(row, "currency")?;
+    if !currency_ok(&currency) {
+        return None;
+    }
+    Some(BenefitPayrollInput {
+        id: id_of(row)?,
+        election_id,
+        person_id: word_of(row, "person_id")?,
+        engagement_id: word_of(row, "engagement_id")?,
+        currency,
+        employee_deduction_minor: minor_of(row, "employee_deduction_minor")?,
+        employer_cost_minor: minor_of(row, "employer_cost_minor")?,
+        effective_from: effective_from.clone(),
+        effective_to: eff_to_of(row, "effective_to", &effective_from)?,
+        source_election_version: version_of(row, "source_election_version")?,
+        status: word_of(row, "status")?,
+        released_by: opt_id_of(row, "released_by")?,
+        created_at: stamp_of(row, "created_at")?,
+    })
+}
+
+fn benefit_detail_of(data: &Value, want_id: &str) -> Option<BenefitDetail> {
+    let election = benefit_detail_election_of(data.get("election")?)?;
+    if election.id != want_id {
+        return None;
+    }
+    let history_rows = data.get("history")?.as_array()?;
+    if history_rows.len() > 1_000 {
+        return None;
+    }
+    let mut history = Vec::new();
+    for row in history_rows {
+        history.push(benefit_event_of(row, want_id)?);
+    }
+    let payroll = match data.get("payroll") {
+        None | Some(Value::Null) => None,
+        Some(raw) if raw.is_object() => Some(benefit_payroll_of(raw, want_id)?),
+        Some(_) => return None,
+    };
+    let work_context = req_str(data, "workContext")?;
+    if !work_context_ok(&work_context) {
+        return None;
+    }
+    Some(BenefitDetail {
+        election,
+        history,
+        payroll,
+        can_review: bool_of(data, "canReview")?,
+        can_manage_documents: bool_of(data, "canManageDocuments")?,
+        is_owner: bool_of(data, "isOwner")?,
+        actor_id: word_of(data, "actorId")?,
+        can_write: bool_of(data, "canWrite")?,
+        work_context,
+        purchase: benefit_purchase_of(data)?,
+    })
+}
+
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
         Box::pin(async move {
@@ -2293,6 +2870,33 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 ));
             }
             Ok(reply.body)
+        })
+    }
+
+    fn get_benefits<'a>(&'a self, personal: bool) -> Fut<'a, BenefitWorkspace> {
+        Box::pin(async move {
+            let extra: Vec<(String, String)> = if personal {
+                vec![("x-erpx-benefits-personal".to_owned(), "1".to_owned())]
+            } else {
+                Vec::new()
+            };
+            let reply = self.get_with("/benefits", &extra)?;
+            let data = data_of(&reply.body)?;
+            benefit_workspace_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed benefits workspace".into()))
+        })
+    }
+
+    fn get_benefit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, BenefitDetail> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("benefit id is required".into()));
+            }
+            let suffix = format!("/benefits/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            benefit_detail_of(&data, id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed benefit detail".into()))
         })
     }
 }

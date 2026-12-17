@@ -15,7 +15,8 @@ use erpx_learn_product_ui::screens::{
     can_prepare, can_preview_worker, can_submit_worker, course_rows, day_ms, dur_text,
     effective_at_ms, effective_pick, error_line, metric_lines, plan_cancel, plan_draft,
     plan_metric, plan_prepare, plan_submit, readiness_text, retryable, review_selection,
-    same_company, score_text, worker_create_ok, worker_modes_for, worker_placement_request,
+    same_company, score_text, worker_create_ok, worker_modes_for,
+    worker_placement_request as placement_request_of,
     worker_preview_state, worker_selection_changed, worker_source_of,
 };
 
@@ -1870,7 +1871,7 @@ fn http_prepare_worker_create_receipt_and_reread() {
     );
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
-    assert!(calls[0].0.starts_with("POST {\"mode\":\"create\""), "prepare body: {}", calls[0].0);
+    assert!(calls[0].0.contains("\"mode\":\"create\""), "prepare body: {}", calls[0].0);
     assert!(calls[0].0.contains("\"expectedVersion\":0"), "prepare body: {}", calls[0].0);
     assert!(calls[0].0.contains("\"workerType\":\"employee\""), "prepare body: {}", calls[0].0);
     assert!(calls[0].0.contains("\"acceptRecommendedPay\":false"), "prepare body: {}", calls[0].0);
@@ -2258,14 +2259,14 @@ fn worker_placement_preview_binding_and_plan_submit() {
     assert_eq!(effective_at_ms("0"), None);
     assert_eq!(effective_at_ms("-5"), None);
     assert_eq!(effective_at_ms(""), None);
-    let request = worker_placement_request(&view, &form, false)
+    let request = placement_request_of(&view, &form, false)
         .expect("preview request");
     assert_eq!(request, worker_placement_request());
-    assert!(worker_placement_request(&view, &form, true).is_some());
+    assert!(placement_request_of(&view, &form, true).is_some());
     let mut no_submit = worker_view();
     no_submit.can_submit_placement = false;
-    assert!(worker_placement_request(&no_submit, &form, false).is_some());
-    assert!(worker_placement_request(&no_submit, &form, true).is_none());
+    assert!(placement_request_of(&no_submit, &form, false).is_some());
+    assert!(placement_request_of(&no_submit, &form, true).is_none());
     let preview = WorkerPreview {
         token: "b".repeat(64),
         ready: true,

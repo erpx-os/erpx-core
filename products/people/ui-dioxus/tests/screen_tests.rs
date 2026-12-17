@@ -5,18 +5,25 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_people_product_ui::port::{
-    Fut, HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeavePreviewRequest,
+    BenefitDependent, BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
+    BenefitPayrollInput, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut,
+    HttpPeoplePort, LeaveCancel, LeaveCommand, LeaveCreate, LeavePreviewRequest,
     OvertimeCommand, OvertimeDetails, OvertimePreviewRequest, PayslipComponent, PayslipDetail,
     PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
     valid_local_time,
 };
 use erpx_people_product_ui::screens::{
-    OvertimeForm, can_decide_overtime, can_export, can_leave_decide, can_overtime,
-    component_rows, employees_of, error_line, filter_overtime, filter_payslips,
-    leave_decide_actions, money, net_text, overtime_row, overtime_rows, payment_text,
-    payslip_period, payslip_row, payslip_rows, person_rows, plan_leave_decide,
-    plan_overtime_command, plan_overtime_create, retryable, run_range, run_rows, run_title,
-    selected_payslip, statutory_text,
+    OvertimeForm, benefit_action_label, benefit_purchase_allows, benefit_purchase_note,
+    can_benefit_dependent, can_benefit_election, can_benefit_plan, can_benefit_window,
+    can_decide_overtime, can_export, can_leave_decide, can_overtime, component_rows,
+    dependent_actions, dependent_row, dependent_rows, election_actions, election_row,
+    election_rows,
+    election_statuses_of, employees_of, error_line, filter_elections, filter_overtime,
+    filter_payslips, leave_decide_actions, money, net_text, overtime_row, overtime_rows,
+    payment_text, payslip_period, payslip_row, payslip_rows, person_rows, plan_actions,
+    plan_leave_decide, plan_overtime_command, plan_overtime_create, plan_row, plan_rows,
+    retryable, run_range, run_rows, run_title, selected_benefit, selected_payslip,
+    statutory_text, window_actions, window_row, window_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -112,7 +119,153 @@ struct Mock {
     runs: Vec<Run>,
     payslips: Vec<PayslipItem>,
     details: Vec<PayslipDetail>,
+    benefits: BenefitWorkspace,
+    benefit_detail: BenefitDetail,
     fail: Option<PeopleError>,
+}
+
+fn sample_plan(created_by: &str, status: &str) -> BenefitPlan {
+    BenefitPlan {
+        id: "plan-1".to_owned(),
+        name: "Health Plus".to_owned(),
+        provider: "Acme Insurance".to_owned(),
+        coverage_type: "family".to_owned(),
+        currency: "THB".to_owned(),
+        employee_deduction_minor: 50_000,
+        employer_cost_minor: 80_000,
+        effective_from: "2026-01-01".to_owned(),
+        effective_to: None,
+        status: status.to_owned(),
+        version: 2,
+        created_by: created_by.to_owned(),
+        reviewed_by: None,
+        created_at: 1769900000000,
+        updated_at: 1769900000000,
+        required_eligibility_code: None,
+    }
+}
+
+fn sample_window(created_by: &str, status: &str) -> BenefitWindow {
+    BenefitWindow {
+        id: "window-1".to_owned(),
+        name: "2026 enrollment".to_owned(),
+        opens_on: "2026-01-01".to_owned(),
+        closes_on: "2026-01-31".to_owned(),
+        effective_on: "2026-02-01".to_owned(),
+        status: status.to_owned(),
+        version: 1,
+        created_by: created_by.to_owned(),
+        reviewed_by: None,
+        created_at: 1769900000000,
+        updated_at: 1769900000000,
+    }
+}
+
+fn sample_dependent(created_by: &str, status: &str) -> BenefitDependent {
+    BenefitDependent {
+        id: "dependent-1".to_owned(),
+        person_id: "person-1".to_owned(),
+        name: "Ada Junior".to_owned(),
+        relationship: "child".to_owned(),
+        birth_date: "2020-05-01".to_owned(),
+        status: status.to_owned(),
+        version: 1,
+        created_by: created_by.to_owned(),
+        reviewed_by: None,
+        created_at: 1769900000000,
+        updated_at: 1769900000000,
+    }
+}
+
+fn sample_election(status: &str) -> BenefitElection {
+    BenefitElection {
+        id: "election-1".to_owned(),
+        person_id: "person-1".to_owned(),
+        engagement_id: "engagement-1".to_owned(),
+        plan_id: "plan-1".to_owned(),
+        plan_name: "Health Plus".to_owned(),
+        employee_name: "Ada Lovelace".to_owned(),
+        plan_version: 2,
+        window_id: "window-1".to_owned(),
+        window_version: 1,
+        coverage_type: "family".to_owned(),
+        currency: "THB".to_owned(),
+        employee_deduction_minor: 50_000,
+        employer_cost_minor: 80_000,
+        effective_from: "2026-02-01".to_owned(),
+        effective_to: None,
+        status: status.to_owned(),
+        version: 3,
+        created_at: 1769900000000,
+        updated_at: 1769900000000,
+    }
+}
+
+fn sample_benefit_detail(status: &str) -> BenefitDetail {
+    BenefitDetail {
+        election: BenefitDetailElection {
+            id: "election-1".to_owned(),
+            person_id: "person-1".to_owned(),
+            engagement_id: "engagement-1".to_owned(),
+            plan_id: "plan-1".to_owned(),
+            plan_name: "Health Plus".to_owned(),
+            employee_name: "Ada Lovelace".to_owned(),
+            plan_version: 2,
+            plan_current_version: 2,
+            plan_status: "published".to_owned(),
+            window_id: "window-1".to_owned(),
+            window_version: 1,
+            coverage_type: "family".to_owned(),
+            dependent_ids: vec!["dependent-1".to_owned()],
+            currency: "THB".to_owned(),
+            employee_deduction_minor: 50_000,
+            employer_cost_minor: 80_000,
+            effective_from: "2026-02-01".to_owned(),
+            effective_to: None,
+            status: status.to_owned(),
+            created_by: "user-1".to_owned(),
+            submitted_by: None,
+            provider_reference: None,
+            acknowledged_by: None,
+            released_by: None,
+            version: 3,
+            created_at: 1769900000000,
+            updated_at: 1769900000000,
+        },
+        history: vec![BenefitEvent {
+            id: "event-1".to_owned(),
+            election_id: "election-1".to_owned(),
+            version: 1,
+            action: "create".to_owned(),
+            actor_id: "user-1".to_owned(),
+            reason: "Elect coverage".to_owned(),
+            status: "elected".to_owned(),
+            created_at: 1769900000000,
+        }],
+        payroll: None,
+        can_review: true,
+        can_manage_documents: false,
+        is_owner: true,
+        actor_id: "user-1".to_owned(),
+        can_write: true,
+        work_context: "a".repeat(64),
+        purchase: None,
+    }
+}
+
+fn sample_benefits() -> BenefitWorkspace {
+    BenefitWorkspace {
+        actor_id: "user-1".to_owned(),
+        can_write: true,
+        can_review: true,
+        can_manage_documents: false,
+        work_context: "a".repeat(64),
+        plans: vec![sample_plan("user-2", "published")],
+        windows: vec![sample_window("user-2", "open")],
+        dependents: vec![sample_dependent("user-1", "pending")],
+        elections: vec![sample_election("elected"), sample_election("submitted")],
+        purchase: None,
+    }
 }
 
 fn sample_payslip(id: &str, run_id: &str, employee: &str, net: i64) -> PayslipItem {
@@ -202,6 +355,8 @@ impl Mock {
                 sample_payslip("payslip-3", "run-2", "Ada Lovelace", 95_000),
             ],
             details: Vec::new(),
+            benefits: sample_benefits(),
+            benefit_detail: sample_benefit_detail("elected"),
             fail: None,
         }
     }
@@ -321,6 +476,32 @@ impl PeoplePort for Mock {
                         Err(PeopleError::NotFound)
                     }
                 }
+            }
+        })
+    }
+
+    fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+        let found = self.benefits.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_benefit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, BenefitDetail> {
+        let found = if self.benefit_detail.election.id == id {
+            Some(self.benefit_detail.clone())
+        } else {
+            None
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => found.ok_or(PeopleError::NotFound),
             }
         })
     }
@@ -2417,5 +2598,395 @@ fn mock_payslip_list_detail_export_and_gates() {
     let mut item = page.items[0].clone();
     item.employee_name.clear();
     assert_eq!(payslip_row(&item).title, "2026-01-31");
+}
+
+fn benefits_value() -> serde_json::Value {
+    serde_json::json!({
+        "actorId": "user-1",
+        "canWrite": true,
+        "canReview": true,
+        "canManageDocuments": false,
+        "workContext": "a".repeat(64),
+        "plans": [{
+            "id": "plan-1", "company_id": "co1", "name": "Health Plus",
+            "provider": "Acme Insurance", "coverage_type": "family", "currency": "THB",
+            "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+            "effective_from": "2026-01-01", "effective_to": null, "status": "published",
+            "version": 2, "created_by": "user-2", "reviewed_by": null,
+            "created_at": 1769900000000_i64, "updated_at": 1769900000000_i64,
+            "required_eligibility_code": null
+        }],
+        "windows": [{
+            "id": "window-1", "company_id": "co1", "name": "2026 enrollment",
+            "opens_on": "2026-01-01", "closes_on": "2026-01-31", "effective_on": "2026-02-01",
+            "status": "open", "version": 1, "created_by": "user-2", "reviewed_by": null,
+            "created_at": 1769900000000_i64, "updated_at": 1769900000000_i64
+        }],
+        "dependents": [{
+            "id": "dependent-1", "company_id": "co1", "person_id": "person-1",
+            "name": "Ada Junior", "relationship": "child", "birth_date": "2020-05-01",
+            "status": "pending", "version": 1, "created_by": "user-1", "reviewed_by": null,
+            "created_at": 1769900000000_i64, "updated_at": 1769900000000_i64
+        }],
+        "elections": [{
+            "id": "election-1", "company_id": "co1", "person_id": "person-1",
+            "engagement_id": "engagement-1", "plan_id": "plan-1", "plan_name": "Health Plus",
+            "employee_name": "Ada Lovelace", "plan_version": 2, "window_id": "window-1",
+            "window_version": 1, "coverage_type": "family", "currency": "THB",
+            "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+            "effective_from": "2026-02-01", "effective_to": null, "status": "elected",
+            "version": 3, "created_at": 1769900000000_i64, "updated_at": 1769900000000_i64
+        }],
+        "purchase": null
+    })
+}
+
+fn benefits_body() -> String {
+    serde_json::json!({"data": benefits_value(), "context": {}}).to_string()
+}
+
+fn benefit_detail_body(election_id: &str, event_election_id: &str) -> String {
+    serde_json::json!({"data": {
+        "election": {
+            "id": election_id, "company_id": "co1", "person_id": "person-1",
+            "engagement_id": "engagement-1", "plan_id": "plan-1", "plan_name": "Health Plus",
+            "employee_name": "Ada Lovelace", "plan_version": 2, "plan_current_version": 2,
+            "plan_status": "published", "window_id": "window-1", "window_version": 1,
+            "coverage_type": "family", "dependent_ids": ["dependent-1"], "currency": "THB",
+            "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+            "effective_from": "2026-02-01", "effective_to": null, "status": "elected",
+            "created_by": "user-1", "submitted_by": null, "provider_reference": null,
+            "acknowledged_by": null, "released_by": null, "version": 3,
+            "created_at": 1769900000000_i64, "updated_at": 1769900000000_i64
+        },
+        "history": [{
+            "id": "event-1", "election_id": event_election_id, "version": 1,
+            "action": "create", "actor_id": "user-1", "reason": "Elect coverage",
+            "status": "elected", "created_at": 1769900000000_i64
+        }],
+        "payroll": {
+            "id": "payroll-1", "election_id": election_id, "company_id": "co1",
+            "person_id": "person-1", "engagement_id": "engagement-1", "currency": "THB",
+            "employee_deduction_minor": 50000, "employer_cost_minor": 80000,
+            "effective_from": "2026-02-01", "effective_to": null,
+            "source_election_version": 3, "status": "released", "released_by": "user-2",
+            "created_at": 1769900000000_i64
+        },
+        "canReview": true, "canManageDocuments": false, "isOwner": true,
+        "actorId": "user-1", "canWrite": true, "workContext": "a".repeat(64),
+        "purchase": null
+    }, "context": {}}).to_string()
+}
+
+#[test]
+fn http_get_benefits_request_shape_and_personal_header() {
+    let body = benefits_body();
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let found = run(port.get_benefits(false)).expect("workspace");
+    assert_eq!(found.plans.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-benefits-personal"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let _ = run(port.get_benefits(true)).expect("personal workspace");
+    let calls = rec.calls();
+    assert_eq!(header(&calls[0].2, "x-erpx-benefits-personal"), Some("1"));
+}
+
+#[test]
+fn http_get_benefits_parse_workspace_and_purchase() {
+    let mut data = benefits_value();
+    data["purchase"] = serde_json::json!({"newWork": false, "settleExisting": true, "history": true, "revision": "rev-1"});
+    let body = serde_json::json!({"data": data, "context": {}}).to_string();
+    let port = http(Rec::new(200, &body));
+    let found = run(port.get_benefits(false)).expect("workspace");
+    assert_eq!(found.actor_id, "user-1");
+    assert!(found.can_write && found.can_review && !found.can_manage_documents);
+    assert_eq!(found.plans[0].name, "Health Plus");
+    assert_eq!(found.plans[0].effective_to, None);
+    assert_eq!(found.windows[0].status, "open");
+    assert_eq!(found.dependents[0].birth_date, "2020-05-01");
+    assert_eq!(found.elections[0].status, "elected");
+    let controls = found.purchase.expect("purchase");
+    assert!(!controls.new_work && controls.settle_existing && controls.history);
+    assert_eq!(controls.revision, "rev-1");
+    let port = http(Rec::new(200, &benefits_body()));
+    let found = run(port.get_benefits(false)).expect("workspace");
+    assert_eq!(found.purchase, None);
+}
+
+#[test]
+fn http_get_benefits_malformed_is_unavailable() {
+    let mutated = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut data = benefits_value();
+        f(&mut data);
+        serde_json::json!({"data": data, "context": {}}).to_string()
+    };
+    let cases = [
+        mutated(&|v| v["plans"][0]["status"] = serde_json::json!("archived")),
+        mutated(&|v| v["plans"][0]["currency"] = serde_json::json!("thb")),
+        mutated(&|v| v["plans"][0]["version"] = serde_json::json!(0)),
+        mutated(&|v| v["workContext"] = serde_json::json!("short")),
+        mutated(&|v| v["windows"][0]["opens_on"] = serde_json::json!("2026-02-01")),
+        mutated(&|v| v["dependents"][0]["status"] = serde_json::json!("bogus")),
+        mutated(&|v| v["plans"][0]["effective_to"] = serde_json::json!("2025-12-31")),
+        mutated(&|v| {
+            v["purchase"] = serde_json::json!({"newWork": "no", "settleExisting": true, "history": true, "revision": "rev-1"});
+        }),
+        mutated(&|v| v["elections"] = serde_json::json!({"id": "election-1"})),
+        mutated(&|v| v["plans"][0]["employee_deduction_minor"] = serde_json::json!(-1)),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefits(false)).expect_err("malformed workspace"),
+            PeopleError::Unavailable("malformed benefits workspace".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_get_benefit_detail_parse_shape_and_mismatch() {
+    let body = benefit_detail_body("election-1", "election-1");
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let found = run(port.get_benefit_detail("election-1")).expect("detail");
+    assert_eq!(found.election.plan_name, "Health Plus");
+    assert_eq!(found.election.dependent_ids, vec!["dependent-1".to_owned()]);
+    assert_eq!(found.history.len(), 1);
+    assert_eq!(found.history[0].action, "create");
+    let payroll = found.payroll.expect("payroll input");
+    assert_eq!(payroll.status, "released");
+    assert!(found.is_owner && found.can_write && found.can_review);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits/election-1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-benefits-personal"), None);
+    for body in [
+        benefit_detail_body("election-2", "election-2"),
+        benefit_detail_body("election-1", "election-2"),
+    ] {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_benefit_detail("election-1")).expect_err("mismatch"),
+            PeopleError::Unavailable("malformed benefit detail".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_benefits_errors_map_honestly() {
+    let denied = r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#;
+    let port = http(Rec::new(403, denied));
+    assert_eq!(
+        run(port.get_benefits(false)).expect_err("denied"),
+        PeopleError::Unauthorized
+    );
+    let missing = r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#;
+    let port = http(Rec::new(404, missing));
+    assert_eq!(
+        run(port.get_benefit_detail("election-1")).expect_err("missing"),
+        PeopleError::NotFound
+    );
+    let invalid = r#"{"error":{"code":"BENEFITS_WORKSPACE_REQUEST_INVALID","message":"bad query"}}"#;
+    let port = http(Rec::new(422, invalid));
+    assert_eq!(
+        run(port.get_benefits(true)).expect_err("invalid"),
+        PeopleError::Invalid("bad query".to_owned())
+    );
+    let port = http(Rec::down("dial refused"));
+    assert_eq!(
+        run(port.get_benefits(false)).expect_err("down"),
+        PeopleError::Unavailable("dial refused".to_owned())
+    );
+}
+
+#[test]
+fn http_benefit_validation_stays_local() {
+    for id in ["", "bad id!", "a/b"] {
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.get_benefit_detail(id)).expect_err("bad id"),
+            PeopleError::Invalid("benefit id is required".to_owned())
+        );
+        assert!(rec.calls().is_empty());
+    }
+}
+
+#[test]
+fn benefit_rows_and_election_filter() {
+    let found = sample_benefits();
+    let plans = plan_rows(&found);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].title, "Health Plus");
+    assert_eq!(plans[0].sub, "Acme Insurance · family · published · 2026-01-01");
+    assert_eq!(plans[0].amount, "500.00 THB");
+    assert_eq!(plan_row(&found.plans[0]), plans[0]);
+    let windows = window_rows(&found);
+    assert_eq!(windows[0].title, "2026 enrollment");
+    assert_eq!(windows[0].sub, "2026-01-01 · 2026-01-31 · open");
+    assert_eq!(windows[0].amount, "2026-02-01");
+    let dependents = dependent_rows(&found);
+    assert_eq!(dependents[0].title, "Ada Junior");
+    assert_eq!(dependents[0].sub, "child · 2020-05-01 · pending");
+    assert_eq!(dependents[0].amount, "person-1");
+    assert_eq!(dependent_row(&found.dependents[0]), dependents[0]);
+    let elections = election_rows(&found);
+    assert_eq!(elections.len(), 2);
+    assert_eq!(elections[0].amount, "500.00 THB");
+    assert_eq!(election_row(&found.elections[0]), elections[0]);
+    assert_eq!(election_statuses_of(&found), vec!["elected", "submitted"]);
+    assert_eq!(filter_elections(&found, "health", "").len(), 2);
+    assert_eq!(filter_elections(&found, "", "submitted").len(), 1);
+    assert_eq!(filter_elections(&found, "grace", "").len(), 0);
+    assert_eq!(filter_elections(&found, "ELECTION-1", "").len(), 2);
+}
+
+#[test]
+fn benefit_gate_matrix() {
+    let mut found = sample_benefits();
+    let draft_by_other = sample_plan("user-2", "draft");
+    assert!(can_benefit_plan(&found, &draft_by_other, "publish"));
+    assert!(can_benefit_plan(&found, &draft_by_other, "reject"));
+    assert!(!can_benefit_plan(&found, &draft_by_other, "retire"));
+    assert_eq!(plan_actions(&found, &draft_by_other), vec!["publish", "reject"]);
+    let draft_by_actor = sample_plan("user-1", "draft");
+    assert!(!can_benefit_plan(&found, &draft_by_actor, "publish"));
+    assert!(!can_benefit_plan(&found, &draft_by_actor, "reject"));
+    assert!(plan_actions(&found, &draft_by_actor).is_empty());
+    found.can_review = false;
+    assert!(!can_benefit_plan(&found, &draft_by_other, "publish"));
+    found.can_review = true;
+    found.purchase = Some(BenefitPurchase {
+        new_work: false,
+        settle_existing: true,
+        history: true,
+        revision: "rev-1".to_owned(),
+    });
+    assert!(!can_benefit_plan(&found, &draft_by_other, "publish"));
+    let published = sample_plan("user-2", "published");
+    assert!(can_benefit_plan(&found, &published, "retire"));
+    found.purchase = Some(BenefitPurchase {
+        new_work: false,
+        settle_existing: false,
+        history: true,
+        revision: "rev-1".to_owned(),
+    });
+    assert!(!can_benefit_plan(&found, &published, "retire"));
+    assert!(!benefit_purchase_allows(found.purchase.as_ref(), false));
+    assert!(benefit_purchase_allows(None, true));
+    assert!(benefit_purchase_note(found.purchase.as_ref())
+        .expect("note")
+        .contains("read only"));
+    assert_eq!(benefit_purchase_note(None), None);
+    let draft_window = sample_window("user-2", "draft");
+    assert!(!can_benefit_window(&found, &draft_window, "open"));
+    let open_found = sample_benefits();
+    assert!(can_benefit_window(&open_found, &draft_window, "open"));
+    assert!(!can_benefit_window(&open_found, &draft_window, "close"));
+    let own_window = sample_window("user-1", "draft");
+    assert!(!can_benefit_window(&open_found, &own_window, "open"));
+    assert!(can_benefit_window(&open_found, &own_window, "cancel"));
+    let open_window = sample_window("user-2", "open");
+    assert_eq!(window_actions(&open_found, &open_window), vec!["close"]);
+    let pending_own = sample_dependent("user-1", "pending");
+    assert!(!can_benefit_dependent(&open_found, &pending_own, "verify"));
+    assert!(can_benefit_dependent(&open_found, &pending_own, "reject"));
+    let verified = sample_dependent("user-1", "verified");
+    assert_eq!(dependent_actions(&open_found, &verified), vec!["remove"]);
+    assert!(!can_benefit_dependent(&open_found, &verified, "verify"));
+    assert_eq!(benefit_action_label("acknowledge"), "Record provider acknowledgement");
+    assert_eq!(benefit_action_label("release"), "Release payroll input");
+    assert_eq!(benefit_action_label("bogus"), "Action");
+}
+
+#[test]
+fn benefit_election_gate_matrix() {
+    let mut detail = sample_benefit_detail("elected");
+    assert!(can_benefit_election(&detail, "submit"));
+    assert!(can_benefit_election(&detail, "cancel"));
+    assert!(!can_benefit_election(&detail, "acknowledge"));
+    assert!(!can_benefit_election(&detail, "release"));
+    assert_eq!(election_actions(&detail), vec!["submit", "cancel"]);
+    detail.is_owner = false;
+    assert!(!can_benefit_election(&detail, "submit"));
+    assert!(can_benefit_election(&detail, "cancel"));
+    detail.is_owner = true;
+    detail.can_review = false;
+    assert!(!can_benefit_election(&detail, "cancel"));
+    assert!(can_benefit_election(&detail, "submit"));
+    let mut submitted = sample_benefit_detail("submitted");
+    assert!(can_benefit_election(&submitted, "acknowledge"));
+    submitted.can_review = false;
+    assert!(!can_benefit_election(&submitted, "acknowledge"));
+    let mut acked = sample_benefit_detail("acknowledged");
+    acked.election.acknowledged_by = Some("user-1".to_owned());
+    assert!(!can_benefit_election(&acked, "release"));
+    acked.election.acknowledged_by = Some("user-2".to_owned());
+    assert!(can_benefit_election(&acked, "release"));
+    assert_eq!(election_actions(&acked), vec!["release"]);
+    let mut blocked = sample_benefit_detail("elected");
+    blocked.purchase = Some(BenefitPurchase {
+        new_work: true,
+        settle_existing: false,
+        history: true,
+        revision: "rev-1".to_owned(),
+    });
+    assert!(!can_benefit_election(&blocked, "submit"));
+    assert!(!can_benefit_election(&blocked, "bogus"));
+    blocked.can_write = false;
+    assert!(!can_benefit_election(&blocked, "submit"));
+}
+
+#[test]
+fn mock_benefits_workspace_detail_and_gates() {
+    let mock = Mock::sample();
+    let found = run(mock.get_benefits(true)).expect("workspace");
+    assert_eq!(found.plans.len(), 1);
+    assert_eq!(found.elections.len(), 2);
+    assert_eq!(window_row(&found.windows[0]).title, "2026 enrollment");
+    let detail = run(mock.get_benefit_detail("election-1")).expect("detail");
+    assert!(selected_benefit(&detail, "election-1"));
+    assert!(!selected_benefit(&detail, "election-2"));
+    assert_eq!(election_actions(&detail), vec!["submit", "cancel"]);
+    assert_eq!(
+        run(mock.get_benefit_detail("gone")).expect_err("missing detail"),
+        PeopleError::NotFound
+    );
+    let mut failing = Mock::sample();
+    failing.fail = Some(PeopleError::Unauthorized);
+    assert_eq!(
+        run(failing.get_benefits(false)).expect_err("denied workspace"),
+        PeopleError::Unauthorized
+    );
+    let mut with_payroll = sample_benefit_detail("acknowledged");
+    with_payroll.election.acknowledged_by = Some("user-2".to_owned());
+    with_payroll.payroll = Some(BenefitPayrollInput {
+        id: "payroll-1".to_owned(),
+        election_id: "election-1".to_owned(),
+        person_id: "person-1".to_owned(),
+        engagement_id: "engagement-1".to_owned(),
+        currency: "THB".to_owned(),
+        employee_deduction_minor: 50_000,
+        employer_cost_minor: 80_000,
+        effective_from: "2026-02-01".to_owned(),
+        effective_to: None,
+        source_election_version: 3,
+        status: "released".to_owned(),
+        released_by: Some("user-2".to_owned()),
+        created_at: 1769900000000,
+    });
+    assert_eq!(with_payroll.payroll.expect("payroll").status, "released");
 }
 

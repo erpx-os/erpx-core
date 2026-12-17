@@ -3,11 +3,13 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    LEAVE_DECIDE_ACTIONS, LeaveCancel, LeaveCommand, LeaveCreate, LeaveDetail, LeaveItem,
-    LeavePreview, LeavePreviewRequest, LeaveSummary, OvertimeCommand, OvertimeDetails,
-    OvertimeItem, OvertimePage, OvertimePreview, OvertimePreviewRequest, PayslipDetail,
-    PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, PersonProfile,
-    ProfileFields, Run, RunPage, date_span, key_ok, segment_ok, valid_date, valid_local_time,
+    BenefitDependent, BenefitDetail, BenefitElection, BenefitPlan, BenefitPurchase,
+    BenefitWindow, BenefitWorkspace, LEAVE_DECIDE_ACTIONS, LeaveCancel, LeaveCommand,
+    LeaveCreate, LeaveDetail, LeaveItem, LeavePreview, LeavePreviewRequest, LeaveSummary,
+    OvertimeCommand, OvertimeDetails, OvertimeItem, OvertimePage, OvertimePreview,
+    OvertimePreviewRequest, PayslipDetail, PayslipItem, PayslipPage, PeopleError, PeoplePort,
+    Person, PersonPage, PersonProfile, ProfileFields, Run, RunPage, date_span, key_ok,
+    segment_ok, valid_date, valid_local_time,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -3905,6 +3907,694 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                                 {payslip_detail_view(found)}
                                 {payslip_export_block(&asked, &paired, &ready, fetch_now, retry_export)}
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn plan_row(plan: &BenefitPlan) -> Row {
+    Row {
+        id: plan.id.clone(),
+        title: plan.name.clone(),
+        sub: join_bits(&[
+            &plan.provider,
+            &plan.coverage_type,
+            &plan.status,
+            &plan.effective_from,
+        ]),
+        amount: money(plan.employee_deduction_minor, &plan.currency),
+    }
+}
+
+pub fn plan_rows(workspace: &BenefitWorkspace) -> Vec<Row> {
+    workspace.plans.iter().map(plan_row).collect()
+}
+
+pub fn window_row(window: &BenefitWindow) -> Row {
+    Row {
+        id: window.id.clone(),
+        title: window.name.clone(),
+        sub: join_bits(&[&window.opens_on, &window.closes_on, &window.status]),
+        amount: window.effective_on.clone(),
+    }
+}
+
+pub fn window_rows(workspace: &BenefitWorkspace) -> Vec<Row> {
+    workspace.windows.iter().map(window_row).collect()
+}
+
+pub fn dependent_row(dependent: &BenefitDependent) -> Row {
+    Row {
+        id: dependent.id.clone(),
+        title: dependent.name.clone(),
+        sub: join_bits(&[
+            &dependent.relationship,
+            &dependent.birth_date,
+            &dependent.status,
+        ]),
+        amount: dependent.person_id.clone(),
+    }
+}
+
+pub fn dependent_rows(workspace: &BenefitWorkspace) -> Vec<Row> {
+    workspace.dependents.iter().map(dependent_row).collect()
+}
+
+pub fn election_row(election: &BenefitElection) -> Row {
+    Row {
+        id: election.id.clone(),
+        title: election.plan_name.clone(),
+        sub: join_bits(&[
+            &election.employee_name,
+            &election.status,
+            &election.effective_from,
+        ]),
+        amount: money(election.employee_deduction_minor, &election.currency),
+    }
+}
+
+pub fn election_rows(workspace: &BenefitWorkspace) -> Vec<Row> {
+    workspace.elections.iter().map(election_row).collect()
+}
+
+pub fn election_statuses_of(workspace: &BenefitWorkspace) -> Vec<String> {
+    distinct(workspace.elections.iter().map(|item| item.status.clone()))
+}
+
+pub fn filter_elections(
+    workspace: &BenefitWorkspace,
+    query: &str,
+    status: &str,
+) -> Vec<BenefitElection> {
+    let needle = query.trim().to_lowercase();
+    let status = status.trim();
+    workspace
+        .elections
+        .iter()
+        .filter(|item| status.is_empty() || item.status.eq_ignore_ascii_case(status))
+        .filter(|item| {
+            needle.is_empty()
+                || [
+                    item.id.as_str(),
+                    item.person_id.as_str(),
+                    item.plan_id.as_str(),
+                    item.plan_name.as_str(),
+                    item.employee_name.as_str(),
+                    item.coverage_type.as_str(),
+                    item.currency.as_str(),
+                    item.status.as_str(),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn selected_benefit(detail: &BenefitDetail, id: &str) -> bool {
+    detail.election.id == id
+}
+
+pub fn benefit_purchase_allows(purchase: Option<&BenefitPurchase>, new_work: bool) -> bool {
+    match purchase {
+        None => true,
+        Some(controls) => {
+            if new_work {
+                controls.new_work
+            } else {
+                controls.settle_existing
+            }
+        }
+    }
+}
+
+pub fn benefit_history_allows(purchase: Option<&BenefitPurchase>) -> bool {
+    match purchase {
+        None => true,
+        Some(controls) => controls.history,
+    }
+}
+
+fn benefit_review_role(workspace: &BenefitWorkspace) -> bool {
+    workspace.can_write && workspace.can_review
+}
+
+pub fn can_benefit_plan(workspace: &BenefitWorkspace, plan: &BenefitPlan, action: &str) -> bool {
+    if !benefit_review_role(workspace) {
+        return false;
+    }
+    let from_ok = match action {
+        "publish" | "reject" => plan.status == "draft",
+        "retire" => plan.status == "published",
+        _ => false,
+    };
+    if !from_ok {
+        return false;
+    }
+    if matches!(action, "publish" | "reject") && plan.created_by == workspace.actor_id {
+        return false;
+    }
+    benefit_purchase_allows(
+        workspace.purchase.as_ref(),
+        action == "publish",
+    )
+}
+
+pub fn plan_actions(workspace: &BenefitWorkspace, plan: &BenefitPlan) -> Vec<&'static str> {
+    ["publish", "reject", "retire"]
+        .into_iter()
+        .filter(|action| can_benefit_plan(workspace, plan, action))
+        .collect()
+}
+
+pub fn can_benefit_window(
+    workspace: &BenefitWorkspace,
+    window: &BenefitWindow,
+    action: &str,
+) -> bool {
+    if !benefit_review_role(workspace) {
+        return false;
+    }
+    let from_ok = match action {
+        "open" | "cancel" => window.status == "draft",
+        "close" => window.status == "open",
+        _ => false,
+    };
+    if !from_ok {
+        return false;
+    }
+    if action == "open" && window.created_by == workspace.actor_id {
+        return false;
+    }
+    benefit_purchase_allows(workspace.purchase.as_ref(), action == "open")
+}
+
+pub fn window_actions(
+    workspace: &BenefitWorkspace,
+    window: &BenefitWindow,
+) -> Vec<&'static str> {
+    ["open", "close", "cancel"]
+        .into_iter()
+        .filter(|action| can_benefit_window(workspace, window, action))
+        .collect()
+}
+
+pub fn can_benefit_dependent(
+    workspace: &BenefitWorkspace,
+    dependent: &BenefitDependent,
+    action: &str,
+) -> bool {
+    if !benefit_review_role(workspace) {
+        return false;
+    }
+    let from_ok = match action {
+        "verify" | "reject" => dependent.status == "pending",
+        "remove" => dependent.status == "verified",
+        _ => false,
+    };
+    if !from_ok {
+        return false;
+    }
+    if action == "verify" && dependent.created_by == workspace.actor_id {
+        return false;
+    }
+    benefit_purchase_allows(workspace.purchase.as_ref(), false)
+}
+
+pub fn dependent_actions(
+    workspace: &BenefitWorkspace,
+    dependent: &BenefitDependent,
+) -> Vec<&'static str> {
+    ["verify", "reject", "remove"]
+        .into_iter()
+        .filter(|action| can_benefit_dependent(workspace, dependent, action))
+        .collect()
+}
+
+pub fn can_benefit_election(detail: &BenefitDetail, action: &str) -> bool {
+    let election = &detail.election;
+    let from_ok = match action {
+        "submit" | "cancel" => election.status == "elected",
+        "acknowledge" => election.status == "submitted",
+        "release" => election.status == "acknowledged",
+        _ => false,
+    };
+    if !from_ok || !detail.can_write {
+        return false;
+    }
+    if action == "submit" {
+        if !detail.is_owner {
+            return false;
+        }
+    } else if !detail.can_review {
+        return false;
+    }
+    if action == "release"
+        && detail.election.acknowledged_by.as_deref() == Some(detail.actor_id.as_str())
+    {
+        return false;
+    }
+    benefit_purchase_allows(detail.purchase.as_ref(), false)
+}
+
+pub fn election_actions(detail: &BenefitDetail) -> Vec<&'static str> {
+    ["submit", "cancel", "acknowledge", "release"]
+        .into_iter()
+        .filter(|action| can_benefit_election(detail, action))
+        .collect()
+}
+
+pub fn benefit_action_label(action: &str) -> &'static str {
+    match action {
+        "publish" => "Publish plan",
+        "reject" => "Reject",
+        "retire" => "Retire plan",
+        "open" => "Open window",
+        "close" => "Close window",
+        "cancel" => "Cancel",
+        "verify" => "Verify dependent",
+        "remove" => "Remove dependent",
+        "submit" => "Submit election",
+        "acknowledge" => "Record provider acknowledgement",
+        "release" => "Release payroll input",
+        _ => "Action",
+    }
+}
+
+pub fn benefit_purchase_note(purchase: Option<&BenefitPurchase>) -> Option<String> {
+    let controls = purchase?;
+    if controls.new_work {
+        None
+    } else if controls.settle_existing {
+        Some(
+            "Benefits history remains available. Existing enrollments and provider work can be completed."
+                .to_owned(),
+        )
+    } else {
+        Some("Benefits history remains available. This package is read only.".to_owned())
+    }
+}
+
+fn benefit_detail_view(detail: &BenefitDetail) -> Element {
+    let election = &detail.election;
+    let actions = election_actions(detail)
+        .iter()
+        .map(|action| benefit_action_label(action))
+        .collect::<Vec<&str>>()
+        .join(" · ");
+    let history: Vec<String> = detail
+        .history
+        .iter()
+        .map(|event| {
+            join_bits(&[
+                &event.action,
+                &event.status,
+                &event.actor_id,
+                &event.reason,
+            ])
+        })
+        .collect();
+    rsx! {
+        dl { class: "ppl-fields",
+            div { class: "ppl-field", dt { "Plan" } dd { "{election.plan_name}" } }
+            div { class: "ppl-field", dt { "Employee" } dd { "{election.employee_name}" } }
+            div { class: "ppl-field", dt { "Coverage" } dd { "{election.coverage_type}" } }
+            div { class: "ppl-field", dt { "Status" } dd { "{election.status}" } }
+            div { class: "ppl-field", dt { "Employee deduction" } dd { "{money(election.employee_deduction_minor, &election.currency)}" } }
+            div { class: "ppl-field", dt { "Employer cost" } dd { "{money(election.employer_cost_minor, &election.currency)}" } }
+            div { class: "ppl-field", dt { "Effective from" } dd { "{election.effective_from}" } }
+            div { class: "ppl-field", dt { "Plan status" } dd { "{election.plan_status}" } }
+        }
+        if let Some(reference) = &election.provider_reference {
+            if !reference.trim().is_empty() {
+                p { class: "ppl-muted", "Provider reference: {reference}" }
+            }
+        }
+        if let Some(payroll) = &detail.payroll {
+            p { class: "ppl-muted", "Payroll input {payroll.status} · {money(payroll.employee_deduction_minor, &payroll.currency)}" }
+        }
+        if !actions.is_empty() {
+            p { class: "ppl-muted", "Available actions: {actions}" }
+        }
+        if !history.is_empty() {
+            p { class: "ppl-label ppl-section-label", "History" }
+            div { class: "ppl-rows",
+                for line in history.iter() {
+                    span { class: "ppl-row ppl-row-static", key: "{line}", "{line}" }
+                }
+            }
+        }
+    }
+}
+
+fn benefit_static_rows(rows: Vec<Row>, actions: Vec<String>) -> Element {
+    rsx! {
+        div { class: "ppl-rows",
+            for (row, hint) in rows.into_iter().zip(actions.into_iter()) {
+                span { class: "ppl-row ppl-row-static", key: "{row.id}",
+                    span {
+                        span { class: "ppl-row-title", "{row.title}" }
+                        span { class: "ppl-row-sub", "{row.sub}" }
+                        if !hint.is_empty() {
+                            span { class: "ppl-row-sub", "{hint}" }
+                        }
+                    }
+                    span { class: "ppl-row-amount", "{row.amount}" }
+                }
+            }
+        }
+    }
+}
+
+fn action_hint(actions: &[&str]) -> String {
+    actions
+        .iter()
+        .map(|action| benefit_action_label(action))
+        .collect::<Vec<&str>>()
+        .join(" · ")
+}
+
+fn benefits_browser(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    title: &'static str,
+    personal: bool,
+) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_benefits(personal).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let mut status_pick = use_signal(String::new);
+    let mut page_no = use_signal(|| 0usize);
+    let second = port.clone();
+    let detail = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match picked.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_benefit_detail(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let got = workspace.read();
+    let query_text = query.read().clone();
+    let status_text = status_pick.read().clone();
+    let filtered_active = !query_text.trim().is_empty() || !status_text.trim().is_empty();
+    let ready_workspace = match view((*got).as_ref()) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let list_error = match view((*got).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let waiting = (*got).is_none();
+    let (page_items, status_options) = match &ready_workspace {
+        Some(found) => (
+            filter_elections(found, &query_text, &status_text),
+            election_statuses_of(found),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let filtered_total = page_items.len();
+    let page_now = clamp_page(filtered_total, *page_no.read());
+    let rows: Vec<Row> = page_slice(&page_items, page_now)
+        .iter()
+        .map(election_row)
+        .collect();
+    let want = picked.read().clone();
+    let got_detail = detail.read();
+    let detail_paired = (*got_detail).clone().flatten();
+    let detail_match = match (&detail_paired, &want) {
+        (Some((mid, result)), Some(want_id)) if mid == want_id => Some(result.clone()),
+        _ => None,
+    };
+    let detail_ready = match &detail_match {
+        Some(Ok(found)) if want.as_deref() == Some(found.election.id.as_str()) => {
+            Some(found.clone())
+        }
+        _ => None,
+    };
+    let detail_error = match &detail_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let detail_waiting = want.is_some() && (*got_detail).is_none();
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+        status_pick.set(String::new());
+        page_no.set(0);
+    });
+    let prev_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()).saturating_sub(1);
+        page_no.set(now);
+    });
+    let next_page = Callback::new(move |_: ()| {
+        let now = clamp_page(filtered_total, *page_no.read()) + 1;
+        page_no.set(now);
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail;
+        r.restart();
+    });
+    let pick_now = {
+        let detail_res = detail;
+        Callback::new(move |id: String| {
+            picked.set(Some(id));
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let close_now = {
+        let detail_res = detail;
+        Callback::new(move |_: ()| {
+            picked.set(None);
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let (plan_value, plan_caption) = tile(view((*got).as_ref()), |found: &BenefitWorkspace| {
+        found.plans.len()
+    });
+    let (election_value, election_caption) =
+        tile(view((*got).as_ref()), |found: &BenefitWorkspace| {
+            found.elections.len()
+        });
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head(title, &holding_slug)}
+            section { class: "ppl-tiles", aria_label: "Benefits summary",
+                div { class: "ppl-tile",
+                    span { class: "ppl-tile-label", "Benefit plans" }
+                    span { class: "ppl-tile-value", "{plan_value}" }
+                    span { class: "ppl-tile-caption", "{plan_caption}" }
+                }
+                div { class: "ppl-tile",
+                    span { class: "ppl-tile-label", "Elections" }
+                    span { class: "ppl-tile-value", "{election_value}" }
+                    span { class: "ppl-tile-caption", "{election_caption}" }
+                }
+            }
+            if waiting {
+                p { class: "ppl-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if let Some(found) = &ready_workspace {
+                if let Some(note) = benefit_purchase_note(found.purchase.as_ref()) {
+                    div { class: "ppl-notice", role: "note",
+                        p { class: "ppl-notice-title", "Benefits package" }
+                        p { class: "ppl-muted", "{note}" }
+                    }
+                }
+                section { class: "ppl-card", aria_label: "Benefit plans",
+                    h2 { class: "ppl-h2", "Benefit plans" }
+                    if found.plans.is_empty() {
+                        p { class: "ppl-muted", "No benefit plans yet." }
+                    }
+                    {benefit_static_rows(
+                        plan_rows(found),
+                        found.plans.iter().map(|plan| action_hint(&plan_actions(found, plan))).collect(),
+                    )}
+                }
+                section { class: "ppl-card", aria_label: "Enrollment windows",
+                    h2 { class: "ppl-h2", "Enrollment windows" }
+                    if found.windows.is_empty() {
+                        p { class: "ppl-muted", "No enrollment windows yet." }
+                    }
+                    {benefit_static_rows(
+                        window_rows(found),
+                        found.windows.iter().map(|window| action_hint(&window_actions(found, window))).collect(),
+                    )}
+                }
+                section { class: "ppl-card", aria_label: "Benefit elections",
+                    h2 { class: "ppl-h2", "Elections" }
+                    if found.elections.is_empty() {
+                        p { class: "ppl-muted", "No elections yet." }
+                    }
+                    if !found.elections.is_empty() {
+                        div { class: "ppl-filters", role: "search",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "bn-search", "Search elections" }
+                                input {
+                                    id: "bn-search",
+                                    class: "ppl-input",
+                                    r#type: "search",
+                                    placeholder: "Employee, plan or status",
+                                    value: "{query_text}",
+                                    oninput: move |event| {
+                                        query.set(event.value());
+                                        page_no.set(0);
+                                    },
+                                    onkeydown: move |event| {
+                                        if event.key() == Key::Named(NamedKey::Escape) {
+                                            query.set(String::new());
+                                            page_no.set(0);
+                                        }
+                                    },
+                                }
+                            }
+                            if status_options.len() > 1 {
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "bn-status", "Status" }
+                                    select {
+                                        id: "bn-status",
+                                        class: "ppl-input",
+                                        value: "{status_text}",
+                                        onchange: move |event| {
+                                            status_pick.set(event.value());
+                                            page_no.set(0);
+                                        },
+                                        option { value: "", "All statuses" }
+                                        for status in status_options.clone() {
+                                            option { key: "{status}", value: "{status}", "{status}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if filtered_active {
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                    onclick: move |_| clear_filters.call(()),
+                                    "Clear search"
+                                }
+                            }
+                        }
+                        p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered_total} of {found.elections.len()} elections" }
+                    }
+                    if !found.elections.is_empty() && rows.is_empty() {
+                        div { class: "ppl-empty",
+                            p { class: "ppl-empty-title", "No elections match" }
+                            p { class: "ppl-muted", "Try a different search or clear the filters." }
+                            button {
+                                class: "ppl-btn ppl-btn-ghost",
+                                onclick: move |_| clear_filters.call(()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                    div { class: "ppl-rows",
+                        for row in rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "ppl-row ppl-row-active" } else { "ppl-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| pick_now.call(row.id.clone()),
+                                span {
+                                    span { class: "ppl-row-title", "{row.title}" }
+                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                }
+                                span { class: "ppl-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    {pager(filtered_total, page_now, prev_page, next_page)}
+                }
+                section { class: "ppl-card", aria_label: "Dependents",
+                    h2 { class: "ppl-h2", "Dependents" }
+                    if found.dependents.is_empty() {
+                        p { class: "ppl-muted", "No dependents yet." }
+                    }
+                    {benefit_static_rows(
+                        dependent_rows(found),
+                        found.dependents.iter().map(|item| action_hint(&dependent_actions(found, item))).collect(),
+                    )}
+                }
+            }
+            if want.is_some() {
+                section { class: "ppl-card ppl-detail", aria_label: "Benefit election record",
+                    div { class: "ppl-detail-head",
+                        h2 { class: "ppl-h2", "Benefit election" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| close_now.call(()),
+                            "Close"
+                        }
+                    }
+                    if detail_waiting {
+                        p { class: "ppl-muted", "Loading…" }
+                    }
+                    if let Some(error) = &detail_error {
+                        {fail_block(error, retry_detail)}
+                    }
+                    if let Some(found) = &detail_ready {
+                        {benefit_detail_view(found)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    benefits_browser(port, holding_slug, "Benefits", false)
+}
+
+#[allow(non_snake_case)]
+pub fn MyBenefitsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    benefits_browser(port, holding_slug, "My benefits", true)
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_benefit_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefit election", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit election record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(found) => {
+                        if !selected_benefit(found, &id) {
+                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                        } else {
+                            {benefit_detail_view(found)}
                         }
                     }
                 }

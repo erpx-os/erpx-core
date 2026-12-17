@@ -4747,7 +4747,7 @@ pub struct WorkerModeHandlers {
 fn worker_mode_block(
     mode: WorkerMode,
     view: &WorkerView,
-    form: Signal<WorkerForm>,
+    mut form: Signal<WorkerForm>,
     source_changed: bool,
     saving: bool,
     locked: bool,
@@ -5263,8 +5263,8 @@ pub fn LearnerSettings(
         _ => None,
     };
     let waiting = (*got_view).is_none();
-    let outcome_view = |read: &Option<Result<Option<WorkerOutcome>, LearnError>>| {
-        match view(read.as_ref()) {
+    let outcome_view = |read: Option<&Result<Option<WorkerOutcome>, LearnError>>| {
+        match view(read) {
             View::Ready(Some(outcome)) => Some(outcome.view.clone()),
             _ => None,
         }
@@ -5563,6 +5563,9 @@ pub fn LearnerSettings(
             let preview_for_submit = shown_preview.clone();
             let mode_for_submit = current_mode;
             let changed_for_submit = source_changed;
+            let prepare_error = prepare_error.clone();
+            let submit_error = submit_error.clone();
+            let cancel_error = cancel_error.clone();
             Callback::new(move |_: ()| {
                 if changed_for_submit {
                     return;

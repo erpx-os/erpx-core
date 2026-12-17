@@ -2,6 +2,8 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
+    BenefitDependent, BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
+    BenefitPayrollInput, BenefitPlan, BenefitPurchase, BenefitWindow, BenefitWorkspace,
     HttpPeoplePort, LEAVE_DECIDE_ACTIONS, LeaveAccount, LeaveApprover, LeaveBalance, LeaveCancel,
     LeaveCancelled, LeaveCommand, LeaveCommanded, LeaveCreate, LeaveCreated, LeaveDay,
     LeaveDetail, LeaveHoliday, LeaveItem, LeavePreview, LeavePreviewRequest, LeaveSummary,
@@ -11,6 +13,6 @@ pub use port::{
     PersonProfile, ProfileFields, Run, RunPage,
 };
 pub use screens::{
-    LeaveList, OvertimeList, PayslipList, PayslipRecord, PeopleHome, PersonList, PersonRecord,
-    RunList, RunPayslipList, RunRecord,
+    BenefitRecord, BenefitsList, LeaveList, MyBenefitsList, OvertimeList, PayslipList,
+    PayslipRecord, PeopleHome, PersonList, PersonRecord, RunList, RunPayslipList, RunRecord,
 };
