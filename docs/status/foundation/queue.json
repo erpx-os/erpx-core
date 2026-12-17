@@ -212,7 +212,7 @@
     {
       "id": "P06-LINK",
       "title": "Pair companies and define per-app permissions, data types, and fields",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p06-link.md",
       "resources": [
@@ -276,7 +276,11 @@
     {
       "id": "P07-ENT",
       "title": "Check central commands by app, module, and field, separating Enterprise and Community permissions",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "modules/identity-access/server"
+      ]
     },
     {
       "id": "P08-MATRIX",
