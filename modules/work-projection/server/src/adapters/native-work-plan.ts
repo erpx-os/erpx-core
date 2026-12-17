@@ -108,10 +108,9 @@ export async function nativeWorkAll<T = Record<string, unknown>>(
   return sqlResult<T>(await executedRows(kind, values, companyId));
 }
 
-/** Byte bound for a list-page inner fragment; mirrors
- * `LIST_PAGE_FRAGMENT_MAX_BYTES` in the Rust registry. The bound keeps the
- * assembled statement inside the 16 KiB reply limit enforced by `plan()`. */
-const WP_LIST_PAGE_FRAGMENT_MAX_BYTES = 16_000;
+/** Scalar bound for a list-page inner fragment; mirrors
+ * `LIST_PAGE_FRAGMENT_MAX_SCALARS` in the Rust registry. */
+const WP_LIST_PAGE_FRAGMENT_MAX_SCALARS = 16_000;
 
 /** Validate a server-composed inner fragment for the list-page planner.
  * These cheap guards are a subset of the Rust planner's: non-empty,
@@ -124,7 +123,7 @@ const WP_LIST_PAGE_FRAGMENT_MAX_BYTES = 16_000;
 export function validListPageFragment(fragment: string): boolean {
   return (
     fragment.trim().length > 0 &&
-    new TextEncoder().encode(fragment).length <= WP_LIST_PAGE_FRAGMENT_MAX_BYTES &&
+    [...fragment].length <= WP_LIST_PAGE_FRAGMENT_MAX_SCALARS &&
     !fragment.includes(';') &&
     !fragment.includes('--') &&
     !fragment.includes('/*') &&

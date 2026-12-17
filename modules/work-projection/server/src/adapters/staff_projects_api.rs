@@ -285,7 +285,7 @@ fn valid_iso_datetime_offset(value: &str) -> bool {
         Ok(v) => v,
         Err(_) => return false,
     };
-    if parts.iter().any(|part| part.len() != 2) || hour > 23 || minute > 59 || second > 60 {
+    if parts.iter().any(|part| part.chars().count() != 2) || hour > 23 || minute > 59 || second > 60 {
         return false;
     }
     if offset == "Z" {

@@ -1011,7 +1011,7 @@ async fn engineering_verified(
     let Some(run) = env("ERPX_ENGINEERING_VERIFICATION_RUN") else {
         return Ok(false);
     };
-    let profile = run.len() == 12
+    let profile = run.chars().count() == 12
         && run.bytes().all(|byte| byte.is_ascii_hexdigit())
         && env("ERPX_ENVIRONMENT").as_deref() == Some("local")
         && env("ERPX_BROWSER_SIMULATION_PORT").as_deref() == Some("3104")
@@ -2927,7 +2927,7 @@ fn worker_startup_entry(path: &str, landing: &str) -> bool {
     // escape that would decode into a forbidden character is refused
     // here by refusing escapes outright (conservative, fail-closed).
     !rest.is_empty()
-        && rest.len() <= 180
+        && rest.chars().count() <= 180
         && !rest.contains(['\\', '/', '?', '#', '%'])
         && !rest.chars().any(|ch| ch.is_control())
         && ![".", "..", "new"].contains(&rest)
@@ -2948,7 +2948,7 @@ fn stock_count_entry(path: &str, landing: &str) -> bool {
         return false;
     };
     !id.is_empty()
-        && id.len() <= 190
+        && id.chars().count() <= 190
         && id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || "._:-".contains(ch))
@@ -2963,7 +2963,7 @@ fn support_ticket_portal_entry(path: &str) -> bool {
         return false;
     };
     !rest.is_empty()
-        && rest.len() <= 200
+        && rest.chars().count() <= 200
         && !rest.contains(['\\', '/', '?', '#', '%'])
         && !rest.chars().any(|ch| ch.is_control())
         && ![".", "..", "new"].contains(&rest)
@@ -4190,6 +4190,41 @@ mod tests {
             admin_owner_module("settings", "usage", false),
             "identity_access"
         );
+    }
+
+    #[test]
+    fn entry_path_bounds_count_unicode_scalars() {
+        let landing = "projects-routines/projects/settings/workers";
+        assert!(worker_startup_entry(
+            &format!("{landing}/{}", "é".repeat(180)),
+            landing
+        ));
+        assert!(!worker_startup_entry(
+            &format!("{landing}/{}", "é".repeat(181)),
+            landing
+        ));
+        assert!(worker_startup_entry(
+            &format!("{landing}/{}", "😀".repeat(180)),
+            landing
+        ));
+        let portal = "customers-sales/customers/service/portal";
+        assert!(support_ticket_portal_entry(&format!(
+            "{portal}/{}",
+            "ก".repeat(200)
+        )));
+        assert!(!support_ticket_portal_entry(&format!(
+            "{portal}/{}",
+            "ก".repeat(201)
+        )));
+        let stock = "production/manufacturing/settings/initial-stock";
+        assert!(stock_count_entry(
+            &format!("{stock}/count-{}", "a".repeat(190)),
+            stock
+        ));
+        assert!(!stock_count_entry(
+            &format!("{stock}/count-{}", "a".repeat(191)),
+            stock
+        ));
     }
 
     #[test]

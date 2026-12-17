@@ -235,7 +235,7 @@ pub fn decimal_to_minor(value: &str) -> Option<i64> {
     {
         return None;
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
         return None;
     }
     let padded = format!("{fraction:0<2}");

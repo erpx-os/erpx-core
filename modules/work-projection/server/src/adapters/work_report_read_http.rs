@@ -63,7 +63,7 @@ pub struct WorkReportHttpState {
     targets: BTreeMap<(String, String), WorkReportHttpTarget>,
 }
 
-const MAX_SCOPED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SCOPED_SCALARS: usize = 4 * 1024 * 1024;
 const MAX_PAGE: i64 = 100_000;
 
 fn missing() -> BusinessError {
@@ -196,7 +196,7 @@ pub fn parse_work_report_projection(
         _ => return Err(input()),
     };
     let scoped = text("scoped")?;
-    if scoped.is_empty() || scoped.len() > MAX_SCOPED_BYTES || !scoped.starts_with('[') {
+    if scoped.is_empty() || scoped.chars().count() > MAX_SCOPED_SCALARS || !scoped.starts_with('[') {
         return Err(input());
     }
     let start = integer("start")?;
@@ -336,7 +336,7 @@ async fn read_handler(
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let bytes = match body::to_bytes(body, MAX_SCOPED_BYTES + 4096).await {
+    let bytes = match body::to_bytes(body, MAX_SCOPED_SCALARS + 4096).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return error_response(BusinessError::invalid(
@@ -382,6 +382,22 @@ mod tests {
         assert!(parsed.export_all);
         let native = WorkReportProjection::from(&parsed);
         assert_eq!(native.page, 1);
+    }
+
+    #[test]
+    fn scoped_bound_counts_unicode_scalars() {
+        let mut at_limit = projection(false);
+        at_limit.as_object_mut().unwrap().insert(
+            "scoped".into(),
+            json!(format!("[{}", "é".repeat(MAX_SCOPED_SCALARS - 1))),
+        );
+        assert!(parse_work_report_projection(&at_limit).is_ok());
+        let mut over_limit = projection(false);
+        over_limit.as_object_mut().unwrap().insert(
+            "scoped".into(),
+            json!(format!("[{}", "😀".repeat(MAX_SCOPED_SCALARS))),
+        );
+        assert!(parse_work_report_projection(&over_limit).is_err());
     }
 
     #[test]
