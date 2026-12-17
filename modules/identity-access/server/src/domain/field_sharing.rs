@@ -1571,6 +1571,329 @@ pub fn app_grant_idempotency_conflict() -> BusinessError {
     )
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandStatus {
+    NotYetSent,
+    AwaitingOutcome,
+    Denied,
+    Partial,
+    Confirmed,
+    Conflicted,
+}
+
+impl CommandStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotYetSent => "not_yet_sent",
+            Self::AwaitingOutcome => "awaiting_outcome",
+            Self::Denied => "denied",
+            Self::Partial => "partial",
+            Self::Confirmed => "confirmed",
+            Self::Conflicted => "conflicted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "not_yet_sent" => Some(Self::NotYetSent),
+            "awaiting_outcome" => Some(Self::AwaitingOutcome),
+            "denied" => Some(Self::Denied),
+            "partial" => Some(Self::Partial),
+            "confirmed" => Some(Self::Confirmed),
+            "conflicted" => Some(Self::Conflicted),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReceiptOutcome {
+    Confirmed,
+    Denied,
+    Partial,
+    Conflicted,
+}
+
+impl ReceiptOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Denied => "denied",
+            Self::Partial => "partial",
+            Self::Conflicted => "conflicted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "confirmed" => Some(Self::Confirmed),
+            "denied" => Some(Self::Denied),
+            "partial" => Some(Self::Partial),
+            "conflicted" => Some(Self::Conflicted),
+            _ => None,
+        }
+    }
+
+    pub fn status(&self) -> CommandStatus {
+        match self {
+            Self::Confirmed => CommandStatus::Confirmed,
+            Self::Denied => CommandStatus::Denied,
+            Self::Partial => CommandStatus::Partial,
+            Self::Conflicted => CommandStatus::Conflicted,
+        }
+    }
+}
+
+fn valid_field_key(key: &FieldSharingKey) -> bool {
+    valid_text(&key.app_id)
+        && key.module_id.len() <= 200
+        && !key.module_id.chars().any(char::is_control)
+        && valid_text(&key.record_type)
+        && valid_text(&key.field_id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandInput {
+    pub command_id: String,
+    pub pair_id: RecordId,
+    pub package_id: String,
+    pub kind: String,
+    pub purpose: String,
+    pub fields: Vec<(FieldSharingKey, i64)>,
+}
+
+impl CommandInput {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.command_id)
+            || !valid_text(&self.package_id)
+            || !valid_text(&self.kind)
+            || !valid_text(&self.purpose)
+            || self.fields.is_empty()
+            || self.fields.len() > 100
+            || self.fields.iter().any(|(key, _)| !valid_field_key(key))
+        {
+            return Err(transport_invalid());
+        }
+        let mut seen = Vec::with_capacity(self.fields.len());
+        for (key, _) in &self.fields {
+            if seen.contains(key) {
+                return Err(transport_invalid());
+            }
+            seen.push(key.clone());
+        }
+        Ok(())
+    }
+}
+
+fn valid_command_fields(fields: &[ProjectedField<i64>]) -> bool {
+    !fields.is_empty()
+        && fields.len() <= 100
+        && fields.iter().all(|field| valid_field_key(&field.key))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandEnvelope {
+    pub command_id: String,
+    pub pair_id: RecordId,
+    pub company_id: CompanyId,
+    pub package_id: String,
+    pub kind: String,
+    pub purpose: String,
+    pub payload_hash: String,
+    pub grant_revision: String,
+    pub prepared_at: i64,
+    pub fields: Vec<ProjectedField<i64>>,
+}
+
+impl CommandEnvelope {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.command_id)
+            || !valid_text(&self.package_id)
+            || !valid_text(&self.kind)
+            || !valid_text(&self.purpose)
+            || !hex64(&self.payload_hash)
+            || !hex64(&self.grant_revision)
+            || self.prepared_at <= 0
+            || !valid_command_fields(&self.fields)
+        {
+            return Err(transport_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandIntent {
+    pub command_id: String,
+    pub pair_id: RecordId,
+    pub company_id: CompanyId,
+    pub package_id: String,
+    pub kind: String,
+    pub purpose: String,
+    pub payload_hash: String,
+    pub grant_revision: String,
+    pub prepared_at: i64,
+    pub sent_at: Option<i64>,
+    pub fields: Vec<ProjectedField<i64>>,
+}
+
+impl CommandIntent {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.command_id)
+            || !valid_text(&self.package_id)
+            || !valid_text(&self.kind)
+            || !valid_text(&self.purpose)
+            || !hex64(&self.payload_hash)
+            || !hex64(&self.grant_revision)
+            || self.prepared_at <= 0
+            || self.sent_at.is_some_and(|sent| sent <= 0)
+            || !valid_command_fields(&self.fields)
+        {
+            return Err(transport_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn envelope(&self) -> CommandEnvelope {
+        CommandEnvelope {
+            command_id: self.command_id.clone(),
+            pair_id: self.pair_id.clone(),
+            company_id: self.company_id.clone(),
+            package_id: self.package_id.clone(),
+            kind: self.kind.clone(),
+            purpose: self.purpose.clone(),
+            payload_hash: self.payload_hash.clone(),
+            grant_revision: self.grant_revision.clone(),
+            prepared_at: self.prepared_at,
+            fields: self.fields.clone(),
+        }
+    }
+
+    pub fn status_without_receipt(&self) -> CommandStatus {
+        if self.sent_at.is_none() {
+            CommandStatus::NotYetSent
+        } else {
+            CommandStatus::AwaitingOutcome
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandReceipt {
+    pub command_id: String,
+    pub pair_id: RecordId,
+    pub package_id: String,
+    pub kind: String,
+    pub payload_hash: String,
+    pub outcome: ReceiptOutcome,
+    pub reason: Option<String>,
+    pub recorded_at: i64,
+    pub checked_at: i64,
+}
+
+impl CommandReceipt {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.command_id)
+            || !valid_text(&self.package_id)
+            || !valid_text(&self.kind)
+            || !hex64(&self.payload_hash)
+            || self.recorded_at <= 0
+            || self.checked_at < self.recorded_at
+            || self
+                .reason
+                .as_deref()
+                .is_some_and(|reason| !valid_text(reason))
+        {
+            return Err(transport_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn status(&self) -> CommandStatus {
+        self.outcome.status()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransportReply {
+    Receipt(CommandReceipt),
+    Unknown,
+}
+
+pub fn command_payload_hash(
+    pair_id: &RecordId,
+    package_id: &str,
+    kind: &str,
+    purpose: &str,
+    fields: &[ProjectedField<i64>],
+) -> Result<String, BusinessError> {
+    if !valid_command_fields(fields) {
+        return Err(transport_invalid());
+    }
+    #[derive(Serialize)]
+    struct CanonField<'a> {
+        app_id: &'a str,
+        module_id: &'a str,
+        record_type: &'a str,
+        field_id: &'a str,
+        value: i64,
+        masked: bool,
+    }
+    #[derive(Serialize)]
+    struct Canon<'a> {
+        pair_id: &'a str,
+        package_id: &'a str,
+        kind: &'a str,
+        purpose: &'a str,
+        fields: Vec<CanonField<'a>>,
+    }
+    let mut sorted: Vec<&ProjectedField<i64>> = fields.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.key
+            .app_id
+            .cmp(&b.key.app_id)
+            .then(a.key.module_id.cmp(&b.key.module_id))
+            .then(a.key.record_type.cmp(&b.key.record_type))
+            .then(a.key.field_id.cmp(&b.key.field_id))
+    });
+    let canon = Canon {
+        pair_id: pair_id.as_str(),
+        package_id,
+        kind,
+        purpose,
+        fields: sorted
+            .into_iter()
+            .map(|field| CanonField {
+                app_id: &field.key.app_id,
+                module_id: &field.key.module_id,
+                record_type: &field.key.record_type,
+                field_id: &field.key.field_id,
+                value: field.value,
+                masked: field.masked,
+            })
+            .collect(),
+    };
+    let bytes = serde_json::to_vec(&canon).map_err(|_| transport_invalid())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn transport_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PAIR_COMMAND_INVALID",
+        "Review the pair command and try again.",
+    )
+}
+
+pub fn transport_command_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "PAIR_COMMAND_NOT_FOUND",
+        "No pair command with this ID was prepared on this installation.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3329,5 +3652,206 @@ mod tests {
             code(&admit_field_read(&pair, &foreign, &rule, &revision(), 200).unwrap_err()),
             "FIELD_SHARING_NOT_REGISTERED"
         );
+    }
+
+    fn cmd_field(field_id: &str, value: i64, masked: bool) -> ProjectedField<i64> {
+        ProjectedField {
+            key: key(field_id),
+            value,
+            masked,
+        }
+    }
+
+    fn envelope() -> CommandEnvelope {
+        CommandEnvelope {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: "e".repeat(64),
+            grant_revision: revision(),
+            prepared_at: 200,
+            fields: vec![cmd_field("customer.phone", 1500, false)],
+        }
+    }
+
+    fn intent() -> CommandIntent {
+        CommandIntent {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: "e".repeat(64),
+            grant_revision: revision(),
+            prepared_at: 200,
+            sent_at: None,
+            fields: vec![cmd_field("customer.phone", 1500, false)],
+        }
+    }
+
+    fn receipt() -> CommandReceipt {
+        CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: "e".repeat(64),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 250,
+            checked_at: 250,
+        }
+    }
+
+    #[test]
+    fn six_command_statuses_are_distinct_and_round_trip() {
+        for status in [
+            CommandStatus::NotYetSent,
+            CommandStatus::AwaitingOutcome,
+            CommandStatus::Denied,
+            CommandStatus::Partial,
+            CommandStatus::Confirmed,
+            CommandStatus::Conflicted,
+        ] {
+            assert_eq!(CommandStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(CommandStatus::parse("awaiting-outcome"), None);
+        let mut strings = Vec::new();
+        for status in [
+            CommandStatus::NotYetSent,
+            CommandStatus::AwaitingOutcome,
+            CommandStatus::Denied,
+            CommandStatus::Partial,
+            CommandStatus::Confirmed,
+            CommandStatus::Conflicted,
+        ] {
+            strings.push(status.as_str());
+        }
+        strings.sort_unstable();
+        strings.dedup();
+        assert_eq!(strings.len(), 6);
+        assert_eq!(CommandStatus::AwaitingOutcome.as_str(), "awaiting_outcome");
+        assert_eq!(CommandStatus::NotYetSent.as_str(), "not_yet_sent");
+    }
+
+    #[test]
+    fn receipt_outcomes_map_to_the_same_named_status() {
+        for (outcome, status) in [
+            (ReceiptOutcome::Confirmed, CommandStatus::Confirmed),
+            (ReceiptOutcome::Denied, CommandStatus::Denied),
+            (ReceiptOutcome::Partial, CommandStatus::Partial),
+            (ReceiptOutcome::Conflicted, CommandStatus::Conflicted),
+        ] {
+            assert_eq!(ReceiptOutcome::parse(outcome.as_str()), Some(outcome));
+            assert_eq!(outcome.status(), status);
+            let mut row = receipt();
+            row.outcome = outcome;
+            assert_eq!(row.status(), status);
+        }
+        assert_eq!(ReceiptOutcome::parse("awaiting_outcome"), None);
+        assert_eq!(ReceiptOutcome::parse("not_yet_sent"), None);
+    }
+
+    #[test]
+    fn payload_hash_is_stable_order_insensitive_and_payload_sensitive() {
+        let pair_id = RecordId::new("pair-1").unwrap();
+        let fields = vec![
+            cmd_field("customer.phone", 1500, false),
+            cmd_field("customer.email", 2, false),
+        ];
+        let hash =
+            command_payload_hash(&pair_id, "pos", "charge_to_room", "charge", &fields).unwrap();
+        assert_eq!(hash.len(), 64);
+        let reordered = vec![fields[1].clone(), fields[0].clone()];
+        assert_eq!(
+            command_payload_hash(&pair_id, "pos", "charge_to_room", "charge", &reordered).unwrap(),
+            hash
+        );
+        let changed_value = vec![
+            cmd_field("customer.phone", 1400, false),
+            cmd_field("customer.email", 2, false),
+        ];
+        assert_ne!(
+            command_payload_hash(&pair_id, "pos", "charge_to_room", "charge", &changed_value)
+                .unwrap(),
+            hash
+        );
+        let masked = vec![
+            cmd_field("customer.phone", 1500, true),
+            cmd_field("customer.email", 2, false),
+        ];
+        assert_ne!(
+            command_payload_hash(&pair_id, "pos", "charge_to_room", "charge", &masked).unwrap(),
+            hash
+        );
+        assert_eq!(
+            code(
+                &command_payload_hash(&pair_id, "pos", "charge_to_room", "charge", &[])
+                    .unwrap_err()
+            ),
+            "PAIR_COMMAND_INVALID"
+        );
+    }
+
+    #[test]
+    fn envelope_intent_and_receipt_validation_rejects_malformed_identity() {
+        envelope().validate().unwrap();
+        intent().validate().unwrap();
+        receipt().validate().unwrap();
+        let mut bad = envelope();
+        bad.payload_hash = "not-hex".to_owned();
+        assert_eq!(code(&bad.validate().unwrap_err()), "PAIR_COMMAND_INVALID");
+        let mut bad = envelope();
+        bad.command_id = "cmd 0001".to_owned();
+        assert_eq!(code(&bad.validate().unwrap_err()), "PAIR_COMMAND_INVALID");
+        let mut bad = envelope();
+        bad.fields = Vec::new();
+        assert_eq!(code(&bad.validate().unwrap_err()), "PAIR_COMMAND_INVALID");
+        let mut bad_intent = intent();
+        bad_intent.sent_at = Some(0);
+        assert_eq!(
+            code(&bad_intent.validate().unwrap_err()),
+            "PAIR_COMMAND_INVALID"
+        );
+        let mut bad_receipt = receipt();
+        bad_receipt.checked_at = 249;
+        assert_eq!(
+            code(&bad_receipt.validate().unwrap_err()),
+            "PAIR_COMMAND_INVALID"
+        );
+        let mut bad_receipt = receipt();
+        bad_receipt.reason = Some("two words".to_owned());
+        assert_eq!(
+            code(&bad_receipt.validate().unwrap_err()),
+            "PAIR_COMMAND_INVALID"
+        );
+        let mut bad_input = CommandInput {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            purpose: "charge".to_owned(),
+            fields: vec![(key("customer.phone"), 1500)],
+        };
+        bad_input.validate().unwrap();
+        bad_input.fields.push((key("customer.phone"), 1));
+        assert_eq!(
+            code(&bad_input.validate().unwrap_err()),
+            "PAIR_COMMAND_INVALID"
+        );
+    }
+
+    #[test]
+    fn intent_without_a_send_attempt_is_not_yet_sent_and_with_one_awaits_outcome() {
+        let mut row = intent();
+        assert_eq!(row.status_without_receipt(), CommandStatus::NotYetSent);
+        row.sent_at = Some(210);
+        assert_eq!(row.status_without_receipt(), CommandStatus::AwaitingOutcome);
+        assert_eq!(row.envelope().command_id, "cmd-0001");
+        row.envelope().validate().unwrap();
     }
 }
