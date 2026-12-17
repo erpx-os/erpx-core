@@ -175,6 +175,45 @@ pub fn can_decline(detail: &ShareDetail, envelope: &EnvelopeRow) -> bool {
     detail.signing_enabled && envelope.state == "sent" && envelope.signer_state == "pending"
 }
 
+pub fn can_view(envelope: &EnvelopeRow) -> bool {
+    envelope.state == "sent" && envelope.signer_state == "pending"
+}
+
+pub fn can_bill(detail: &ShareDetail) -> bool {
+    detail.kind == "counsel"
+}
+
+pub fn billing_ready(
+    entry_type: &str,
+    description: &str,
+    minutes: &str,
+    amount: &str,
+    evidence: &str,
+) -> bool {
+    if !matches!(entry_type, "time" | "fee" | "invoice") {
+        return false;
+    }
+    for text in [description, evidence] {
+        if !(3..=12_000).contains(&text.trim().encode_utf16().count()) {
+            return false;
+        }
+    }
+    let Ok(minutes) = minutes.trim().parse::<i64>() else {
+        return false;
+    };
+    if !(0..=100_000).contains(&minutes) {
+        return false;
+    }
+    let Ok(amount) = amount.trim().parse::<i64>() else {
+        return false;
+    };
+    amount >= 0 && (entry_type != "time" || amount == 0)
+}
+
+pub fn home_href(slug: &str) -> String {
+    format!("/legal-portal/{}", escape(slug))
+}
+
 pub fn continue_ready(share_id: &str) -> bool {
     !share_id.is_empty()
         && share_id.encode_utf16().count() <= 200
@@ -307,9 +346,13 @@ fn detail_block(
     detail: &ShareDetail,
     scope: &str,
     refresh: Callback<()>,
+    back_href: Option<String>,
 ) -> Element {
     rsx! {
         div { class: "lp-card",
+            if let Some(href) = &back_href {
+                a { href: "{href}", "← Shared documents" }
+            }
             h2 { "{detail.doc.name} · v{detail.doc.version}" }
             p { class: "lp-meta", "SHA-256: {detail.doc.checksum}" }
             p { class: "lp-meta", "Kind: {detail.kind}" }
@@ -322,16 +365,16 @@ fn detail_block(
 #[allow(non_snake_case)]
 fn envelope_block(
     envelope: EnvelopeRow,
-    signing: bool,
+    detail: &ShareDetail,
     source: CommandSource,
     submit: Callback<Intent>,
     saving: bool,
     busy: bool,
     submit_ok: bool,
 ) -> Element {
-    let pending = envelope.state == "sent" && envelope.signer_state == "pending";
-    let sign_ok = pending && signing && !envelope.consent.is_empty();
-    let decline_ok = pending && signing;
+    let pending = can_view(&envelope);
+    let sign_ok = can_sign(detail, &envelope);
+    let decline_ok = can_decline(detail, &envelope);
     let view_id = envelope.id.clone();
     let sign_id = envelope.id.clone();
     let decline_id = envelope.id.clone();
@@ -723,7 +766,7 @@ fn DetailActions(
                     "Send comment"
                 }
             }
-            if detail.kind == "counsel" {
+            if can_bill(&detail) {
                 if !detail.billing.is_empty() {
                     h3 { "Submitted time or fees" }
                     for row in &detail.billing {
@@ -798,7 +841,7 @@ fn DetailActions(
                         div { class: "lp-actions",
                             button {
                                 class: "lp-btn lp-btn-ghost",
-                                disabled: saving || busy_note || !submit_ok,
+                                disabled: saving || busy_note || !submit_ok || !billing_ready(&entry_now, &description_now, &minutes_now, &amount_now, &evidence_now),
                                 onclick: move |_| {
                                     submit.call(Intent::Command {
                                         source: billing_source.clone(),
@@ -827,7 +870,7 @@ fn DetailActions(
                 {
                     envelope_block(
                         envelope,
-                        detail.signing_enabled,
+                        &detail,
                         view_source.clone(),
                         submit,
                         saving,
@@ -876,7 +919,7 @@ pub fn ShareRecord(
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
                 View::Ready(Some(detail)) if detail_matches(detail, &id) => {
-                    detail_block(port.clone(), detail, &command_scope, retry)
+                    detail_block(port.clone(), detail, &command_scope, retry, Some(home_href(&holding_slug)))
                 }
                 View::Ready(Some(_)) => rsx! {
                     p { class: "lp-error", role: "alert", "The shared-document source changed." }
@@ -1222,7 +1265,7 @@ fn portal_home(
                         (Some(id), Some(Ok(Some(detail))))
                             if picked_is(&want, id) && detail_matches(detail, id) =>
                         {
-                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both)
+                            detail_block(port.clone(), detail, &snapshot.command_scope, retry_both, None)
                         }
                         (Some(_), Some(Ok(Some(_)))) => rsx! {
                             p { class: "lp-error", role: "alert", "The shared-document source changed." }

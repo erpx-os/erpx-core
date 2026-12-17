@@ -12,9 +12,10 @@ use erpx_legal_portal_product_ui::port::{
     valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    can_decline, can_recover, can_sign, can_submit, central_enroll_href, continue_ready,
-    detail_matches, enroll_ready, enroll_token_from_hash, error_line, expiry_text, pin_id,
-    pinned_first, quick_items, retryable, share_rows, toggle_pin,
+    billing_ready, can_bill, can_decline, can_recover, can_sign, can_submit, can_view,
+    central_enroll_href, continue_ready, detail_matches, enroll_ready, enroll_token_from_hash,
+    error_line, expiry_text, home_href, pin_id, pinned_first, quick_items, retryable, share_rows,
+    toggle_pin,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1241,6 +1242,46 @@ fn sign_and_decline_gates_follow_signing_state() {
     completed.state = "completed".to_owned();
     assert!(!can_sign(&detail, &completed));
     assert!(!can_decline(&detail, &completed));
+}
+
+#[test]
+fn envelope_view_gate_follows_pending_signer_only() {
+    let detail = sample_detail("s1", "request");
+    let sent = detail.envelopes[0].clone();
+    assert!(!detail.signing_enabled);
+    assert!(can_view(&sent));
+    let mut viewed = sent.clone();
+    viewed.signer_state = "viewed".to_owned();
+    assert!(!can_view(&viewed));
+    let mut completed = sent;
+    completed.state = "completed".to_owned();
+    assert!(!can_view(&completed));
+}
+
+#[test]
+fn counsel_billing_gate_follows_share_kind() {
+    assert!(can_bill(&sample_detail("s1", "counsel")));
+    assert!(!can_bill(&sample_detail("s2", "request")));
+    assert!(!can_bill(&sample_detail("s3", "")));
+    assert_eq!(home_href("acme"), "/legal-portal/acme");
+    assert_eq!(home_href("a b+c"), "/legal-portal/a%20b%2Bc");
+}
+
+#[test]
+fn billing_ready_mirrors_port_bounds() {
+    assert!(billing_ready("time", "Review", "30", "0", "Notes"));
+    assert!(billing_ready("fee", "Filing fee", "0", "500", "Invoice"));
+    assert!(billing_ready("invoice", "Invoice", " 15 ", " 5 ", "Evidence"));
+    assert!(!billing_ready("time", "", "30", "0", "Notes"));
+    assert!(!billing_ready("time", " ab ", "30", "0", "Notes"));
+    assert!(!billing_ready("time", "Review", "30", "0", " x "));
+    assert!(!billing_ready("time", "Review", "", "0", "Notes"));
+    assert!(!billing_ready("time", "Review", "-1", "0", "Notes"));
+    assert!(!billing_ready("time", "Review", "100001", "0", "Notes"));
+    assert!(!billing_ready("fee", "Review", "0", "-5", "Notes"));
+    assert!(!billing_ready("fee", "Review", "0", "x", "Notes"));
+    assert!(!billing_ready("time", "Review", "30", "5", "Notes"));
+    assert!(!billing_ready("expense", "Review", "30", "0", "Notes"));
 }
 
 fn billing_input(
