@@ -92,7 +92,7 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a st
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })

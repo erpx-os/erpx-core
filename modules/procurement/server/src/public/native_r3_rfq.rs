@@ -23,7 +23,7 @@ pub use crate::application::native_r3_rfq::{
     RfqWriteRepository, RfqWriteStaging, StoredRfqReceipt,
 };
 pub use crate::domain::native_r3_rfq::{
-    assert_rfq_setup, current_offers, exact_conversion, fingerprint, idempotency_conflict,
+    assert_rfq_setup, current_offers, current_request_version, exact_conversion, fingerprint, idempotency_conflict,
     incomplete_receipt, independent_rfq_reviewer, invalid_receipt, map_rfq_demand, not_found,
     operation_for_action, prepare_rfq_offer, receipt_value, rfq_changed, rfq_demand,
     source_blocked, today, validate_detail, validate_workspace, RfqActionCommand, RfqActor,

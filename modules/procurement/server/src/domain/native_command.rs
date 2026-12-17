@@ -81,7 +81,7 @@ impl NativeLedgerCommand {
                             return Err(invalid());
                         };
                         if kind.is_empty()
-                            || kind.len() > 120
+                            || kind.chars().count() > 120
                             || !kind
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -123,7 +123,7 @@ impl NativeLedgerCommand {
 fn envelope_string(raw: &Value, field: &str, max: usize) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.len() <= max => Ok(Some(value.clone())),
+        Some(Value::String(value)) if value.chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
@@ -149,7 +149,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))

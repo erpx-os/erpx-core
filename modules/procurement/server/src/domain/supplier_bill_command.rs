@@ -270,7 +270,7 @@ pub struct SaveSupplierBillPolicyCommand {
 
 fn valid_reason(value: &str) -> bool {
     let trimmed = value.trim();
-    trimmed.len() >= 3 && trimmed.len() <= 2000
+    trimmed.chars().count() >= 3 && trimmed.chars().count() <= 2000
 }
 
 fn valid_quantity(value: &str) -> bool {
@@ -370,7 +370,7 @@ impl CaptureSupplierBillCommand {
                 "The supplier invoice change is invalid. Review the receipts, lines and dates.",
             ));
         }
-        if self.reference.trim().len() < 2 || self.reference.trim().len() > 160 {
+        if self.reference.trim().chars().count() < 2 || self.reference.trim().chars().count() > 160 {
             return Err(invalid(
                 "SUPPLIER_BILL_INPUT_INVALID",
                 "The supplier invoice change is invalid. Review the receipts, lines and dates.",
@@ -628,6 +628,35 @@ mod tests {
             expired.require_capture(TimestampMillis::new(2)),
             Err(error) if error.code == "WORK_CONTEXT_CHANGED"
         ));
+    }
+
+    #[test]
+    fn reason_and_reference_bounds_count_unicode_scalars() {
+        let decide = |reason: String| DecideSupplierBillCommand {
+            action: "approve".into(),
+            expected_version: 1,
+            reason,
+            variance_account_id: None,
+        };
+        assert!(decide("é".repeat(2000)).validate().is_ok());
+        assert!(decide("é".repeat(2001)).validate().is_err());
+        let capture = |reference: String| CaptureSupplierBillCommand {
+            fulfillment_id: Some("f-1".into()),
+            expected_version: Some(1),
+            receipts: None,
+            reference,
+            invoice_date: "2027-01-01".into(),
+            due_date: "2027-02-01".into(),
+            evidence: "evidence text".into(),
+            lines: vec![BillCaptureLineInput {
+                fulfillment_line_id: "l-1".into(),
+                quantity: "1".into(),
+                price: "1.00".into(),
+                tax_bps: 0,
+            }],
+        };
+        assert!(capture("é".repeat(160)).validate().is_ok());
+        assert!(capture("é".repeat(161)).validate().is_err());
     }
 
     #[test]

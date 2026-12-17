@@ -115,7 +115,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -132,7 +132,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -173,7 +173,7 @@ fn parse_body(bytes: &[u8]) -> Result<BodyInput, BusinessError> {
     let package_id = object
         .get("packageId")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(invalid)?
         .to_owned();
     let package_version = object
@@ -188,7 +188,7 @@ fn parse_body(bytes: &[u8]) -> Result<BodyInput, BusinessError> {
     let module_id = match object.get("moduleId") {
         Some(value) => value
             .as_str()
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?
             .to_owned(),
         None => crate::domain::package_obligations::MODULE_ID.to_owned(),
@@ -220,7 +220,7 @@ fn valid_report(
             .get("revision")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|revision| {
-                revision.len() == 64
+                revision.chars().count() == 64
                     && revision
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -241,7 +241,7 @@ impl PlanningPackageObligationsState {
                 || !valid_slug(&target.holding_slug)
                 || !valid_origin(&target.origin)
                 || target.company_id.is_empty()
-                || target.company_id.len() > 200
+                || target.company_id.chars().count() > 200
                 || configured
                     .insert((target.host.clone(), target.holding_slug.clone()), target)
                     .is_some()

@@ -337,15 +337,9 @@ pub(crate) fn js_trim(value: &str) -> &str {
 }
 
 pub(crate) fn text(value: &str, maximum: usize) -> bool {
-    // TS `trimmed(1, max)`: `[...value].length >= 1` (code points) and
-    // `TextEncoder` byte length `<= maximum`, plus trim edges.
     let chars = value.chars().count();
-    let bytes = value.len();
-    // `char::is_control` is intentionally the full superset (including C1
-    // controls) that the TypeScript transport permits; this native read
-    // fails closed there instead of accepting it.
     chars >= 1
-        && bytes <= maximum
+        && chars <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
@@ -638,4 +632,22 @@ pub fn validate_workspace(
     }
 
     Ok(workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(text(&"ก".repeat(160), 160));
+        assert!(!text(&"ก".repeat(161), 160));
+        assert!(text(&"😀".repeat(64), 64));
+        assert!(!text(&"😀".repeat(65), 64));
+        assert!(!text("", 160));
+        assert!(!text("\u{feff}CELL", 160));
+        assert!(!text("Assembly cell\u{00a0}", 160));
+        assert!(!text("Assembly\u{0007}cell", 160));
+        assert!(text(&"ก".repeat(3_000), 3_000));
+    }
 }

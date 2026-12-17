@@ -73,7 +73,7 @@ pub async fn load_procurement_supplier_bill_match(
     company_id: &str,
     invoice_id: &str,
 ) -> Result<Option<ProcurementSupplierBillMatch>, BusinessError> {
-    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.len() > 200 {
+    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.chars().count() > 200 {
         return Err(unavailable());
     }
     let row = sqlx::query(

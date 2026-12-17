@@ -75,7 +75,7 @@ pub fn valid_shape(value: &str) -> bool {
 /// character set used by the other native owner readers is admitted.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))

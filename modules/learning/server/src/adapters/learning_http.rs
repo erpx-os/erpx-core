@@ -46,6 +46,9 @@ pub enum LearningHttpCommand {
     Detail {
         assignment_id: String,
     },
+    CourseDetail {
+        course_id: String,
+    },
     EligibilityFacts {
         query: EligibilityQuery,
     },
@@ -104,8 +107,11 @@ impl LearningHttpMetricSource {
 
     fn valid(&self) -> bool {
         !self.label.is_empty()
-            && self.label.len() <= 1024
-            && self.unit.as_ref().is_none_or(|unit| unit.len() <= 128)
+            && self.label.chars().count() <= 1024
+            && self
+                .unit
+                .as_ref()
+                .is_none_or(|unit| unit.chars().count() <= 128)
             && self.page > 0
             && self.record_id.as_deref().is_none_or(valid_id)
     }
@@ -463,13 +469,13 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 fn scope_text(value: &Value, key: &str) -> Result<Option<String>, BusinessError> {
     match value.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        Some(Value::String(text)) if text.chars().count() <= 512 => Ok(Some(text.clone())),
         _ => Err(malformed()),
     }
 }
 fn scope_required(value: &Value, key: &str) -> Result<String, BusinessError> {
     scope_text(value, key)?
-        .filter(|text| !text.is_empty() && text.len() <= 256)
+        .filter(|text| !text.is_empty() && text.chars().count() <= 256)
         .ok_or_else(malformed)
 }
 fn scope_strings(value: &Value, key: &str) -> Result<Vec<String>, BusinessError> {
@@ -482,7 +488,7 @@ fn scope_strings(value: &Value, key: &str) -> Result<Vec<String>, BusinessError>
     for item in items {
         let text = item
             .as_str()
-            .filter(|text| text.len() <= 256)
+            .filter(|text| text.chars().count() <= 256)
             .ok_or_else(malformed)?;
         out.push(text.to_owned());
     }
@@ -499,7 +505,7 @@ fn plan_source_scope(scope: &Value) -> Result<Value, BusinessError> {
     let scheduled = scope
         .get("scheduled")
         .and_then(Value::as_str)
-        .filter(|text| text.len() <= 32768)
+        .filter(|text| text.chars().count() <= 32768)
         .ok_or_else(malformed)?
         .to_owned();
     let actor = scope
@@ -599,7 +605,7 @@ pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, 
         )
         .route(
             "/api/v1/holdings/{holding_slug}/learning/courses/{course_id}",
-            post(change_course),
+            get(read_course).post(change_course),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/learning/assignments",
@@ -721,6 +727,36 @@ async fn read_detail(
                 holding_slug: &target.holding_slug,
                 headers: &headers,
                 command: LearningHttpCommand::Detail { assignment_id },
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn read_course(
+    State(state): State<Arc<LearningHttpState>>,
+    Path((slug, course_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_no_query(&request)?;
+        if !valid_id(&course_id) {
+            return Err(missing());
+        }
+        let headers = request.headers().clone();
+        ensure_empty_body(request).await?;
+        target
+            .backend
+            .execute(LearningHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                command: LearningHttpCommand::CourseDetail { course_id },
             })
             .await
     }
@@ -1011,7 +1047,7 @@ fn exact_query(request: &Request) -> Result<(Option<String>, bool), BusinessErro
 
 fn route_string(value: &Value) -> Result<String, BusinessError> {
     let text = value.as_str().ok_or_else(malformed)?;
-    let length = text.encode_utf16().count();
+    let length = text.chars().count();
     if !(1..=200).contains(&length) {
         return Err(malformed());
     }
@@ -1022,7 +1058,7 @@ fn route_text(value: &Value, maximum: usize) -> Result<String, BusinessError> {
     let text = value.as_str().ok_or_else(malformed)?;
     // Retained bridge rejects U+0000..U+001F and U+007F only; C1 controls pass.
     if trim_js(text).is_empty()
-        || text.len() > maximum
+        || text.chars().count() > maximum
         || text.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
     {
         return Err(malformed());
@@ -1315,6 +1351,25 @@ mod tests {
             route_integer(&serde_json::json!(-1), 0).unwrap_err().code,
             "LEARNING_REQUEST_INVALID"
         );
+    }
+
+    #[test]
+    fn route_text_bounds_count_unicode_scalars() {
+        let thai = "ก".repeat(160);
+        assert_eq!(route_text(&serde_json::json!(thai), 160).unwrap(), thai);
+        let emoji = "😀".repeat(160);
+        assert_eq!(route_text(&serde_json::json!(emoji), 160).unwrap(), emoji);
+        assert_eq!(
+            route_text(&serde_json::json!("😀".repeat(161)), 160)
+                .unwrap_err()
+                .code,
+            "LEARNING_REQUEST_INVALID"
+        );
+        assert_eq!(
+            route_string(&serde_json::json!("ก".repeat(200))).unwrap(),
+            "ก".repeat(200)
+        );
+        assert!(route_string(&serde_json::json!("ก".repeat(201))).is_err());
     }
 
     #[test]

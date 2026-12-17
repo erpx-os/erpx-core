@@ -10,16 +10,16 @@
 //! cross-owner staging (Records quotation source and version authority,
 //! Files evidence binding, Collaboration notification); the adapter owns SQL.
 use crate::domain::native_r3_rfq::{
-    assert_rfq_setup, current_offers, fingerprint, idempotency_conflict, incomplete_receipt,
-    independent_rfq_reviewer, invalid_receipt, map_rfq_demand, not_found, operation_for_action,
-    prepare_rfq_offer, rfq_changed, rfq_demand, source_blocked, today, validate_detail,
-    validate_workspace, RfqActionCommand, RfqActor, RfqAuthority, RfqConfigFact, RfqDemand,
-    RfqOfferCommand, RfqProductFact, RfqRecordReceipt, RfqSource, RfqSupplierFact,
+    assert_rfq_setup, current_offers, current_request_version, fingerprint, idempotency_conflict,
+    incomplete_receipt, independent_rfq_reviewer, invalid_receipt, map_rfq_demand, not_found,
+    operation_for_action, prepare_rfq_offer, rfq_changed, rfq_demand, source_blocked, today,
+    validate_detail, validate_workspace, RfqActionCommand, RfqActor, RfqAuthority, RfqConfigFact,
+    RfqDemand, RfqOfferCommand, RfqProductFact, RfqRecordReceipt, RfqSource, RfqSupplierFact,
     RfqWarehouseFact, OPERATION_CREATE,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgConnection;
 use std::{future::Future, pin::Pin};
 
@@ -53,10 +53,13 @@ pub async fn rfq_workspace<R: RfqReadRepository>(
     now: TimestampMillis,
 ) -> Result<Value, R::Error> {
     actor.require_read(now)?;
-    let data = repository
+    let mut data = repository
         .workspace(&actor.company_id, actor.branch_id.as_deref(), actor.department_id.as_deref())
         .await?;
     validate_workspace(&data)?;
+    if let Some(object) = data.as_object_mut() {
+        object.insert("canPrepare".into(), json!(actor.can_purchase()));
+    }
     Ok(data)
 }
 
@@ -68,10 +71,28 @@ pub async fn rfq_detail<R: RfqReadRepository>(
     id: &str,
 ) -> Result<Value, R::Error> {
     actor.require_read(now)?;
-    let data = repository
+    let mut data = repository
         .detail(&actor.company_id, actor.branch_id.as_deref(), actor.department_id.as_deref(), id)
         .await?;
     validate_detail(&data)?;
+    let can_prepare = actor.can_purchase();
+    let blocked = data.get("sourceBlocked").and_then(Value::as_bool).unwrap_or(false);
+    let rfq = data.get("rfq").cloned().unwrap_or(Value::Null);
+    let offers: Vec<Value> = data
+        .get("offers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let can_approve = can_prepare
+        && actor.can_approve()
+        && independent_rfq_reviewer(&rfq, &offers, |candidate| actor.same_person(candidate))
+        && !blocked;
+    let version = current_request_version(&rfq, data.get("sourceState"), can_prepare);
+    if let Some(object) = data.as_object_mut() {
+        object.insert("canPrepare".into(), json!(can_prepare));
+        object.insert("canApprove".into(), json!(can_approve));
+        object.insert("currentRequestVersion".into(), json!(version));
+    }
     Ok(data)
 }
 
@@ -1356,8 +1377,22 @@ mod tests {
     async fn workspace_runs_after_the_read_gate() {
         let mut repo = Repo { value: workspace_value(), calls: 0 };
         let data = rfq_workspace(&actor(&["commerce.read"]), &mut repo, NOW).await.unwrap();
-        assert_eq!(data, workspace_value());
+        let mut expected = workspace_value();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .insert("canPrepare".into(), json!(false));
+        assert_eq!(data, expected);
         assert_eq!(repo.calls, 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_can_prepare_follows_purchase_permission() {
+        let mut repo = Repo { value: workspace_value(), calls: 0 };
+        let data = rfq_workspace(&actor(&["commerce.read", "commerce.purchase"]), &mut repo, NOW)
+            .await
+            .unwrap();
+        assert_eq!(data["canPrepare"], json!(true));
     }
 
     #[tokio::test]
@@ -1380,7 +1415,39 @@ mod tests {
         let detail = json!({"rfq": {"id": "rfq-1"}, "lines": [], "offers": [], "offerLines": [], "events": [], "current": [], "sourceBlocked": false});
         let mut repo = Repo { value: detail.clone(), calls: 0 };
         let data = rfq_detail(&actor(&["commerce.read"]), &mut repo, NOW, "rfq-1").await.unwrap();
-        assert_eq!(data, detail);
+        let mut expected = detail;
+        let object = expected.as_object_mut().unwrap();
+        object.insert("canPrepare".into(), json!(false));
+        object.insert("canApprove".into(), json!(false));
+        object.insert("currentRequestVersion".into(), Value::Null);
+        assert_eq!(data, expected);
+    }
+
+    #[tokio::test]
+    async fn detail_returns_full_payload_for_independent_approver() {
+        let detail = json!({
+            "rfq": {"id": "rfq-1", "status": "approved", "request_id": "req-1", "request_evidence_version": 2, "request_items_json": "[]", "created_by": "maker", "selected_offer_id": "offer-1"},
+            "lines": [], "offerLines": [], "events": [], "current": [],
+            "offers": [{"id": "offer-1", "supplier_id": "s1", "recorded_by": "recorder"}],
+            "sourceBlocked": false,
+            "sourceState": {"evidence_version": 2, "items_json": "[]", "version": 9}
+        });
+        let mut repo = Repo { value: detail, calls: 0 };
+        let who = actor(&["commerce.read", "commerce.purchase", "commerce.approve"]);
+        let data = rfq_detail(&who, &mut repo, NOW, "rfq-1").await.unwrap();
+        assert_eq!(data["canPrepare"], json!(true));
+        assert_eq!(data["canApprove"], json!(true));
+        assert_eq!(data["currentRequestVersion"], json!(9));
+        let mut own_repo = Repo { value: data.clone(), calls: 0 };
+        let mut own = actor(&["commerce.read", "commerce.purchase", "commerce.approve"]);
+        own.user_id = "maker".into();
+        let denied = rfq_detail(&own, &mut own_repo, NOW, "rfq-1").await.unwrap();
+        assert_eq!(denied["canApprove"], json!(false));
+        let mut stale_repo = Repo { value: data, calls: 0 };
+        let reader = actor(&["commerce.read"]);
+        let read_only = rfq_detail(&reader, &mut stale_repo, NOW, "rfq-1").await.unwrap();
+        assert_eq!(read_only["canPrepare"], json!(false));
+        assert_eq!(read_only["currentRequestVersion"], Value::Null);
     }
 
     // --- Write-path fakes -------------------------------------------------

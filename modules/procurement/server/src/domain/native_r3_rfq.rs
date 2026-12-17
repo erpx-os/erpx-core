@@ -63,6 +63,14 @@ impl RfqActor {
         Ok(())
     }
 
+    pub fn can_purchase(&self) -> bool {
+        self.has("commerce.purchase")
+    }
+
+    pub fn can_approve(&self) -> bool {
+        self.has("commerce.approve")
+    }
+
     /// Retained `commerce.read` gate for the workspace/detail reads.
     pub fn require_read(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require("commerce.read", now)
@@ -151,7 +159,7 @@ pub fn today(now: TimestampMillis) -> String {
 fn text(value: &Value) -> Result<String, BusinessError> {
     let raw = value.as_str().ok_or_else(invalid_input)?;
     let trimmed = raw.trim();
-    if !(3..=2000).contains(&trimmed.len()) {
+    if !(3..=2000).contains(&trimmed.chars().count()) {
         return Err(invalid_input());
     }
     Ok(trimmed.to_owned())
@@ -280,7 +288,7 @@ impl RfqCreateCommand {
                 None | Some(Value::Null) => None,
                 Some(item) => {
                     let unit = item.as_str().ok_or_else(invalid_input)?.trim();
-                    if unit.is_empty() || unit.len() > 30 {
+                    if unit.is_empty() || unit.chars().count() > 30 {
                         return Err(invalid_input());
                     }
                     Some(unit.to_owned())
@@ -945,6 +953,32 @@ pub fn source_blocked(rfq: &Value, source: Option<&Value>) -> bool {
     !approved
 }
 
+pub fn current_request_version(rfq: &Value, source: Option<&Value>, can_purchase: bool) -> Option<i64> {
+    if !can_purchase
+        || rfq.get("status").and_then(Value::as_str) != Some("approved")
+        || rfq
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_none()
+    {
+        return None;
+    }
+    let source = source.filter(|value| value.is_object())?;
+    let same_evidence = matches!(
+        (number_value(source.get("evidence_version")), number_value(rfq.get("request_evidence_version"))),
+        (Some(left), Some(right)) if left == right
+    );
+    if !same_evidence {
+        return None;
+    }
+    let items = rfq.get("request_items_json").and_then(Value::as_str)?;
+    if source.get("items_json").and_then(Value::as_str) != Some(items) {
+        return None;
+    }
+    i64::try_from(number_value(source.get("version"))?).ok()
+}
+
 /// Retained `currentRfqOffers`: one offer per supplier, keeping the first after
 /// the adapter's `rfq_version DESC` ordering. A missing `supplier_id` forms
 /// its own single bucket, exactly like the retained `undefined` comparison.
@@ -1055,6 +1089,51 @@ mod tests {
                 "PROCUREMENT_RFQ_INPUT_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn create_text_bounds_count_unicode_scalars() {
+        let wide = json!({
+            "title": "é".repeat(2000), "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "é".repeat(2000),
+            "lines": [{"productId": "p1", "quantity": "1", "requestUnit": "é".repeat(30)}]
+        });
+        assert!(RfqCreateCommand::parse(&wide).is_ok());
+        let over_title = json!({
+            "title": "é".repeat(2001), "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "evidence text",
+            "lines": [{"productId": "p1", "quantity": "1"}]
+        });
+        assert_eq!(
+            RfqCreateCommand::parse(&over_title).unwrap_err().code,
+            "PROCUREMENT_RFQ_INPUT_INVALID"
+        );
+        let over_unit = json!({
+            "title": "Valid title", "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "evidence text",
+            "lines": [{"productId": "p1", "quantity": "1", "requestUnit": "é".repeat(31)}]
+        });
+        assert_eq!(
+            RfqCreateCommand::parse(&over_unit).unwrap_err().code,
+            "PROCUREMENT_RFQ_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn current_request_version_requires_approved_matching_source() {
+        let rfq = json!({"status": "approved", "request_id": "r1", "request_evidence_version": 2, "request_items_json": "[]"});
+        let source = json!({"evidence_version": 2, "items_json": "[]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&source), true), Some(7));
+        assert_eq!(current_request_version(&rfq, Some(&source), false), None);
+        assert_eq!(current_request_version(&rfq, None, true), None);
+        let stale = json!({"evidence_version": 3, "items_json": "[]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&stale), true), None);
+        let drifted = json!({"evidence_version": 2, "items_json": "[1]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&drifted), true), None);
+        let collecting = json!({"status": "collecting", "request_id": "r1", "request_evidence_version": 2, "request_items_json": "[]"});
+        assert_eq!(current_request_version(&collecting, Some(&source), true), None);
+        let no_request = json!({"status": "approved", "request_evidence_version": 2, "request_items_json": "[]"});
+        assert_eq!(current_request_version(&no_request, Some(&source), true), None);
     }
 
     #[test]

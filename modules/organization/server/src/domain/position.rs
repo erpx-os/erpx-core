@@ -29,10 +29,6 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
-fn js_string_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 fn integer(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
@@ -54,7 +50,7 @@ fn nullable_identifier(
 ) -> Result<Option<String>, BusinessError> {
     match object.get(key) {
         Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if js_string_len(value) <= MAX_IDENTIFIER => {
+        Some(Value::String(value)) if value.chars().count() <= MAX_IDENTIFIER => {
             Ok(Some(value.clone()))
         }
         _ => Err(invalid(
@@ -93,7 +89,7 @@ impl PositionInput {
             None => String::new(),
             Some(Value::String(value)) => {
                 let value = value.trim();
-                if js_string_len(value) > MAX_REQUIREMENTS {
+                if value.chars().count() > MAX_REQUIREMENTS {
                     return Err(invalid(
                         "VALIDATION_FAILED",
                         "Provide position requirements of at most 3000 characters.",
@@ -110,7 +106,7 @@ impl PositionInput {
         };
         let title = required_text(object, "title")
             .map(str::trim)
-            .filter(|value| (2..=MAX_TITLE).contains(&js_string_len(value)))
+            .filter(|value| (2..=MAX_TITLE).contains(&value.chars().count()))
             .ok_or_else(|| {
                 invalid(
                     "VALIDATION_FAILED",
@@ -121,7 +117,7 @@ impl PositionInput {
         let branch_id = nullable_identifier(object, "branchId")?;
         let department_id = nullable_identifier(object, "departmentId")?;
         let level_id = required_text(object, "levelId")
-            .filter(|value| !value.is_empty() && js_string_len(value) <= MAX_IDENTIFIER)
+            .filter(|value| !value.is_empty() && value.chars().count() <= MAX_IDENTIFIER)
             .ok_or_else(|| invalid("VALIDATION_FAILED", "Choose one of the six staff levels."))?
             .to_owned();
         let reports_to_position_id = nullable_identifier(object, "reportsToPositionId")?;
@@ -164,7 +160,7 @@ impl PositionInput {
         .ok_or_else(|| invalid("VALIDATION_FAILED", "Provide the position version."))?;
         let reason = required_text(object, "reason")
             .map(str::trim)
-            .filter(|value| (3..=MAX_REASON).contains(&js_string_len(value)))
+            .filter(|value| (3..=MAX_REASON).contains(&value.chars().count()))
             .ok_or_else(|| {
                 invalid(
                     "VALIDATION_FAILED",
@@ -566,5 +562,77 @@ pub fn manager_issues(
         ]
     } else {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn position(title: String, requirements: Option<String>, reason: String) -> Value {
+        let mut value = json!({
+            "title": title,
+            "branchId": Value::Null,
+            "departmentId": Value::Null,
+            "levelId": "level-1",
+            "reportsToPositionId": Value::Null,
+            "expectedVersion": 1,
+            "reason": reason,
+        });
+        if let Some(requirements) = requirements {
+            value["requirements"] = json!(requirements);
+        }
+        value
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(
+            PositionInput::parse(&position("😀".repeat(160), None, "Reason enough".into())).is_ok()
+        );
+        assert!(
+            PositionInput::parse(&position("😀".repeat(161), None, "Reason enough".into()))
+                .is_err()
+        );
+        assert!(
+            PositionInput::parse(&position(
+                "Title ok".into(),
+                Some("😀".repeat(3_000)),
+                "Reason enough".into()
+            ))
+            .is_ok()
+        );
+        assert!(
+            PositionInput::parse(&position(
+                "Title ok".into(),
+                Some("😀".repeat(3_001)),
+                "Reason enough".into()
+            ))
+            .is_err()
+        );
+        assert!(
+            PositionInput::parse(&position("Title ok".into(), None, "😀".repeat(1_000))).is_ok()
+        );
+        assert!(
+            PositionInput::parse(&position("Title ok".into(), None, "😀".repeat(1_001))).is_err()
+        );
+        assert!(
+            PositionInput::parse(&position("ก".repeat(160), None, "Reason enough".into())).is_ok()
+        );
+    }
+
+    #[test]
+    fn identifier_bounds_count_unicode_scalars() {
+        let mut at_limit = position("Title ok".into(), None, "Reason enough".into());
+        at_limit["levelId"] = json!("😀".repeat(MAX_IDENTIFIER));
+        at_limit["branchId"] = json!("😀".repeat(MAX_IDENTIFIER));
+        assert!(PositionInput::parse(&at_limit).is_ok());
+        let mut over_limit = position("Title ok".into(), None, "Reason enough".into());
+        over_limit["levelId"] = json!("😀".repeat(MAX_IDENTIFIER + 1));
+        assert!(PositionInput::parse(&over_limit).is_err());
+        let mut over_branch = position("Title ok".into(), None, "Reason enough".into());
+        over_branch["branchId"] = json!("😀".repeat(MAX_IDENTIFIER + 1));
+        assert!(PositionInput::parse(&over_branch).is_err());
     }
 }

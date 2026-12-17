@@ -143,8 +143,7 @@ impl CalendarRequest {
             || !positive(self.resource_version)
             || !valid_date(&self.work_date)
             || !(0..=1_440).contains(&self.available_minutes)
-            || reason.chars().count() < 3
-            || reason.len() > 3_000
+            || !(3..=3_000).contains(&reason.chars().count())
             || reason.chars().any(char::is_control)
         {
             return Err(request_invalid());
@@ -235,4 +234,27 @@ pub struct CalendarPlan {
 
 pub fn weekdays_json(values: &[i64]) -> Result<String, BusinessError> {
     serde_json::to_string(values).map_err(|_| source_unavailable())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calendar(reason: String) -> CalendarRequest {
+        CalendarRequest {
+            expected_version: 0,
+            resource_version: 1,
+            work_date: "2026-01-01".into(),
+            available_minutes: 480,
+            reason,
+        }
+    }
+
+    #[test]
+    fn calendar_reason_bounds_count_unicode_scalars() {
+        assert!(calendar("ก".repeat(3_000)).validate().is_ok());
+        assert!(calendar("ก".repeat(3_001)).validate().is_err());
+        assert!(calendar("ab".to_owned()).validate().is_err());
+        assert!(calendar("😀".repeat(3_000)).validate().is_ok());
+    }
 }

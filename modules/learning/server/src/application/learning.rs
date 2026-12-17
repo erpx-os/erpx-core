@@ -448,6 +448,22 @@ pub trait LearningReadRepository {
         &'a mut self,
         actor: &'a LearningActor,
     ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error>;
+    fn course<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        id: &'a str,
+    ) -> LearningFuture<'a, Option<CourseRow>, Self::Error>
+    where
+        Self: Send,
+    {
+        Box::pin(async move {
+            Ok(self
+                .courses(actor)
+                .await?
+                .into_iter()
+                .find(|row| row.id == id))
+        })
+    }
     fn assignments<'a>(
         &'a mut self,
         actor: &'a LearningActor,
@@ -826,6 +842,36 @@ pub async fn learning_workspace<R: LearningReadRepository>(
     Ok(project_workspace(value, purchases.as_ref()))
 }
 
+pub async fn learning_course<R: LearningReadRepository + Send>(
+    repository: &mut R,
+    actor: &LearningActor,
+    id: &str,
+    now: i64,
+) -> Result<Value, R::Error> {
+    actor.require_read(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_purchases(&purchases)?;
+    if purchases
+        .as_ref()
+        .is_some_and(|controls| !controls.history("learn.courses"))
+    {
+        return Err(course_not_found().into());
+    }
+    if RecordId::new(id.to_owned()).is_err() {
+        return Err(course_not_found().into());
+    }
+    let row = repository
+        .course(actor, id)
+        .await?
+        .filter(|row| row.id == id)
+        .ok_or_else(course_not_found)?;
+    row.validate_source()?;
+    if row.company_id != actor.company_id.as_str() {
+        return Err(course_not_found().into());
+    }
+    Ok(row.to_json())
+}
+
 pub async fn learning_detail<R: LearningReadRepository>(
     repository: &mut R,
     actor: &LearningActor,
@@ -838,13 +884,20 @@ pub async fn learning_detail<R: LearningReadRepository>(
     if RecordId::new(id.to_owned()).is_err() {
         return Err(assignment_not_found().into());
     }
-    let rows = load_workspace(repository, actor, false, now).await?;
-    let assignment = rows
-        .assignments
-        .iter()
-        .find(|row| row.id == id)
-        .cloned()
+    let assignment = repository
+        .assignment(actor, id)
+        .await?
+        .filter(|row| row.id == id)
         .ok_or_else(assignment_not_found)?;
+    assignment.validate_source()?;
+    if !actor.in_scope(
+        &assignment.company_id,
+        Some(&assignment.branch_id),
+        assignment.department_id.as_deref(),
+    ) {
+        return Err(assignment_not_found().into());
+    }
+    let rows = load_workspace(repository, actor, false, now).await?;
     let events = validate_events(actor, &assignment, repository.events(id).await?)?;
     let handoff = repository.handoff(id).await?;
     let certificate = repository.certificate(id).await?;
@@ -1587,5 +1640,155 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
         assert!(!stub.committed);
+    }
+
+    fn course_row() -> CourseRow {
+        CourseRow {
+            id: "course-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            title: "Safe equipment operation".to_owned(),
+            description: "Operate the equipment safely.".to_owned(),
+            provider: "Internal academy".to_owned(),
+            duration_minutes: 60,
+            required_for: None,
+            status: "draft".to_owned(),
+            created_by: "reviewer-1".to_owned(),
+            reviewed_by: None,
+            reviewed_at: None,
+            version: 1,
+            created_at: NOW - 100,
+            updated_at: NOW - 10,
+        }
+    }
+
+    struct ByIdRead {
+        course: Option<CourseRow>,
+        assignment: Option<AssignmentRow>,
+    }
+
+    impl LearningReadRepository for ByIdRead {
+        type Error = BusinessError;
+
+        fn courses<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn course<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+            let course = self.course.clone();
+            Box::pin(async move { Ok(course) })
+        }
+
+        fn assignments<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _personal: bool,
+        ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn people<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<PersonRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignment<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            let assignment = self.assignment.clone();
+            Box::pin(async move { Ok(assignment) })
+        }
+
+        fn events<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Vec<EventRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn handoff<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<HandoffRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn certificate<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn course_read_executes_by_id_not_workspace_list() {
+        let mut stub = ByIdRead {
+            course: Some(course_row()),
+            assignment: None,
+        };
+        let value = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("by-id course read succeeds outside the workspace list");
+        assert_eq!(value["id"], json!("course-1"));
+        assert_eq!(value["title"], json!("Safe equipment operation"));
+        assert_eq!(value["status"], json!("draft"));
+        assert_eq!(value["version"], json!(1));
+
+        let absent = learning_course(&mut stub, &actor(), "course-9", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_COURSE_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
+
+        let mut wrong_company = course_row();
+        wrong_company.company_id = "company-2".to_owned();
+        stub.course = Some(wrong_company);
+        let scoped = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(scoped.code, "LEARNING_COURSE_NOT_FOUND");
+
+        let invalid = learning_course(&mut stub, &actor(), "bad id", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, "LEARNING_COURSE_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn detail_read_fetches_assignment_by_id() {
+        let mut stub = ByIdRead {
+            course: None,
+            assignment: Some(assignment_row("assigned", None)),
+        };
+        let mut scoped_actor = actor();
+        scoped_actor.branch_id = Some(
+            erpx_platform_shared_server::public::RecordId::new("branch-1").unwrap(),
+        );
+        scoped_actor.department_id = Some(
+            erpx_platform_shared_server::public::RecordId::new("department-1").unwrap(),
+        );
+        let value = learning_detail(&mut stub, &scoped_actor, "assignment-1", NOW)
+            .await
+            .expect("by-id assignment read succeeds outside the workspace list");
+        assert_eq!(value["assignment"]["id"], json!("assignment-1"));
+        assert!(value["benefitContinuation"].is_null());
+
+        stub.assignment = None;
+        let absent = learning_detail(&mut stub, &scoped_actor, "assignment-1", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_ASSIGNMENT_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
     }
 }

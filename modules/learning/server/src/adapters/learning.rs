@@ -1454,6 +1454,14 @@ impl LearningReadRepository for PgLearning<'_> {
         })
     }
 
+    fn course<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        id: &'a str,
+    ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+        Box::pin(async move { self.row_course(actor, id, "").await })
+    }
+
     fn assignment<'a>(
         &'a mut self,
         actor: &'a LearningActor,

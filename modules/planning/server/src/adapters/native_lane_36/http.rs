@@ -68,7 +68,7 @@ fn plan_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -189,7 +189,7 @@ impl LaneState {
         let kind = object
             .get("kind")
             .and_then(Value::as_str)
-            .filter(|kind| kind.len() <= 160)
+            .filter(|kind| kind.chars().count() <= 160)
             .ok_or_else(plan_invalid)?;
         let values = object
             .get("values")
@@ -203,7 +203,7 @@ impl LaneState {
         for value in values {
             match value {
                 Value::Null => {}
-                Value::String(text) if text.len() <= 4096 => {}
+                Value::String(text) if text.chars().count() <= 4096 => {}
                 Value::Number(number) if number.is_i64() || number.is_u64() => {}
                 Value::Bool(_) => {}
                 _ => return Err(plan_invalid()),
@@ -861,6 +861,25 @@ mod tests {
                 "query: {query}"
             );
         }
+    }
+
+    #[test]
+    fn plan_values_count_unicode_scalars() {
+        let state = state();
+        let at_limit = serde_json::json!({
+            "kind": "resources.guard-resource-version",
+            "values": ["resource", "ก".repeat(4096), "branch-1", 2],
+        })
+        .to_string();
+        let response = state.read_plan(&headers("company-1"), "acme", at_limit.as_bytes());
+        assert_eq!(response.status(), StatusCode::OK);
+        let over_limit = serde_json::json!({
+            "kind": "resources.guard-resource-version",
+            "values": ["resource", "ก".repeat(4097), "branch-1", 2],
+        })
+        .to_string();
+        let response = state.read_plan(&headers("company-1"), "acme", over_limit.as_bytes());
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[test]

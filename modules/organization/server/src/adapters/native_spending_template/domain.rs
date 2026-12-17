@@ -54,7 +54,7 @@ pub fn forbidden() -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -62,7 +62,7 @@ pub fn valid_id(value: &str) -> bool {
 
 fn bounded_text(value: &str, min: usize) -> bool {
     let trimmed = value.trim();
-    trimmed.len() >= min && trimmed.len() <= MAX_REASON
+    trimmed.chars().count() >= min && trimmed.chars().count() <= MAX_REASON
 }
 
 impl SpendingQuery {
@@ -176,6 +176,20 @@ mod tests {
     #[test]
     fn valid_input_is_accepted() {
         assert!(input().validate().is_ok());
+    }
+
+    #[test]
+    fn reason_bounds_count_unicode_scalars() {
+        let mut at_limit = input();
+        at_limit.reason = "😀".repeat(MAX_REASON);
+        at_limit.exceptions[0].reason = "😀".repeat(MAX_REASON);
+        assert!(at_limit.validate().is_ok());
+        let mut over_limit = input();
+        over_limit.reason = "😀".repeat(MAX_REASON + 1);
+        assert!(over_limit.validate().is_err());
+        let mut over_exception = input();
+        over_exception.exceptions[0].reason = "😀".repeat(MAX_REASON + 1);
+        assert!(over_exception.validate().is_err());
     }
 
     #[test]

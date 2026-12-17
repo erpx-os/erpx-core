@@ -33,6 +33,9 @@ impl LearningHttpBackend for Probe {
                 LearningHttpCommand::Detail { assignment_id } => {
                     format!("detail|{assignment_id}")
                 }
+                LearningHttpCommand::CourseDetail { course_id } => {
+                    format!("course-detail|{course_id}")
+                }
                 LearningHttpCommand::CreateCourse {
                     input,
                     idempotency_key,
@@ -188,6 +191,35 @@ async fn exact_get_dispatches_workspace_and_detail_by_id() {
             "detail|learning-assignment-9",
             "detail|learning-assignment-9",
         ]
+    );
+}
+
+#[tokio::test]
+async fn course_detail_get_dispatches_by_id_and_rejects_bad_id() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+
+    let (status, body, _) = http(
+        addr,
+        get(&format!("{BASE}/courses/learning-course-9"), HOST),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["id"], "learning-assignment-1");
+
+    let (status, _, _) = http(addr, get(&format!("{BASE}/courses/bad/id"), HOST)).await;
+    assert_eq!(status, 404);
+
+    let (status, _, _) = http(
+        addr,
+        get(&format!("{BASE}/courses/learning-course-9?view=all"), HOST),
+    )
+    .await;
+    assert_eq!(status, 422);
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["course-detail|learning-course-9"]
     );
 }
 

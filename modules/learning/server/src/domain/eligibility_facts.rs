@@ -92,7 +92,7 @@ impl EligibilityQuery {
         if RecordId::new(self.person_id.clone()).is_err()
             || !valid_content(&self.eligibility_code, MAX_REQUIRED_FOR)
             || trim_js(&self.eligibility_code) != self.eligibility_code
-            || !(1..=MAX_REQUIRED_FOR).contains(&self.eligibility_code.encode_utf16().count())
+            || !(1..=MAX_REQUIRED_FOR).contains(&self.eligibility_code.chars().count())
             || !valid_date(&self.effective_date)
         {
             return Err(request_invalid());
@@ -432,7 +432,7 @@ impl BenefitConsumptionRequest {
             || RecordId::new(self.election_id.clone()).is_err()
             || !valid_content(&self.required_code, MAX_REQUIRED_FOR)
             || trim_js(&self.required_code) != self.required_code
-            || !(1..=MAX_REQUIRED_FOR).contains(&self.required_code.encode_utf16().count())
+            || !(1..=MAX_REQUIRED_FOR).contains(&self.required_code.chars().count())
             || !valid_date(&self.effective_date)
             || !valid_date(&self.today)
             || CommandKey::new(self.command_id.clone()).is_err()
