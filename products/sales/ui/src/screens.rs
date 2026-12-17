@@ -4,7 +4,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, Detail, Doc, DocPage, FulfillReceipt, InvoiceReceipt, Line, Receipt, ReserveAction,
+    Action, Detail, Doc, DocPage, FulfillReceipt, InvoiceReceipt, Line, PriceAct, PriceInput,
+    PriceItem, PriceItemIn, PriceList, PriceReceipt, PriceWorkspace, Receipt, ReserveAction,
     ReserveReceipt, SalesError, SalesPort, valid_date,
 };
 
@@ -2542,4 +2543,1648 @@ pub fn OrderRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -
         "Sales order",
         "Sales order",
     )
+}
+
+pub const PRICE_STATUSES: [&str; 4] = ["draft", "active", "superseded", "cancelled"];
+
+pub fn price_status_ok(status: &str) -> bool {
+    status.is_empty() || PRICE_STATUSES.iter().any(|held| *held == status)
+}
+
+pub fn price_status_text(status: &str) -> String {
+    match status {
+        "" => "All statuses".to_owned(),
+        "draft" => "Draft".to_owned(),
+        "active" => "Active".to_owned(),
+        "superseded" => "Superseded".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn bps_text(bps: i64) -> String {
+    let sign = if bps < 0 { "-" } else { "" };
+    let abs = bps.unsigned_abs();
+    format!("{sign}{}.{:02}%", abs / 100, abs % 100)
+}
+
+pub fn price_text(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
+pub fn parse_price_minor(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 32 {
+        return None;
+    }
+    let (whole, frac) = match text.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (text, None),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || text.split('.').count() > 2
+    {
+        return None;
+    }
+    if let Some(part) = frac {
+        if part.is_empty() || part.chars().count() > 2 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let cents: i64 = match frac {
+        None => 0,
+        Some(part) if part.chars().count() == 1 => part.parse().ok()? * 10,
+        Some(part) => part.parse().ok()?,
+    };
+    whole.checked_mul(100)?.checked_add(cents)
+}
+
+pub fn parse_bps(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: i64 = text.parse().ok()?;
+    if (0..=10_000).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn reason_note_ok(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+pub fn price_reason_ok(reason: &str) -> bool {
+    (5..=1000).contains(&reason.trim().chars().count()) && reason_note_ok(reason.trim())
+}
+
+pub fn price_customer_text(list: &PriceList) -> String {
+    if let Some(name) = list.customer_name.as_deref().filter(|value| !value.trim().is_empty()) {
+        return name.to_owned();
+    }
+    if let Some(id) = list.customer_id.as_deref().filter(|value| !value.trim().is_empty()) {
+        return id.to_owned();
+    }
+    "All customers".to_owned()
+}
+
+pub fn price_row(list: &PriceList) -> Row {
+    Row {
+        id: list.id.clone(),
+        title: list.name.clone(),
+        sub: join_bits(&[
+            &list.status,
+            &price_customer_text(list),
+            &format!("{} to {}", list.valid_from, list.valid_until),
+        ]),
+        amount: format!("{} · max {}", list.currency, bps_text(list.max_bps)),
+    }
+}
+
+pub fn price_rows(lists: &[PriceList]) -> Vec<Row> {
+    lists.iter().map(price_row).collect()
+}
+
+pub fn price_filter(lists: &[PriceList], search: &str, status: &str) -> Vec<PriceList> {
+    let needle = search.trim().to_lowercase();
+    lists
+        .iter()
+        .filter(|list| {
+            (status.is_empty() || list.status == status)
+                && (needle.is_empty()
+                    || list.name.to_lowercase().contains(&needle)
+                    || price_customer_text(list).to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn price_items_of(ws: &PriceWorkspace, id: &str) -> Vec<PriceItem> {
+    let mut items: Vec<PriceItem> = ws
+        .items
+        .iter()
+        .filter(|item| item.price_list_id == id)
+        .cloned()
+        .collect();
+    items.sort_by(|left, right| left.ordinal.cmp(&right.ordinal).then(left.id.cmp(&right.id)));
+    items
+}
+
+pub fn price_item_row(item: &PriceItem, currency: &str) -> Row {
+    let title = if !item.product_name.trim().is_empty() {
+        item.product_name.clone()
+    } else if !item.sku.trim().is_empty() {
+        item.sku.clone()
+    } else {
+        item.product_id.clone()
+    };
+    let head = join_bits(&[&item.sku, &item.product_id]);
+    let sub = if head.is_empty() {
+        format!("tax {} bps", item.tax_bps)
+    } else {
+        format!("{head} · tax {} bps", item.tax_bps)
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub,
+        amount: money(item.price_minor, currency),
+    }
+}
+
+pub fn price_actions(status: &str) -> Vec<PriceAct> {
+    match status {
+        "draft" => vec![PriceAct::Activate, PriceAct::Cancel],
+        _ => Vec::new(),
+    }
+}
+
+pub fn price_act_text(act: PriceAct) -> &'static str {
+    match act {
+        PriceAct::Activate => "Activate price list",
+        PriceAct::Cancel => "Cancel price list",
+    }
+}
+
+fn price_bounded_key(prefix: &str, id: &str, tail: String) -> String {
+    let clean = clean_key_id(id);
+    let room = 100usize.saturating_sub(prefix.len() + tail.len() + 1);
+    let head: String = clean.chars().take(room.max(1)).collect();
+    format!("{prefix}{head}-{tail}")
+}
+
+pub fn price_key(id: &str, act: &str, version: i64, nonce: &str) -> String {
+    price_bounded_key(
+        "sales-price-",
+        id,
+        format!("{act}-v{version}-{nonce}"),
+    )
+}
+
+pub fn price_create_key(nonce: &str) -> String {
+    format!("sales-price-new-{nonce}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftItem {
+    pub key: String,
+    pub product: String,
+    pub price: String,
+    pub tax: String,
+}
+
+pub fn draft_items_of(items: &[PriceItem]) -> Vec<DraftItem> {
+    items
+        .iter()
+        .map(|item| DraftItem {
+            key: format!("item-{}", item.id),
+            product: item.product_id.clone(),
+            price: price_text(item.price_minor),
+            tax: item.tax_bps.to_string(),
+        })
+        .collect()
+}
+
+pub fn price_form_input(
+    name: &str,
+    currency: &str,
+    customer: &str,
+    valid_from: &str,
+    valid_until: &str,
+    bps: &str,
+    items: &[DraftItem],
+) -> Result<PriceInput, String> {
+    let name = name.trim();
+    if !(3..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Use a price-list name of 3 to 160 characters.".to_owned());
+    }
+    let currency = currency.trim().to_ascii_uppercase();
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err("Use a three-letter currency.".to_owned());
+    }
+    let customer = customer.trim();
+    let customer_id = if customer.is_empty() {
+        None
+    } else if customer.chars().count() > 200
+        || customer.chars().any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("Choose an active customer in this currency.".to_owned());
+    } else {
+        Some(customer.to_owned())
+    };
+    let from = valid_from.trim();
+    let until = valid_until.trim();
+    if !valid_date(from) || !valid_date(until) {
+        return Err("Use valid-from and valid-until dates (YYYY-MM-DD).".to_owned());
+    }
+    if until < from {
+        return Err("The end date must be on or after the start date.".to_owned());
+    }
+    let Some(max_bps) = parse_bps(bps) else {
+        return Err("Use a discount limit from 0 to 10000 basis points.".to_owned());
+    };
+    if items.is_empty() || items.len() > 500 {
+        return Err("Add 1 to 500 products to this price list.".to_owned());
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(items.len());
+    let mut built = Vec::with_capacity(items.len());
+    for item in items {
+        let product = item.product.trim();
+        if product.is_empty()
+            || product.chars().count() > 200
+            || product.chars().any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err("Every price-list product must be active.".to_owned());
+        }
+        if seen.iter().any(|held| held == product) {
+            return Err("Each product may appear once.".to_owned());
+        }
+        seen.push(product.to_owned());
+        let Some(price_minor) = parse_price_minor(&item.price) else {
+            return Err("Enter each price with up to two decimals.".to_owned());
+        };
+        let Some(tax_bps) = parse_bps(&item.tax) else {
+            return Err("Use a tax rate from 0 to 10000 basis points.".to_owned());
+        };
+        built.push(PriceItemIn {
+            product_id: product.to_owned(),
+            price_minor,
+            tax_bps,
+        });
+    }
+    Ok(PriceInput {
+        name: name.to_owned(),
+        currency,
+        customer_id,
+        valid_from: from.to_owned(),
+        valid_until: until.to_owned(),
+        max_bps,
+        items: built,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CreateAttempt {
+    input: PriceInput,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdateAttempt {
+    id: String,
+    version: i64,
+    input: PriceInput,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DecideAttempt {
+    id: String,
+    version: i64,
+    act: PriceAct,
+    reason: String,
+    key: String,
+}
+
+fn price_receipt_text(receipt: &PriceReceipt) -> String {
+    format!(
+        "Done — now {} (version {}).",
+        receipt.status, receipt.version
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_create(
+    name_sig: Signal<String>,
+    curr_sig: Signal<String>,
+    cust_sig: Signal<String>,
+    from_sig: Signal<String>,
+    until_sig: Signal<String>,
+    bps_sig: Signal<String>,
+    items_sig: Signal<Vec<DraftItem>>,
+    attempt_sig: Signal<Option<CreateAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    let input = match price_form_input(
+        &name_sig.read(),
+        &curr_sig.read(),
+        &cust_sig.read(),
+        &from_sig.read(),
+        &until_sig.read(),
+        &bps_sig.read(),
+        &items_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(CreateAttempt {
+        input,
+        key: price_create_key(&nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_update(
+    name_sig: Signal<String>,
+    cust_sig: Signal<String>,
+    from_sig: Signal<String>,
+    until_sig: Signal<String>,
+    bps_sig: Signal<String>,
+    items_sig: Signal<Vec<DraftItem>>,
+    attempt_sig: Signal<Option<UpdateAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+    id: &str,
+    version: i64,
+    currency: &str,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    if version < 1 {
+        fail("Reload the record before saving this draft.".to_owned());
+        return;
+    }
+    let input = match price_form_input(
+        &name_sig.read(),
+        currency,
+        &cust_sig.read(),
+        &from_sig.read(),
+        &until_sig.read(),
+        &bps_sig.read(),
+        &items_sig.read(),
+    ) {
+        Ok(held) => held,
+        Err(message) => {
+            fail(message);
+            return;
+        }
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(UpdateAttempt {
+        id: id.to_owned(),
+        version,
+        input,
+        key: price_key(id, "edit", version, &nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_decide(
+    reason_sig: Signal<String>,
+    attempt_sig: Signal<Option<DecideAttempt>>,
+    failed_sig: Signal<Option<SalesError>>,
+    notice_sig: Signal<Option<String>>,
+    id: &str,
+    version: i64,
+    act: PriceAct,
+) {
+    if attempt_sig.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    if version < 1 {
+        fail("Reload the record before deciding this draft.".to_owned());
+        return;
+    }
+    let reason = reason_sig.read().trim().to_owned();
+    if !price_reason_ok(&reason) {
+        fail("Add a decision reason of 5 to 1,000 characters.".to_owned());
+        return;
+    }
+    let Some(nonce) = mint_nonce() else {
+        let mut f = failed_sig;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = attempt_sig;
+    a.set(Some(DecideAttempt {
+        id: id.to_owned(),
+        version,
+        act,
+        reason,
+        key: price_key(id, act.as_str(), version, &nonce),
+    }));
+    let mut f = failed_sig;
+    f.set(None);
+    let mut m = notice_sig;
+    m.set(None);
+}
+
+fn draft_editor(
+    items_sig: Signal<Vec<DraftItem>>,
+    next_sig: Signal<i64>,
+    busy: bool,
+    label: &str,
+) -> Element {
+    let rows = items_sig.read().clone();
+    let add = Callback::new(move |_: ()| {
+        let mut n = next_sig;
+        let value = *n.read() + 1;
+        n.set(value);
+        let mut m = items_sig;
+        let mut next = (*m.read()).clone();
+        next.push(DraftItem {
+            key: format!("row-{value}"),
+            product: String::new(),
+            price: "0.00".to_owned(),
+            tax: "0".to_owned(),
+        });
+        m.set(next);
+    });
+    rsx! {
+        div { class: "sal-rows",
+            for row in rows {
+                div {
+                    key: "{row.key}",
+                    class: "sal-line",
+                    div { class: "sal-res-row",
+                        label { class: "sal-res-label", r#for: "sal-pr-{label}-{row.key}", "Product" }
+                        input {
+                            id: "sal-pr-{label}-{row.key}",
+                            class: "sal-input",
+                            value: "{row.product}",
+                            placeholder: "Active product ID",
+                            aria_label: "Product ID in {label}",
+                            oninput: move |e| {
+                                let key = row.key.clone();
+                                let mut m = items_sig;
+                                let mut next = (*m.read()).clone();
+                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
+                                    held.product = e.value();
+                                }
+                                m.set(next);
+                            },
+                        }
+                        label { class: "sal-res-label", r#for: "sal-pri-{label}-{row.key}", "Price" }
+                        input {
+                            id: "sal-pri-{label}-{row.key}",
+                            class: "sal-input sal-res-qty",
+                            value: "{row.price}",
+                            inputmode: "decimal",
+                            aria_label: "Price in {label}",
+                            oninput: move |e| {
+                                let key = row.key.clone();
+                                let mut m = items_sig;
+                                let mut next = (*m.read()).clone();
+                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
+                                    held.price = e.value();
+                                }
+                                m.set(next);
+                            },
+                        }
+                        label { class: "sal-res-label", r#for: "sal-ptax-{label}-{row.key}", "Tax bps" }
+                        input {
+                            id: "sal-ptax-{label}-{row.key}",
+                            class: "sal-input sal-res-qty",
+                            value: "{row.tax}",
+                            inputmode: "numeric",
+                            aria_label: "Tax basis points in {label}",
+                            oninput: move |e| {
+                                let key = row.key.clone();
+                                let mut m = items_sig;
+                                let mut next = (*m.read()).clone();
+                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
+                                    held.tax = e.value();
+                                }
+                                m.set(next);
+                            },
+                        }
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            disabled: busy || rows.len() <= 1,
+                            aria_label: "Remove product in {label}",
+                            onclick: move |_| {
+                                let key = row.key.clone();
+                                let mut m = items_sig;
+                                let mut next = (*m.read()).clone();
+                                next.retain(|held| held.key != key);
+                                m.set(next);
+                            },
+                            "Remove"
+                        }
+                    }
+                }
+            }
+        }
+        div { class: "sal-action-row",
+            button {
+                class: "sal-btn sal-btn-ghost",
+                disabled: busy,
+                aria_label: "Add a product in {label}",
+                onclick: move |_| add.call(()),
+                "Add product"
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn price_detail(
+    list: &PriceList,
+    items: &[PriceItem],
+    e_name: Signal<String>,
+    e_cust: Signal<String>,
+    e_from: Signal<String>,
+    e_until: Signal<String>,
+    e_bps: Signal<String>,
+    e_items: Signal<Vec<DraftItem>>,
+    e_next: Signal<i64>,
+    upd_attempt: Signal<Option<UpdateAttempt>>,
+    upd_failed: Signal<Option<SalesError>>,
+    upd_busy: bool,
+    retry_upd: Callback<()>,
+    d_reason: Signal<String>,
+    dec_attempt: Signal<Option<DecideAttempt>>,
+    dec_failed: Signal<Option<SalesError>>,
+    dec_busy: bool,
+    retry_dec: Callback<()>,
+    notice: Signal<Option<String>>,
+    any_busy: bool,
+) -> Element {
+    let draft = list.status == "draft";
+    let actions = price_actions(&list.status);
+    let version = list.version;
+    let id = list.id.clone();
+    let currency = list.currency.clone();
+    let name_text = e_name.read().clone();
+    let cust_text = e_cust.read().clone();
+    let from_text = e_from.read().clone();
+    let until_text = e_until.read().clone();
+    let bps_value = e_bps.read().clone();
+    let reason_text = d_reason.read().clone();
+    let got_notice = notice.read().clone();
+    let got_upd_failed = upd_failed.read().clone();
+    let got_dec_failed = dec_failed.read().clone();
+    let upd_held = upd_busy && got_upd_failed.as_ref().is_some_and(held_retry);
+    let dec_held = dec_busy && got_dec_failed.as_ref().is_some_and(held_retry);
+    let item_rows: Vec<Row> = items
+        .iter()
+        .map(|item| price_item_row(item, &currency))
+        .collect();
+    let save_id = id.clone();
+    let save_currency = currency.clone();
+    let on_save = Callback::new(move |_: ()| {
+        begin_update(
+            e_name,
+            e_cust,
+            e_from,
+            e_until,
+            e_bps,
+            e_items,
+            upd_attempt,
+            upd_failed,
+            notice,
+            &save_id,
+            version,
+            &save_currency,
+        );
+    });
+    let dec_callbacks: Vec<(PriceAct, Callback<()>)> = actions
+        .iter()
+        .map(|act| {
+            let held = *act;
+            let did = id.clone();
+            (
+                held,
+                Callback::new(move |_: ()| {
+                    begin_decide(d_reason, dec_attempt, dec_failed, notice, &did, version, held);
+                }),
+            )
+        })
+        .collect();
+    rsx! {
+        dl { class: "sal-fields",
+            div { class: "sal-field", dt { "Name" } dd { "{list.name}" } }
+            div { class: "sal-field", dt { "Status" } dd { "{list.status}" } }
+            div { class: "sal-field", dt { "Version" } dd { "{version}" } }
+            div { class: "sal-field", dt { "Currency" } dd { "{currency}" } }
+            div { class: "sal-field", dt { "Customer" } dd { "{price_customer_text(list)}" } }
+            div { class: "sal-field", dt { "Valid from" } dd { "{list.valid_from}" } }
+            div { class: "sal-field", dt { "Valid until" } dd { "{list.valid_until}" } }
+            div { class: "sal-field", dt { "Discount limit" } dd { "{bps_text(list.max_bps)} ({list.max_bps} bps)" } }
+            div { class: "sal-field", dt { "Created by" } dd { "{list.created_by}" } }
+            if let Some(held) = &list.approved_by {
+                div { class: "sal-field", dt { "Approved by" } dd { "{held}" } }
+            }
+            if let Some(held) = &list.approval_reason {
+                div { class: "sal-field", dt { "Approval reason" } dd { "{held}" } }
+            }
+            if let Some(held) = list.activated_at {
+                div { class: "sal-field", dt { "Activated at" } dd { "{held}" } }
+            }
+        }
+        section { class: "sal-lines", aria_label: "Price-list items",
+            h3 { class: "sal-h3", "Items" }
+            if item_rows.is_empty() {
+                p { class: "sal-muted", "No items." }
+            }
+            div { class: "sal-rows",
+                for row in item_rows {
+                    div {
+                        key: "{row.id}",
+                        class: "sal-line",
+                        span {
+                            span { class: "sal-row-title", "{row.title}" }
+                            span { class: "sal-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sal-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+        }
+        if draft {
+            section { class: "sal-actions", aria_label: "Edit draft price list",
+                h3 { class: "sal-h3", "Edit draft price list" }
+                p { class: "sal-hint", "Saving uses the current version (v{version}). If someone changed this draft after you opened it, ERPX keeps their work and asks you to reload. Your permission is checked again when it is recorded." }
+                label { class: "sal-label",
+                    "Name"
+                    input {
+                        class: "sal-input",
+                        value: "{name_text}",
+                        aria_label: "Price-list name",
+                        oninput: move |e| {
+                            let mut s = e_name;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Customer ID (empty for all customers)"
+                    input {
+                        class: "sal-input",
+                        value: "{cust_text}",
+                        aria_label: "Price-list customer ID",
+                        oninput: move |e| {
+                            let mut s = e_cust;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Valid from"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{from_text}",
+                        r#type: "date",
+                        aria_label: "Price-list valid from",
+                        oninput: move |e| {
+                            let mut s = e_from;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Valid until"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{until_text}",
+                        r#type: "date",
+                        aria_label: "Price-list valid until",
+                        oninput: move |e| {
+                            let mut s = e_until;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Discount limit (basis points, 0 to 10000)"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{bps_value}",
+                        inputmode: "numeric",
+                        aria_label: "Price-list discount limit in basis points",
+                        oninput: move |e| {
+                            let mut s = e_bps;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                p { class: "sal-hint", "Currency {currency} is set by the Company and cannot change here." }
+                {draft_editor(e_items, e_next, any_busy, "draft editor")}
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Save draft price list",
+                        onclick: move |_| on_save.call(()),
+                        "Save draft"
+                    }
+                }
+                if upd_busy && got_upd_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if upd_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_upd_failed {
+                    { fail_block(error, retry_upd) }
+                }
+            }
+            section { class: "sal-actions", aria_label: "Price-list decision",
+                h3 { class: "sal-h3", "Activate or cancel" }
+                p { class: "sal-hint", "Activation needs a Company sales manager other than the preparer. Your permission is checked again when the decision is recorded." }
+                label { class: "sal-label",
+                    "Reason (5 to 1,000 characters)"
+                    textarea {
+                        class: "sal-input",
+                        value: "{reason_text}",
+                        rows: "2",
+                        placeholder: "Add a reason for this decision",
+                        aria_label: "Price-list decision reason",
+                        oninput: move |e| {
+                            let mut s = d_reason;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "sal-action-row",
+                    for (act, cb) in dec_callbacks {
+                        button {
+                            key: "{act.as_str()}",
+                            class: "sal-btn",
+                            disabled: any_busy || !price_reason_ok(&reason_text),
+                            aria_label: "{price_act_text(act)}",
+                            onclick: move |_| cb.call(()),
+                            "{price_act_text(act)}"
+                        }
+                    }
+                }
+                if dec_busy && got_dec_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if dec_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_dec_failed {
+                    { fail_block(error, retry_dec) }
+                }
+            }
+        }
+        if let Some(text) = &got_notice {
+            p { class: "sal-notice", role: "status", "{text}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PricingList(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let search = use_signal(String::new);
+    let status = use_signal(String::new);
+    let picked = use_signal(|| None::<String>);
+    let notice = use_signal(|| None::<String>);
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.pricing_workspace().await }
+    });
+    let c_name = use_signal(String::new);
+    let c_curr = use_signal(String::new);
+    let c_cust = use_signal(String::new);
+    let c_from = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let c_until = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let c_bps = use_signal(|| "0".to_owned());
+    let c_items = use_signal(|| {
+        vec![DraftItem {
+            key: "row-0".to_owned(),
+            product: String::new(),
+            price: "0.00".to_owned(),
+            tax: "0".to_owned(),
+        }]
+    });
+    let c_next = use_signal(|| 0i64);
+    let c_attempt = use_signal(|| None::<CreateAttempt>);
+    let c_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let createrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = c_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_price_list(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = c_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*createrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = c_attempt;
+                a.set(None);
+                let mut f = c_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(price_receipt_text(&receipt)));
+                let mut pk = picked;
+                pk.set(Some(receipt.id.clone()));
+                let mut nm = c_name;
+                nm.set(String::new());
+                let mut cu = c_curr;
+                cu.set(String::new());
+                let mut ct = c_cust;
+                ct.set(String::new());
+                let today = now_ms().and_then(today_text).unwrap_or_default();
+                let mut cf = c_from;
+                cf.set(today.clone());
+                let mut cu2 = c_until;
+                cu2.set(today);
+                let mut bp = c_bps;
+                bp.set("0".to_owned());
+                let mut it = c_items;
+                it.set(vec![DraftItem {
+                    key: "row-0".to_owned(),
+                    product: String::new(),
+                    price: "0.00".to_owned(),
+                    tax: "0".to_owned(),
+                }]);
+                let mut nx = c_next;
+                nx.set(0);
+                let mut w = workspace;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = c_attempt;
+                    a.set(None);
+                }
+                let mut f = c_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let e_name = use_signal(String::new);
+    let e_cust = use_signal(String::new);
+    let e_from = use_signal(String::new);
+    let e_until = use_signal(String::new);
+    let e_bps = use_signal(String::new);
+    let e_items = use_signal(Vec::<DraftItem>::new);
+    let e_next = use_signal(|| 0i64);
+    let upd_attempt = use_signal(|| None::<UpdateAttempt>);
+    let upd_failed = use_signal(|| None::<SalesError>);
+    let d_reason = use_signal(String::new);
+    let dec_attempt = use_signal(|| None::<DecideAttempt>);
+    let dec_failed = use_signal(|| None::<SalesError>);
+    let seen_detail = use_signal(|| None::<(String, i64)>);
+    use_effect(move || {
+        let want = picked.read().clone();
+        let outcome = (*workspace.read()).clone();
+        let Some(Ok(ws)) = outcome else {
+            return;
+        };
+        let Some(want_id) = want else {
+            if seen_detail.read().is_some() {
+                let mut seen = seen_detail;
+                seen.set(None);
+                let mut ua = upd_attempt;
+                ua.set(None);
+                let mut da = dec_attempt;
+                da.set(None);
+                let mut uf = upd_failed;
+                uf.set(None);
+                let mut df = dec_failed;
+                df.set(None);
+            }
+            return;
+        };
+        let Some(list) = ws.lists.iter().find(|held| held.id == want_id).cloned() else {
+            return;
+        };
+        let key = (list.id.clone(), list.version);
+        if seen_detail.read().as_ref() == Some(&key) {
+            return;
+        }
+        let mut seen = seen_detail;
+        seen.set(Some(key));
+        let items = price_items_of(&ws, &list.id);
+        let count = i64::try_from(items.len()).unwrap_or(0);
+        let mut nm = e_name;
+        nm.set(list.name.clone());
+        let mut ct = e_cust;
+        ct.set(list.customer_id.clone().unwrap_or_default());
+        let mut vf = e_from;
+        vf.set(list.valid_from.clone());
+        let mut vu = e_until;
+        vu.set(list.valid_until.clone());
+        let mut bp = e_bps;
+        bp.set(list.max_bps.to_string());
+        let mut it = e_items;
+        it.set(draft_items_of(&items));
+        let mut nx = e_next;
+        nx.set(count);
+        let mut ua = upd_attempt;
+        ua.set(None);
+        let mut da = dec_attempt;
+        da.set(None);
+        let mut uf = upd_failed;
+        uf.set(None);
+        let mut df = dec_failed;
+        df.set(None);
+        let mut rs = d_reason;
+        rs.set(String::new());
+    });
+    let third = port.clone();
+    let updrun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = upd_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.update_price_list(&a.id, &a.input, a.version, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = upd_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*updrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = upd_attempt;
+                a.set(None);
+                let mut f = upd_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(price_receipt_text(&receipt)));
+                let mut sd = seen_detail;
+                sd.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = upd_attempt;
+                    a.set(None);
+                }
+                let mut f = upd_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let fourth = port.clone();
+    let decrun = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let a = dec_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_price_list(&a.id, a.act, a.version, &a.reason, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = dec_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*decrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = dec_attempt;
+                a.set(None);
+                let mut f = dec_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(price_receipt_text(&receipt)));
+                let mut rs = d_reason;
+                rs.set(String::new());
+                let mut sd = seen_detail;
+                sd.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = dec_attempt;
+                    a.set(None);
+                }
+                let mut f = dec_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let c_busy = c_attempt.read().is_some();
+    let upd_busy = upd_attempt.read().is_some();
+    let dec_busy = dec_attempt.read().is_some();
+    let any_busy = c_busy || upd_busy || dec_busy;
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = c_failed;
+        f.set(None);
+        if c_attempt.read().is_some() {
+            let mut r = createrun;
+            r.restart();
+        } else {
+            let mut w = workspace;
+            w.restart();
+        }
+    });
+    let retry_upd = Callback::new(move |_: ()| {
+        let mut f = upd_failed;
+        f.set(None);
+        if upd_attempt.read().is_some() {
+            let mut r = updrun;
+            r.restart();
+        } else {
+            let mut w = workspace;
+            w.restart();
+        }
+    });
+    let retry_dec = Callback::new(move |_: ()| {
+        let mut f = dec_failed;
+        f.set(None);
+        if dec_attempt.read().is_some() {
+            let mut r = decrun;
+            r.restart();
+        } else {
+            let mut w = workspace;
+            w.restart();
+        }
+    });
+    let on_create = Callback::new(move |_: ()| {
+        begin_create(
+            c_name, c_curr, c_cust, c_from, c_until, c_bps, c_items, c_attempt, c_failed,
+            notice,
+        );
+    });
+    let clear_filter = Callback::new(move |_: ()| {
+        let mut s = search;
+        s.set(String::new());
+        let mut t = status;
+        t.set(String::new());
+    });
+    let got = workspace.read();
+    let ready_ws = match &*got {
+        Some(Ok(ws)) => Some(ws.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let ws_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let search_text = search.read().clone();
+    let status_text_value = status.read().clone();
+    let filtered: Vec<PriceList> = ready_ws
+        .as_ref()
+        .map(|ws| price_filter(&ws.lists, &search_text, &status_text_value))
+        .unwrap_or_default();
+    let rows = price_rows(&filtered);
+    let want = picked.read().clone();
+    let picked_detail: Option<(PriceList, Vec<PriceItem>)> = ready_ws.as_ref().and_then(|ws| {
+        let id = want.as_deref()?;
+        let list = ws.lists.iter().find(|held| held.id == id)?.clone();
+        Some((list.clone(), price_items_of(ws, &list.id)))
+    });
+    let picked_missing =
+        ready_ws.is_some() && want.is_some() && picked_detail.is_none();
+    let filter_active = !search_text.trim().is_empty() || !status_text_value.is_empty();
+    let got_c_failed = c_failed.read().clone();
+    let c_held = c_busy && got_c_failed.as_ref().is_some_and(held_retry);
+    let top_notice = if want.is_none() {
+        notice.read().clone()
+    } else {
+        None
+    };
+    let c_name_text = c_name.read().clone();
+    let c_curr_text = c_curr.read().clone();
+    let c_cust_text = c_cust.read().clone();
+    let c_from_text = c_from.read().clone();
+    let c_until_text = c_until.read().clone();
+    let c_bps_text = c_bps.read().clone();
+    let missing = "Price list not found".to_owned();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Pricing", &holding_slug)}
+            section { class: "sal-card", aria_label: "Price lists",
+                h2 { class: "sal-h2", "Price lists" }
+                div { class: "sal-filter",
+                    label { class: "sal-label", r#for: "sal-price-search",
+                        "Search"
+                        input {
+                            id: "sal-price-search",
+                            class: "sal-input",
+                            value: "{search_text}",
+                            placeholder: "Name or customer",
+                            aria_label: "Search price lists",
+                            oninput: move |e| {
+                                let mut s = search;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label", r#for: "sal-price-status",
+                        "Status"
+                        select {
+                            id: "sal-price-status",
+                            class: "sal-input",
+                            value: "{status_text_value}",
+                            aria_label: "Status filter for price lists",
+                            onchange: move |e| {
+                                let mut s = status;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All statuses" }
+                            for st in PRICE_STATUSES {
+                                option { key: "{st}", value: "{st}", "{price_status_text(st)}" }
+                            }
+                        }
+                    }
+                    if filter_active {
+                        div { class: "sal-filter-row",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                disabled: any_busy,
+                                aria_label: "Clear price-list filter",
+                                onclick: move |_| clear_filter.call(()),
+                                "Clear filter"
+                            }
+                        }
+                    }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &ws_error {
+                    { fail_block(error, retry_ws) }
+                }
+                if !waiting && ws_error.is_none() && rows.is_empty() {
+                    div { class: "sal-empty",
+                        p { class: "sal-empty-title", if ready_ws.as_ref().is_some_and(|ws| ws.lists.is_empty()) { "No price lists yet" } else { "No matching records" } }
+                        p { class: "sal-muted", if filter_active { "No records match this search. Clear the filter to see all records." } else { "New records will appear here as soon as they arrive." } }
+                    }
+                }
+                div { class: "sal-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "sal-row sal-row-active" } else { "sal-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| {
+                                let mut pk = picked;
+                                pk.set(Some(row.id.clone()));
+                            },
+                            span {
+                                span { class: "sal-row-title", "{row.title}" }
+                                span { class: "sal-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sal-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some((list, items)) = &picked_detail {
+                section { class: "sal-card", aria_label: "Price list record",
+                    h2 { class: "sal-h2", "Price list {list.id}" }
+                    {price_detail(
+                        list,
+                        items,
+                        e_name,
+                        e_cust,
+                        e_from,
+                        e_until,
+                        e_bps,
+                        e_items,
+                        e_next,
+                        upd_attempt,
+                        upd_failed,
+                        upd_busy,
+                        retry_upd,
+                        d_reason,
+                        dec_attempt,
+                        dec_failed,
+                        dec_busy,
+                        retry_dec,
+                        notice,
+                        any_busy,
+                    )}
+                }
+            }
+            if picked_missing {
+                section { class: "sal-card", aria_label: "Price list record",
+                    {not_found(&missing)}
+                }
+            }
+            section { class: "sal-card", aria_label: "New price list",
+                h2 { class: "sal-h2", "New price list" }
+                p { class: "sal-hint", "Price lists are Company-scoped. Use a Company sales assignment with pricing permission. Your permission is checked again when it is recorded." }
+                if let Some(text) = &top_notice {
+                    p { class: "sal-notice", role: "status", "{text}" }
+                }
+                label { class: "sal-label",
+                    "Name"
+                    input {
+                        class: "sal-input",
+                        value: "{c_name_text}",
+                        aria_label: "New price-list name",
+                        oninput: move |e| {
+                            let mut s = c_name;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Currency"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{c_curr_text}",
+                        placeholder: "Company currency, for example THB",
+                        aria_label: "New price-list currency",
+                        oninput: move |e| {
+                            let mut s = c_curr;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Customer ID (empty for all customers)"
+                    input {
+                        class: "sal-input",
+                        value: "{c_cust_text}",
+                        aria_label: "New price-list customer ID",
+                        oninput: move |e| {
+                            let mut s = c_cust;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Valid from"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{c_from_text}",
+                        r#type: "date",
+                        aria_label: "New price-list valid from",
+                        oninput: move |e| {
+                            let mut s = c_from;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Valid until"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{c_until_text}",
+                        r#type: "date",
+                        aria_label: "New price-list valid until",
+                        oninput: move |e| {
+                            let mut s = c_until;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "sal-label",
+                    "Discount limit (basis points, 0 to 10000)"
+                    input {
+                        class: "sal-input sal-res-qty",
+                        value: "{c_bps_text}",
+                        inputmode: "numeric",
+                        aria_label: "New price-list discount limit in basis points",
+                        oninput: move |e| {
+                            let mut s = c_bps;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                {draft_editor(c_items, c_next, any_busy, "new price list")}
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        disabled: any_busy,
+                        aria_label: "Create price list",
+                        onclick: move |_| on_create.call(()),
+                        "Create draft"
+                    }
+                }
+                if c_busy && got_c_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if c_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_c_failed {
+                    { fail_block(error, retry_create) }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PricingRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    let want = id.clone();
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move { p.pricing_workspace().await }
+    });
+    let notice = use_signal(|| None::<String>);
+    let e_name = use_signal(String::new);
+    let e_cust = use_signal(String::new);
+    let e_from = use_signal(String::new);
+    let e_until = use_signal(String::new);
+    let e_bps = use_signal(String::new);
+    let e_items = use_signal(Vec::<DraftItem>::new);
+    let e_next = use_signal(|| 0i64);
+    let upd_attempt = use_signal(|| None::<UpdateAttempt>);
+    let upd_failed = use_signal(|| None::<SalesError>);
+    let d_reason = use_signal(String::new);
+    let dec_attempt = use_signal(|| None::<DecideAttempt>);
+    let dec_failed = use_signal(|| None::<SalesError>);
+    let seen_detail = use_signal(|| None::<(String, i64)>);
+    use_effect(move || {
+        let outcome = (*workspace.read()).clone();
+        let Some(Ok(ws)) = outcome else {
+            return;
+        };
+        let Some(list) = ws.lists.iter().find(|held| held.id == want).cloned() else {
+            return;
+        };
+        let key = (list.id.clone(), list.version);
+        if seen_detail.read().as_ref() == Some(&key) {
+            return;
+        }
+        let mut seen = seen_detail;
+        seen.set(Some(key));
+        let items = price_items_of(&ws, &list.id);
+        let count = i64::try_from(items.len()).unwrap_or(0);
+        let mut nm = e_name;
+        nm.set(list.name.clone());
+        let mut ct = e_cust;
+        ct.set(list.customer_id.clone().unwrap_or_default());
+        let mut vf = e_from;
+        vf.set(list.valid_from.clone());
+        let mut vu = e_until;
+        vu.set(list.valid_until.clone());
+        let mut bp = e_bps;
+        bp.set(list.max_bps.to_string());
+        let mut it = e_items;
+        it.set(draft_items_of(&items));
+        let mut nx = e_next;
+        nx.set(count);
+        let mut ua = upd_attempt;
+        ua.set(None);
+        let mut da = dec_attempt;
+        da.set(None);
+        let mut uf = upd_failed;
+        uf.set(None);
+        let mut df = dec_failed;
+        df.set(None);
+        let mut rs = d_reason;
+        rs.set(String::new());
+    });
+    let second = port.clone();
+    let updrun = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = upd_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.update_price_list(&a.id, &a.input, a.version, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = upd_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*updrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = upd_attempt;
+                a.set(None);
+                let mut f = upd_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(price_receipt_text(&receipt)));
+                let mut sd = seen_detail;
+                sd.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = upd_attempt;
+                    a.set(None);
+                }
+                let mut f = upd_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let third = port.clone();
+    let decrun = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = dec_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_price_list(&a.id, a.act, a.version, &a.reason, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = dec_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*decrun.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = dec_attempt;
+                a.set(None);
+                let mut f = dec_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(price_receipt_text(&receipt)));
+                let mut rs = d_reason;
+                rs.set(String::new());
+                let mut sd = seen_detail;
+                sd.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = dec_attempt;
+                    a.set(None);
+                }
+                let mut f = dec_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let upd_busy = upd_attempt.read().is_some();
+    let dec_busy = dec_attempt.read().is_some();
+    let any_busy = upd_busy || dec_busy;
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let retry_upd = Callback::new(move |_: ()| {
+        let mut f = upd_failed;
+        f.set(None);
+        if upd_attempt.read().is_some() {
+            let mut r = updrun;
+            r.restart();
+        } else {
+            let mut w = workspace;
+            w.restart();
+        }
+    });
+    let retry_dec = Callback::new(move |_: ()| {
+        let mut f = dec_failed;
+        f.set(None);
+        if dec_attempt.read().is_some() {
+            let mut r = decrun;
+            r.restart();
+        } else {
+            let mut w = workspace;
+            w.restart();
+        }
+    });
+    let got = workspace.read();
+    let detail_found: Option<(PriceList, Vec<PriceItem>)> = match &*got {
+        Some(Ok(ws)) => ws.lists.iter().find(|held| held.id == id).map(|list| {
+            (list.clone(), price_items_of(ws, &list.id))
+        }),
+        _ => None,
+    };
+    let missing = "Price list not found".to_owned();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Price list", &holding_slug)}
+            section { class: "sal-card", aria_label: "Price list record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sal-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_ws),
+                    View::Ready(_) => {
+                        if let Some((list, items)) = &detail_found {
+                            price_detail(
+                                list,
+                                items,
+                                e_name,
+                                e_cust,
+                                e_from,
+                                e_until,
+                                e_bps,
+                                e_items,
+                                e_next,
+                                upd_attempt,
+                                upd_failed,
+                                upd_busy,
+                                retry_upd,
+                                d_reason,
+                                dec_attempt,
+                                dec_failed,
+                                dec_busy,
+                                retry_dec,
+                                notice,
+                        any_busy,
+                            )
+                        } else {
+                            not_found(&missing)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

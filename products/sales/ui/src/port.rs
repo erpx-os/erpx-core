@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -113,6 +114,83 @@ pub struct FulfillReceipt {
 pub struct InvoiceReceipt {
     pub id: String,
     pub invoice_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceList {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub currency: String,
+    pub customer_id: Option<String>,
+    pub customer_name: Option<String>,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub max_bps: i64,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub approved_by: Option<String>,
+    pub approval_reason: Option<String>,
+    pub activated_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceItem {
+    pub id: String,
+    pub price_list_id: String,
+    pub product_id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceWorkspace {
+    pub lists: Vec<PriceList>,
+    pub items: Vec<PriceItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceItemIn {
+    pub product_id: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceInput {
+    pub name: String,
+    pub currency: String,
+    pub customer_id: Option<String>,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub max_bps: i64,
+    pub items: Vec<PriceItemIn>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceAct {
+    Activate,
+    Cancel,
+}
+
+impl PriceAct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PriceAct::Activate => "activate",
+            PriceAct::Cancel => "cancel",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,6 +320,51 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "filtered sales order list is not available from this source".into(),
+            ))
+        })
+    }
+    fn pricing_workspace<'a>(&'a self) -> Fut<'a, PriceWorkspace> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "price-list workspace is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_price_list<'a>(
+        &'a self,
+        _input: &'a PriceInput,
+        _key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "price-list creation is not available from this source".into(),
+            ))
+        })
+    }
+    fn update_price_list<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PriceInput,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "price-list update is not available from this source".into(),
+            ))
+        })
+    }
+    fn decide_price_list<'a>(
+        &'a self,
+        _id: &'a str,
+        _act: PriceAct,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "price-list decision is not available from this source".into(),
             ))
         })
     }
@@ -761,6 +884,374 @@ fn invoice_receipt_of(data: &Value, key: &str) -> Result<InvoiceReceipt, SalesEr
     })
 }
 
+fn note_ok(value: &str, limit: usize) -> bool {
+    value.chars().count() <= limit
+        && !value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+fn id_like(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn exact_keys(row: &Value, keys: &[&str]) -> bool {
+    row.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn null_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn plist_of(row: &Value, company: Option<&str>) -> Option<PriceList> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "name",
+            "currency",
+            "customer_id",
+            "valid_from",
+            "valid_until",
+            "max_auto_discount_bps",
+            "status",
+            "version",
+            "created_by",
+            "approved_by",
+            "approval_reason",
+            "activated_at",
+            "created_at",
+            "updated_at",
+            "customer_name",
+        ],
+    ) {
+        return None;
+    }
+    let company_id = text_req(row, &["company_id"])?;
+    if company.is_some_and(|held| held != company_id) {
+        return None;
+    }
+    let name = text_req(row, &["name"])?;
+    if !(3..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return None;
+    }
+    let currency = text_req(row, &["currency"])?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let valid_from = text_req(row, &["valid_from"])?;
+    let valid_until = text_req(row, &["valid_until"])?;
+    if !valid_date(&valid_from) || !valid_date(&valid_until) || valid_until < valid_from {
+        return None;
+    }
+    let max_bps = num_req(row, "max_auto_discount_bps")?;
+    if !(0..=10_000).contains(&max_bps) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "draft" | "active" | "superseded" | "cancelled") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if version < 1 {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    if !id_like(&id) {
+        return None;
+    }
+    let created_by = text_req(row, &["created_by"])?;
+    if !id_like(&created_by) {
+        return None;
+    }
+    let customer_id = null_text(row, "customer_id")?;
+    if customer_id.as_deref().is_some_and(|value| !id_like(value)) {
+        return None;
+    }
+    let approved_by = null_text(row, "approved_by")?;
+    if approved_by.as_deref().is_some_and(|value| !id_like(value)) {
+        return None;
+    }
+    let approval_reason = null_text(row, "approval_reason")?;
+    if approval_reason
+        .as_deref()
+        .is_some_and(|value| !note_ok(value, 1000))
+    {
+        return None;
+    }
+    let activated_at = match row.get("activated_at") {
+        Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_i64()?),
+        _ => return None,
+    };
+    if activated_at.is_some_and(|value| value < 0) {
+        return None;
+    }
+    let created_at = num_req(row, "created_at")?;
+    let updated_at = num_req(row, "updated_at")?;
+    if created_at < 0 || updated_at < created_at {
+        return None;
+    }
+    if status == "active"
+        && (approved_by.is_none()
+            || approved_by.as_deref() == Some(created_by.as_str())
+            || approval_reason.is_none()
+            || activated_at.is_none())
+    {
+        return None;
+    }
+    let customer_name = null_text(row, "customer_name")?;
+    if customer_name.as_deref().is_some_and(|value| value.chars().count() > 2000) {
+        return None;
+    }
+    Some(PriceList {
+        id,
+        company_id,
+        name,
+        currency,
+        customer_id,
+        customer_name,
+        valid_from,
+        valid_until,
+        max_bps,
+        status,
+        version,
+        created_by,
+        approved_by,
+        approval_reason,
+        activated_at,
+    })
+}
+
+fn pitem_of(row: &Value) -> Option<PriceItem> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "price_list_id",
+            "product_id",
+            "price_minor",
+            "tax_bps",
+            "ordinal",
+            "sku",
+            "product_name",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let price_list_id = text_req(row, &["price_list_id"])?;
+    let product_id = text_req(row, &["product_id"])?;
+    if !id_like(&id) || !id_like(&price_list_id) || !id_like(&product_id) {
+        return None;
+    }
+    let price_minor = num_req(row, "price_minor")?;
+    let tax_bps = num_req(row, "tax_bps")?;
+    let ordinal = num_req(row, "ordinal")?;
+    if price_minor < 0 || !(0..=10_000).contains(&tax_bps) || ordinal < 0 {
+        return None;
+    }
+    let sku = row.get("sku").and_then(Value::as_str)?.to_owned();
+    let product_name = row.get("product_name").and_then(Value::as_str)?.to_owned();
+    if sku.chars().count() > 200 || product_name.chars().count() > 1024 {
+        return None;
+    }
+    Some(PriceItem {
+        id,
+        price_list_id,
+        product_id,
+        sku,
+        product_name,
+        price_minor,
+        tax_bps,
+        ordinal,
+    })
+}
+
+fn workspace_of(root: &Value, company: Option<&str>) -> Result<PriceWorkspace, SalesError> {
+    let bad = || SalesError::Unavailable("malformed price-list workspace".into());
+    let object = root.as_object().ok_or_else(bad)?;
+    let data = if object.contains_key("lists") {
+        if object.len() != 2 || !object.contains_key("items") {
+            return Err(bad());
+        }
+        root.clone()
+    } else {
+        let held = root.get("data").filter(|value| value.is_object()).ok_or_else(bad)?;
+        if !exact_keys(held, &["lists", "items"]) {
+            return Err(bad());
+        }
+        held.clone()
+    };
+    let list_rows = data
+        .get("lists")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 500)
+        .ok_or_else(bad)?;
+    let item_rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut lists = Vec::with_capacity(list_rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in list_rows {
+        let list = plist_of(row, company).ok_or_else(bad)?;
+        if !ids.insert(list.id.clone()) {
+            return Err(bad());
+        }
+        lists.push(list);
+    }
+    let mut items = Vec::with_capacity(item_rows.len());
+    let mut products: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut ordinals: BTreeSet<(String, i64)> = BTreeSet::new();
+    for row in item_rows {
+        let item = pitem_of(row).ok_or_else(bad)?;
+        if !ids.contains(&item.price_list_id)
+            || !products.insert((item.price_list_id.clone(), item.product_id.clone()))
+            || !ordinals.insert((item.price_list_id.clone(), item.ordinal))
+        {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    Ok(PriceWorkspace { lists, items })
+}
+
+fn price_receipt_of(
+    data: &Value,
+    id: &str,
+    status: &str,
+    version: i64,
+) -> Result<PriceReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed price-list receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "price-list receipt id mismatch".into(),
+        ));
+    }
+    let found = text_req(data, &["status"]).ok_or_else(bad)?;
+    if found != status {
+        return Err(bad());
+    }
+    let held = num_req(data, "version").ok_or_else(bad)?;
+    if held != version {
+        return Err(SalesError::Unavailable(
+            "price-list receipt version mismatch".into(),
+        ));
+    }
+    Ok(PriceReceipt {
+        id: rid,
+        status: found,
+        version: held,
+    })
+}
+
+fn price_wire(minor: i64) -> String {
+    format!("{}.{:02}", minor / 100, minor % 100)
+}
+
+fn price_body(input: &PriceInput, expected: Option<i64>) -> Result<Value, SalesError> {
+    let name = input.name.trim();
+    if !(3..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(
+            "Use a price-list name of 3 to 160 characters.".into(),
+        ));
+    }
+    let currency = input.currency.trim().to_ascii_uppercase();
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(SalesError::Invalid("Use a three-letter currency.".into()));
+    }
+    let customer = input
+        .customer_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if customer.is_some_and(|value| !id_like(value)) {
+        return Err(SalesError::Invalid(
+            "Choose an active customer in this currency.".into(),
+        ));
+    }
+    let from = input.valid_from.trim();
+    let until = input.valid_until.trim();
+    if !valid_date(from) || !valid_date(until) {
+        return Err(SalesError::Invalid(
+            "Use valid-from and valid-until dates (YYYY-MM-DD).".into(),
+        ));
+    }
+    if until < from {
+        return Err(SalesError::Invalid(
+            "The end date must be on or after the start date.".into(),
+        ));
+    }
+    if !(0..=10_000).contains(&input.max_bps) {
+        return Err(SalesError::Invalid(
+            "Use a discount limit from 0 to 10000 basis points.".into(),
+        ));
+    }
+    if input.items.is_empty() || input.items.len() > 500 {
+        return Err(SalesError::Invalid(
+            "Add 1 to 500 products to this price list.".into(),
+        ));
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut wire_items = Vec::with_capacity(input.items.len());
+    for item in &input.items {
+        let product = item.product_id.trim();
+        if !id_like(product) {
+            return Err(SalesError::Invalid(
+                "Every price-list product must be active.".into(),
+            ));
+        }
+        if item.price_minor < 0 || !(0..=10_000).contains(&item.tax_bps) {
+            return Err(SalesError::Invalid("Use one bounded price-list request.".into()));
+        }
+        if !seen.insert(product) {
+            return Err(SalesError::Invalid("Each product may appear once.".into()));
+        }
+        wire_items.push(serde_json::json!({
+            "productId": product,
+            "price": price_wire(item.price_minor),
+            "taxBps": item.tax_bps,
+        }));
+    }
+    let mut body = serde_json::json!({
+        "name": name,
+        "currency": currency,
+        "customerId": customer,
+        "validFrom": from,
+        "validUntil": until,
+        "maxAutoDiscountBps": input.max_bps,
+        "items": wire_items,
+    });
+    if let Some(version) = expected {
+        if version < 1 {
+            return Err(SalesError::Invalid("expected version is required".into()));
+        }
+        if let Some(object) = body.as_object_mut() {
+            object.insert("expectedVersion".to_owned(), serde_json::json!(version));
+        }
+    }
+    Ok(body)
+}
+
+fn price_key_ok(key: &str) -> bool {
+    valid_command_key(key) && key.chars().count() <= 100
+}
+
 fn data_of(body: &str) -> Result<Value, SalesError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| SalesError::Unavailable(error.to_string()))?;
@@ -1172,6 +1663,130 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             invoice_receipt_of(&data_of(&reply.body)?, key)
+        })
+    }
+
+    fn pricing_workspace<'a>(&'a self) -> Fut<'a, PriceWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/sales/price-list-workspace")?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SalesError::Unavailable(error.to_string()))?;
+            workspace_of(
+                &root,
+                self.context.as_ref().map(|held| held.company()),
+            )
+        })
+    }
+
+    fn create_price_list<'a>(
+        &'a self,
+        input: &'a PriceInput,
+        key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = price_body(input, None)?;
+            let reply = self.post(
+                "/sales/pricing",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = format!("price-list-{key}");
+            price_receipt_of(&data_of(&reply.body)?, &want, "draft", 1)
+        })
+    }
+
+    fn update_price_list<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PriceInput,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("price list id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid price list id".into()));
+            }
+            if expected_version < 1 {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = price_body(input, Some(expected_version))?;
+            let suffix = format!("/sales/pricing/{}/edit", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("price-list receipt version mismatch".into())
+            })?;
+            price_receipt_of(&data_of(&reply.body)?, id, "draft", want)
+        })
+    }
+
+    fn decide_price_list<'a>(
+        &'a self,
+        id: &'a str,
+        act: PriceAct,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PriceReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("price list id is required".into()));
+            }
+            if !seg_ok(id) {
+                return Err(SalesError::Invalid("invalid price list id".into()));
+            }
+            if expected_version < 1 {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if !price_key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let reason = reason.trim();
+            if !(5..=1000).contains(&reason.chars().count()) || !note_ok(reason, 1000) {
+                return Err(SalesError::Invalid(
+                    "Add a decision reason of 5 to 1,000 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "action": act.as_str(),
+                "reason": reason,
+            });
+            let suffix = format!("/sales/pricing/{}", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("price-list receipt version mismatch".into())
+            })?;
+            let status = match act {
+                PriceAct::Activate => "active",
+                PriceAct::Cancel => "cancelled",
+            };
+            price_receipt_of(&data_of(&reply.body)?, id, status, want)
         })
     }
 }

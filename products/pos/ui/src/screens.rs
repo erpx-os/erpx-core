@@ -370,6 +370,30 @@ pub fn ret_reconciled(ticket: &Ticket, held: &RetAct) -> bool {
         })
 }
 
+pub fn refund_reviewable(ticket: &Ticket, refund: &Refund) -> bool {
+    ticket.can_approve
+        && ticket.refunds_known
+        && refund.state == "requested"
+        && refund.version >= 1
+}
+
+pub type RevAct = (bool, String, i64, String);
+
+pub fn refund_review_done_text(approve: bool) -> &'static str {
+    if approve {
+        "Refund approved."
+    } else {
+        "Refund rejected."
+    }
+}
+
+pub fn refund_review_landed(ticket: &Ticket, held: &RevAct) -> bool {
+    match ticket.refunds.iter().find(|refund| refund.id == held.1) {
+        None => true,
+        Some(refund) => refund.version > held.2,
+    }
+}
+
 pub fn day_text(millis: i64) -> String {
     if millis <= 0 {
         return String::new();
@@ -913,6 +937,26 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut rev_act = use_signal(|| None::<(bool, String, i64, String)>);
+    let eighth = port.clone();
+    let rev = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            match rev_act.read().clone() {
+                Some((true, refund, version, reason)) => {
+                    p.approve_refund(&refund, version, &reason).await?;
+                    Ok(Some(true))
+                }
+                Some((false, refund, version, reason)) => {
+                    p.reject_refund(&refund, version, &reason).await?;
+                    Ok(Some(false))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut rev_ask = use_signal(|| None::<String>);
+    let mut rev_reason = use_signal(|| String::new());
     let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
     let mut ret_reason = use_signal(|| String::new());
     let mut ret_shift = use_signal(|| None::<String>);
@@ -979,6 +1023,16 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let ret_uncertain_now =
         ret_act.read().is_some() && ret_error.as_ref().is_some_and(ret_uncertain);
     let ret_locked = ret_uncertain_now || returned_now;
+    let got_rev = rev.read();
+    let reviewed_now = matches!(view((*got_rev).as_ref()), View::Ready(Some(_)));
+    let rev_approve_now = reviewed_now
+        && matches!(rev_act.read().clone(), Some((true, _, _, _)));
+    let rev_error = match view((*got_rev).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let rev_uncertain_now =
+        rev_act.read().is_some() && rev_error.as_ref().is_some_and(uncertain);
     let qty_uncertain_now =
         qty_act.read().is_some() && save_error.as_ref().is_some_and(uncertain);
     let pay_uncertain_now =
@@ -1116,6 +1170,21 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             refund_state_label(&refund.state)
         )
     });
+    let review_refund = ready.as_ref().and_then(|found| {
+        found
+            .refunds
+            .iter()
+            .find(|refund| refund_reviewable(found, refund))
+            .cloned()
+    });
+    let review_id = review_refund.as_ref().map(|refund| refund.id.clone());
+    let review_version = review_refund.as_ref().map_or(0, |refund| refund.version);
+    let review_requested = pending_refund
+        .as_ref()
+        .is_some_and(|refund| refund.state == "requested");
+    let rev_reason_value = rev_reason.read().clone();
+    let rev_reason_text = rev_reason_value.trim().to_owned();
+    let rev_reason_ok = return_reason_ok(&rev_reason_text);
     let can_return = ready
         .as_ref()
         .map(|found| {
@@ -1169,6 +1238,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         "Sale resumed."
     } else if paid_now {
         "Payment recorded."
+    } else if reviewed_now {
+        refund_review_done_text(rev_approve_now)
     } else if returned_now {
         "Return requested."
     } else if removed_now {
@@ -1183,6 +1254,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (pay_act.read().is_some() && (*got_pay).is_none())
         || (rm_act.read().is_some() && (*got_rm).is_none())
         || (hold_act.read().is_some() && (*got_hold).is_none())
+        || (rev_act.read().is_some() && (*got_rev).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -1216,6 +1288,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = hold;
         r.restart();
     });
+    let retry_rev = Callback::new(move |_: ()| {
+        let mut r = rev;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -1224,6 +1300,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let pay_keep = pay_uncertain_now;
     let rm_keep = rm_uncertain_now;
     let hold_keep = hold_uncertain_now;
+    let rev_keep = rev_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -1246,6 +1323,11 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         if !hold_keep {
             hold_act.set(None);
         }
+        if !rev_keep {
+            rev_act.set(None);
+        }
+        rev_ask.set(None);
+        rev_reason.set(String::new());
         recovered.set(None);
         rm_ask.set(None);
         if !ret_keep {
@@ -1317,6 +1399,15 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             if hold_landed(&fresh, &held) {
                 hold_act.set(None);
                 recovered.set(Some(hold_done_text(held.0)));
+            }
+        }
+        let held = rev_act.read().clone();
+        if let Some(held) = held {
+            if refund_review_landed(&fresh, &held) {
+                rev_act.set(None);
+                rev_ask.set(None);
+                rev_reason.set(String::new());
+                recovered.set(Some(refund_review_done_text(held.0)));
             }
         }
     });
@@ -1528,7 +1619,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
-                    if saved_line.is_some() || completed_now || paid_now || returned_now || removed_now || held_now || resumed_now || recovered.read().is_some() {
+                    if saved_line.is_some() || completed_now || paid_now || returned_now || reviewed_now || removed_now || held_now || resumed_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -1609,6 +1700,78 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                         if !refunds_known {
                             p { class: "pos-muted", "Return status could not be checked from the server, so a new return request stays blocked until the ticket refresh confirms it." }
+                        }
+                        if let Some(review_id_value) = &review_id {
+                            p { class: "pos-muted", role: "status", "This return needs an independent review before any money is paid back. The person who requested it cannot approve or reject it." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: busy || rev_uncertain_now,
+                                aria_label: "Review this return",
+                                onclick: move |_| {
+                                    if rev_ask.read().as_ref() == Some(review_id_value) {
+                                        rev_ask.set(None);
+                                    } else {
+                                        rev_ask.set(Some(review_id_value.clone()));
+                                        rev_reason.set(String::new());
+                                    }
+                                },
+                                if rev_ask.read().as_ref() == Some(review_id_value) { "Close review" } else { "Review return" }
+                            }
+                            if rev_ask.read().as_ref() == Some(review_id_value) {
+                                div { class: "pos-field",
+                                    span { "Review reason" }
+                                    input {
+                                        class: "pos-input",
+                                        type: "text",
+                                        value: "{rev_reason_value}",
+                                        placeholder: "Why approve or reject this return?",
+                                        aria_label: "Return review reason",
+                                        disabled: busy || rev_uncertain_now,
+                                        oninput: move |evt| rev_reason.set(evt.value()),
+                                    }
+                                }
+                                if !rev_reason_ok {
+                                    p { class: "pos-muted", "Enter a reason between 3 and 1000 characters." }
+                                }
+                                button {
+                                    class: "pos-btn",
+                                    type: "button",
+                                    disabled: !rev_reason_ok || busy || rev_uncertain_now,
+                                    aria_label: "Approve this return",
+                                    onclick: move |_| {
+                                        recovered.set(None);
+                                        rev_act.set(Some((true, review_id_value.clone(), review_version, rev_reason_text.clone())));
+                                    },
+                                    "Approve refund"
+                                }
+                                button {
+                                    class: "pos-btn pos-btn-ghost",
+                                    type: "button",
+                                    disabled: !rev_reason_ok || busy || rev_uncertain_now,
+                                    aria_label: "Reject this return",
+                                    onclick: move |_| {
+                                        recovered.set(None);
+                                        rev_act.set(Some((false, review_id_value.clone(), review_version, rev_reason_text.clone())));
+                                    },
+                                    "Reject refund"
+                                }
+                            }
+                        }
+                        if review_refund.is_none() && review_requested && !found.can_approve && refunds_known {
+                            p { class: "pos-muted", "Your role cannot approve or reject this return. A reviewer with approval permission checks it on this ticket." }
+                        }
+                        if let Some(error) = &rev_error {
+                            {fail_block(error, retry_rev)}
+                        }
+                        if rev_uncertain_now {
+                            p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same review once — it will not approve or reject it twice. Refresh the status to check whether it landed; the review stays locked until the outcome is known." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh_ticket.call(()),
+                                "Refresh status"
+                            }
                         }
                         div { class: "pos-lines",
                             for (line, cur, restock, label, dec_id, inc_id, restock_id, ret_max) in ret_rows.clone() {

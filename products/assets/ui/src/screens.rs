@@ -2561,6 +2561,280 @@ fn WorkActions(
     }
 }
 
+#[component]
+fn OpenWorkPanel(
+    port: AssignPort,
+    view: WorkWorkspaceView,
+    prefix: &'static str,
+    on_saved: Callback<()>,
+) -> Element {
+    OpenWork(port.0, view, prefix, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn OpenWork(
+    port: Arc<dyn AssetsPort>,
+    view: WorkWorkspaceView,
+    prefix: &'static str,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut asset = use_signal(String::new);
+    let mut title = use_signal(String::new);
+    let mut priority = use_signal(|| "normal".to_owned());
+    let mut owner = use_signal(String::new);
+    let mut when_text = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateWorkRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p.create_work(&request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(held)) if done.id == format!("maintenance-{}", held.idempotency_key) && done.version == 1 && done.status == if held.scheduled_at.is_some() { "scheduled" } else { "open" } => (Some(done.clone()), None),
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(AssetsError::Unavailable(
+                "work command receipt mismatch".into(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let asset_now = asset.read().clone();
+    let title_now = title.read().clone();
+    let priority_now = priority.read().clone();
+    let owner_now = owner.read().clone();
+    let when_now = when_text.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let view_for_submit = view.clone();
+    let asset_field = format!("{prefix}-work-asset");
+    let title_field = format!("{prefix}-work-title");
+    let priority_field = format!("{prefix}-work-priority");
+    let owner_field = format!("{prefix}-work-owner");
+    let when_field = format!("{prefix}-work-when");
+    let reason_field = format!("{prefix}-work-reason");
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        asset.set(String::new());
+        title.set(String::new());
+        priority.set("normal".to_owned());
+        owner.set(String::new());
+        when_text.set(String::new());
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    if let Some(blocker) = create_work_blocker(&view) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Open work order",
+                h3 { class: "ast-h3", "Open work order" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "Open work order",
+            h3 { class: "ast-h3", "Open work order" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Work opened" }
+                    p { class: "ast-muted", "Work {done.id} is now version {done.version} ({done.status}). Reload to review the updated work list." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "Opening work assigns an owner and optionally schedules the first visit. The asset must have no active work. Your permission is checked again when the work is opened." }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh work list"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{asset_field}",
+                    "Asset"
+                    select {
+                        id: "{asset_field}",
+                        class: "ast-input",
+                        value: "{asset_now}",
+                        onchange: move |event| asset.set(event.value()),
+                        option { value: "", "Choose an asset" }
+                        for option in view.assets.clone() {
+                            option { key: "{option.id}", value: "{option.id}", "{work_asset_label(&option)}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{title_field}",
+                    "Title"
+                    input {
+                        id: "{title_field}",
+                        class: "ast-input",
+                        value: "{title_now}",
+                        oninput: move |event| title.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{priority_field}",
+                    "Priority"
+                    select {
+                        id: "{priority_field}",
+                        class: "ast-input",
+                        value: "{priority_now}",
+                        onchange: move |event| priority.set(event.value()),
+                        option { value: "normal", "Normal" }
+                        option { value: "high", "High" }
+                        option { value: "critical", "Critical" }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{owner_field}",
+                    "Owner"
+                    select {
+                        id: "{owner_field}",
+                        class: "ast-input",
+                        value: "{owner_now}",
+                        onchange: move |event| owner.set(event.value()),
+                        option { value: "", "Choose an owner" }
+                        for person in view.people.clone() {
+                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{when_field}",
+                    "Scheduled time (UTC, optional)"
+                    input {
+                        id: "{when_field}",
+                        class: "ast-input",
+                        r#type: "datetime-local",
+                        value: "{when_now}",
+                        oninput: move |event| when_text.set(event.value()),
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{reason_field}",
+                    "Reason"
+                    textarea {
+                        id: "{reason_field}",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let asset_text = asset.read().clone();
+                        let asset_version = view_for_submit
+                            .assets
+                            .iter()
+                            .find(|option| option.id == asset_text.trim())
+                            .map(|option| option.version)
+                            .unwrap_or(0);
+                        let title_text = title.read().clone();
+                        let priority_text = priority.read().clone();
+                        let owner_text = owner.read().clone();
+                        let when_raw = when_text.read().clone();
+                        let reason_text = reason.read().clone();
+                        match create_work_input_error(
+                            &asset_text,
+                            asset_version,
+                            &title_text,
+                            &priority_text,
+                            &owner_text,
+                            &when_raw,
+                            &reason_text,
+                        ) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                let candidate = work_key("create").map(|key| CreateWorkRequest {
+                                    asset_id: asset_text.trim().to_owned(),
+                                    asset_version,
+                                    title: title_text.trim().to_owned(),
+                                    priority: priority_text.clone(),
+                                    owner_id: owner_text.trim().to_owned(),
+                                    scheduled_at: if when_raw.trim().is_empty() {
+                                        None
+                                    } else {
+                                        work_datetime_ms(&when_raw)
+                                    },
+                                    reason: reason_text.trim().to_owned(),
+                                    idempotency_key: key,
+                                });
+                                match candidate {
+                                    Some(candidate) => {
+                                        if let Some(held) = intent.read().clone() {
+                                            if same_create_work(&held, &candidate) {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                validation.set(Some(
+                                                    "Retry the submitted work order first, or refresh the record to start again.".to_owned(),
+                                                ));
+                                            }
+                                        } else {
+                                            validation.set(None);
+                                            intent.set(Some(candidate));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                    None => validation.set(Some(
+                                        "Use a valid command key for this action.".to_owned(),
+                                    )),
+                                }
+                            }
+                        }
+                    },
+                    if submitting { "Opening…" } else { "Open work order" }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -3049,10 +3323,16 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_work(&id).await,
+                Some(id) => p.get_work_detail(&id).await,
                 None => Ok(None),
             }
         }
+    });
+    let open_port = port.clone();
+    let third = port.clone();
+    let workspace = use_resource(move || {
+        let p = third.clone();
+        async move { p.get_work_workspace().await }
     });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
@@ -3070,6 +3350,25 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut w = workspace;
+        w.restart();
+    });
+    let got_workspace = workspace.read();
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    let refresh_open = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut w = workspace;
+        w.restart();
     });
     rsx! {
         div { class: "ast-root",
@@ -3105,13 +3404,35 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     }
                 }
             }
+            section { class: "ast-card", aria_label: "Open work order",
+                match view((*got_workspace).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_workspace),
+                    View::Ready(workspace) => rsx! {
+                        OpenWorkPanel {
+                            port: AssignPort(open_port.clone()),
+                            view: workspace.clone(),
+                            prefix: "work-list",
+                            on_saved: refresh_open,
+                        }
+                    },
+                }
+            }
             if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Work record",
                     h2 { class: "ast-h2", "Work {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(work)) => work_detail(work),
+                        View::Ready(Some(detail)) => rsx! {
+                            {work_detail_view(detail)}
+                            WorkActionPanel {
+                                key: "work-actions-{detail.work.id}-v{detail.work.version}",
+                                port: AssignPort(open_port.clone()),
+                                view: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                        },
                         View::Ready(None) => not_found("Work not found"),
                     }
                 }

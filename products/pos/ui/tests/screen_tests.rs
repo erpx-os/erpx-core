@@ -5,15 +5,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::wire::command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
-    Fut, HttpPosPort, KitchenItem, KitchenPage, Line, Pay, PosError, PosPort, Sale, SalePage,
-    Shift, ShiftPage, Ticket,
+    Fut, HttpPosPort, KitchenItem, KitchenPage, Line, Pay, PosError, PosPort, Refund, Sale,
+    SalePage, Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
     blockers, due_minor, error_line, history_rows, history_sale_id, kitchen_action,
     kitchen_adv_landed, kitchen_can_act, kitchen_can_cancel, kitchen_cancel_landed,
     kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
-    line_editable, lookup_ready, lookup_sale_id, money, option_summary, retryable,
-    return_reason_ok, sale_rows, shift_rows,
+    line_editable, lookup_ready, lookup_sale_id, money, option_summary, refund_review_done_text,
+    refund_review_landed, refund_reviewable, retryable, return_reason_ok, sale_rows, shift_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -871,7 +871,7 @@ fn lookup_sale_id_requires_exact_match() {
     assert_eq!(lookup_sale_id(&subset, "S-1"), None);
 }
 
-const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true}},"context":{}}"#;
+const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true}},"context":{}}"#;
 
 const TICKET_REFUNDS: &str = r#"{"data":{"refunds":[{"id":"r1","sale_id":"s1","state":"requested","amount_minor":1000,"currency":"THB","reason":"Cold food","created_at":1766000000000,"version":1,"lines_json":"[{\"lineId\":\"l1\",\"quantityMilli\":1000,\"restock\":true}]"}]},"context":{}}"#;
 
@@ -888,6 +888,7 @@ fn http_get_ticket_by_id_and_refunds() {
     assert_eq!(ticket.sale.number, "S-1");
     assert_eq!(ticket.version, 3);
     assert!(ticket.can_sell);
+    assert!(ticket.can_approve);
     assert_eq!(ticket.lines.len(), 1);
     assert_eq!(ticket.lines[0].name, "Rice");
     assert_eq!(ticket.lines[0].quantity_milli, 2000);
@@ -926,6 +927,7 @@ fn http_get_ticket_by_id_and_refunds() {
         .expect("ticket")
         .expect("some ticket");
     assert_eq!(ticket.sale.id, "s/1");
+    assert!(!ticket.can_approve);
     let calls = routed.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(
@@ -1083,6 +1085,7 @@ fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> 
         shifts: Vec::new(),
         version,
         can_sell,
+        can_approve: false,
         refunds: Vec::new(),
         refunds_known: true,
     };
@@ -1657,4 +1660,169 @@ fn http_cancel_kitchen_validates_and_sends() {
             .expect_err("mismatched cancel receipt must fail"),
         PosError::Unavailable("kitchen receipt mismatch".to_owned())
     );
+}
+
+fn make_refund(state: &str, version: i64) -> Refund {
+    Refund {
+        id: "r1".to_owned(),
+        sale_id: "s1".to_owned(),
+        state: state.to_owned(),
+        amount_minor: 1000,
+        currency: "THB".to_owned(),
+        reason: "Cold food".to_owned(),
+        created_at: 1766000000000,
+        version,
+        lines: vec![("l1".to_owned(), 1000, true)],
+    }
+}
+
+#[test]
+fn refund_reviewable_requires_approve_role_and_requested_state() {
+    let (mut ticket, _) = make_ticket("completed", "delivered", true, 3);
+    let refund = make_refund("requested", 1);
+    assert!(!refund_reviewable(&ticket, &refund));
+    ticket.can_approve = true;
+    assert!(refund_reviewable(&ticket, &refund));
+    for state in ["approved", "processing", "completed", "rejected", "exception", ""] {
+        assert!(!refund_reviewable(&ticket, &make_refund(state, 1)));
+    }
+    assert!(!refund_reviewable(&ticket, &make_refund("requested", 0)));
+    ticket.refunds_known = false;
+    assert!(!refund_reviewable(&ticket, &refund));
+}
+
+#[test]
+fn refund_review_landed_and_done_text() {
+    let (mut ticket, _) = make_ticket("completed", "delivered", true, 3);
+    ticket.can_approve = true;
+    let held = (true, "r1".to_owned(), 1, "Checked the receipt".to_owned());
+    ticket.refunds = vec![make_refund("requested", 1)];
+    assert!(!refund_review_landed(&ticket, &held));
+    ticket.refunds = vec![make_refund("completed", 2)];
+    assert!(refund_review_landed(&ticket, &held));
+    ticket.refunds = vec![make_refund("rejected", 2)];
+    assert!(refund_review_landed(&ticket, &held));
+    ticket.refunds = Vec::new();
+    assert!(refund_review_landed(&ticket, &held));
+    assert_eq!(refund_review_done_text(true), "Refund approved.");
+    assert_eq!(refund_review_done_text(false), "Refund rejected.");
+}
+
+#[test]
+fn mock_port_refund_review_defaults_unavailable() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.approve_refund("r1", 1, "Checked the receipt"))
+            .expect_err("approve must fail on the default port"),
+        PosError::Unavailable(
+            "Refund approval is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.reject_refund("r1", 1, "Not eligible"))
+            .expect_err("reject must fail on the default port"),
+        PosError::Unavailable(
+            "Refund rejection is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_approve_refund_sends_idempotent_command() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":2},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    run(port.approve_refund("r1", 1, "  Checked the receipt  ")).expect("approve");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.approve"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"r1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"Checked the receipt""#));
+    let key = command_key("pos.refund.approve", &["r1", "1", "Checked the receipt"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":2},"context":{}}"#,
+    );
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.approve_refund("r1", 1, "Checked the receipt")).expect("retry approve");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_reject_refund_sends_idempotent_command() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.reject_refund("r1", 1, "  Not eligible  ")).expect("reject");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.reject"
+    );
+    assert!(calls[0].0.contains(r#""reason":"Not eligible""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.refund.reject", &["r1", "1", "Not eligible"]).as_str())
+    );
+}
+
+#[test]
+fn http_refund_review_receipt_and_validation_fail_closed() {
+    for body in [
+        r#"{"data":{"id":"r1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"r2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"r1"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.approve_refund("r1", 1, "Checked the receipt"))
+                .expect_err("mismatched approve receipt must fail"),
+            PosError::Unavailable("refund approval receipt mismatch".to_owned())
+        );
+    }
+    for body in [
+        r#"{"data":{"id":"r2"},"context":{}}"#,
+        r#"{"data":{},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.reject_refund("r1", 1, "Not eligible"))
+                .expect_err("mismatched reject receipt must fail"),
+            PosError::Unavailable("refund rejection receipt mismatch".to_owned())
+        );
+    }
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.approve_refund("", 1, "Checked the receipt"))
+            .expect_err("empty refund id must fail"),
+        PosError::Invalid("refund id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.reject_refund("r1", 0, "Not eligible"))
+            .expect_err("zero version must fail"),
+        PosError::Invalid("refund version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.approve_refund("r1", 1, "  ab  "))
+            .expect_err("short reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    let long = "x".repeat(1001);
+    assert_eq!(
+        run(port.reject_refund("r1", 1, &long)).expect_err("long reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }

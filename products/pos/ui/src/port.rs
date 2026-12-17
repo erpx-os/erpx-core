@@ -74,6 +74,7 @@ pub struct Ticket {
     pub shifts: Vec<Shift>,
     pub version: i64,
     pub can_sell: bool,
+    pub can_approve: bool,
     pub refunds: Vec<Refund>,
     pub refunds_known: bool,
 }
@@ -228,6 +229,32 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Return requests are not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn approve_refund<'a>(
+        &'a self,
+        refund: &'a str,
+        version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (refund, version, reason);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Refund approval is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn reject_refund<'a>(
+        &'a self,
+        refund: &'a str,
+        version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (refund, version, reason);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Refund rejection is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -674,6 +701,45 @@ fn refund_receipt(body: &str) -> Result<(), PosError> {
     Ok(())
 }
 
+fn refund_approve_receipt(body: &str, refund: &str, version: i64) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("version").and_then(Value::as_i64);
+    if id == refund && found == version.checked_add(1) {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("refund approval receipt mismatch".to_owned()))
+}
+
+fn refund_reject_receipt(body: &str, refund: &str) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id == refund {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("refund rejection receipt mismatch".to_owned()))
+}
+
+fn refund_review_body(refund: &str, version: i64, reason: &str) -> Result<Value, PosError> {
+    if refund.is_empty() {
+        return Err(PosError::Invalid("refund id is required".into()));
+    }
+    if version < 1 {
+        return Err(PosError::Invalid("refund version is required".into()));
+    }
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) {
+        return Err(PosError::Invalid(
+            "Enter a reason between 3 and 1000 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "id": refund,
+        "expectedVersion": version,
+        "reason": reason
+    }))
+}
+
 fn kitchen_receipt(body: &str, id: &str, version: i64, target: &str) -> Result<(), PosError> {
     let data = data_of(body)?;
     let found_id = data.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -849,11 +915,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                         .ok_or_else(|| PosError::Unavailable("malformed shift".to_owned()))?,
                 );
             }
-            let can_sell = data
-                .get("permissions")
-                .and_then(|stored| stored.get("pos.sell"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let can_sell = perm_of(&data, "pos.sell");
+            let can_approve = perm_of(&data, "pos.approve");
             let (refunds, refunds_known) = match self.refunds_of(id) {
                 Ok(found) => (found, true),
                 Err(_) => (Vec::new(), false),
@@ -865,6 +928,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 shifts,
                 version,
                 can_sell,
+                can_approve,
                 refunds,
                 refunds_known,
             }))
@@ -1098,6 +1162,40 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let reply = self.post_cmd("refund.request", &body, nonce)?;
             refund_receipt(&reply.body)?;
+            Ok(())
+        })
+    }
+
+    fn approve_refund<'a>(
+        &'a self,
+        refund: &'a str,
+        version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let body = refund_review_body(refund, version, reason)?;
+            let reason = reason.trim();
+            let version_text = version.to_string();
+            let key = command_key("pos.refund.approve", &[refund, &version_text, reason]);
+            let reply = self.post_cmd("refund.approve", &body, &key)?;
+            refund_approve_receipt(&reply.body, refund, version)?;
+            Ok(())
+        })
+    }
+
+    fn reject_refund<'a>(
+        &'a self,
+        refund: &'a str,
+        version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let body = refund_review_body(refund, version, reason)?;
+            let reason = reason.trim();
+            let version_text = version.to_string();
+            let key = command_key("pos.refund.reject", &[refund, &version_text, reason]);
+            let reply = self.post_cmd("refund.reject", &body, &key)?;
+            refund_reject_receipt(&reply.body, refund)?;
             Ok(())
         })
     }
