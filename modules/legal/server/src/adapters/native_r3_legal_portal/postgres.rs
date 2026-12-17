@@ -2691,7 +2691,7 @@ mod tests {
         ] {
             assert!(!SHARES_SQL.contains(write), "{write}");
         }
-        assert!(PURCHASE_PREDICATE_OPEN == "TRUE");
+        assert!(super::super::PURCHASE_PREDICATE_OPEN == "TRUE");
     }
 
     #[test]
