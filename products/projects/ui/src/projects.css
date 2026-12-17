@@ -38,3 +38,4 @@
 .proj-btn:disabled{opacity:.55;cursor:not-allowed}
 .proj-row:focus-visible,.proj-tab:focus-visible,.proj-btn:focus-visible,.proj-input:focus-visible{outline:2px solid var(--fx-accent,#1d5fb8);outline-offset:2px}
 @media (max-width:640px){.proj-root{padding:16px 12px 40px}.proj-title{font-size:24px}.proj-field{flex-direction:column;gap:2px}.proj-row{padding:12px 4px}.proj-tab{padding:6px 12px}}
+@media (prefers-reduced-motion:reduce){.proj-root *{transition:none!important;animation:none!important}}

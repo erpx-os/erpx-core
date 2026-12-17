@@ -9,7 +9,7 @@ use crate::port::{
 
 const CSS: &str = include_str!("projects.css");
 const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired. Sign in again, then try again.";
+    "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -257,6 +257,31 @@ pub fn action_label(action: &str) -> &'static str {
         "cancel" => "Cancel",
         _ => "Transition",
     }
+}
+
+pub fn tab_id(tab: &str) -> String {
+    format!("proj-tab-{tab}")
+}
+
+pub fn tab_label(tab: &str) -> &'static str {
+    match tab {
+        "details" => "Details",
+        "milestones" => "Milestones",
+        _ => "Members",
+    }
+}
+
+pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
+    let tabs = ["details", "milestones", "members"];
+    let at = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % tabs.len()
+    } else if at == 0 {
+        tabs.len() - 1
+    } else {
+        at - 1
+    };
+    Some(tabs[next])
 }
 
 pub fn transition_key(nonce: &str, expected_version: i64) -> String {
@@ -514,6 +539,14 @@ pub fn revise_draft(
 }
 
 
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, String)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -701,7 +734,7 @@ fn ProjectEditor(
     let project_id = project.id.clone();
     let save_id = project_id.clone();
     let expected_version = project.version;
-    let save_blocked = submitting || !members_ready || receipt.is_some();
+    let save_blocked = submitting || intent.read().is_some() || !members_ready || receipt.is_some();
     rsx! {
         div { class: "proj-editor", aria_label: "Edit project",
             h3 { class: "proj-h3", "Edit project" }
@@ -1916,29 +1949,36 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                 section { class: "proj-card", aria_label: "Project record",
                     h2 { class: "proj-h2", "Project {id}" }
                     div { class: "proj-tabs", role: "tablist", aria_label: "Project sections",
-                        button {
-                            class: if current_tab == "details" { "proj-tab proj-tab-active" } else { "proj-tab" },
-                            role: "tab",
-                            aria_selected: if current_tab == "details" { "true" } else { "false" },
-                            onclick: move |_| tab.set("details".to_owned()),
-                            "Details"
-                        }
-                        button {
-                            class: if current_tab == "milestones" { "proj-tab proj-tab-active" } else { "proj-tab" },
-                            role: "tab",
-                            aria_selected: if current_tab == "milestones" { "true" } else { "false" },
-                            onclick: move |_| tab.set("milestones".to_owned()),
-                            "Milestones"
-                        }
-                        button {
-                            class: if current_tab == "members" { "proj-tab proj-tab-active" } else { "proj-tab" },
-                            role: "tab",
-                            aria_selected: if current_tab == "members" { "true" } else { "false" },
-                            onclick: move |_| tab.set("members".to_owned()),
-                            "Members"
+                        for name in ["details", "milestones", "members"] {
+                            button {
+                                key: "{name}",
+                                id: "{tab_id(name)}",
+                                class: if current_tab == name { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                role: "tab",
+                                aria_selected: if current_tab == name { "true" } else { "false" },
+                                aria_controls: "proj-panel-{name}",
+                                tabindex: if current_tab == name { "0" } else { "-1" },
+                                onclick: move |_| tab.set(name.to_owned()),
+                                onkeydown: move |evt| {
+                                    let next = match evt.key() {
+                                        Key::Named(NamedKey::ArrowRight) => step_tab(name, true),
+                                        Key::Named(NamedKey::ArrowLeft) => step_tab(name, false),
+                                        Key::Named(NamedKey::Home) => Some("details"),
+                                        Key::Named(NamedKey::End) => Some("members"),
+                                        _ => None,
+                                    };
+                                    if let Some(next) = next {
+                                        evt.prevent_default();
+                                        tab.set(next.to_owned());
+                                        focus_id(&tab_id(next));
+                                    }
+                                },
+                                "{tab_label(name)}"
+                            }
                         }
                     }
                     if current_tab == "details" {
+                        div { role: "tabpanel", id: "proj-panel-details", aria_labelledby: "{tab_id(&current_tab)}",
                         match view((*got_record).as_ref()) {
                             View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_record),
@@ -1955,8 +1995,10 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             },
                             View::Ready(None) => not_found("Project not found"),
                         }
+                        }
                     }
                     if current_tab == "milestones" {
+                        div { role: "tabpanel", id: "proj-panel-milestones", aria_labelledby: "{tab_id(&current_tab)}",
                         match view((*got_milestones).as_ref()) {
                             View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_milestones),
@@ -2017,8 +2059,10 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 }
                             },
                         }
+                        }
                     }
                     if current_tab == "members" {
+                        div { role: "tabpanel", id: "proj-panel-members", aria_labelledby: "{tab_id(&current_tab)}",
                         match view((*got_members).as_ref()) {
                             View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_members),
@@ -2050,6 +2094,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                     }
                                 }
                             },
+                        }
                         }
                     }
                 }
@@ -2344,6 +2389,19 @@ pub fn ProjectMembers(
             }
         }
     });
+    let second = port.clone();
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.get_project(&want_record).await
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -2361,6 +2419,11 @@ pub fn ProjectMembers(
         .as_ref()
         .zip(want.as_ref())
         .and_then(|(page, id)| find_member(page, id).cloned());
+    let got_record = record.read();
+    let owner_id = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        _ => None,
+    };
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -2398,7 +2461,7 @@ pub fn ProjectMembers(
                 section { class: "proj-card", aria_label: "Member record",
                     h2 { class: "proj-h2", "Member {id}" }
                     match &picked_member {
-                        Some(member) => member_detail(member, None),
+                        Some(member) => member_detail(member, owner_id.as_deref()),
                         None => not_found("Member not found"),
                     }
                 }
@@ -2546,6 +2609,24 @@ mod tests {
                 .expect_err("long brief"),
             "Review the project brief."
         );
+    }
+
+    #[test]
+    fn tab_ids_labels_and_step_wrap() {
+        assert_eq!(tab_id("details"), "proj-tab-details");
+        assert_eq!(tab_id("milestones"), "proj-tab-milestones");
+        assert_eq!(tab_id("members"), "proj-tab-members");
+        assert_eq!(tab_label("details"), "Details");
+        assert_eq!(tab_label("milestones"), "Milestones");
+        assert_eq!(tab_label("members"), "Members");
+        assert_eq!(step_tab("details", true), Some("milestones"));
+        assert_eq!(step_tab("milestones", true), Some("members"));
+        assert_eq!(step_tab("members", true), Some("details"));
+        assert_eq!(step_tab("members", false), Some("milestones"));
+        assert_eq!(step_tab("milestones", false), Some("details"));
+        assert_eq!(step_tab("details", false), Some("members"));
+        assert_eq!(step_tab("unknown", true), Some("milestones"));
+        assert_eq!(step_tab("unknown", false), Some("members"));
     }
 
     #[test]
