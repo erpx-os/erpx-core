@@ -447,7 +447,7 @@
     {
       "id": "P05-PMS-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pms.md",
       "resources": [
@@ -775,7 +775,7 @@
     {
       "id": "P05-RECRUIT-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-recruit.md",
       "resources": [
@@ -822,7 +822,7 @@
     {
       "id": "P05-LEARN-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-learn.md",
       "resources": [
@@ -1104,7 +1104,7 @@
     {
       "id": "P05-CRM-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-crm.md",
       "resources": [

@@ -265,3 +265,5 @@ Blockers to certification (none blocks reviewing the slice; all block calling th
 4. Gaps G1–G5 (§2) stand: command-intent derivation, J-19 booking ownership, department-scope decision, POS boundary, and all 232 trace cases still `not_verified`/`pending_owner_review`. P04-READY (§5 entry criteria) remains the dispatch gate recorded earlier in this document.
 
 
+
+Container verification: 56 passed, 0 failed across 3 targets.

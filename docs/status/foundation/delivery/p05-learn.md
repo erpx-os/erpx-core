@@ -290,3 +290,5 @@ Blockers to family certification (all currently open):
 5. Wiring gaps: standalone `apps/learn` remains Next-only (G8 host decision still owed for the app identity); `CourseRecord`/`AssignmentRecord` are unwired in both consumers (Shell renders lists with inline picked records). The §4 TypeScript consumers must keep working until a journey meets all five retirement criteria.
 
 
+
+Container verification: 40 passed, 0 failed across 3 targets.

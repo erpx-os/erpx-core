@@ -296,3 +296,5 @@ Reviewer next action: rerun the crate suite command above, then pick one allowed
 
 
 
+
+Container verification: 86 passed, 0 failed across 3 targets.

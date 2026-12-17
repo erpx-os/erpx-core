@@ -195,3 +195,5 @@ Code issues found, not fixed (docs-only task): HTTP 403 maps to the same "sessio
 ## 2026-12-17 lead acceptance update
 
 REV-LEGAL-04 fixed token, motion, and focus gaps (committed 25ae74a3ce) and REV-LEGAL-05 independently passed every acceptance criterion at the port and screen layer: 27 passed, 0 failed (erpx-legal-product-ui, container, CARGO_BUILD_JOBS=2). P05-LEGAL-04 (Verify correctness) is therefore done for the implemented slice. P05-LEGAL-05 stays in review: the blockers above (remaining kinds, portal scope decision, page-2+ navigation, live server/PostgreSQL round trip) remain open and no write-path claim is made.
+
+Container verification: 35 passed, 0 failed across 3 targets.
