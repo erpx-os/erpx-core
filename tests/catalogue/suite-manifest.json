@@ -192315,6 +192315,67 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "customer_360.rust-customer-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "customer_360",
+      "modules": [
+        "customer_360",
+        "field_service"
+      ],
+      "files": [
+        "tests/integration/customer_360/rust-customer-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "CUSTOMER EXIT step-4 live read proof: directory page, federated timeline and portal projection reads return seeded rows for scoped actors, deny empty-permission and expired contexts with the ports' real codes, hide support history when unpurchased, report missing customers as CUSTOMER_TIMELINE_NOT_FOUND and missing portal documents as honest empty/find-miss, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "customer_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "sales",
+        "portal"
+      ],
+      "packages": [
+        "@erpx/customer-360-server",
+        "@erpx/field-service-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }

@@ -807,6 +807,11 @@ path = "../../tests/integration/assets/rust-assets-exit-read-proof-postgres.test
 required-features = ["existing-business"]
 
 [[test]]
+name = "customer_exit_read_proof_postgres"
+path = "../../tests/integration/customer_360/rust-customer-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
