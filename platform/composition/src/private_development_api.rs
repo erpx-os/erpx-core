@@ -1268,6 +1268,7 @@ pub struct DevelopmentApiConfiguration {
         allow(dead_code, reason = "Only read by the opt-in Directory router")
     )]
     directory: Option<DirectoryConfiguration>,
+    installation: Option<LocalInstallationIdentity>,
 }
 
 impl DevelopmentApiConfiguration {
@@ -2965,6 +2966,7 @@ impl DevelopmentApiConfiguration {
             commercial_package_grants,
             account_security_keys,
             directory,
+            installation: None,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
@@ -3653,13 +3655,12 @@ impl LocalApiConfiguration {
             commercial_package_grants: None,
             account_security_keys: None,
             directory: None,
+            installation: self.installation,
         })
     }
 }
 
-async fn apply_local_migrations(
-    configuration: &LocalApiConfiguration,
-) -> Result<(), &'static str> {
+async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result<(), &'static str> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let limits = PoolLimits {
         max_connections: 1,
@@ -16965,6 +16966,18 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?,
             );
+            let pair_backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
+                agent_pools.clone(),
+                Arc::new(crate::pair_command_transport::DeniedPairCommandOwner),
+                config
+                    .installation
+                    .as_ref()
+                    .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
+                std::collections::BTreeMap::new(),
+            ));
+            router = router.merge(crate::pair_command_transport::pair_command_router(
+                pair_backend,
+            ));
             let generation_backend = Arc::new(
                 crate::agent_menu_generation::MenuGenerationHttpBackendImpl::new(
                     agent_pools.clone(),

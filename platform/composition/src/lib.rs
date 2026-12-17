@@ -379,6 +379,8 @@ pub mod agent_supplementary_menu;
 pub mod agent_menu_generation;
 #[cfg(feature = "existing-business")]
 pub mod agent_ai_transport;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_command_transport;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;
