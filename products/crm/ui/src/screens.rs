@@ -119,14 +119,6 @@ pub fn activity_rows(page: &ActivityPage) -> Vec<Row> {
     page.items.iter().map(activity_row).collect()
 }
 
-pub fn find_lead<'a>(page: &'a LeadPage, id: &str) -> Option<&'a Lead> {
-    page.items.iter().find(|lead| lead.id == id)
-}
-
-pub fn find_activity<'a>(page: &'a ActivityPage, id: &str) -> Option<&'a Activity> {
-    page.items.iter().find(|activity| activity.id == id)
-}
-
 pub fn qualified_count(page: &LeadPage) -> usize {
     page.items
         .iter()
@@ -745,26 +737,6 @@ pub fn build_activity_change(
         reason: reason.trim().to_owned(),
         intent,
     })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_lead(page: &LeadPage, id: &str) -> Pick {
-    match find_lead(page, id) {
-        Some(lead) => Pick::Show(lead.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_activity(page: &ActivityPage, id: &str) -> Pick {
-    match find_activity(page, id) {
-        Some(activity) => Pick::Show(activity.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
 }
 
 pub fn activities_lead(picked: &Option<String>) -> Option<String> {

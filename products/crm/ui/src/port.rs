@@ -422,6 +422,22 @@ impl<T: Transport> HttpCrmPort<T> {
             Err(error) => Err(error.into_error()),
         }
     }
+
+    fn collaboration_lead(&self, id: &str) -> Result<Option<String>, CrmError> {
+        let suffix = format!("/collaboration-lead?id={}", escape(id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        if data.is_null() {
+            return Ok(None);
+        }
+        let lead_id = text_of(&data, &["lead_id"]);
+        if lead_id.is_empty() {
+            return Err(CrmError::Unavailable(
+                "missing lead_id in CRM collaboration response".into(),
+            ));
+        }
+        Ok(Some(lead_id))
+    }
 }
 
 enum FetchError {
@@ -1074,28 +1090,28 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if id.is_empty() {
                 return Err(CrmError::Invalid("activity id is required".into()));
             }
-            let suffix = format!("/collaboration-lead?id={}", escape(id));
-            let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            if data.is_null() {
+            let Some(lead_id) = self.collaboration_lead(id)? else {
                 return Ok(None);
-            }
-            let lead_id = text_of(&data, &["lead_id"]);
-            if lead_id.is_empty() {
-                return Err(CrmError::Unavailable(
-                    "missing lead_id in CRM collaboration response".into(),
-                ));
-            }
+            };
             let suffix = format!("/activities?leadId={}", escape(&lead_id));
             let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let found = items_of(&data)?
+            let mut matching = items_of(&data)?
                 .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-                .and_then(activity_change_context_of);
-            match found {
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+            let Some(row) = matching.next() else {
+                return Err(CrmError::Unavailable(
+                    "missing activity in CRM activity response".into(),
+                ));
+            };
+            if matching.next().is_some() {
+                return Err(CrmError::Unavailable(
+                    "duplicate activity in CRM activity response".into(),
+                ));
+            }
+            match activity_change_context_of(row) {
                 Some(context) if context.activity_id == id => Ok(Some(context)),
                 _ => Err(CrmError::Unavailable(
                     "missing activity in CRM activity response".into(),
@@ -1144,28 +1160,26 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if id.is_empty() {
                 return Err(CrmError::Invalid("activity id is required".into()));
             }
-            let suffix = format!("/collaboration-lead?id={}", escape(id));
-            let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            if data.is_null() {
+            let Some(lead_id) = self.collaboration_lead(id)? else {
                 return Ok(None);
-            }
-            let lead_id = text_of(&data, &["lead_id"]);
-            if lead_id.is_empty() {
-                return Err(CrmError::Unavailable(
-                    "missing lead_id in CRM collaboration response".into(),
-                ));
-            }
+            };
             let suffix = format!("/activities?leadId={}", escape(&lead_id));
             let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let found = items_of(&data)?
+            let mut matching = items_of(&data)?
                 .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-                .and_then(activity_of);
-            Ok(found)
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+            let Some(row) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some() {
+                return Err(CrmError::Unavailable(
+                    "duplicate activity in CRM response".into(),
+                ));
+            }
+            Ok(activity_of(row))
         })
     }
 }

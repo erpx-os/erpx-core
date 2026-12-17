@@ -7,8 +7,7 @@ use erpx_crm_product_ui::port::{
     Activity, ActivityPage, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadPage,
 };
 use erpx_crm_product_ui::screens::{
-    Pick, activities_lead, activity_rows, error_line, find_activity, find_lead, lead_rows, money,
-    pick_activity, pick_lead, qualified_count, retryable,
+    activities_lead, activity_rows, error_line, lead_rows, money, qualified_count, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -266,10 +265,10 @@ fn mock_lead_list_then_record_selection() {
     assert_eq!(rows[0].sub, "Niran · discovery");
     assert_eq!(rows[0].amount, "2,500.00 THB");
     assert_eq!(rows[1].amount, "");
-    assert_eq!(pick_lead(&page, "lead2"), Pick::Show("lead2".to_owned()));
+    let second = run(mock.get_lead("lead2")).expect("lead read");
     assert_eq!(
-        pick_lead(&page, "gone"),
-        Pick::Missing("gone".to_owned())
+        second.map(|lead| lead.title),
+        Some("Northstar booth".to_owned())
     );
     let found = run(mock.get_lead("lead1")).expect("lead read");
     assert_eq!(
@@ -278,7 +277,6 @@ fn mock_lead_list_then_record_selection() {
     );
     let absent = run(mock.get_lead("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_lead(&page, "lead1").is_some());
 }
 
 #[test]
@@ -290,20 +288,13 @@ fn mock_activity_list_then_record_selection() {
     assert_eq!(rows[0].title, "Call Niran");
     assert_eq!(rows[0].sub, "call · open");
     assert_eq!(rows[0].amount, "2026-12-20");
-    assert_eq!(
-        pick_activity(&page, "act1"),
-        Pick::Show("act1".to_owned())
-    );
-    assert_eq!(
-        pick_activity(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_activity(&page, "act1").is_some());
     let found = run(mock.get_activity("act1")).expect("activity read");
     assert_eq!(
         found.map(|activity| activity.lead_title),
         Some("Acme expansion".to_owned())
     );
+    let absent = run(mock.get_activity("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -348,11 +339,6 @@ fn empty_pages_have_no_rows() {
     let activities = ActivityPage { items: Vec::new() };
     assert!(lead_rows(&leads).is_empty());
     assert!(activity_rows(&activities).is_empty());
-    assert_eq!(pick_lead(&leads, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(
-        pick_activity(&activities, "x"),
-        Pick::Missing("x".to_owned())
-    );
     assert_eq!(qualified_count(&leads), 0);
 }
 
@@ -675,6 +661,15 @@ fn http_validation_errors_stay_local() {
         err,
         CrmError::Invalid("activity id is required".to_owned())
     );
+    let err = run(port.get_opportunity("")).expect_err("empty id must fail");
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
+    let err = run(port.get_activity_context("")).expect_err("empty lead id must fail");
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
+    let err = run(port.get_activity_change_context("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        CrmError::Invalid("activity id is required".to_owned())
+    );
 }
 
 #[test]
@@ -847,6 +842,353 @@ fn http_get_activity_second_hop_lead_gone_is_none() {
     let port = http_route(rec.clone());
     assert_eq!(run(port.get_activity("act1")).expect("read"), None);
     assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_opportunity_parse_workspace_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"lead/1","status":"qualified","stage":"discovery","opportunity_id":"opp1","version":3,"opportunity_version":2,"quote_id":"q1","quote_version":4,"sales_id":"s1","sales_version":5,"reservation_id":"r1","property_id":"p1","expected_minor":250000,"currency":"THB","close_date":"2027-01-15"},"companyCurrency":"THB","canAct":true,"canManage":false,"sales":[{"id":"s1","number":"SO-9","version":5,"state":"open"},{"id":"s2","number":"SO-10","version":0,"state":"open"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_opportunity("lead/1")).expect("opportunity");
+    let opp = got.expect("some opportunity");
+    assert_eq!(opp.lead_id, "lead/1");
+    assert_eq!(opp.opportunity_id.as_deref(), Some("opp1"));
+    assert_eq!(opp.status, "qualified");
+    assert_eq!(opp.stage, "discovery");
+    assert_eq!(opp.lead_version, Some(3));
+    assert_eq!(opp.opportunity_version, Some(2));
+    assert_eq!(opp.quote_id.as_deref(), Some("q1"));
+    assert_eq!(opp.quote_version, Some(4));
+    assert_eq!(opp.sales_id.as_deref(), Some("s1"));
+    assert_eq!(opp.sales_version, Some(5));
+    assert_eq!(opp.reservation_id.as_deref(), Some("r1"));
+    assert_eq!(opp.property_id.as_deref(), Some("p1"));
+    assert_eq!(opp.expected_minor, Some(250_000));
+    assert_eq!(opp.currency, "THB");
+    assert_eq!(opp.close_date, "2027-01-15");
+    assert_eq!(opp.linked_sales.len(), 1);
+    assert_eq!(opp.linked_sales[0].id, "s1");
+    assert_eq!(opp.linked_sales[0].number, "SO-9");
+    assert_eq!(opp.linked_sales[0].version, 5);
+    assert_eq!(opp.linked_sales[0].state, "open");
+    assert_eq!(opp.can_act, Some(true));
+    assert_eq!(opp.can_manage, Some(false));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead%2F1"
+    );
+}
+
+#[test]
+fn http_get_opportunity_not_found_codes_are_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"CRM_LEAD_NOT_FOUND","message":"Lead not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_opportunity("lead9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"CRM_SOURCE_NOT_FOUND","message":"The original CRM source is unavailable in this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_opportunity("lead9")).expect("read"), None);
+}
+
+#[test]
+fn http_get_opportunity_generic_404_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_opportunity("lead1")).expect_err("generic 404 must fail");
+    assert_eq!(err, CrmError::NotFound);
+}
+
+#[test]
+fn http_get_opportunity_denied_is_unauthorized_not_none() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CRM_MODULE_FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_opportunity("lead1")).expect_err("denied must fail");
+    assert_eq!(err, CrmError::Unauthorized);
+}
+
+#[test]
+fn http_get_opportunity_transport_error_is_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_opportunity("lead1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_opportunity_missing_row_is_unavailable_not_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"companyCurrency":"THB","canAct":true,"canManage":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_opportunity("lead1")).expect_err("missing row must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("missing lead row in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"other","status":"qualified"},"companyCurrency":"THB","canAct":true,"canManage":false},"context":{}}"#,
+    ));
+    let err = run(port.get_opportunity("lead1")).expect_err("wrong row id must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed lead row in CRM response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_activity_context_parse_and_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[],"canCreate":true,"canManage":false,"history":[],"recipients":[{"id":"u1","name":"Somsri"},{"id":"u2","name":"Mali"}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_activity_context("lead1")).expect("context");
+    let found = got.expect("some context");
+    assert_eq!(found.lead_id, "lead1");
+    assert_eq!(found.lead_version, Some(3));
+    assert_eq!(found.status, "qualified");
+    assert_eq!(found.stage, "discovery");
+    assert!(found.can_create);
+    assert_eq!(found.recipients.len(), 2);
+    assert_eq!(found.recipients[0].id, "u1");
+    assert_eq!(found.recipients[0].name, "Somsri");
+    assert_eq!(found.recipients[1].id, "u2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+}
+
+#[test]
+fn http_get_activity_context_not_found_is_none() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"CRM_LEAD_NOT_FOUND","message":"Lead not found in this scope."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_activity_context("lead9")).expect("read"), None);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_activity_context_generic_404_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_activity_context("lead1")).expect_err("generic 404 must fail");
+    assert_eq!(err, CrmError::NotFound);
+}
+
+#[test]
+fn http_get_activity_context_denied_is_unauthorized_not_none() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Denied"}}"#,
+    ));
+    let err = run(port.get_activity_context("lead1")).expect_err("denied must fail");
+    assert_eq!(err, CrmError::Unauthorized);
+}
+
+#[test]
+fn http_get_activity_context_transport_error_is_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_activity_context("lead1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_activity_context_malformed_is_unavailable_not_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"canCreate":true,"recipients":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_activity_context("lead1")).expect_err("malformed must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed activity workspace in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"lead":{"id":"other","status":"qualified","stage":"discovery","version":3},"canCreate":true,"recipients":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_activity_context("lead1")).expect_err("wrong lead must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed activity workspace in CRM response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_activity_duplicate_rows_is_unavailable() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true},{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran again","details":"Intro","owner_id":"u1","due_date":"2026-12-21","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity("act1")).expect_err("duplicate must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("duplicate activity in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_activity_change_context_parse_flags() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":2,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true,"canChange":false,"canManage":true}],"canCreate":true,"canManage":true,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    let got = run(port.get_activity_change_context("act1")).expect("context");
+    let found = got.expect("some context");
+    assert_eq!(found.activity_id, "act1");
+    assert_eq!(found.version, Some(2));
+    assert_eq!(found.status, "open");
+    assert_eq!(found.can_complete, Some(true));
+    assert_eq!(found.can_change, Some(false));
+    assert_eq!(found.can_manage, Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/collaboration-lead?id=act1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+}
+
+#[test]
+fn http_get_activity_change_context_missing_lead_is_none() {
+    let rec = RouteRec::new((200, r#"{"data":null,"context":{}}"#), (200, "{}"));
+    let port = http_route(rec.clone());
+    assert_eq!(
+        run(port.get_activity_change_context("gone")).expect("read"),
+        None
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_activity_change_context_absent_from_lead_list_is_unavailable() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act0","lead_id":"lead1","activity_type":"email","subject":"Send quote","details":"Intro","owner_id":"u2","due_date":"2026-12-19","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Mali","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity_change_context("act1")).expect_err("absent must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("missing activity in CRM activity response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_activity_change_context_duplicate_is_unavailable() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":2,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true,"canChange":true,"canManage":true},{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran again","details":"Intro","owner_id":"u1","due_date":"2026-12-21","status":"open","outcome":null,"version":2,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true,"canChange":true,"canManage":true}],"canCreate":true,"canManage":true,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity_change_context("act1")).expect_err("duplicate must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("duplicate activity in CRM activity response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_activity_change_context_second_hop_lead_gone_is_none() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            404,
+            r#"{"error":{"code":"CRM_LEAD_NOT_FOUND","message":"Lead not found in this scope."}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    assert_eq!(
+        run(port.get_activity_change_context("act1")).expect("read"),
+        None
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_activity_change_context_denied_and_transport_propagate() {
+    let rec = RouteRec::new(
+        (
+            403,
+            r#"{"error":{"code":"CRM_PERMISSION_REQUIRED","message":"Denied"}}"#,
+        ),
+        (200, "{}"),
+    );
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity_change_context("act1")).expect_err("denied must fail");
+    assert_eq!(err, CrmError::Unauthorized);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = RouteRec::down("connection refused");
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity_change_context("act1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_activity_change_context_collaboration_missing_lead_id_is_unavailable() {
+    let rec = RouteRec::new((200, r#"{"data":{},"context":{}}"#), (200, "{}"));
+    let port = http_route(rec.clone());
+    let err = run(port.get_activity_change_context("act1")).expect_err("missing lead_id");
+    assert_eq!(
+        err,
+        CrmError::Unavailable(
+            "missing lead_id in CRM collaboration response".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]
