@@ -141,7 +141,22 @@ pub struct AgentVersion {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub purpose: String,
+    pub status: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceWorkspace {
+    pub agents: Vec<Agent>,
     pub pools: Vec<Pool>,
     pub assignments: Vec<Assignment>,
     pub versions: Vec<AgentVersion>,
@@ -179,6 +194,88 @@ pub struct PoolChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionAction {
+    Approve,
+    Reject,
+    Retire,
+}
+
+impl VersionAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::Retire => "retire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approve" => Some(Self::Approve),
+            "reject" => Some(Self::Reject),
+            "retire" => Some(Self::Retire),
+            _ => None,
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Approve => "approved",
+            Self::Reject => "rejected",
+            Self::Retire => "retired",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAction {
+    Approve,
+    Reject,
+    Retire,
+}
+
+impl AgentAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::Retire => "retire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approve" => Some(Self::Approve),
+            "reject" => Some(Self::Reject),
+            "retire" => Some(Self::Retire),
+            _ => None,
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Approve => "approved",
+            Self::Reject => "rejected",
+            Self::Retire => "retired",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentChange {
     pub id: String,
     pub status: String,
     pub version: i64,
@@ -466,6 +563,59 @@ pub trait AdminPort: Send + Sync {
         Box::pin(async move {
             Err(AdminError::Unavailable(
                 "assignment change is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn change_version<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: VersionAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, VersionChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "version change is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_agent<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Agent>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AdminError::Invalid("record id is required".into()));
+            }
+            let workspace = self.get_governance_workspace().await?;
+            Ok(workspace.agents.into_iter().find(|row| row.id == id))
+        })
+    }
+
+    fn create_agent<'a>(
+        &'a self,
+        _name: &'a str,
+        _purpose: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, AgentChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "agent create is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn change_agent<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: AgentAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, AgentChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "agent change is not available in this workspace.".into(),
             ))
         })
     }
@@ -947,6 +1097,121 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             assignment_change_of(&data, id, expected_version)
         })
     }
+
+    fn change_version<'a>(
+        &'a self,
+        id: &'a str,
+        action: VersionAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, VersionChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("version id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(AdminError::Invalid(
+                    "agent version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=3000).contains(&reason.encode_utf16().count()) {
+                return Err(AdminError::Invalid(
+                    "Provide an agent version change reason.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "entity": "version",
+                "id": id,
+                "action": action.as_str(),
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let data = self.post_command(&body, key)?;
+            version_change_of(&data, id, action, expected_version)
+        })
+    }
+
+    fn create_agent<'a>(
+        &'a self,
+        name: &'a str,
+        purpose: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AgentChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            let name = name.trim();
+            if !(2..=120).contains(&name.encode_utf16().count()) {
+                return Err(AdminError::Invalid(
+                    "Use an Agent name of 2 to 120 characters.".into(),
+                ));
+            }
+            let purpose = purpose.trim();
+            if !(3..=3000).contains(&purpose.encode_utf16().count()) {
+                return Err(AdminError::Invalid("Provide an Agent purpose.".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "entity": "agent",
+                "name": name,
+                "purpose": purpose,
+            });
+            let data = self.post_command(&body, key)?;
+            agent_change_of(&data, "", "draft", 1)
+        })
+    }
+
+    fn change_agent<'a>(
+        &'a self,
+        id: &'a str,
+        action: AgentAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AgentChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("agent id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(AdminError::Invalid(
+                    "agent version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=3000).contains(&reason.encode_utf16().count()) {
+                return Err(AdminError::Invalid(
+                    "Provide an agent change reason.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "entity": "agent",
+                "id": id,
+                "action": action.as_str(),
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let data = self.post_command(&body, key)?;
+            agent_change_of(&data, id, action.status(), expected_version.saturating_add(1))
+        })
+    }
 }
 
 fn access_of_body(body: &str) -> Option<Access> {
@@ -1243,8 +1508,34 @@ fn version_of(row: &Value) -> Option<AgentVersion> {
     })
 }
 
+fn agent_of(row: &Value) -> Option<Agent> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "approved" | "rejected" | "retired"
+    ) {
+        return None;
+    }
+    Some(Agent {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        name: req_text(row, "name", 200)?,
+        purpose: req_text(row, "purpose", 3000)?,
+        status,
+        created_by: req_text(row, "created_by", 200)?,
+        reviewed_by: opt_text(row, "reviewed_by", 200)?,
+        version: req_int(row, "version", 1)?,
+        created_at: req_int(row, "created_at", 0)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
 fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed agent governance workspace".into());
+    let raw_agents = data
+        .get("agents")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
     let raw_pools = data.get("pools").and_then(Value::as_array).ok_or_else(malformed)?;
     let raw_assignments = data
         .get("assignments")
@@ -1254,11 +1545,19 @@ fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
         .get("versions")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
-    if raw_pools.len() > GOVERNANCE_LIMIT
+    if raw_agents.len() > GOVERNANCE_LIMIT
+        || raw_pools.len() > GOVERNANCE_LIMIT
         || raw_assignments.len() > GOVERNANCE_LIMIT
         || raw_versions.len() > GOVERNANCE_LIMIT
     {
         return Err(malformed());
+    }
+    let mut agents = Vec::with_capacity(raw_agents.len());
+    for row in raw_agents {
+        agents.push(
+            agent_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed agent row".into()))?,
+        );
     }
     let mut pools = Vec::with_capacity(raw_pools.len());
     for row in raw_pools {
@@ -1293,7 +1592,12 @@ fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
     if !versions.iter().all(|row| seen.insert(row.id.as_str())) {
         return Err(malformed());
     }
+    seen.clear();
+    if !agents.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
     Ok(GovernanceWorkspace {
+        agents,
         pools,
         assignments,
         versions,
@@ -1357,6 +1661,66 @@ fn assignment_change_of(
         ));
     }
     Ok(AssignmentChange {
+        id: got_id,
+        status,
+        version,
+    })
+}
+
+fn version_change_of(
+    data: &Value,
+    id: &str,
+    action: VersionAction,
+    expected_version: i64,
+) -> Result<VersionChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed version change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable("version change id mismatch".into()));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    if status != action.status() {
+        return Err(AdminError::Unavailable(
+            "version change status mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "version change version mismatch".into(),
+        ));
+    }
+    Ok(VersionChange {
+        id: got_id,
+        status,
+        version,
+    })
+}
+
+fn agent_change_of(
+    data: &Value,
+    id: &str,
+    want_status: &str,
+    want_version: i64,
+) -> Result<AgentChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed agent change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if !id.is_empty() && got_id != id {
+        return Err(AdminError::Unavailable("agent change id mismatch".into()));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    if status != want_status {
+        return Err(AdminError::Unavailable(
+            "agent change status mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != want_version {
+        return Err(AdminError::Unavailable(
+            "agent change version mismatch".into(),
+        ));
+    }
+    Ok(AgentChange {
         id: got_id,
         status,
         version,

@@ -3,15 +3,17 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, AgentVersion, Assignment, AssignmentChange, EvidenceWorkspace,
-    Fut, GovernanceWorkspace, HttpAdminPort, Invocation, KINDS, Pool, PoolAction, PoolChange,
-    RecordDetail, RecordKind, Session, SessionAction, SessionChange,
+    Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
+    AssignmentChange, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort, Invocation,
+    KINDS, Pool, PoolAction, PoolChange, RecordDetail, RecordKind, Session, SessionAction,
+    SessionChange, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
+    agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
     assignment_action_key, assignment_action_note, assignment_row, error_line, governance_rows,
-    invocation_row, pool_action_key, pool_action_note, pool_row, replay_held, retryable,
-    session_action_key, session_action_note, session_reason_ready, session_row, version_row,
-    workspace_rows,
+    invocation_row, pool_action_key, pool_action_note, pool_members, pool_row, replay_held,
+    retryable, session_action_key, session_action_note, session_reason_ready, session_row,
+    version_action_key, version_action_note, version_row, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -1294,6 +1296,16 @@ const ASSIGNMENT_JSON: &str = r#"{"id":"asg-1","company_id":"co1","agent_version
 
 const VERSION_JSON: &str = r#"{"id":"ver-1","agent_id":"agent-1","agent_name":"Desk assistant","version_number":3,"prompt":"hidden prompt text","allowed_sources_json":"[\"/finance\"]","prohibited_actions_json":"[\"pay\"]","status":"approved","created_by":"u1","reviewed_by":"u2","version":2,"created_at":1730000000000,"updated_at":1730001000000}"#;
 
+const AGENT_JSON: &str = r#"{"id":"agent-1","company_id":"co1","name":"Desk assistant","purpose":"Answer invoice questions","status":"draft","created_by":"u1","reviewed_by":null,"version":1,"created_at":1730000000000,"updated_at":1730001000000}"#;
+
+const AGENT_CREATE_BODY: &str = r#"{"data":{"id":"agent-1","status":"draft","version":1},"context":{}}"#;
+
+const AGENT_APPROVE_BODY: &str = r#"{"data":{"id":"agent-1","status":"approved","version":2},"context":{}}"#;
+
+const AGENT_REJECT_BODY: &str = r#"{"data":{"id":"agent-1","status":"rejected","version":2},"context":{}}"#;
+
+const AGENT_RETIRE_BODY: &str = r#"{"data":{"id":"agent-1","status":"retired","version":3},"context":{}}"#;
+
 fn gov_body(pools: &[&str], assignments: &[&str], versions: &[&str]) -> String {
     format!(
         r#"{{"data":{{"agents":[],"versions":[{}],"pools":[{}],"assignments":[{}],"invocations":[],"people":[],"members":[],"poolHistory":[],"sessions":[]}},"context":{{}}}}"#,
@@ -1350,8 +1362,39 @@ fn sample_version() -> AgentVersion {
     }
 }
 
+fn gov_body_with_agents(
+    agents: &[&str],
+    pools: &[&str],
+    assignments: &[&str],
+    versions: &[&str],
+) -> String {
+    format!(
+        r#"{{"data":{{"agents":[{}],"versions":[{}],"pools":[{}],"assignments":[{}],"invocations":[],"people":[],"members":[],"poolHistory":[],"sessions":[]}},"context":{{}}}}"#,
+        agents.join(","),
+        versions.join(","),
+        pools.join(","),
+        assignments.join(",")
+    )
+}
+
+fn sample_agent() -> Agent {
+    Agent {
+        id: "agent-1".into(),
+        company_id: "co1".into(),
+        name: "Desk assistant".into(),
+        purpose: "Answer invoice questions".into(),
+        status: "draft".into(),
+        created_by: "u1".into(),
+        reviewed_by: None,
+        version: 1,
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
 fn sample_governance() -> GovernanceWorkspace {
     GovernanceWorkspace {
+        agents: vec![sample_agent()],
         pools: vec![sample_pool()],
         assignments: vec![sample_assignment()],
         versions: vec![sample_version()],
@@ -1360,7 +1403,7 @@ fn sample_governance() -> GovernanceWorkspace {
 
 #[test]
 fn http_get_governance_workspace_reads_three_lists() {
-    let body = gov_body(&[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON]);
+    let body = gov_body_with_agents(&[AGENT_JSON], &[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON]);
     let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let got = run(port.get_governance_workspace()).expect("governance read");
@@ -1382,6 +1425,7 @@ fn http_governance_workspace_empty_lists_are_ready() {
     assert_eq!(
         got,
         GovernanceWorkspace {
+            agents: Vec::new(),
             pools: Vec::new(),
             assignments: Vec::new(),
             versions: Vec::new(),
@@ -1596,6 +1640,43 @@ fn mock_governance_reads_and_changes_fail_closed() {
         err,
         AdminError::Unavailable("assignment change is not available in this workspace.".into())
     );
+    let err = run(Mock.change_version(
+        "ver-1",
+        VersionAction::Approve,
+        2,
+        "reviewed ok",
+        "ver-key-1",
+    ))
+    .expect_err("mock version change must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("version change is not available in this workspace.".into())
+    );
+    let err = run(Mock.get_agent("agent-1")).expect_err("mock agent read must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable(
+            "agent governance workspace read is not available in this workspace.".into()
+        )
+    );
+    let err = run(Mock.create_agent("Desk assistant", "Answer invoice questions", "agent-key-1"))
+        .expect_err("mock agent create must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("agent create is not available in this workspace.".into())
+    );
+    let err = run(Mock.change_agent(
+        "agent-1",
+        AgentAction::Approve,
+        1,
+        "reviewed ok",
+        "agent-key-1",
+    ))
+    .expect_err("mock agent change must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("agent change is not available in this workspace.".into())
+    );
 }
 
 #[test]
@@ -1610,6 +1691,7 @@ fn governance_rows_notes_and_keys() {
     assert_eq!(assignments[0].amount, "u1");
     assert_eq!(versions[0].sub, "approved · v3");
     let empty = GovernanceWorkspace {
+        agents: Vec::new(),
         pools: Vec::new(),
         assignments: Vec::new(),
         versions: Vec::new(),
@@ -1655,14 +1737,20 @@ fn governance_rows_notes_and_keys() {
         assignment_action_note(&manage, &revoked).as_deref(),
         Some("This assignment has already been revoked.")
     );
-    let key = pool_action_key("pool-1", PoolAction::Retire, 2, "pool closed");
+    let key = pool_action_key("pool-1", PoolAction::Retire, 2, "pool closed", &[]);
     assert_eq!(
         key,
-        pool_action_key("pool-1", PoolAction::Retire, 2, "  pool closed  ")
+        pool_action_key("pool-1", PoolAction::Retire, 2, "  pool closed  ", &[])
     );
     assert_ne!(
         key,
-        pool_action_key("pool-1", PoolAction::ReplaceMembers, 2, "pool closed")
+        pool_action_key(
+            "pool-1",
+            PoolAction::ReplaceMembers,
+            2,
+            "pool closed",
+            &["u1".to_owned()]
+        )
     );
     assert_ne!(
         key,
@@ -2021,6 +2109,363 @@ fn http_change_assignment_validation_and_mismatches_fail_closed() {
     );
 }
 
+const VERSION_APPROVE_BODY: &str = r#"{"data":{"id":"ver-1","status":"approved","version":3}}"#;
+const VERSION_REJECT_BODY: &str = r#"{"data":{"id":"ver-1","status":"rejected","version":3}}"#;
+const VERSION_RETIRE_BODY: &str = r#"{"data":{"id":"ver-1","status":"retired","version":3}}"#;
+
+#[test]
+fn http_change_version_approve_posts_and_parses() {
+    let rec = Rec::posting(200, VERSION_APPROVE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.change_version(
+        "ver-1",
+        VersionAction::Approve,
+        2,
+        "  reviewed ok  ",
+        "ver-key-1",
+    ))
+    .expect("version approve");
+    assert_eq!(
+        got,
+        VersionChange {
+            id: "ver-1".into(),
+            status: "approved".into(),
+            version: 3,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"version""#), "{sent}");
+    assert!(sent.contains(r#""id":"ver-1""#), "{sent}");
+    assert!(sent.contains(r#""action":"approve""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":2"#), "{sent}");
+    assert!(sent.contains(r#""reason":"reviewed ok""#), "{sent}");
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "ver-key-1")
+    );
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1")
+    );
+}
+
+#[test]
+fn http_change_version_reject_and_retire_serialize_actions() {
+    let rec = Rec::posting(200, VERSION_REJECT_BODY);
+    let port = http(rec.clone());
+    let got = run(port.change_version(
+        "ver-1",
+        VersionAction::Reject,
+        2,
+        "not ready",
+        "ver-key-2",
+    ))
+    .expect("version reject");
+    assert_eq!(
+        got,
+        VersionChange {
+            id: "ver-1".into(),
+            status: "rejected".into(),
+            version: 3,
+        }
+    );
+    let sent = rec.calls()[0].0.clone();
+    assert!(sent.contains(r#""action":"reject""#), "{sent}");
+    let rec = Rec::posting(200, VERSION_RETIRE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.change_version(
+        "ver-1",
+        VersionAction::Retire,
+        2,
+        "superseded",
+        "ver-key-3",
+    ))
+    .expect("version retire");
+    assert_eq!(
+        got,
+        VersionChange {
+            id: "ver-1".into(),
+            status: "retired".into(),
+            version: 3,
+        }
+    );
+    let sent = rec.calls()[0].0.clone();
+    assert!(sent.contains(r#""action":"retire""#), "{sent}");
+}
+
+#[test]
+fn http_change_version_validation_and_mismatches_fail_closed() {
+    let cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            2,
+            "reviewed ok",
+            "ver-key-1",
+            AdminError::Invalid("version id is required".into()),
+        ),
+        (
+            "ver-1",
+            0,
+            "reviewed ok",
+            "ver-key-1",
+            AdminError::Invalid("agent version must be positive".into()),
+        ),
+        (
+            "ver-1",
+            2,
+            "ab",
+            "ver-key-1",
+            AdminError::Invalid("Provide an agent version change reason.".into()),
+        ),
+        (
+            "ver-1",
+            2,
+            "reviewed ok",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, reason, key, want) in cases {
+        let rec = Rec::posting(200, VERSION_APPROVE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_version(id, VersionAction::Approve, version, reason, key))
+            .expect_err("invalid version change must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, VERSION_APPROVE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    let err = run(port.change_version(
+        "ver-1",
+        VersionAction::Approve,
+        2,
+        "reviewed ok",
+        "ver-key-1",
+    ))
+    .expect_err("empty slug must fail");
+    assert_eq!(err, AdminError::Invalid("holding slug is required".into()));
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"Independent review is required."}}"#,
+    ));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("independent review must fail"),
+        AdminError::Conflict("Independent review is required.".into())
+    );
+    let port = http(Rec::posting(200, VERSION_REJECT_BODY));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("version change status mismatch".into())
+    );
+    let wrong_id = r#"{"data":{"id":"ver-9","status":"approved","version":3}}"#;
+    let port = http(Rec::posting(200, wrong_id));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("version change id mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"ver-1","status":"approved","version":9}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("version change version mismatch".into())
+    );
+    let short = r#"{"data":{"id":"ver-1"}}"#;
+    let port = http(Rec::posting(200, short));
+    assert_eq!(
+        run(port.change_version(
+            "ver-1",
+            VersionAction::Approve,
+            2,
+            "reviewed ok",
+            "ver-key-1"
+        ))
+        .expect_err("short reply must fail"),
+        AdminError::Unavailable("malformed version change row".into())
+    );
+}
+
+#[test]
+fn version_action_notes_keys_and_parse() {
+    let manage = manage_access();
+    let ver_perm = "Your role can view agent versions but cannot change them. Version changes need the ai.manage permission.";
+    let draft = AgentVersion {
+        status: "draft".into(),
+        reviewed_by: None,
+        ..sample_version()
+    };
+    for action in [
+        VersionAction::Approve,
+        VersionAction::Reject,
+        VersionAction::Retire,
+    ] {
+        assert_eq!(
+            version_action_note(&Access::none(), &draft, action).as_deref(),
+            Some(ver_perm)
+        );
+    }
+    assert_eq!(version_action_note(&manage, &draft, VersionAction::Approve), None);
+    assert_eq!(version_action_note(&manage, &draft, VersionAction::Reject), None);
+    assert_eq!(
+        version_action_note(&manage, &draft, VersionAction::Retire).as_deref(),
+        Some("Only an approved agent version can be retired.")
+    );
+    let approved = sample_version();
+    assert_eq!(
+        version_action_note(&manage, &approved, VersionAction::Approve).as_deref(),
+        Some("Only a draft agent version can be approved.")
+    );
+    assert_eq!(
+        version_action_note(&manage, &approved, VersionAction::Reject).as_deref(),
+        Some("Only a draft agent version can be rejected.")
+    );
+    assert_eq!(
+        version_action_note(&manage, &approved, VersionAction::Retire),
+        None
+    );
+    let retired = AgentVersion {
+        status: "retired".into(),
+        ..sample_version()
+    };
+    assert_eq!(
+        version_action_note(&manage, &retired, VersionAction::Retire).as_deref(),
+        Some("Only an approved agent version can be retired.")
+    );
+    let key = version_action_key("ver-1", VersionAction::Approve, 2, "reviewed ok");
+    assert_eq!(
+        key,
+        version_action_key("ver-1", VersionAction::Approve, 2, "  reviewed ok  ")
+    );
+    assert_ne!(
+        key,
+        version_action_key("ver-1", VersionAction::Reject, 2, "reviewed ok")
+    );
+    assert_ne!(
+        key,
+        version_action_key("ver-1", VersionAction::Approve, 3, "reviewed ok")
+    );
+    assert_ne!(
+        key,
+        pool_action_key("ver-1", PoolAction::Retire, 2, "reviewed ok", &[])
+    );
+    assert_eq!(key.len(), 72);
+    assert!(key.starts_with("erpx-v1-"));
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert_eq!(VersionAction::parse("approve"), Some(VersionAction::Approve));
+    assert_eq!(VersionAction::parse("reject"), Some(VersionAction::Reject));
+    assert_eq!(VersionAction::parse("retire"), Some(VersionAction::Retire));
+    assert_eq!(VersionAction::parse("revoke"), None);
+    assert_eq!(VersionAction::Approve.status(), "approved");
+    assert_eq!(VersionAction::Reject.status(), "rejected");
+    assert_eq!(VersionAction::Retire.status(), "retired");
+}
+
+#[test]
+fn pool_members_parse_rules_and_key_includes_members() {
+    assert_eq!(
+        pool_members("u1, u2"),
+        Some(vec!["u1".to_owned(), "u2".to_owned()])
+    );
+    assert_eq!(
+        pool_members("  u1  "),
+        Some(vec!["u1".to_owned()])
+    );
+    assert_eq!(pool_members(""), None);
+    assert_eq!(pool_members("   "), None);
+    assert_eq!(pool_members("u1,,u2"), None);
+    assert_eq!(pool_members("u1,"), None);
+    assert_eq!(pool_members(",u1"), None);
+    assert_eq!(pool_members("u1,u1"), None);
+    assert_eq!(pool_members("u1, u1 "), None);
+    assert_eq!(pool_members("u\u{0001}"), None);
+    assert_eq!(pool_members(&"x".repeat(201)), None);
+    let many = (1..=101)
+        .map(|n| format!("u{n}"))
+        .collect::<Vec<String>>()
+        .join(",");
+    assert_eq!(pool_members(&many), None);
+    let hundred = (1..=100)
+        .map(|n| format!("u{n}"))
+        .collect::<Vec<String>>()
+        .join(",");
+    assert_eq!(pool_members(&hundred).map(|members| members.len()), Some(100));
+    let one = pool_action_key(
+        "pool-1",
+        PoolAction::ReplaceMembers,
+        2,
+        "rotate members",
+        &["u1".to_owned()],
+    );
+    let two = pool_action_key(
+        "pool-1",
+        PoolAction::ReplaceMembers,
+        2,
+        "rotate members",
+        &["u2".to_owned()],
+    );
+    assert_ne!(one, two);
+    assert_eq!(
+        one,
+        pool_action_key(
+            "pool-1",
+            PoolAction::ReplaceMembers,
+            2,
+            "  rotate members  ",
+            &["u1".to_owned()]
+        )
+    );
+}
+
 #[test]
 fn conflict_error_line_and_retryable() {
     let error = AdminError::Conflict("Use the current session version.".into());
@@ -2033,4 +2478,384 @@ fn conflict_error_line_and_retryable() {
         error.to_string(),
         "conflict: Use the current session version."
     );
+}
+
+#[test]
+fn http_get_agent_reads_from_workspace_and_misses_to_none() {
+    let body = gov_body_with_agents(&[AGENT_JSON], &[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON]);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let got = run(port.get_agent("agent-1")).expect("agent read");
+    assert_eq!(got, Some(sample_agent()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_agent("agent-9")).expect("missing agent"), None);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_agent("")).expect_err("empty agent id must fail"),
+        AdminError::Invalid("record id is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let bad_status = gov_body_with_agents(
+        &[&AGENT_JSON.replace(r#""status":"draft""#, r#""status":"live""#)],
+        &[],
+        &[],
+        &[],
+    );
+    let port = http(Rec::new(200, &bad_status));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("bad agent status must fail"),
+        AdminError::Unavailable("malformed agent row".into())
+    );
+    let dup = gov_body_with_agents(&[AGENT_JSON, AGENT_JSON], &[], &[], &[]);
+    let port = http(Rec::new(200, &dup));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("duplicate agent ids must fail"),
+        AdminError::Unavailable("malformed agent governance workspace".into())
+    );
+    let missing_agents = r#"{"data":{"pools":[],"assignments":[],"versions":[]},"context":{}}"#;
+    let port = http(Rec::new(200, missing_agents));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("missing agents must fail"),
+        AdminError::Unavailable("malformed agent governance workspace".into())
+    );
+}
+
+#[test]
+fn http_create_agent_posts_entity_agent_and_parses_draft() {
+    let rec = Rec::posting(200, AGENT_CREATE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.create_agent(
+        "  Desk assistant  ",
+        "  Answer invoice questions  ",
+        "agent-key-1",
+    ))
+    .expect("agent create");
+    assert_eq!(
+        got,
+        AgentChange {
+            id: "agent-1".into(),
+            status: "draft".into(),
+            version: 1,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"agent""#), "{sent}");
+    assert!(sent.contains(r#""name":"Desk assistant""#), "{sent}");
+    assert!(
+        sent.contains(r#""purpose":"Answer invoice questions""#),
+        "{sent}"
+    );
+    assert!(!sent.contains(r#""id":""#), "{sent}");
+    assert!(!sent.contains("expectedVersion"), "{sent}");
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "agent-key-1")
+    );
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1")
+    );
+}
+
+#[test]
+fn http_change_agent_approve_posts_and_parses() {
+    let rec = Rec::posting(200, AGENT_APPROVE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.change_agent(
+        "agent-1",
+        AgentAction::Approve,
+        1,
+        "  reviewed ok  ",
+        "agent-key-1",
+    ))
+    .expect("agent approve");
+    assert_eq!(
+        got,
+        AgentChange {
+            id: "agent-1".into(),
+            status: "approved".into(),
+            version: 2,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"agent""#), "{sent}");
+    assert!(sent.contains(r#""id":"agent-1""#), "{sent}");
+    assert!(sent.contains(r#""action":"approve""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":1"#), "{sent}");
+    assert!(sent.contains(r#""reason":"reviewed ok""#), "{sent}");
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "agent-key-1")
+    );
+}
+
+#[test]
+fn http_change_agent_reject_and_retire_serialize_actions() {
+    let rec = Rec::posting(200, AGENT_REJECT_BODY);
+    let port = http(rec.clone());
+    let got = run(port.change_agent(
+        "agent-1",
+        AgentAction::Reject,
+        1,
+        "not ready",
+        "agent-key-1",
+    ))
+    .expect("agent reject");
+    assert_eq!(got.status, "rejected");
+    assert!(rec.calls()[0].0.contains(r#""action":"reject""#));
+    let rec = Rec::posting(200, AGENT_RETIRE_BODY);
+    let port = http(rec.clone());
+    let got = run(port.change_agent(
+        "agent-1",
+        AgentAction::Retire,
+        2,
+        "superseded",
+        "agent-key-2",
+    ))
+    .expect("agent retire");
+    assert_eq!(
+        got,
+        AgentChange {
+            id: "agent-1".into(),
+            status: "retired".into(),
+            version: 3,
+        }
+    );
+    assert!(rec.calls()[0].0.contains(r#""action":"retire""#));
+}
+
+#[test]
+fn http_agent_validation_and_mismatches_fail_closed() {
+    for (name, purpose, key, want) in [
+        (
+            "x",
+            "Answer invoice questions",
+            "agent-key-1",
+            AdminError::Invalid("Use an Agent name of 2 to 120 characters.".into()),
+        ),
+        (
+            "Desk assistant",
+            "ab",
+            "agent-key-1",
+            AdminError::Invalid("Provide an Agent purpose.".into()),
+        ),
+        (
+            "Desk assistant",
+            "Answer invoice questions",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ] {
+        let rec = Rec::posting(200, AGENT_CREATE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.create_agent(name, purpose, key)).expect_err("invalid create must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, AGENT_CREATE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.create_agent("Desk assistant", "Answer invoice questions", "agent-key-1"))
+            .expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            1,
+            "reviewed ok",
+            "agent-key-1",
+            AdminError::Invalid("agent id is required".into()),
+        ),
+        (
+            "agent-1",
+            0,
+            "reviewed ok",
+            "agent-key-1",
+            AdminError::Invalid("agent version must be positive".into()),
+        ),
+        (
+            "agent-1",
+            1,
+            "ab",
+            "agent-key-1",
+            AdminError::Invalid("Provide an agent change reason.".into()),
+        ),
+        (
+            "agent-1",
+            1,
+            "reviewed ok",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, reason, key, want) in cases {
+        let rec = Rec::posting(200, AGENT_APPROVE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_agent(id, AgentAction::Approve, version, reason, key))
+            .expect_err("invalid agent change must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.change_agent("agent-1", AgentAction::Approve, 1, "reviewed ok", "agent-key-1"))
+            .expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"Independent review is required."}}"#,
+    ));
+    assert_eq!(
+        run(port.change_agent("agent-1", AgentAction::Approve, 1, "reviewed ok", "agent-key-1"))
+            .expect_err("independent review must fail"),
+        AdminError::Conflict("Independent review is required.".into())
+    );
+    let port = http(Rec::posting(200, AGENT_REJECT_BODY));
+    assert_eq!(
+        run(port.change_agent("agent-1", AgentAction::Approve, 1, "reviewed ok", "agent-key-1"))
+            .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("agent change status mismatch".into())
+    );
+    let wrong_id = r#"{"data":{"id":"agent-9","status":"approved","version":2}}"#;
+    let port = http(Rec::posting(200, wrong_id));
+    assert_eq!(
+        run(port.change_agent("agent-1", AgentAction::Approve, 1, "reviewed ok", "agent-key-1"))
+            .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("agent change id mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"agent-1","status":"approved","version":9}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.change_agent("agent-1", AgentAction::Approve, 1, "reviewed ok", "agent-key-1"))
+            .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("agent change version mismatch".into())
+    );
+    let created_wrong_status = r#"{"data":{"id":"agent-1","status":"approved","version":1}}"#;
+    let port = http(Rec::posting(200, created_wrong_status));
+    assert_eq!(
+        run(port.create_agent("Desk assistant", "Answer invoice questions", "agent-key-1"))
+            .expect_err("create status mismatch must fail"),
+        AdminError::Unavailable("agent change status mismatch".into())
+    );
+}
+
+#[test]
+fn agent_action_notes_keys_and_parse() {
+    let draft = sample_agent();
+    let approved = Agent {
+        status: "approved".into(),
+        ..sample_agent()
+    };
+    let perm = "Your role can view agents but cannot change them. Agent changes need the ai.manage permission.";
+    assert_eq!(
+        agent_action_note(&Access::none(), &draft, AgentAction::Approve).as_deref(),
+        Some(perm)
+    );
+    assert_eq!(
+        agent_action_note(&Access::none(), &approved, AgentAction::Retire).as_deref(),
+        Some(perm)
+    );
+    assert_eq!(
+        agent_action_note(&manage_access(), &draft, AgentAction::Approve),
+        None
+    );
+    assert_eq!(
+        agent_action_note(&manage_access(), &draft, AgentAction::Reject),
+        None
+    );
+    assert_eq!(
+        agent_action_note(&manage_access(), &approved, AgentAction::Retire),
+        None
+    );
+    assert_eq!(
+        agent_action_note(&manage_access(), &approved, AgentAction::Approve).as_deref(),
+        Some("Only a draft agent can be approved.")
+    );
+    assert_eq!(
+        agent_action_note(&manage_access(), &draft, AgentAction::Retire).as_deref(),
+        Some("Only an approved agent can be retired.")
+    );
+    assert_eq!(AgentAction::Approve.as_str(), "approve");
+    assert_eq!(AgentAction::Reject.status(), "rejected");
+    assert_eq!(AgentAction::Retire.status(), "retired");
+    for action in [AgentAction::Approve, AgentAction::Reject, AgentAction::Retire] {
+        assert_eq!(AgentAction::parse(action.as_str()), Some(action));
+    }
+    assert_eq!(AgentAction::parse("revoke"), None);
+    assert_eq!(AgentAction::parse(""), None);
+    let key = agent_action_key("agent-1", AgentAction::Approve, 1, "reviewed ok");
+    assert_eq!(key.len(), 72);
+    assert!(key.starts_with("erpx-v1-"));
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert_eq!(
+        key,
+        agent_action_key("agent-1", AgentAction::Approve, 1, "  reviewed ok  ")
+    );
+    assert_ne!(
+        key,
+        agent_action_key("agent-1", AgentAction::Reject, 1, "reviewed ok")
+    );
+    assert_ne!(
+        key,
+        version_action_key("agent-1", VersionAction::Approve, 1, "reviewed ok")
+    );
+}
+
+#[test]
+fn agent_create_ready_key_and_row() {
+    assert!(agent_create_ready("Desk assistant", "Answer invoice questions"));
+    assert!(agent_create_ready("  Desk assistant  ", "  Answer invoice questions  "));
+    assert!(!agent_create_ready("x", "Answer invoice questions"));
+    assert!(!agent_create_ready("Desk assistant", "ab"));
+    assert!(!agent_create_ready("", "Answer invoice questions"));
+    assert!(agent_create_ready(&"n".repeat(120), "Answer invoice questions"));
+    assert!(!agent_create_ready(&"n".repeat(121), "Answer invoice questions"));
+    assert!(agent_create_ready("😀", "Answer invoice questions"));
+    assert!(agent_create_ready("Desk assistant", &"p".repeat(3000)));
+    assert!(!agent_create_ready("Desk assistant", &"p".repeat(3001)));
+    let key = agent_create_key("Desk assistant", "Answer invoice questions");
+    assert_eq!(key.len(), 72);
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert_eq!(
+        key,
+        agent_create_key("  Desk assistant  ", "  Answer invoice questions  ")
+    );
+    assert_ne!(
+        key,
+        agent_create_key("Desk assistant", "Different purpose here")
+    );
+    let row = agent_row(&sample_agent());
+    assert_eq!(row.id, "agent-1");
+    assert_eq!(row.title, "Desk assistant");
+    assert_eq!(row.sub, "draft · agent-1");
+    assert!(row.amount.is_empty());
 }

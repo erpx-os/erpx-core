@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
-    Access, AdminError, AdminPort, AgentVersion, Assignment, AssignmentChange, EvidenceWorkspace,
-    GovernanceWorkspace, Invocation, Pool, PoolAction, PoolChange, Session, SessionAction,
-    SessionChange,
+    Access, AdminError, AdminPort, Agent, AgentAction, AgentChange, AgentVersion, Assignment,
+    AssignmentChange, EvidenceWorkspace, GovernanceWorkspace, Invocation, Pool, PoolAction,
+    PoolChange, Session, SessionAction, SessionChange, VersionAction, VersionChange,
 };
 
 const CSS: &str = include_str!("admin.css");
@@ -187,6 +187,15 @@ pub fn version_row(row: &AgentVersion) -> Row {
     }
 }
 
+pub fn agent_row(row: &Agent) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.name.clone(),
+        sub: join_bits(&[&row.status, &row.id]),
+        amount: String::new(),
+    }
+}
+
 pub fn governance_rows(
     workspace: &GovernanceWorkspace,
 ) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
@@ -233,7 +242,9 @@ pub fn pool_action_key(
     action: PoolAction,
     expected_version: i64,
     reason: &str,
+    user_ids: &[String],
 ) -> String {
+    let members = user_ids.join(",");
     wire_command_key(
         "admin-agent-pool",
         &[
@@ -241,7 +252,127 @@ pub fn pool_action_key(
             action.as_str(),
             &expected_version.to_string(),
             reason.trim(),
+            &members,
         ],
+    )
+}
+
+pub fn pool_members(text: &str) -> Option<Vec<String>> {
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.is_empty() || parts.len() > 100 {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut members = Vec::with_capacity(parts.len());
+    for part in parts {
+        let member = part.trim();
+        if member.is_empty()
+            || member.chars().count() > 200
+            || member
+                .chars()
+                .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
+            || !seen.insert(member.to_owned())
+        {
+            return None;
+        }
+        members.push(member.to_owned());
+    }
+    Some(members)
+}
+
+pub fn version_action_note(
+    access: &Access,
+    row: &AgentVersion,
+    action: VersionAction,
+) -> Option<String> {
+    if !access.can_manage() {
+        return Some(
+            "Your role can view agent versions but cannot change them. Version changes need the ai.manage permission."
+                .to_owned(),
+        );
+    }
+    match action {
+        VersionAction::Approve if row.status != "draft" => {
+            Some("Only a draft agent version can be approved.".to_owned())
+        }
+        VersionAction::Reject if row.status != "draft" => {
+            Some("Only a draft agent version can be rejected.".to_owned())
+        }
+        VersionAction::Retire if row.status != "approved" => {
+            Some("Only an approved agent version can be retired.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn version_action_key(
+    id: &str,
+    action: VersionAction,
+    expected_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-agent-version",
+        &[
+            id,
+            action.as_str(),
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn agent_action_note(
+    access: &Access,
+    row: &Agent,
+    action: AgentAction,
+) -> Option<String> {
+    if !access.can_manage() {
+        return Some(
+            "Your role can view agents but cannot change them. Agent changes need the ai.manage permission."
+                .to_owned(),
+        );
+    }
+    match action {
+        AgentAction::Approve if row.status != "draft" => {
+            Some("Only a draft agent can be approved.".to_owned())
+        }
+        AgentAction::Reject if row.status != "draft" => {
+            Some("Only a draft agent can be rejected.".to_owned())
+        }
+        AgentAction::Retire if row.status != "approved" => {
+            Some("Only an approved agent can be retired.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn agent_action_key(
+    id: &str,
+    action: AgentAction,
+    expected_version: i64,
+    reason: &str,
+) -> String {
+    wire_command_key(
+        "admin-agent-catalog",
+        &[
+            id,
+            action.as_str(),
+            &expected_version.to_string(),
+            reason.trim(),
+        ],
+    )
+}
+
+pub fn agent_create_ready(name: &str, purpose: &str) -> bool {
+    (2..=120).contains(&name.trim().encode_utf16().count())
+        && (3..=3000).contains(&purpose.trim().encode_utf16().count())
+}
+
+pub fn agent_create_key(name: &str, purpose: &str) -> String {
+    wire_command_key(
+        "admin-agent-create",
+        &[name.trim(), purpose.trim()],
     )
 }
 
@@ -406,6 +537,22 @@ fn version_view(row: &AgentVersion) -> Element {
     }
 }
 
+fn agent_view(row: &Agent) -> Element {
+    let reviewed_by = row.reviewed_by.as_deref().unwrap_or("");
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Name", &row.name)}
+            {field("Purpose", &row.purpose)}
+            {field("Status", &row.status)}
+            {field("Created by", &row.created_by)}
+            {field("Reviewed by", reviewed_by)}
+            {field("Record version", &row.version.to_string())}
+            {field("Created", &row.created_at.to_string())}
+            {field("Updated", &row.updated_at.to_string())}
+        }
+    }
+}
+
 fn row_list(rows: &[Row]) -> Element {
     rsx! {
         ul { class: "ad-list",
@@ -444,8 +591,15 @@ fn workspace_view(workspace: &EvidenceWorkspace) -> Element {
 
 fn governance_view(workspace: &GovernanceWorkspace) -> Element {
     let (pools, assignments, versions) = governance_rows(workspace);
+    let agents: Vec<Row> = workspace.agents.iter().map(agent_row).collect();
     rsx! {
         div {
+            h2 { class: "ad-h2", "Agents" }
+            if agents.is_empty() {
+                p { class: "ad-muted", "No agents in this workspace." }
+            } else {
+                {row_list(&agents)}
+            }
             h2 { class: "ad-h2", "Agent pools" }
             if pools.is_empty() {
                 p { class: "ad-muted", "No agent pools in this workspace." }
@@ -516,7 +670,7 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
         let want = want.clone();
         async move {
             let row = p.get_session(&want).await?;
-            let access = p.access().await;
+            let access = p.access().await?;
             Ok((row, access))
         }
     });
@@ -753,7 +907,9 @@ pub fn EvidenceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -
 #[derive(Clone)]
 struct PoolDraft {
     id: String,
+    action: PoolAction,
     expected_version: i64,
+    user_ids: Vec<String>,
     reason: String,
     key: String,
 }
@@ -767,11 +923,12 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
         let want = want.clone();
         async move {
             let row = p.get_pool(&want).await?;
-            let access = p.access().await;
+            let access = p.access().await?;
             Ok((row, access))
         }
     });
     let mut reason = use_signal(String::new);
+    let members = use_signal(String::new);
     let mut draft = use_signal(|| None::<PoolDraft>);
     let mut receipt = use_signal(|| None::<PoolChange>);
     let mut failed = use_signal(|| None::<String>);
@@ -785,9 +942,9 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
                 Some(want) => {
                     p.change_pool(
                         &want.id,
-                        PoolAction::Retire,
+                        want.action,
                         want.expected_version,
-                        &[],
+                        &want.user_ids,
                         &want.reason,
                         &want.key,
                     )
@@ -842,16 +999,18 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
             }
         }
     });
-    let on_retire = {
+    let submit = |action: PoolAction| {
         let draft = draft;
         let receipt = receipt;
         let failed = failed;
         let reason = reason;
+        let members = members;
         Callback::new(move |_: MouseEvent| {
             let mut draft = draft;
             let mut receipt = receipt;
             let mut failed = failed;
             let reason = reason;
+            let members = members;
             if draft.read().is_some() {
                 return;
             }
@@ -859,6 +1018,13 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
             if !session_reason_ready(&reason_now) {
                 return;
             }
+            let user_ids = match action {
+                PoolAction::Retire => Vec::new(),
+                PoolAction::ReplaceMembers => match pool_members(&members.read()) {
+                    Some(user_ids) => user_ids,
+                    None => return,
+                },
+            };
             let held = {
                 let got = record.read();
                 match (*got).as_ref() {
@@ -869,20 +1035,30 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
             let Some((row, access)) = held else {
                 return;
             };
-            if pool_action_note(&access, &row, PoolAction::Retire).is_some() {
+            if pool_action_note(&access, &row, action).is_some() {
                 return;
             }
-            let key = pool_action_key(&row.id, PoolAction::Retire, row.version, &reason_now);
+            let key = pool_action_key(
+                &row.id,
+                action,
+                row.version,
+                &reason_now,
+                &user_ids,
+            );
             receipt.set(None);
             failed.set(None);
             draft.set(Some(PoolDraft {
                 id: row.id.clone(),
+                action,
                 expected_version: row.version,
+                user_ids,
                 reason: reason_now.trim().to_owned(),
                 key,
             }));
         })
     };
+    let on_retire = submit(PoolAction::Retire);
+    let on_replace = submit(PoolAction::ReplaceMembers);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -902,7 +1078,19 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready((Some(row), access)) => {
                         let ready = session_reason_ready(&reason_now);
-                        let note = pool_action_note(access, row, PoolAction::Retire);
+                        let members_now = members.read().clone();
+                        let members_ready = pool_members(&members_now).is_some();
+                        let retire_note = pool_action_note(access, row, PoolAction::Retire);
+                        let replace_note =
+                            pool_action_note(access, row, PoolAction::ReplaceMembers);
+                        let mut notes: Vec<String> = Vec::new();
+                        for note in [&retire_note, &replace_note] {
+                            if let Some(note) = note {
+                                if !notes.contains(note) {
+                                    notes.push(note.clone());
+                                }
+                            }
+                        }
                         rsx! {
                             {pool_view(row)}
                             div { class: "ad-actions",
@@ -917,15 +1105,32 @@ pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) ->
                                         value.set(event.value());
                                     },
                                 }
-                                if let Some(note) = &note {
+                                label { class: "ad-label", for: "ad-pool-members", "Pool members" }
+                                input {
+                                    id: "ad-pool-members",
+                                    class: "ad-input",
+                                    value: "{members_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = members;
+                                        value.set(event.value());
+                                    },
+                                }
+                                for note in &notes {
                                     p { class: "ad-muted", "{note}" }
                                 }
                                 div { class: "ad-action-row",
                                     button {
                                         class: "ad-btn ad-btn-ghost",
-                                        disabled: busy || !ready || note.is_some(),
+                                        disabled: busy || !ready || retire_note.is_some(),
                                         onclick: on_retire,
                                         "Retire pool"
+                                    }
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !ready || !members_ready || replace_note.is_some(),
+                                        onclick: on_replace,
+                                        "Replace members"
                                     }
                                 }
                                 if busy {
@@ -966,7 +1171,7 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
         let want = want.clone();
         async move {
             let row = p.get_assignment(&want).await?;
-            let access = p.access().await;
+            let access = p.access().await?;
             Ok((row, access))
         }
     });
@@ -1146,6 +1351,15 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     }
 }
 
+#[derive(Clone)]
+struct VersionDraft {
+    id: String,
+    action: VersionAction,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
@@ -1153,13 +1367,136 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_version(&want).await }
+        async move {
+            let row = p.get_version(&want).await?;
+            let access = p.access().await?;
+            Ok((row, access))
+        }
     });
+    let reason = use_signal(String::new);
+    let draft = use_signal(|| None::<VersionDraft>);
+    let receipt = use_signal(|| None::<VersionChange>);
+    let failed = use_signal(|| None::<String>);
+    let applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_version(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error_line(error))),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(line) => {
+                failed.set(Some(line));
+                draft.set(None);
+            }
+        }
+    });
+    let submit = |action: VersionAction| {
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        let reason = reason;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !session_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), access))) => Some((row.clone(), access.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, access)) = held else {
+                return;
+            };
+            if version_action_note(&access, &row, action).is_some() {
+                return;
+            }
+            let key = version_action_key(&row.id, action, row.version, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(VersionDraft {
+                id: row.id.clone(),
+                action,
+                expected_version: row.version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_approve = submit(VersionAction::Approve);
+    let on_reject = submit(VersionAction::Reject);
+    let on_retire = submit(VersionAction::Retire);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -1168,12 +1505,307 @@ pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(row)) => version_view(row),
-                    View::Ready(None) => not_found("Agent version not found"),
+                    View::Ready((Some(row), access)) => {
+                        let ready = session_reason_ready(&reason_now);
+                        let approve_note = version_action_note(access, row, VersionAction::Approve);
+                        let reject_note = version_action_note(access, row, VersionAction::Reject);
+                        let retire_note = version_action_note(access, row, VersionAction::Retire);
+                        let mut notes: Vec<String> = Vec::new();
+                        for note in [&approve_note, &reject_note, &retire_note] {
+                            if let Some(note) = note {
+                                if !notes.contains(note) {
+                                    notes.push(note.clone());
+                                }
+                            }
+                        }
+                        rsx! {
+                            {version_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-version-reason", "Reason" }
+                                input {
+                                    id: "ad-version-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                for note in &notes {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !ready || approve_note.is_some(),
+                                        onclick: on_approve,
+                                        "Approve version"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || reject_note.is_some(),
+                                        onclick: on_reject,
+                                        "Reject version"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || retire_note.is_some(),
+                                        onclick: on_retire,
+                                        "Retire version"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(line) = &failed_now {
+                                    p { class: "ad-error", role: "alert", "{line}" }
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Version {change.status} saved — version {change.version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Agent version not found"),
                 }
             }
         }
     }
+}
+
+#[derive(Clone)]
+struct AgentDraft {
+    id: String,
+    action: AgentAction,
+    expected_version: i64,
+    reason: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let row = p.get_agent(&want).await?;
+            let access = p.access().await?;
+            Ok((row, access))
+        }
+    });
+    let reason = use_signal(String::new);
+    let draft = use_signal(|| None::<AgentDraft>);
+    let receipt = use_signal(|| None::<AgentChange>);
+    let failed = use_signal(|| None::<String>);
+    let applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.change_agent(
+                        &want.id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error_line(error))),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut r = record;
+                r.restart();
+            }
+            Ok(None) => {}
+            Err(line) => {
+                failed.set(Some(line));
+                draft.set(None);
+            }
+        }
+    });
+    let submit = |action: AgentAction| {
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        let reason = reason;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let reason = reason;
+            if draft.read().is_some() {
+                return;
+            }
+            let reason_now = reason.read().clone();
+            if !session_reason_ready(&reason_now) {
+                return;
+            }
+            let held = {
+                let got = record.read();
+                match (*got).as_ref() {
+                    Some(Ok((Some(row), access))) => Some((row.clone(), access.clone())),
+                    _ => None,
+                }
+            };
+            let Some((row, access)) = held else {
+                return;
+            };
+            if agent_action_note(&access, &row, action).is_some() {
+                return;
+            }
+            let key = agent_action_key(&row.id, action, row.version, &reason_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(AgentDraft {
+                id: row.id.clone(),
+                action,
+                expected_version: row.version,
+                reason: reason_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
+    let on_approve = submit(AgentAction::Approve);
+    let on_reject = submit(AgentAction::Reject);
+    let on_retire = submit(AgentAction::Retire);
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let reason_now = reason.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Agent", &holding_slug)}
+            section { class: "ad-card", aria_label: "Agent record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(row), access)) => {
+                        let ready = session_reason_ready(&reason_now);
+                        let approve_note = agent_action_note(access, row, AgentAction::Approve);
+                        let reject_note = agent_action_note(access, row, AgentAction::Reject);
+                        let retire_note = agent_action_note(access, row, AgentAction::Retire);
+                        let mut notes: Vec<String> = Vec::new();
+                        for note in [&approve_note, &reject_note, &retire_note] {
+                            if let Some(note) = note {
+                                if !notes.contains(note) {
+                                    notes.push(note.clone());
+                                }
+                            }
+                        }
+                        rsx! {
+                            {agent_view(row)}
+                            div { class: "ad-actions",
+                                label { class: "ad-label", for: "ad-agent-reason", "Reason" }
+                                input {
+                                    id: "ad-agent-reason",
+                                    class: "ad-input",
+                                    value: "{reason_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = reason;
+                                        value.set(event.value());
+                                    },
+                                }
+                                for note in &notes {
+                                    p { class: "ad-muted", "{note}" }
+                                }
+                                div { class: "ad-action-row",
+                                    button {
+                                        class: "ad-btn",
+                                        disabled: busy || !ready || approve_note.is_some(),
+                                        onclick: on_approve,
+                                        "Approve agent"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || reject_note.is_some(),
+                                        onclick: on_reject,
+                                        "Reject agent"
+                                    }
+                                    button {
+                                        class: "ad-btn ad-btn-ghost",
+                                        disabled: busy || !ready || retire_note.is_some(),
+                                        onclick: on_retire,
+                                        "Retire agent"
+                                    }
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(line) = &failed_now {
+                                    p { class: "ad-error", role: "alert", "{line}" }
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Agent {change.status} saved — version {change.version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready((None, _)) => not_found("Agent not found"),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AgentCreateDraft {
+    name: String,
+    purpose: String,
+    key: String,
 }
 
 #[allow(non_snake_case)]
@@ -1181,13 +1813,122 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
-        async move { p.get_governance_workspace().await }
+        async move {
+            let page = p.get_governance_workspace().await?;
+            let access = p.access().await?;
+            Ok((page, access))
+        }
     });
+    let name = use_signal(String::new);
+    let purpose = use_signal(String::new);
+    let draft = use_signal(|| None::<AgentCreateDraft>);
+    let receipt = use_signal(|| None::<AgentChange>);
+    let failed = use_signal(|| None::<String>);
+    let applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let current = draft.read().clone();
+            match current {
+                Some(want) => {
+                    p.create_agent(&want.name, &want.purpose, &want.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut receipt = receipt;
+        let mut failed = failed;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(change)) => Some(Ok(change.clone())),
+                Some(Err(error)) => Some(Err(error_line(error))),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(change)) => {
+                let fingerprint = format!(
+                    "{}:{}:{}",
+                    change.id,
+                    change.status,
+                    change.version
+                );
+                if applied.read().as_deref() == Some(fingerprint.as_str()) {
+                    return;
+                }
+                applied.set(Some(fingerprint));
+                receipt.set(Some(change));
+                failed.set(None);
+                draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(line) => {
+                failed.set(Some(line));
+                draft.set(None);
+            }
+        }
+    });
+    let on_create = {
+        let draft = draft;
+        let receipt = receipt;
+        let failed = failed;
+        let name = name;
+        let purpose = purpose;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut receipt = receipt;
+            let mut failed = failed;
+            let name_now = name.read().clone();
+            let purpose_now = purpose.read().clone();
+            if draft.read().is_some() || !agent_create_ready(&name_now, &purpose_now) {
+                return;
+            }
+            let held = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok((_, access))) if access.can_manage() => Some(()),
+                    _ => None,
+                }
+            };
+            if held.is_none() {
+                return;
+            }
+            let key = agent_create_key(&name_now, &purpose_now);
+            receipt.set(None);
+            failed.set(None);
+            draft.set(Some(AgentCreateDraft {
+                name: name_now.trim().to_owned(),
+                purpose: purpose_now.trim().to_owned(),
+                key,
+            }));
+        })
+    };
     let got = workspace.read();
     let retry = Callback::new(move |_: ()| {
         let mut w = workspace;
         w.restart();
     });
+    let name_now = name.read().clone();
+    let purpose_now = purpose.read().clone();
+    let busy = draft.read().is_some();
+    let receipt_now = receipt.read().clone();
+    let failed_now = failed.read().clone();
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -1196,7 +1937,57 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(page) => governance_view(page),
+                    View::Ready((page, access)) => {
+                        let ready = agent_create_ready(&name_now, &purpose_now);
+                        rsx! {
+                            {governance_view(page)}
+                            div { class: "ad-actions",
+                                h2 { class: "ad-h2", "New agent" }
+                                label { class: "ad-label", for: "ad-agent-name", "Name" }
+                                input {
+                                    id: "ad-agent-name",
+                                    class: "ad-input",
+                                    value: "{name_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = name;
+                                        value.set(event.value());
+                                    },
+                                }
+                                label { class: "ad-label", for: "ad-agent-purpose", "Purpose" }
+                                input {
+                                    id: "ad-agent-purpose",
+                                    class: "ad-input",
+                                    value: "{purpose_now}",
+                                    disabled: busy,
+                                    oninput: move |event| {
+                                        let mut value = purpose;
+                                        value.set(event.value());
+                                    },
+                                }
+                                if !access.can_manage() {
+                                    p { class: "ad-muted", "Your role can view agents but cannot create them. Agent creation needs the ai.manage permission." }
+                                }
+                                button {
+                                    class: "ad-btn",
+                                    disabled: busy || !ready || !access.can_manage(),
+                                    onclick: on_create,
+                                    "Create agent"
+                                }
+                                if busy {
+                                    p { class: "ad-muted", role: "status", aria_live: "polite", "Saving…" }
+                                }
+                                if let Some(line) = &failed_now {
+                                    p { class: "ad-error", role: "alert", "{line}" }
+                                }
+                                if let Some(change) = &receipt_now {
+                                    p { class: "ad-muted", role: "status",
+                                        "Agent {change.id} created as {change.status} — version {change.version}."
+                                    }
+                                }
+                            }
+                        }
+                    },
                 }
             }
         }
