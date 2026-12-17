@@ -170,6 +170,32 @@ fn landing(
         .find(|section| section.id() == choice)
         .map(|section| section.id().to_owned())
 }
+fn visible_area(
+    area: Option<&str>,
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Option<String> {
+    let area = area?;
+    let kept = ordered_sections(work, preference)
+        .iter()
+        .any(|section| section.id() == area)
+        || area_tiles(work).iter().any(|tile| area_term(tile) == area);
+    kept.then(|| area.to_owned())
+        .or_else(|| landing(work, preference))
+}
+
+fn visible_draft(
+    draft: Option<&str>,
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Option<String> {
+    let draft = draft?;
+    let kept = ordered_sections(work, preference)
+        .iter()
+        .any(|section| section.id() == draft);
+    kept.then(|| draft.to_owned())
+        .or_else(|| landing(work, preference))
+}
 
 fn finance_active(
     area: Option<&str>,
@@ -877,6 +903,20 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
     mut message: Signal<Option<String>>,
 ) {
     let choice = draft.read().clone();
+    {
+        let guard = state.read();
+        let effective = visible_draft(
+            choice.as_deref(),
+            guard.0.work_context(),
+            guard.0.preference(),
+        );
+        if effective != choice {
+            drop(guard);
+            draft.set(effective);
+            message.set(Some(STALE_CHOICE_TEXT.to_owned()));
+            return;
+        }
+    }
     let expected = state
         .read()
         .0
@@ -2706,6 +2746,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 want.set(None);
             }
             Link::Gone(task) => {
+                filter.set(Filter::All);
+                query.set(String::new());
+                pending.set(None);
+                area.set(None);
                 gone.set(Some(task));
                 want.set(None);
             }
@@ -2734,7 +2778,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let tiles = area_tiles(work.as_ref());
     let held_preference = state.read().0.preference().cloned();
     let sections = ordered_sections(work.as_ref(), held_preference.as_ref());
-    let area_now = area.read().clone();
+    let area_now = visible_area(
+        area.read().as_deref(),
+        work.as_ref(),
+        held_preference.as_ref(),
+    );
     let secs: Vec<(String, String, String)> = sections
         .iter()
         .map(|section| {
@@ -2795,7 +2843,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let service = service_port.read().clone();
     let apps_on = apps_active(area_now.as_deref(), &sections, &tiles);
     let apps = apps_port.read().clone();
-    let draft_choice = draft.read().clone();
+    let draft_choice = visible_draft(
+        draft.read().as_deref(),
+        work.as_ref(),
+        held_preference.as_ref(),
+    );
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
         .read()
@@ -3688,6 +3740,72 @@ mod tests {
         assert_eq!(landing(Some(&work), Some(&absent)), None);
         assert_eq!(landing(Some(&work), None), None);
         assert_eq!(landing(None, Some(&saved)), None);
+    }
+
+    #[test]
+    fn visible_area_keeps_a_permitted_choice_and_falls_back_when_denied() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
+        let tile_work = work_context(true, &["finance.read"]);
+        let invalid = work_context(false, &["finance.read"]);
+
+        assert_eq!(
+            visible_area(Some("payroll"), Some(&work), Some(&saved)),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(
+            visible_area(Some("finance"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_area(Some("finance"), Some(&tile_work), None),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_area(Some("admin"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_area(Some("gone"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_area(Some("admin"), Some(&work), Some(&denied)),
+            None
+        );
+        assert_eq!(visible_area(None, Some(&work), Some(&saved)), None);
+        assert_eq!(visible_area(Some("finance"), None, Some(&saved)), None);
+        assert_eq!(
+            visible_area(Some("finance"), Some(&invalid), Some(&saved)),
+            None
+        );
+    }
+
+    #[test]
+    fn visible_draft_keeps_a_permitted_choice_and_falls_back_when_denied() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
+
+        assert_eq!(
+            visible_draft(Some("payroll"), Some(&work), Some(&saved)),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("admin"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("gone"), Some(&work), Some(&saved)),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_draft(Some("admin"), Some(&work), Some(&denied)),
+            None
+        );
+        assert_eq!(visible_draft(None, Some(&work), Some(&saved)), None);
+        assert_eq!(visible_draft(Some("finance"), None, Some(&saved)), None);
     }
 
     #[test]
