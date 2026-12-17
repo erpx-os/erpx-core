@@ -1152,7 +1152,7 @@
     {
       "id": "P05-EXIT-NEXT-MAP",
       "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-exit-next.md",
       "resources": [

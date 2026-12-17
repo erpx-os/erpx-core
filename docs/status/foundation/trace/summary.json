@@ -3,12 +3,11 @@
   "alias_member_cases": 990,
   "background_candidates": 168,
   "by_candidate_disposition": {
-    "candidate_contract_only_needs_review": 3,
-    "candidate_needs_owner_review": 151,
-    "duplicate_of_route_file_likely_false_positive": 4,
-    "likely_false_positive_page_file": 4,
-    "likely_false_positive_ui_support": 6,
-    "route_pending_owner_review": 1513
+    "contract_only": 12,
+    "likely_false_positive": 14,
+    "owner_reviewed_job": 70,
+    "route_pending_owner_review": 1513,
+    "still_needs_review": 72
   },
   "by_file_kind": {
     "application.rs": 3,
@@ -167,7 +166,7 @@
   },
   "cases": 1681,
   "input_sha256": {
-    "background-candidates.csv": "a3841a0ebb3c847b5094e0954b816cf4ff864cdf58228ad0124093ca5a52bbac",
+    "background-candidates.csv": "d65aeb0eb48a210e27c852f3fd13f982b06fe82091640c78fa7f5d758afb584e",
     "owners.csv": "8342000c53b405a6d4511c1e8340acf09de39b4dd4fc289fbc19860d2b3936f8",
     "routes.csv": "efe09f5df58393b9afe5ee30c3d68616f83f44c46a2f24474af13f717534c87f",
     "source.json": "d4cfa5660c9e234a91d7479b8d78891461eef4132a544f0a59eadeea2ee65800"

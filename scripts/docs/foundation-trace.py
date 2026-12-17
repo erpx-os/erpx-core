@@ -179,18 +179,18 @@ def bg_action(path):
     return "background_candidate_unclassified", "default_background"
 
 
-def bg_disposition(path, route_paths):
-    low = path.lower()
-    base = low.rsplit("/", 1)[-1]
-    if base == "page.tsx":
-        return "likely_false_positive_page_file"
-    if "/ui/" in low and "/server/" not in low:
-        s = low.rsplit("/src/", 1)[-1]
-        if any(k in s for k in ("components/", "lib/")):
-            return "likely_false_positive_ui_support"
-    if "contract" in base:
-        return "candidate_contract_only_needs_review"
-    return "candidate_needs_owner_review"
+BG_DISPOSITIONS = {
+    "likely_false_positive",
+    "contract_only",
+    "owner_reviewed_job",
+    "still_needs_review",
+}
+
+
+def bg_disposition(assessment):
+    if assessment not in BG_DISPOSITIONS:
+        raise ValueError("Unknown background assessment: " + assessment)
+    return assessment
 
 
 def bg_owner(path, owners):
@@ -279,7 +279,6 @@ def build():
             if x.strip()
         ]:
             by_legacy[leg].append(o["rust_crate"])
-    route_paths = {r["source_path"] for r in routes}
     url_groups = collections.defaultdict(list)
     for r in routes:
         _, url = route_url(r["source_path"])
@@ -336,9 +335,7 @@ def build():
     for r in bg:
         owner = bg_owner(r["source_path"], by_folder)
         action, basis = bg_action(r["source_path"])
-        disp = bg_disposition(r["source_path"], route_paths)
-        if r["source_path"] in route_paths:
-            disp = "duplicate_of_route_file_likely_false_positive"
+        disp = bg_disposition(r["assessment"].strip())
         mk = mirror_key(r["source_path"], owner)
         mg = short_id("M", mk) if len(mirror_groups[mk]) > 1 else ""
         if r["owner"].strip():
