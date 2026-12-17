@@ -1857,9 +1857,9 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     });
     let mut metric_from = use_signal(String::new);
     let mut metric_to = use_signal(String::new);
-    let mut completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
-    let mut overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
-    let mut metric_hint = use_signal(|| None::<String>);
+    let completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let metric_hint = use_signal(|| None::<String>);
     let third = port.clone();
     let completions_read = use_resource(move || {
         let p = third.clone();

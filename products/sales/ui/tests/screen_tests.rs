@@ -4,10 +4,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Doc, DocPage, Fut, HttpSalesPort, ReserveAction, SalesError, SalesPort,
+    Doc, DocPage, Fut, HttpSalesPort, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
+    PriceWorkspace, ReserveAction, SalesError, SalesPort,
 };
 use erpx_sales_product_ui::screens::{
-    approve_reason_ok, doc_rows, error_line, held_retry, money, retryable,
+    DraftItem, approve_reason_ok, bps_text, doc_rows, draft_items_of, error_line, held_retry,
+    money, parse_bps, parse_price_minor, price_actions, price_create_key, price_filter,
+    price_form_input, price_item_row, price_items_of, price_key, price_reason_ok, price_rows,
+    price_status_ok, price_status_text, price_text, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -888,4 +892,511 @@ fn screens_source_has_no_mock_rows() {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
     }
+}
+
+fn plist_draft() -> PriceList {
+    PriceList {
+        id: "pl1".to_owned(),
+        company_id: "co1".to_owned(),
+        name: "Standard THB".to_owned(),
+        currency: "THB".to_owned(),
+        customer_id: None,
+        customer_name: None,
+        valid_from: "2026-01-01".to_owned(),
+        valid_until: "2026-12-31".to_owned(),
+        max_bps: 500,
+        status: "draft".to_owned(),
+        version: 2,
+        created_by: "u1".to_owned(),
+        approved_by: None,
+        approval_reason: None,
+        activated_at: None,
+    }
+}
+
+fn plist_active() -> PriceList {
+    PriceList {
+        id: "pl2".to_owned(),
+        company_id: "co1".to_owned(),
+        name: "VIP".to_owned(),
+        currency: "THB".to_owned(),
+        customer_id: Some("c1".to_owned()),
+        customer_name: Some("Acme".to_owned()),
+        valid_from: "2026-01-01".to_owned(),
+        valid_until: "2026-12-31".to_owned(),
+        max_bps: 1000,
+        status: "active".to_owned(),
+        version: 3,
+        created_by: "u1".to_owned(),
+        approved_by: Some("u2".to_owned()),
+        approval_reason: Some("Approved pricing".to_owned()),
+        activated_at: Some(300),
+    }
+}
+
+fn price_input() -> PriceInput {
+    PriceInput {
+        name: "Standard THB".to_owned(),
+        currency: "thb".to_owned(),
+        customer_id: None,
+        valid_from: "2026-01-01".to_owned(),
+        valid_until: "2026-12-31".to_owned(),
+        max_bps: 500,
+        items: vec![PriceItemIn {
+            product_id: "prod1".to_owned(),
+            price_minor: 19_900,
+            tax_bps: 700,
+        }],
+    }
+}
+
+fn draft_item() -> DraftItem {
+    DraftItem {
+        key: "row-0".to_owned(),
+        product: "prod1".to_owned(),
+        price: "199.00".to_owned(),
+        tax: "700".to_owned(),
+    }
+}
+
+const WS_BODY: &str = r##"{"lists":[{"id":"pl1","company_id":"co1","name":"Standard THB","currency":"THB","customer_id":null,"valid_from":"2026-01-01","valid_until":"2026-12-31","max_auto_discount_bps":500,"status":"draft","version":2,"created_by":"u1","approved_by":null,"approval_reason":null,"activated_at":null,"created_at":100,"updated_at":200,"customer_name":null},{"id":"pl2","company_id":"co1","name":"VIP","currency":"THB","customer_id":"c1","valid_from":"2026-01-01","valid_until":"2026-12-31","max_auto_discount_bps":1000,"status":"active","version":3,"created_by":"u1","approved_by":"u2","approval_reason":"Approved pricing","activated_at":300,"created_at":100,"updated_at":300,"customer_name":"Acme"}],"items":[{"id":"i1","price_list_id":"pl1","product_id":"prod1","price_minor":19900,"tax_bps":700,"ordinal":1,"sku":"SKU1","product_name":"Widget"},{"id":"i3","price_list_id":"pl1","product_id":"prod3","price_minor":500,"tax_bps":0,"ordinal":0,"sku":"SKU3","product_name":"Gadget"},{"id":"i2","price_list_id":"pl2","product_id":"prod2","price_minor":250,"tax_bps":700,"ordinal":0,"sku":"SKU2","product_name":"Cable"}]}"##;
+
+fn post_http(transport: PostRec) -> HttpSalesPort<PostRec> {
+    HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+#[test]
+fn price_helpers_format_and_parse() {
+    assert_eq!(price_text(19_900), "199.00");
+    assert_eq!(price_text(0), "0.00");
+    assert_eq!(price_text(5), "0.05");
+    assert_eq!(price_text(-500), "-5.00");
+    assert_eq!(parse_price_minor("199"), Some(19_900));
+    assert_eq!(parse_price_minor("199.5"), Some(19_950));
+    assert_eq!(parse_price_minor("0.05"), Some(5));
+    assert_eq!(parse_price_minor(" 12.3 "), Some(1_230));
+    assert_eq!(parse_price_minor("1.234"), None);
+    assert_eq!(parse_price_minor("1."), None);
+    assert_eq!(parse_price_minor(".5"), None);
+    assert_eq!(parse_price_minor("-1"), None);
+    assert_eq!(parse_price_minor("1.2.3"), None);
+    assert_eq!(parse_price_minor(""), None);
+    assert_eq!(parse_bps("500"), Some(500));
+    assert_eq!(parse_bps("0"), Some(0));
+    assert_eq!(parse_bps("10001"), None);
+    assert_eq!(parse_bps("-1"), None);
+    assert_eq!(parse_bps("5.0"), None);
+    assert_eq!(bps_text(500), "5.00%");
+    assert_eq!(bps_text(5), "0.05%");
+    assert_eq!(bps_text(10_000), "100.00%");
+    assert!(price_status_ok(""));
+    assert!(price_status_ok("active"));
+    assert!(!price_status_ok("paused"));
+    assert_eq!(price_status_text("superseded"), "Superseded");
+    assert_eq!(price_actions("draft"), vec![PriceAct::Activate, PriceAct::Cancel]);
+    assert!(price_actions("active").is_empty());
+    assert!(price_actions("cancelled").is_empty());
+    assert!(!price_reason_ok("abc"));
+    assert!(price_reason_ok("abcde"));
+    assert!(price_reason_ok("ab\ncde"));
+    assert!(!price_reason_ok("abcd\u{1}"));
+    let key = price_key("pl1", "activate", 2, "abcdef0123456789abcdef0123456789");
+    assert!(key.len() <= 100);
+    assert!(key.contains("activate"));
+    assert!(price_create_key("abcdef0123456789abcdef0123456789").len() <= 100);
+}
+
+#[test]
+fn price_form_input_builds_and_rejects() {
+    let ok = price_form_input(
+        "  Standard THB ",
+        "thb",
+        "",
+        "2026-01-01",
+        "2026-12-31",
+        "500",
+        &[draft_item()],
+    )
+    .expect("valid form");
+    assert_eq!(ok.name, "Standard THB");
+    assert_eq!(ok.currency, "THB");
+    assert_eq!(ok.customer_id, None);
+    assert_eq!(ok.max_bps, 500);
+    assert_eq!(ok.items[0].product_id, "prod1");
+    assert_eq!(ok.items[0].price_minor, 19_900);
+    assert_eq!(ok.items[0].tax_bps, 700);
+    let scoped = price_form_input(
+        "VIP list",
+        "USD",
+        "c1",
+        "2026-01-01",
+        "2026-01-01",
+        "0",
+        &[draft_item()],
+    )
+    .expect("scoped form");
+    assert_eq!(scoped.customer_id.as_deref(), Some("c1"));
+    assert_eq!(
+        price_form_input("ab", "THB", "", "2026-01-01", "2026-12-31", "0", &[draft_item()])
+            .expect_err("short name"),
+        "Use a price-list name of 3 to 160 characters."
+    );
+    assert!(price_form_input(
+        "Valid name",
+        "THB",
+        "",
+        "2026-12-31",
+        "2026-01-01",
+        "0",
+        &[draft_item()]
+    )
+    .is_err());
+    assert!(price_form_input(
+        "Valid name",
+        "THB",
+        "",
+        "2026-01-01",
+        "2026-12-31",
+        "10001",
+        &[draft_item()]
+    )
+    .is_err());
+    let mut dup = draft_item();
+    dup.key = "row-1".to_owned();
+    assert_eq!(
+        price_form_input(
+            "Valid name",
+            "THB",
+            "",
+            "2026-01-01",
+            "2026-12-31",
+            "0",
+            &[draft_item(), dup]
+        )
+        .expect_err("duplicate product"),
+        "Each product may appear once."
+    );
+    let mut bad_price = draft_item();
+    bad_price.price = "1.234".to_owned();
+    assert_eq!(
+        price_form_input(
+            "Valid name",
+            "THB",
+            "",
+            "2026-01-01",
+            "2026-12-31",
+            "0",
+            &[bad_price]
+        )
+        .expect_err("bad price"),
+        "Enter each price with up to two decimals."
+    );
+    assert!(price_form_input("Valid name", "THB", "", "2026-01-01", "2026-12-31", "0", &[])
+        .is_err());
+}
+
+#[test]
+fn price_rows_filter_and_items() {
+    let lists = vec![plist_draft(), plist_active()];
+    let rows = price_rows(&lists);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Standard THB");
+    assert!(rows[0].sub.contains("draft"));
+    assert!(rows[0].sub.contains("All customers"));
+    assert_eq!(rows[0].amount, "THB · max 5.00%");
+    assert_eq!(rows[1].amount, "THB · max 10.00%");
+    assert_eq!(price_filter(&lists, "vip", "").len(), 1);
+    assert_eq!(price_filter(&lists, "acme", "")[0].id, "pl2");
+    assert_eq!(price_filter(&lists, "", "draft")[0].id, "pl1");
+    assert_eq!(price_filter(&lists, "", "").len(), 2);
+    assert!(price_filter(&lists, "missing", "").is_empty());
+    let ws = PriceWorkspace {
+        lists: lists.clone(),
+        items: vec![
+            PriceItem {
+                id: "i1".to_owned(),
+                price_list_id: "pl1".to_owned(),
+                product_id: "prod1".to_owned(),
+                sku: "SKU1".to_owned(),
+                product_name: "Widget".to_owned(),
+                price_minor: 19_900,
+                tax_bps: 700,
+                ordinal: 1,
+            },
+            PriceItem {
+                id: "i3".to_owned(),
+                price_list_id: "pl1".to_owned(),
+                product_id: "prod3".to_owned(),
+                sku: "SKU3".to_owned(),
+                product_name: "Gadget".to_owned(),
+                price_minor: 500,
+                tax_bps: 0,
+                ordinal: 0,
+            },
+        ],
+    };
+    let items = price_items_of(&ws, "pl1");
+    assert_eq!(items[0].id, "i3");
+    assert_eq!(items[1].id, "i1");
+    let drafts = draft_items_of(&items);
+    assert_eq!(drafts[1].product, "prod1");
+    assert_eq!(drafts[1].price, "199.00");
+    assert_eq!(drafts[1].tax, "700");
+    let row = price_item_row(&items[1], "THB");
+    assert_eq!(row.title, "Widget");
+    assert_eq!(row.amount, "199.00 THB");
+    assert!(price_items_of(&ws, "pl2").is_empty());
+}
+
+#[test]
+fn http_pricing_workspace_parse() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let ws = run(port.pricing_workspace()).expect("workspace");
+    assert_eq!(ws.lists.len(), 2);
+    assert_eq!(ws.items.len(), 3);
+    assert_eq!(ws.lists[0].name, "Standard THB");
+    assert_eq!(ws.lists[0].status, "draft");
+    assert_eq!(ws.lists[0].customer_id, None);
+    assert_eq!(ws.lists[1].approved_by.as_deref(), Some("u2"));
+    assert_eq!(ws.lists[1].activated_at, Some(300));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/sales/price-list-workspace"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let enveloped = format!(r#"{{"data":{WS_BODY},"context":{{}}}}"#);
+    let port = http(Rec::new(200, &enveloped));
+    let ws = run(port.pricing_workspace()).expect("enveloped workspace");
+    assert_eq!(ws.lists.len(), 2);
+}
+
+#[test]
+fn http_pricing_workspace_rejects_malformed() {
+    let cases = [
+        WS_BODY.replace("\"company_id\":\"co1\"", "\"company_id\":\"other\""),
+        WS_BODY.replace("\"approved_by\":\"u2\"", "\"approved_by\":null"),
+        WS_BODY.replace("\"status\":\"active\"", "\"status\":\"paused\""),
+        WS_BODY.replace("\"price_list_id\":\"pl2\"", "\"price_list_id\":\"pl9\""),
+        WS_BODY.replace("\"id\":\"pl2\"", "\"id\":\"pl1\""),
+        WS_BODY.replace("\"name\":\"Standard THB\"", "\"name\":\"Ab\""),
+        format!("{{\"extra\":1,{}", &WS_BODY[1..]),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.pricing_workspace()).expect_err("must be unavailable");
+        assert!(
+            matches!(err, SalesError::Unavailable(_)),
+            "unexpected error {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_pricing_workspace_errors() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.pricing_workspace()).expect_err("401"),
+        SalesError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"COMPANY_PRICING_SCOPE_REQUIRED","message":"Use a Company sales assignment."}}"#,
+    ));
+    assert_eq!(
+        run(port.pricing_workspace()).expect_err("403"),
+        SalesError::Forbidden
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"SALES_PRICE_LIST_WORKSPACE_UNAVAILABLE","message":"unavailable"}}"#,
+    ));
+    assert!(matches!(
+        run(port.pricing_workspace()).expect_err("503"),
+        SalesError::Unavailable(_)
+    ));
+    let rec = Rec::new(200, WS_BODY);
+    let port = HttpSalesPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    assert_eq!(
+        run(port.pricing_workspace()).expect_err("empty slug"),
+        SalesError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let mock = Mock::sample();
+    assert!(matches!(
+        run(mock.pricing_workspace()).expect_err("mock has no workspace"),
+        SalesError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_create_price_list_shape() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"price-list-test-key-1","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = post_http(rec.clone());
+    let receipt = run(port.create_price_list(&price_input(), "test-key-1")).expect("create");
+    assert_eq!(receipt.id, "price-list-test-key-1");
+    assert_eq!(receipt.status, "draft");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/sales/pricing"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("test-key-1"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"name\":\"Standard THB\""));
+    assert!(body.contains("\"currency\":\"THB\""));
+    assert!(body.contains("\"customerId\":null"));
+    assert!(body.contains("\"maxAutoDiscountBps\":500"));
+    assert!(body.contains("\"productId\":\"prod1\""));
+    assert!(body.contains("\"price\":\"199.00\""));
+    assert!(body.contains("\"taxBps\":700"));
+    let wrong = PostRec::new(
+        200,
+        r#"{"data":{"id":"price-list-other","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = post_http(wrong);
+    assert!(matches!(
+        run(port.create_price_list(&price_input(), "test-key-1")).expect_err("wrong id"),
+        SalesError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_update_and_decide_shapes() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"pl1","status":"draft","version":3},"context":{}}"#,
+    );
+    let port = post_http(rec.clone());
+    let receipt = run(port.update_price_list("pl1", &price_input(), 2, "test-key-2"))
+        .expect("update");
+    assert_eq!(receipt.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/sales/pricing/pl1/edit"
+    );
+    assert!(calls[0].0.contains("\"expectedVersion\":2"));
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"pl1","status":"active","version":3},"context":{}}"#,
+    );
+    let port = post_http(rec.clone());
+    let receipt = run(port.decide_price_list(
+        "pl1",
+        PriceAct::Activate,
+        2,
+        "  Approved pricing  ",
+        "test-key-3",
+    ))
+    .expect("activate");
+    assert_eq!(receipt.status, "active");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/sales/pricing/pl1"
+    );
+    assert!(calls[0].0.contains("\"action\":\"activate\""));
+    assert!(calls[0].0.contains("\"reason\":\"Approved pricing\""));
+    assert!(calls[0].0.contains("\"expectedVersion\":2"));
+    let port = post_http(PostRec::new(
+        200,
+        r#"{"data":{"id":"pl1","status":"cancelled","version":3},"context":{}}"#,
+    ));
+    let receipt = run(port.decide_price_list(
+        "pl1",
+        PriceAct::Cancel,
+        2,
+        "No longer needed",
+        "test-key-4",
+    ))
+    .expect("cancel");
+    assert_eq!(receipt.status, "cancelled");
+}
+
+#[test]
+fn http_pricing_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = post_http(rec.clone());
+    let mut bad = price_input();
+    bad.name = "ab".to_owned();
+    assert!(matches!(
+        run(port.create_price_list(&bad, "test-key-1")).expect_err("short name"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.decide_price_list("pl1", PriceAct::Activate, 2, "abc", "test-key-3"))
+            .expect_err("short reason"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.update_price_list("pl1", &price_input(), 0, "test-key-2"))
+            .expect_err("zero version"),
+        SalesError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.create_price_list(&price_input(), "short")).expect_err("short key"),
+        SalesError::Invalid(_)
+    ));
+    let long_key = "a".repeat(101);
+    assert!(matches!(
+        run(port.create_price_list(&price_input(), &long_key)).expect_err("long key"),
+        SalesError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_pricing_command_errors() {
+    let port = post_http(PostRec::new(
+        403,
+        r#"{"error":{"code":"SALES_PRICING_PERMISSION_REQUIRED","message":"No pricing access"}}"#,
+    ));
+    assert_eq!(
+        run(port.create_price_list(&price_input(), "test-key-1")).expect_err("403"),
+        SalesError::Forbidden
+    );
+    let port = post_http(PostRec::new(
+        409,
+        r#"{"error":{"code":"PRICE_LIST_CHANGED","message":"The price list changed. Reload and try again."}}"#,
+    ));
+    assert_eq!(
+        run(port.update_price_list("pl1", &price_input(), 2, "test-key-2")).expect_err("409"),
+        SalesError::Conflict("The price list changed. Reload and try again.".to_owned())
+    );
+    let port = post_http(PostRec::new(
+        422,
+        r#"{"error":{"code":"PRICE_LIST_PRODUCT_INVALID","message":"Every price-list product must be active."}}"#,
+    ));
+    assert_eq!(
+        run(port.create_price_list(&price_input(), "test-key-1")).expect_err("422"),
+        SalesError::Invalid("Every price-list product must be active.".to_owned())
+    );
+    let port = post_http(PostRec::new(
+        404,
+        r#"{"error":{"code":"PRICE_LIST_NOT_FOUND","message":"Price list not found in this workspace."}}"#,
+    ));
+    assert_eq!(
+        run(port.decide_price_list("pl9", PriceAct::Cancel, 1, "No longer needed", "test-key-9"))
+            .expect_err("404"),
+        SalesError::NotFound
+    );
 }
