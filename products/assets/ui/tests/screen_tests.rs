@@ -3,25 +3,31 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
-    Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest, CreateRequest,
-    CreateWorkRequest, FinanceOption, Fut, HttpAssetsPort, IssuePartRequest, LinkFinanceRequest,
-    LotAllocation, NodeOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest,
-    PlanDetailView, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
+    AccountOption, Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError,
+    AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
+    CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, FinanceOption,
+    FinancialAsset, FinancialDepreciation, FinancialDetail, FinancialDetailView,
+    FinancialDisposal, FinancialEvent, FinancialLink, FinancialPage, FinancialPrerequisites,
+    Fut, HttpAssetsPort, IssuePartRequest, LinkFinanceRequest, LotAllocation, NodeOption,
+    PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
+    RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
     SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
     WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
-    PlanIntent, WorkIntent, approve_blocker, asset_rows, complete_input_error, condition_blocker,
-    condition_input_error, condition_key, consumption_row, create_blocker, create_branches,
-    create_departments, create_finance_options, create_input_error, create_key, create_plan_blocker,
-    create_work_blocker, create_work_input_error, custody_assets, custody_counts, custody_label,
-    datetime_input_text, error_line, finance_candidate, issue_blocker, issue_input_error,
-    link_blocker, link_candidates, link_input_error, link_key, lot_label, milli_text, money,
-    named_detail, place_blocker, place_input_error, place_intent_error, place_key,
-    plan_action_blocker, plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_rows,
-    plan_save_input_error, quantity_milli_of, retire_blocker, retire_input_error, retire_key,
-    retire_renewable, retryable, revise_blocker, same_create_plan, same_create_work,
+    PlanIntent, WorkIntent, account_row, approve_blocker, asset_rows, chart_row,
+    complete_input_error, condition_blocker, condition_input_error, condition_key,
+    consumption_row, create_blocker, create_branches, create_departments, create_finance_options,
+    create_input_error, create_key, create_plan_blocker, create_work_blocker,
+    create_work_input_error, custody_assets, custody_counts, custody_label, datetime_input_text,
+    depreciation_row, disposal_blocker, disposal_row, error_line, finance_candidate,
+    financial_action_blocker, financial_create_blocker, financial_event_row, financial_link_row,
+    financial_row, financial_rows, issue_blocker, issue_input_error, link_blocker, link_candidates,
+    link_input_error, link_key, lot_label, milli_text, money, named_detail, period_row,
+    place_blocker, place_input_error, place_intent_error, place_key, plan_action_blocker,
+    plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_rows, plan_save_input_error,
+    prerequisites_blocker, quantity_milli_of, rate_row, retire_blocker, retire_input_error,
+    retire_key, retire_renewable, retryable, revise_blocker, same_create_plan, same_create_work,
     same_plan_intent, same_revise_plan, same_work_intent, schedule_input_error, scheduled_label,
     scheduled_text, spare_choice_label, spare_choices, spare_lots_for, work_action_blocker,
     work_after_status, work_allowed_actions, work_blocker, work_can_act, work_datetime_ms,
@@ -3547,4 +3553,368 @@ fn issue_intent_guard_blocks_changed_retry() {
             idempotency_key: ok_key(),
         })
     ));
+}
+
+const FIN_PAGE: &str = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[{"id":"fa1","assetNumber":"FA-1","name":"Pump","status":"in_service","version":3,"currency":"THB","costMinor":186400,"bookValueMinor":150000}],"detail":null,"accounts":[{"id":"acc1","chartId":"ch1","code":"1010","name":"Equipment","category":"asset","status":"active","currency":"THB"}],"periods":[{"id":"per1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open"}],"dimensions":[{"id":"dim1","code":"dept","name":"Department","required":true}],"dimensionValues":[{"dimensionId":"dim1","code":"ops","name":"Ops"}],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[{"id":"ch1","name":"Thai GAAP","baseCurrency":"THB"}],"accounts":[{"id":"acc1","chartId":"ch1","code":"1010","name":"Equipment","category":"asset","currency":null,"controlKind":"none"}],"periods":[{"id":"per1","name":"2026-01","startDate":"2026-01-01","endDate":"2026-01-31","state":"open","version":2}],"rates":[{"id":"fx1","currency":"USD","effectiveDate":"2026-01-01","currencyPerUsd":"35.5","confirmedAt":1735689600}],"unavailableReason":null}},"context":{}}"#;
+
+const FIN_DETAIL: &str = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa1","assetNumber":"FA-1","name":"Pump","status":"draft","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":true,"canRecognize":true,"canPrepareDisposal":false},"disposals":[{"id":"d1","assetId":"fa1","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"canPost":true,"canCancel":false}],"events":[{"id":"e1","action":"create","assetVersion":1,"createdAt":1735689600}],"depreciations":[{"id":"dep1","month":"2026-02","entryDate":"2026-02-28","amountMinor":3106,"journalId":"jrn1"}],"physicalLinks":[{"id":"ast1","code":"AST-1","name":"Pump","status":"in_service","version":4}]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
+
+#[test]
+fn http_list_financial_request_shape() {
+    let rec = Rec::new(200, FIN_PAGE);
+    let port = http(rec.clone());
+    let page = run(port.list_financial()).expect("financial page");
+    assert_eq!(page.items.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_financial_parse_page_and_prerequisites() {
+    let port = http(Rec::new(200, FIN_PAGE));
+    let page = run(port.list_financial()).expect("financial page");
+    assert!(page.available);
+    assert!(page.can_create);
+    assert!(page.can_read_physical_register);
+    assert!(!page.can_register_physical);
+    assert_eq!(page.unavailable_reason, None);
+    let asset = &page.items[0];
+    assert_eq!(asset.id, "fa1");
+    assert_eq!(asset.asset_number, "FA-1");
+    assert_eq!(asset.cost_minor, 186_400);
+    assert_eq!(asset.book_value_minor, 150_000);
+    let rows = financial_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "FA-1 · Pump");
+    assert_eq!(rows[0].sub, "in_service · THB");
+    assert_eq!(rows[0].amount, "1,500.00 THB");
+    assert_eq!(page.accounts.len(), 1);
+    assert_eq!(page.accounts[0].currency.as_deref(), Some("THB"));
+    assert_eq!(page.accounts[0].control_kind, None);
+    assert_eq!(page.periods.len(), 1);
+    assert_eq!(page.periods[0].version, None);
+    assert_eq!(page.dimensions.len(), 1);
+    assert!(page.dimensions[0].required);
+    assert_eq!(page.dimension_values[0].dimension_id, "dim1");
+    let prereq = &page.prerequisites;
+    assert!(prereq.available);
+    assert!(prereq.can_create_account);
+    assert!(!prereq.can_create_chart);
+    assert_eq!(prereq.charts[0].base_currency, "THB");
+    assert_eq!(prereq.accounts[0].control_kind.as_deref(), Some("none"));
+    assert_eq!(prereq.periods[0].version, Some(2));
+    assert_eq!(prereq.rates[0].currency_per_usd, "35.5");
+    assert_eq!(chart_row(&prereq.charts[0]).title, "Thai GAAP · THB");
+    assert_eq!(account_row(&prereq.accounts[0]).title, "1010 · Equipment");
+    assert_eq!(period_row(&prereq.periods[0]).title, "2026-01 · open");
+    assert_eq!(rate_row(&prereq.rates[0]).sub, "35.5");
+}
+
+#[test]
+fn http_list_financial_unavailable_fails_closed() {
+    let body = r#"{"data":{"workspace":{"companyId":"co1","available":false,"contextKey":null,"canCreate":false,"canReadPhysicalRegister":false,"canRegisterPhysical":false,"assets":[],"detail":null,"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":"purchase-required"},"prerequisites":{"companyId":"co1","available":false,"contextKey":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":"authority-required"}},"context":{}}"#;
+    let port = http(Rec::new(200, body));
+    let page = run(port.list_financial()).expect("unavailable page still parses");
+    assert!(!page.available);
+    assert!(financial_rows(&page).is_empty());
+    assert_eq!(
+        financial_create_blocker(&page).as_deref(),
+        Some("purchase-required")
+    );
+    assert_eq!(
+        prerequisites_blocker(&page.prerequisites).as_deref(),
+        Some("authority-required")
+    );
+}
+
+#[test]
+fn http_get_financial_detail_parse_caps() {
+    let rec = Rec::new(200, FIN_DETAIL);
+    let port = http(rec.clone());
+    let view = run(port.get_financial_detail("fa1"))
+        .expect("detail read")
+        .expect("some detail");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets/financial-assets/fa1"
+    );
+    let detail = &view.detail;
+    assert_eq!(detail.asset_number, "FA-1");
+    assert_eq!(detail.status, "draft");
+    assert_eq!(detail.useful_life_months, 60);
+    assert_eq!(detail.depreciation_account_id, None);
+    assert_eq!(detail.activation_journal_id, None);
+    assert!(!detail.can_edit);
+    assert!(detail.can_cancel);
+    assert!(detail.can_recognize);
+    assert!(!detail.can_prepare_disposal);
+    assert_eq!(view.disposals.len(), 1);
+    assert!(view.disposals[0].can_post);
+    assert!(!view.disposals[0].can_cancel);
+    assert_eq!(view.disposals[0].journal_id, None);
+    assert_eq!(disposal_row(&view.disposals[0]).amount, "500.00");
+    assert_eq!(view.depreciations[0].journal_id, "jrn1");
+    assert_eq!(depreciation_row(&view.depreciations[0]).amount, "31.06");
+    assert_eq!(view.physical_links[0].code, "AST-1");
+    assert_eq!(financial_link_row(&view.physical_links[0]).amount, "v4");
+    assert_eq!(financial_event_row(&view.events[0]).amount, "v1");
+    assert!(view.prerequisites.available);
+}
+
+#[test]
+fn http_financial_errors_map_deterministically() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_financial()).expect_err("must be unauthorized"),
+        AssetsError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_financial_detail("fa1")).expect_err("must be forbidden"),
+        AssetsError::Forbidden
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_financial_detail("gone")).expect("missing detail"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Workspace not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_financial_detail("fa1")).expect_err("workspace 404 must fail"),
+        AssetsError::NotFound
+    );
+    let rec = Rec::new(200, FIN_DETAIL);
+    let port = http(rec.clone());
+    let err = run(port.get_financial_detail("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        AssetsError::Invalid("financial asset id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+fn fin_page(available: bool, can_create: bool, reason: Option<&str>) -> FinancialPage {
+    FinancialPage {
+        available,
+        unavailable_reason: reason.map(str::to_owned),
+        can_create,
+        can_read_physical_register: false,
+        can_register_physical: false,
+        items: vec![FinancialAsset {
+            id: "fa1".to_owned(),
+            asset_number: "FA-1".to_owned(),
+            name: "Pump".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            currency: "THB".to_owned(),
+            cost_minor: 100,
+            book_value_minor: 100,
+        }],
+        accounts: Vec::new(),
+        periods: Vec::new(),
+        dimensions: Vec::new(),
+        dimension_values: Vec::new(),
+        prerequisites: fin_prereq(false),
+    }
+}
+
+fn fin_prereq(available: bool) -> FinancialPrerequisites {
+    FinancialPrerequisites {
+        available,
+        unavailable_reason: (!available).then(|| "authority-required".to_owned()),
+        can_create_chart: false,
+        can_create_account: false,
+        can_create_period: false,
+        can_confirm_rate: false,
+        charts: Vec::new(),
+        accounts: Vec::new(),
+        periods: Vec::new(),
+        rates: Vec::new(),
+    }
+}
+
+fn fin_view(
+    can_edit: bool,
+    can_cancel: bool,
+    can_recognize: bool,
+    can_prepare: bool,
+) -> FinancialDetailView {
+    FinancialDetailView {
+        detail: FinancialDetail {
+            id: "fa1".to_owned(),
+            asset_number: "FA-1".to_owned(),
+            name: "Pump".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            currency: "THB".to_owned(),
+            cost_minor: 100,
+            book_value_minor: 100,
+            chart_id: "ch1".to_owned(),
+            account_id: "acc1".to_owned(),
+            depreciation_account_id: None,
+            depreciation_expense_account_id: None,
+            residual_minor: 0,
+            useful_life_months: 60,
+            in_service_date: "2026-01-15".to_owned(),
+            accumulated_depreciation_minor: 0,
+            activation_journal_id: None,
+            can_edit,
+            can_cancel,
+            can_recognize,
+            can_prepare_disposal: can_prepare,
+        },
+        disposals: vec![FinancialDisposal {
+            id: "d1".to_owned(),
+            asset_id: "fa1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            asset_version: 1,
+            entry_date: "2026-02-01".to_owned(),
+            proceeds_minor: 100,
+            journal_id: None,
+            can_post: false,
+            can_cancel: true,
+        }],
+        events: Vec::new(),
+        depreciations: Vec::new(),
+        physical_links: Vec::new(),
+        prerequisites: fin_prereq(true),
+    }
+}
+
+#[test]
+fn financial_create_blocker_gates_roles() {
+    assert_eq!(financial_create_blocker(&fin_page(true, true, None)), None);
+    let denied = financial_create_blocker(&fin_page(true, false, None))
+        .expect("no-create blocker");
+    assert!(denied.contains("permission"));
+    let down = financial_create_blocker(&fin_page(false, true, Some("purchase-required")))
+        .expect("unavailable blocker");
+    assert_eq!(down, "purchase-required");
+    assert!(financial_rows(&fin_page(false, true, None)).is_empty());
+    assert_eq!(financial_row(&fin_page(true, true, None).items[0]).title, "FA-1 · Pump");
+}
+
+#[test]
+fn financial_action_blockers_gate_independent_roles() {
+    let allowed = fin_view(true, true, true, true);
+    for action in ["edit", "cancel", "recognize", "prepare-disposal"] {
+        assert_eq!(financial_action_blocker(&allowed, action), None);
+    }
+    let denied = fin_view(false, false, false, false);
+    assert!(financial_action_blocker(&denied, "edit")
+        .expect("edit blocker")
+        .contains("preparer"));
+    assert!(financial_action_blocker(&denied, "cancel").is_some());
+    assert!(financial_action_blocker(&denied, "recognize")
+        .expect("recognize blocker")
+        .contains("different"));
+    assert!(financial_action_blocker(&denied, "prepare-disposal")
+        .expect("disposal blocker")
+        .contains("in-service"));
+    assert!(financial_action_blocker(&denied, "unknown").is_some());
+    let disposal = &denied.disposals[0];
+    assert!(disposal_blocker(disposal, "post")
+        .expect("post blocker")
+        .contains("different"));
+    assert_eq!(disposal_blocker(disposal, "cancel"), None);
+    assert!(disposal_blocker(disposal, "unknown").is_some());
+    assert_eq!(
+        prerequisites_blocker(&fin_view(false, false, false, false).prerequisites),
+        None
+    );
+    assert!(prerequisites_blocker(&fin_prereq(false)).is_some());
+}
+
+#[test]
+fn financial_fixture_rows_render_deterministically() {
+    let chart = ChartOption {
+        id: "ch1".to_owned(),
+        name: "Thai GAAP".to_owned(),
+        base_currency: "THB".to_owned(),
+    };
+    assert_eq!(chart_row(&chart).sub, "Chart");
+    let account = AccountOption {
+        id: "acc1".to_owned(),
+        chart_id: "ch1".to_owned(),
+        code: "1010".to_owned(),
+        name: "Equipment".to_owned(),
+        category: "asset".to_owned(),
+        currency: Some("THB".to_owned()),
+        control_kind: None,
+        status: Some("active".to_owned()),
+    };
+    assert_eq!(account_row(&account).amount, "THB");
+    let period = PeriodOption {
+        id: "per1".to_owned(),
+        name: "2026-01".to_owned(),
+        start_date: "2026-01-01".to_owned(),
+        end_date: "2026-01-31".to_owned(),
+        state: "open".to_owned(),
+        version: Some(2),
+    };
+    assert_eq!(period_row(&period).sub, "2026-01-01 · 2026-01-31");
+    let rate = RateOption {
+        id: "fx1".to_owned(),
+        currency: "USD".to_owned(),
+        effective_date: "2026-01-01".to_owned(),
+        currency_per_usd: "35.5".to_owned(),
+        confirmed_at: 1_735_689_600,
+    };
+    assert_eq!(rate_row(&rate).title, "USD · 2026-01-01");
+    let event = FinancialEvent {
+        id: "e1".to_owned(),
+        action: "create".to_owned(),
+        asset_version: 1,
+        created_at: 1_735_689_600,
+    };
+    assert_eq!(financial_event_row(&event).title, "create");
+    let link = FinancialLink {
+        id: "ast1".to_owned(),
+        code: "AST-1".to_owned(),
+        name: "Pump".to_owned(),
+        status: "in_service".to_owned(),
+        version: 4,
+    };
+    assert_eq!(financial_link_row(&link).sub, "in_service");
+    let depreciation = FinancialDepreciation {
+        id: "dep1".to_owned(),
+        month: "2026-02".to_owned(),
+        entry_date: "2026-02-28".to_owned(),
+        amount_minor: 3106,
+        journal_id: "jrn1".to_owned(),
+    };
+    assert_eq!(depreciation_row(&depreciation).title, "2026-02 · jrn1");
+    let dimension = DimensionOption {
+        id: "dim1".to_owned(),
+        code: "dept".to_owned(),
+        name: "Department".to_owned(),
+        required: true,
+    };
+    assert!(dimension.required);
+    let value = DimensionValueOption {
+        dimension_id: "dim1".to_owned(),
+        code: "ops".to_owned(),
+        name: "Ops".to_owned(),
+    };
+    assert_eq!(value.dimension_id, dimension.id);
 }

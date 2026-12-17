@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::port::{
     AccessPreview, AccessSnapshot, AgentAssign, AgentDetail, AgentInvocation, AgentKind, AgentPage,
     AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
-    EntryPage, Fut, ItError, ItPort, SCOPE_KINDS, access_apply_key, format_millis,
+    EntryPage, Fut, ItError, ItPort, SCOPE_KINDS, access_apply_key, agent_id_ok, agent_revoke_key,
+    format_millis,
     new_account_change, new_grant_change, new_invite_change, new_role_change, new_role_edit_change,
     parse_local_millis,
     permission_available, revoke_key, revoke_reason_ok, role_delegable, role_editable,
@@ -1040,6 +1041,12 @@ pub fn can_revoke(assignment: &Assignment) -> bool {
     assignment.active && (1..=1_000_000_000).contains(&assignment.version)
 }
 
+pub fn can_revoke_agent(assign: &AgentAssign) -> bool {
+    assign.status == "active"
+        && (1..=1_000_000_000).contains(&assign.version)
+        && agent_id_ok(&assign.id)
+}
+
 fn assignment_panel(
     assignment: &Assignment,
     reason: Signal<String>,
@@ -1121,6 +1128,104 @@ fn assignment_panel(
             }
             if !can_revoke(assignment) {
                 p { class: "it-muted", "This assignment is already inactive. No action is available." }
+            }
+            if let Some(text) = &got_notice {
+                p { class: "it-done", role: "status", "{text}" }
+            }
+            if let Some(error) = &got_failed {
+                { write_fail_block(error, check) }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRevokeAttempt {
+    pub assign: AgentAssign,
+    pub reason: String,
+    pub key: String,
+}
+
+fn agent_revoke_panel(
+    assign: &AgentAssign,
+    reason: Signal<String>,
+    attempt: Signal<Option<AgentRevokeAttempt>>,
+    notice: Signal<Option<String>>,
+    failed: Signal<Option<ItError>>,
+    busy: bool,
+    check: Callback<()>,
+) -> Element {
+    let target = assign.clone();
+    let reason_text = reason.read().clone();
+    let reason_ok = revoke_reason_ok(&reason_text);
+    let show_reason_error = !reason_text.trim().is_empty() && !reason_ok;
+    let got_notice = notice.read().clone();
+    let got_failed = failed.read().clone();
+    let locked = got_failed.as_ref().is_some_and(write_locked);
+    rsx! {
+        div { class: "it-revoke",
+            if can_revoke_agent(assign) {
+                label { class: "it-revoke-label",
+                    "Revoke reason"
+                    textarea {
+                        class: "it-search-input",
+                        rows: "3",
+                        value: "{reason_text}",
+                        placeholder: "Why is this agent assignment being revoked?",
+                        aria_label: "Agent assignment revoke reason",
+                        disabled: busy || locked,
+                        oninput: move |evt| {
+                            let mut r = reason;
+                            r.set(evt.value());
+                            if matches!(failed.read().clone(), Some(ItError::Invalid(_))) {
+                                let mut f = failed;
+                                f.set(None);
+                            }
+                        },
+                    }
+                }
+                p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Revoking needs ai.manage access." }
+                if show_reason_error {
+                    p { class: "it-error", role: "alert", "Use 3 to 1,000 characters, without control characters." }
+                }
+                div { class: "it-action-row",
+                    button {
+                        class: "it-btn",
+                        disabled: busy || locked || !reason_ok,
+                        onclick: move |_| {
+                            let text = reason.read().trim().to_owned();
+                            let key = agent_revoke_key(&target, &text);
+                            let mut a = attempt;
+                            a.set(Some(AgentRevokeAttempt {
+                                assign: target.clone(),
+                                reason: text,
+                                key,
+                            }));
+                            let mut m = notice;
+                            m.set(None);
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        "Revoke agent assignment"
+                    }
+                    button {
+                        class: "it-btn it-btn-ghost",
+                        disabled: busy || locked,
+                        onclick: move |_| {
+                            let mut r = reason;
+                            r.set(String::new());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        "Clear reason"
+                    }
+                }
+                if busy {
+                    p { class: "it-muted", role: "status", "Revoking…" }
+                }
+            }
+            if !can_revoke_agent(assign) {
+                p { class: "it-muted", "This agent assignment is not active. No action is available." }
             }
             if let Some(text) = &got_notice {
                 p { class: "it-done", role: "status", "{text}" }
@@ -2353,6 +2458,66 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let revoke_attempt = use_signal(|| None::<AgentRevokeAttempt>);
+    let revoke_reason = use_signal(String::new);
+    let revoke_notice = use_signal(|| None::<String>);
+    let revoke_failed = use_signal(|| None::<ItError>);
+    let third = port.clone();
+    let revoke_trans = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let a = revoke_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.revoke_agent_assignment(&a.assign, &a.reason, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = revoke_attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        if *kind.read() != AgentKind::Assignment
+            || picked.read().as_ref() != Some(&current.assign.id)
+        {
+            return;
+        }
+        let outcome = (*revoke_trans.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        let mut a = revoke_attempt;
+        a.set(None);
+        match result {
+            Ok(()) => {
+                let mut m = revoke_notice;
+                m.set(Some(
+                    "Revoked. This agent assignment is now revoked.".to_owned(),
+                ));
+                let mut r = revoke_reason;
+                r.set(String::new());
+                let mut rec = record;
+                rec.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                let mut f = revoke_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let revoke_busy = revoke_attempt
+        .read()
+        .as_ref()
+        .is_some_and(|a| picked.read().as_ref() == Some(&a.assign.id));
     let got_list = list.read();
     let page_now = match &*got_list {
         Some(Ok(page)) => Some(page.clone()),
@@ -2381,6 +2546,16 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     });
     let clear_query = Callback::new(move |_: ()| {
         query.set(String::new());
+    });
+    let check_revoke_agent = Callback::new(move |_: ()| {
+        let mut f = revoke_failed;
+        f.set(None);
+        let mut m = revoke_notice;
+        m.set(None);
+        let mut rec = record;
+        rec.restart();
+        let mut lst = list;
+        lst.restart();
     });
     rsx! {
         div { class: "it-root",
@@ -2474,7 +2649,12 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { { agent_detail_view(detail) } },
+                        View::Ready(Some(detail)) => rsx! {
+                            { agent_detail_view(detail) }
+                            if let AgentDetail::Assignment(assign) = detail {
+                                { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                            }
+                        },
                         View::Ready(None) => not_found("Agent record not found"),
                     }
                 }
@@ -2506,10 +2686,68 @@ pub fn AgentRecord(
             }
         }
     });
+    let revoke_attempt = use_signal(|| None::<AgentRevokeAttempt>);
+    let revoke_reason = use_signal(String::new);
+    let revoke_notice = use_signal(|| None::<String>);
+    let revoke_failed = use_signal(|| None::<ItError>);
+    let second = port.clone();
+    let revoke_trans = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let a = revoke_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.revoke_agent_assignment(&a.assign, &a.reason, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = revoke_attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*revoke_trans.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        let mut a = revoke_attempt;
+        a.set(None);
+        match result {
+            Ok(()) => {
+                let mut m = revoke_notice;
+                m.set(Some(
+                    "Revoked. This agent assignment is now revoked.".to_owned(),
+                ));
+                let mut r = revoke_reason;
+                r.set(String::new());
+                let mut rec = record;
+                rec.restart();
+            }
+            Err(error) => {
+                let mut f = revoke_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = record.read();
+    let revoke_busy = (*revoke_attempt.read()).is_some();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+    });
+    let check_revoke_agent = Callback::new(move |_: ()| {
+        let mut f = revoke_failed;
+        f.set(None);
+        let mut m = revoke_notice;
+        m.set(None);
+        let mut rec = record;
+        rec.restart();
     });
     rsx! {
         div { class: "it-root",
@@ -2521,7 +2759,12 @@ pub fn AgentRecord(
                     match view((*got).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
                         View::Fail(error) => fail_block(error, retry),
-                        View::Ready(Some(detail)) => rsx! { { agent_detail_view(detail) } },
+                        View::Ready(Some(detail)) => rsx! {
+                            { agent_detail_view(detail) }
+                            if let AgentDetail::Assignment(assign) = detail {
+                                { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                            }
+                        },
                         View::Ready(None) => not_found("Agent record not found"),
                     }
                 } else {
@@ -4622,6 +4865,42 @@ mod suite_tests {
         assert!(!can_revoke(&sample_assignment(false, 3)));
         assert!(!can_revoke(&sample_assignment(true, 0)));
         assert!(!can_revoke(&sample_assignment(true, 1_000_000_001)));
+    }
+
+    fn sample_agent_assign(status: &str, version: i64) -> AgentAssign {
+        AgentAssign {
+            id: "aga-1".to_owned(),
+            agent_version_id: "av-1".to_owned(),
+            version_number: 2,
+            agent_name: "Support agent".to_owned(),
+            pool_id: "pool-1".to_owned(),
+            user_id: "u-1".to_owned(),
+            scope_path: "/work".to_owned(),
+            status: status.to_owned(),
+            effective_status: status.to_owned(),
+            version,
+            created_at: 100,
+            updated_at: 200,
+        }
+    }
+
+    #[test]
+    fn can_revoke_agent_only_for_active_in_range_assignments() {
+        assert!(can_revoke_agent(&sample_agent_assign("active", 3)));
+        assert!(can_revoke_agent(&sample_agent_assign("active", 1)));
+        assert!(!can_revoke_agent(&sample_agent_assign("revoked", 3)));
+        assert!(!can_revoke_agent(&sample_agent_assign("draft", 3)));
+        assert!(!can_revoke_agent(&sample_agent_assign("active", 0)));
+        assert!(!can_revoke_agent(&sample_agent_assign("active", 1_000_000_001)));
+        let mut blank = sample_agent_assign("active", 3);
+        blank.id = String::new();
+        assert!(!can_revoke_agent(&blank));
+        let mut spaced = sample_agent_assign("active", 3);
+        spaced.id = "bad id".to_owned();
+        assert!(can_revoke_agent(&spaced));
+        let mut long = sample_agent_assign("active", 3);
+        long.id = "x".repeat(201);
+        assert!(!can_revoke_agent(&long));
     }
 
     #[test]

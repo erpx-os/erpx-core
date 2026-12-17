@@ -4,8 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, Family,
-    Invitation, Profile, ProfileSave, RevokeInput, RevokeScope, Revoked, RoleSelected,
-    RoleSelection, Security, SwitcherRole, SwitcherWorkspace, reason_chars,
+    Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext, RevokeInput,
+    RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SwitcherRole,
+    SwitcherWorkspace, reason_chars,
 };
 
 const CSS: &str = include_str!("account.css");
@@ -223,6 +224,30 @@ pub fn role_row(role: &SwitcherRole) -> Row {
             "Available".to_owned()
         },
         amount: role.version.line(),
+    }
+}
+
+pub fn provider_row(provider: &ProviderContext, choice: &ProviderChoice) -> Row {
+    Row {
+        id: choice.id.clone(),
+        title: choice.label.clone(),
+        sub: if choice.id == provider.selected_id {
+            "Selected".to_owned()
+        } else {
+            "Available".to_owned()
+        },
+        amount: choice.version.clone(),
+    }
+}
+
+pub fn provider_selection(provider: &ProviderContext, choice: &ProviderChoice) -> RoleSelection {
+    RoleSelection {
+        workspace_key: "provider".to_owned(),
+        assignment_id: choice.id.clone(),
+        revision: provider.revision,
+        version: RoleVersion::Text(choice.version.clone()),
+        account_key: provider.account_key.clone(),
+        key: String::new(),
     }
 }
 
@@ -1314,6 +1339,26 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
                             }
                             None => rsx! {},
                         };
+                        let provider_picks: Vec<(Row, Callback<()>, bool)> =
+                            match &ctx_data.provider {
+                                Some(provider) => provider
+                                    .choices
+                                    .iter()
+                                    .map(|choice| {
+                                        (
+                                            provider_row(provider, choice),
+                                            select_cb(
+                                                attempt,
+                                                failed,
+                                                notice,
+                                                provider_selection(provider, choice),
+                                            ),
+                                            choice.id == provider.selected_id,
+                                        )
+                                    })
+                                    .collect(),
+                                None => Vec::new(),
+                            };
                         let picks: Vec<(Row, Callback<()>)> = ctx_data
                             .workspaces
                             .iter()
@@ -1339,6 +1384,26 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
                                 {field("Name", &ctx_data.user.name)}
                                 {field("Email", &ctx_data.user.email)}
                                 {provider_block}
+                            }
+                            if !provider_picks.is_empty() {
+                                div { class: "acc-rows",
+                                    for (row, on_select, selected) in provider_picks {
+                                        div { class: "acc-row", key: "{row.id}",
+                                            span { class: "acc-row-title", "{row.title}" }
+                                            span { class: "acc-row-sub", "{row.sub}" }
+                                            span { class: "acc-row-amount", "{row.amount}" }
+                                            div { class: "acc-tools",
+                                                button {
+                                                    class: "acc-btn",
+                                                    disabled: locked || selected,
+                                                    aria_label: "Use this Platform role",
+                                                    onclick: move |_| on_select.call(()),
+                                                    "Use this role"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             p { class: "acc-muted",
                                 "Each role is evaluated separately. Choose a workspace, then use one of its roles."

@@ -6,7 +6,8 @@ pub use crate::adapters::customer_authority_wave3_http::{
     customer_authority_wave3_browser_router, customer_authority_wave3_company_router,
 };
 pub use crate::adapters::customer_authority_wave3_postgres::{
-    customer_authority_wave3_statement, execute_customer_authority_wave3,
+    PgCustomerAuthorityWave3, customer_authority_wave3_statement,
+    execute_customer_authority_wave3,
 };
 pub use crate::application::customer_authority_wave3::{
     CustomerAuthorityWave3Command, CustomerAuthorityWave3Port, plan_customer_authority_wave3,

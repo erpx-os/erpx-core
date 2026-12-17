@@ -49,9 +49,22 @@ pub struct Person {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    pub id: String,
+    pub order_id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub consumed_milli: i64,
+    pub released_milli: i64,
+    pub expires_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobDetail {
     pub job: Job,
+    pub can_use_parts: bool,
     pub can_edit_visit_files: bool,
     pub parts: Vec<Value>,
     pub consumptions: Vec<Value>,
@@ -129,6 +142,23 @@ pub struct ExceptionDetail {
     pub can_review: bool,
     pub history: Vec<Value>,
     pub source: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Support {
+    pub id: String,
+    pub title: String,
+    pub issue: String,
+    pub status: String,
+    pub source_kind: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SupportDetail {
+    pub support: Support,
+    pub managed_in_field_service: bool,
+    pub history: Vec<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +309,25 @@ pub trait ServicePort: Send + Sync {
 
     fn get_job_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JobDetail>>;
 
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_part<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+        _quantity_milli: i64,
+        _expires_at: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Reservation> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Parts reservation is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster>;
 
     #[allow(clippy::too_many_arguments)]
@@ -360,6 +409,8 @@ pub trait ServicePort: Send + Sync {
     }
 
     fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>>;
+
+    fn get_support<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SupportDetail>>;
 
     #[allow(clippy::too_many_arguments)]
     fn exception_action<'a>(
@@ -568,6 +619,31 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(Some(job_detail_of(&data, id)?))
     }
 
+    fn reservation_now(
+        &self,
+        id: &str,
+        reservation_id: &str,
+    ) -> Result<Option<Reservation>, ServiceError> {
+        self.check_record(id, "job id is required")?;
+        if reservation_id.is_empty() {
+            return Err(ServiceError::Invalid("reservation id is required".into()));
+        }
+        let suffix = format!(
+            "/{}/parts-reservations/{}",
+            escape(id),
+            escape(reservation_id)
+        );
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let row: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        Ok(Some(
+            reservation_of(&row)
+                .ok_or_else(|| ServiceError::Unavailable("malformed reservation".into()))?,
+        ))
+    }
+
     fn exception_detail_now(&self, id: &str) -> Result<Option<ExceptionDetail>, ServiceError> {
         self.check_record(id, "exception id is required")?;
         let suffix = format!("/operations/{}", escape(id));
@@ -621,6 +697,27 @@ impl<T: Transport> HttpServicePort<T> {
             history: rows_of(&data, "history")?,
             source,
         }))
+    }
+
+    fn support_now(&self, id: &str) -> Result<Option<SupportDetail>, ServiceError> {
+        self.check_record(id, "support ticket id is required")?;
+        if id == "."
+            || id == ".."
+            || id.len() > 256
+            || id.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        {
+            return Err(ServiceError::Invalid("support ticket id is invalid".into()));
+        }
+        let suffix = format!("/support/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["SUPPORT_TICKET_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let data = data_of(&reply.body)?;
+        Ok(Some(support_detail_of(
+            &data,
+            id,
+            self.context.as_ref().map(|context| context.company()),
+        )?))
     }
 
     fn actor_id_now(&self) -> Option<String> {
@@ -997,6 +1094,109 @@ fn billing_release_body(
     .to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn reserve_body(
+    id: &str,
+    expected_version: i64,
+    warehouse_id: &str,
+    product_id: &str,
+    quantity_milli: i64,
+    expires_at: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let warehouse_id = warehouse_id.trim();
+    if warehouse_id.is_empty() {
+        return Err(ServiceError::Invalid("Choose a spare and warehouse.".into()));
+    }
+    let product_id = product_id.trim();
+    if product_id.is_empty() {
+        return Err(ServiceError::Invalid("Choose a spare and warehouse.".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&quantity_milli) {
+        return Err(ServiceError::Invalid(
+            "Enter a quantity greater than zero.".into(),
+        ));
+    }
+    if expires_at < 1 {
+        return Err(ServiceError::Invalid(
+            "Choose a reservation expiry in the future.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "reserve-part",
+        "expectedVersion": expected_version,
+        "warehouseId": warehouse_id,
+        "productId": product_id,
+        "quantityMilli": quantity_milli,
+        "expiresAt": expires_at,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn reservation_of(row: &Value) -> Option<Reservation> {
+    let object = row.as_object()?;
+    if object.len() != 8 {
+        return None;
+    }
+    for key in [
+        "id",
+        "orderId",
+        "warehouseId",
+        "productId",
+        "quantityMilli",
+        "consumedMilli",
+        "releasedMilli",
+        "expiresAt",
+    ] {
+        if !object.contains_key(key) {
+            return None;
+        }
+    }
+    let id = req_text(row, "id")?;
+    let order_id = req_text(row, "orderId")?;
+    let warehouse_id = req_text(row, "warehouseId")?;
+    let product_id = req_text(row, "productId")?;
+    if id.is_empty() || order_id.is_empty() || warehouse_id.is_empty() || product_id.is_empty() {
+        return None;
+    }
+    let quantity_milli = req_int(row, "quantityMilli")?;
+    let consumed_milli = req_int(row, "consumedMilli")?;
+    let released_milli = req_int(row, "releasedMilli")?;
+    let expires_at = req_int(row, "expiresAt")?;
+    if quantity_milli < 1
+        || consumed_milli < 0
+        || released_milli < 0
+        || consumed_milli.checked_add(released_milli)? > quantity_milli
+    {
+        return None;
+    }
+    Some(Reservation {
+        id,
+        order_id,
+        warehouse_id,
+        product_id,
+        quantity_milli,
+        consumed_milli,
+        released_milli,
+        expires_at,
+    })
+}
+
 fn visit_exception_body(
     id: &str,
     expected_version: i64,
@@ -1151,6 +1351,65 @@ fn exception_of(row: &Value) -> Option<Exception> {
     })
 }
 
+fn support_detail_of(
+    data: &Value,
+    id: &str,
+    company: Option<&str>,
+) -> Result<SupportDetail, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed support case".into());
+    let raw = data
+        .get("row")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    array_of(data, "history")?;
+    for key in ["canWork", "canManage", "canReport", "canConfirm"] {
+        bool_of(data, key)?;
+        if data.get(key).and_then(Value::as_bool) != Some(false) {
+            return Err(malformed());
+        }
+    }
+    let managed = data
+        .get("managedInFieldService")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let row_id = req_text(raw, "id").ok_or_else(malformed)?;
+    if row_id != id {
+        return Err(ServiceError::Unavailable("support id mismatch".into()));
+    }
+    let row_company = req_text(raw, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if company.is_some_and(|expected| expected != row_company) {
+        return Err(ServiceError::Unavailable("support company mismatch".into()));
+    }
+    let source_kind = req_text(raw, "source_kind").ok_or_else(malformed)?;
+    if !matches!(
+        source_kind.as_str(),
+        "field_service" | "sales_order" | "general" | "pos_sale" | "pms_record" | "asset"
+    ) {
+        return Err(malformed());
+    }
+    if managed != (source_kind == "field_service") {
+        return Err(malformed());
+    }
+    let version = req_int(raw, "version").ok_or_else(malformed)?;
+    if !(1..=9_007_199_254_740_991).contains(&version) {
+        return Err(malformed());
+    }
+    Ok(SupportDetail {
+        support: Support {
+            id: row_id,
+            title: req_text(raw, "title").ok_or_else(malformed)?,
+            issue: req_text(raw, "issue").ok_or_else(malformed)?,
+            status: req_text(raw, "status").ok_or_else(malformed)?,
+            source_kind,
+            version,
+        },
+        managed_in_field_service: managed,
+        history: rows_of(data, "history")?,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, ServiceError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| ServiceError::Unavailable(error.to_string()))?;
@@ -1199,12 +1458,15 @@ fn job_detail_of(data: &Value, id: &str) -> Result<JobDetail, ServiceError> {
         .get("canEditVisitFiles")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let can_use_parts = flag_of(data, "canUseParts")
+        .ok_or_else(|| ServiceError::Unavailable("malformed canUseParts".into()))?;
     let job = job_of(raw).ok_or_else(|| ServiceError::Unavailable("malformed job".into()))?;
     if job.id != id {
         return Err(ServiceError::Unavailable("job id mismatch".into()));
     }
     Ok(JobDetail {
         job,
+        can_use_parts,
         can_edit_visit_files,
         parts: rows_of(data, "parts")?,
         consumptions: rows_of(data, "consumptions")?,
@@ -1413,6 +1675,82 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_part<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        quantity_milli: i64,
+        expires_at: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Reservation> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = reserve_body(
+                id,
+                expected_version,
+                warehouse_id,
+                product_id,
+                quantity_milli,
+                expires_at,
+                reason,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the reservation receipt could not be verified. Refresh the job."
+                        .into(),
+                )
+            };
+            if data.as_object().map(|object| object.len()) != Some(3)
+                || req_text(&data, "id").as_deref() != Some(id)
+                || req_text(&data, "status")
+                    .filter(|status| !status.is_empty())
+                    .is_none()
+                || req_int(&data, "version") != Some(expected_version + 1)
+            {
+                return Err(receipt_err());
+            }
+            let reservation_id = format!("field-part-{trimmed_key}");
+            let saved_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )
+            };
+            let reservation = match self.reservation_now(id, &reservation_id)? {
+                Some(found)
+                    if found.id == reservation_id
+                        && found.order_id == id
+                        && found.warehouse_id == warehouse_id.trim()
+                        && found.product_id == product_id.trim()
+                        && found.quantity_milli == quantity_milli
+                        && found.expires_at == expires_at =>
+                {
+                    found
+                }
+                _ => return Err(saved_err()),
+            };
+            match self.job_detail_now(id)? {
+                Some(detail)
+                    if detail.job.version == expected_version + 1
+                        && matches!(detail.job.status.as_str(), "open" | "scheduled") =>
+                {
+                    Ok(reservation)
+                }
+                _ => Err(saved_err()),
+            }
+        })
+    }
+
     fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
         Box::pin(async move {
             let reply = self.get("/operations")?;
@@ -1444,6 +1782,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
 
     fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
         Box::pin(async move { self.exception_detail_now(id) })
+    }
+
+    fn get_support<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+        Box::pin(async move { self.support_now(id) })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2973,5 +3315,325 @@ mod tests {
         ))
         .expect_err("mismatched reread policy owner");
         assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    fn reserve_detail_text(version: i64, can_use_parts: bool) -> String {
+        format!(
+            r#"{{"data":{{"order":{{"id":"job1","version":{version},"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":{can_use_parts},"billing":null}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn reserve_body_field_shapes() {
+        let body = reserve_body(
+            "job1",
+            3,
+            " wh1 ",
+            " p1 ",
+            2500,
+            1_800_000_000_000,
+            "  Needed for repair  ",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "reserve-part");
+        assert_eq!(value["expectedVersion"], 3);
+        assert_eq!(value["warehouseId"], "wh1");
+        assert_eq!(value["productId"], "p1");
+        assert_eq!(value["quantityMilli"], 2500);
+        assert_eq!(value["expiresAt"], 1_800_000_000_000_i64);
+        assert_eq!(value["reason"], "Needed for repair");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(8));
+    }
+
+    #[test]
+    fn reserve_body_rejects_local_gaps() {
+        assert!(matches!(
+            reserve_body("", 1, "wh1", "p1", 1000, 10, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 0, "wh1", "p1", 1000, 10, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 1, "  ", "p1", 1000, 10, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 1, "wh1", "", 1000, 10, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 1, "wh1", "p1", 0, 10, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 1, "wh1", "p1", 1000, 0, "Needed"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve_body("job1", 1, "wh1", "p1", 1000, 10, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn reservation_of_requires_exact_eight_fields() {
+        let row: Value = serde_json::from_str(
+            r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":0,"releasedMilli":500,"expiresAt":1800000000000}"#,
+        )
+        .expect("json");
+        let found = reservation_of(&row).expect("reservation");
+        assert_eq!(found.id, "field-part-k1");
+        assert_eq!(found.quantity_milli, 2500);
+        let extra: Value = serde_json::from_str(
+            r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":0,"releasedMilli":0,"expiresAt":1800000000000,"extra":1}"#,
+        )
+        .expect("json");
+        assert!(reservation_of(&extra).is_none());
+        let over: Value = serde_json::from_str(
+            r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":100,"consumedMilli":60,"releasedMilli":50,"expiresAt":1800000000000}"#,
+        )
+        .expect("json");
+        assert!(reservation_of(&over).is_none());
+    }
+
+    #[test]
+    fn reserve_part_posts_verifies_receipt_and_reads_back() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"open","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":0,"releasedMilli":0,"expiresAt":1800000000000}"#,
+            ),
+            (200, &reserve_detail_text(4, true)),
+        ]);
+        let reservation = run(seq_port(stub.clone()).reserve_part(
+            "job1",
+            3,
+            "wh1",
+            "p1",
+            2500,
+            1_800_000_000_000,
+            "Needed for repair",
+            "k1",
+        ))
+        .expect("reservation");
+        assert_eq!(reservation.id, "field-part-k1");
+        assert_eq!(reservation.order_id, "job1");
+        assert_eq!(reservation.quantity_milli, 2500);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "reserve-part");
+        assert_eq!(sent["quantityMilli"], 2500);
+        assert_eq!(
+            calls[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/job1/parts-reservations/field-part-k1"
+        );
+        assert_eq!(
+            calls[2].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+        );
+    }
+
+    #[test]
+    fn reserve_part_rejects_receipt_mismatch_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","status":"open","version":9},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).reserve_part(
+            "job1",
+            3,
+            "wh1",
+            "p1",
+            2500,
+            1_800_000_000_000,
+            "Needed for repair",
+            "k1",
+        ))
+        .expect_err("receipt mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn reserve_part_rejects_readback_mismatch() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"open","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p9","quantityMilli":2500,"consumedMilli":0,"releasedMilli":0,"expiresAt":1800000000000}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).reserve_part(
+            "job1",
+            3,
+            "wh1",
+            "p1",
+            2500,
+            1_800_000_000_000,
+            "Needed for repair",
+            "k1",
+        ))
+        .expect_err("readback mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn reserve_part_rejects_detail_version_mismatch() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"open","version":4},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"id":"field-part-k1","orderId":"job1","warehouseId":"wh1","productId":"p1","quantityMilli":2500,"consumedMilli":0,"releasedMilli":0,"expiresAt":1800000000000}"#,
+            ),
+            (200, &reserve_detail_text(3, true)),
+        ]);
+        let err = run(seq_port(stub).reserve_part(
+            "job1",
+            3,
+            "wh1",
+            "p1",
+            2500,
+            1_800_000_000_000,
+            "Needed for repair",
+            "k1",
+        ))
+        .expect_err("detail mismatch");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn job_detail_parses_can_use_parts_fail_closed() {
+        let allowed = Stub::new(200, &reserve_detail_text(2, true));
+        let detail = run(port(allowed).get_job_detail("job1"))
+            .expect("detail")
+            .expect("some detail");
+        assert!(detail.can_use_parts);
+        let denied = Stub::new(200, &reserve_detail_text(2, false));
+        let detail = run(port(denied).get_job_detail("job1"))
+            .expect("detail")
+            .expect("some detail");
+        assert!(!detail.can_use_parts);
+        let legacy = r#"{"data":{"order":{"id":"job1","version":2,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":null,"exception_reason":null,"can_work":1,"can_release_billing":0},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
+        let detail = run(port(Stub::new(200, legacy)).get_job_detail("job1"))
+            .expect("detail")
+            .expect("some detail");
+        assert!(!detail.can_use_parts);
+    }
+
+    fn support_body(
+        id: &str,
+        company: &str,
+        source_kind: &str,
+        managed: bool,
+        version: i64,
+        can_work: bool,
+    ) -> String {
+        format!(
+            "{{\"data\":{{\"row\":{{\"id\":\"{id}\",\"company_id\":\"{company}\",\"source_kind\":\"{source_kind}\",\"title\":\"Gate locked\",\"issue\":\"Gate locked on arrival\",\"status\":\"open\",\"version\":{version}}},\"history\":[{{\"event\":\"opened\"}}],\"managedInFieldService\":{managed},\"canWork\":{can_work},\"canManage\":false,\"canReport\":false,\"canConfirm\":false}},\"context\":{{}}}}"
+        )
+    }
+
+    fn support_port(stub: Stub) -> HttpServicePort<Stub> {
+        port(stub).with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        )
+    }
+
+    #[test]
+    fn support_reads_managed_case_via_exact_url() {
+        let stub = Stub::new(200, &support_body("t1", "co1", "field_service", true, 2, false));
+        let detail = run(support_port(stub.clone()).get_support("t1"))
+            .expect("support read")
+            .expect("some support");
+        assert_eq!(detail.support.id, "t1");
+        assert_eq!(detail.support.title, "Gate locked");
+        assert_eq!(detail.support.source_kind, "field_service");
+        assert_eq!(detail.support.version, 2);
+        assert!(detail.managed_in_field_service);
+        assert_eq!(detail.history.len(), 1);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/support/t1"
+        );
+    }
+
+    #[test]
+    fn support_reads_unmanaged_case() {
+        let stub = Stub::new(200, &support_body("t2", "co1", "general", false, 1, false));
+        let detail = run(support_port(stub).get_support("t2"))
+            .expect("support read")
+            .expect("some support");
+        assert!(!detail.managed_in_field_service);
+        assert_eq!(detail.support.source_kind, "general");
+    }
+
+    #[test]
+    fn support_rejects_foreign_and_writable_payloads() {
+        let cases = [
+            support_body("other", "co1", "field_service", true, 1, false),
+            support_body("t1", "co2", "field_service", true, 1, false),
+            support_body("t1", "co1", "field_service", false, 1, false),
+            support_body("t1", "co1", "mystery", false, 1, false),
+            support_body("t1", "co1", "general", false, 0, false),
+            support_body("t1", "co1", "general", false, 1, true),
+        ];
+        for body in cases {
+            let err = run(support_port(Stub::new(200, &body)).get_support("t1"))
+                .expect_err("payload must fail");
+            assert!(matches!(err, ServiceError::Unavailable(_)));
+        }
+        let missing_history = "{\"data\":{\"row\":{\"id\":\"t1\",\"company_id\":\"co1\",\"source_kind\":\"general\",\"title\":\"Gate locked\",\"issue\":\"Gate locked\",\"status\":\"open\",\"version\":1},\"managedInFieldService\":false,\"canWork\":false,\"canManage\":false,\"canReport\":false,\"canConfirm\":false},\"context\":{}}";
+        let err = run(support_port(Stub::new(200, missing_history)).get_support("t1"))
+            .expect_err("missing history must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn support_not_found_code_is_none_and_generic_404_fails() {
+        let stub = Stub::new(
+            404,
+            r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+        );
+        assert_eq!(run(support_port(stub).get_support("t9")).expect("missing read"), None);
+        let stub = Stub::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        let err = run(support_port(stub).get_support("t9")).expect_err("generic 404 must fail");
+        assert_eq!(err, ServiceError::NotFound);
+    }
+
+    #[test]
+    fn support_local_id_validation_skips_network() {
+        let stub = Stub::new(200, &support_body("t1", "co1", "general", false, 1, false));
+        let client = support_port(stub.clone());
+        for bad in ["", ".", "..", "a\u{1}b"] {
+            let err = run(client.get_support(bad)).expect_err("bad id must fail");
+            assert!(matches!(err, ServiceError::Invalid(_)));
+        }
+        let long = "x".repeat(257);
+        let err = run(client.get_support(&long)).expect_err("long id must fail");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
     }
 }

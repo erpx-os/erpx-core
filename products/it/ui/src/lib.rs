@@ -25,7 +25,7 @@ pub use port::{
     AccessUnit, AgentAssign, AgentCatalog, AgentDetail, AgentInvocation, AgentKind, AgentPage,
     AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
     EntryPage, Fut, HttpItPort, ItError, ItPort, SCOPE_KINDS, access_preview_key, agent_id_ok,
-    format_millis,
+    agent_revoke_body, agent_revoke_key, format_millis,
     account_email_ok, new_account_change, new_grant_change, new_invite_change, new_role_change,
     new_role_edit_change, parse_local_millis,
     people_text_ok, permission_available, revoke_key, revoke_reason_ok, role_delegable,
@@ -37,7 +37,8 @@ pub use screens::{
     AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, Grant, HeldApply, ItSuite,
     NotificationsSection, Probes, ReadinessSection, Section, UsageSection, agent_row,
     agent_row_matches, agent_rows, ai_grant, approval_grant, executive_grant, it_home,
-    notification_grant, open_sections, pick_agent, readiness_grant, section_grant, section_open,
+    can_revoke_agent, notification_grant, open_sections, pick_agent, readiness_grant,
+    section_grant, section_open,
     section_retry, suite_grant, suite_open, tile_open, usage_grant, visible_agent_rows,
 };
 pub use screens::it_home as ItHome;

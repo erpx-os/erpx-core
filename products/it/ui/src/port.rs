@@ -397,6 +397,20 @@ pub trait ItPort: Send + Sync {
         })
     }
 
+    fn revoke_agent_assignment<'a>(
+        &'a self,
+        assign: &'a AgentAssign,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (assign, reason, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "agents are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
     fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
         Box::pin(async {
             Err(ItError::Invalid(
@@ -1057,6 +1071,22 @@ pub fn revoke_reason_ok(reason: &str) -> bool {
 pub fn revoke_key(assignment: &Assignment, reason: &str) -> String {
     let version = assignment.version.to_string();
     command_key("it-revoke", &[&assignment.id, &version, reason.trim()])
+}
+
+pub fn agent_revoke_key(assign: &AgentAssign, reason: &str) -> String {
+    let version = assign.version.to_string();
+    command_key("it-agent-revoke", &[&assign.id, &version, reason.trim()])
+}
+
+pub fn agent_revoke_body(assign: &AgentAssign, reason: &str) -> String {
+    serde_json::json!({
+        "id": assign.id,
+        "entity": "assignment",
+        "action": "revoke",
+        "expectedVersion": assign.version,
+        "reason": reason.trim(),
+    })
+    .to_string()
 }
 
 pub fn access_preview_key(body: &str) -> String {
@@ -2017,6 +2047,62 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn revoke_agent_assignment<'a>(
+        &'a self,
+        assign: &'a AgentAssign,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.check_record(&assign.id, "agent assignment id is required")?;
+            if !agent_id_ok(&assign.id) {
+                return Err(ItError::Invalid(
+                    "agent assignment id is required".into(),
+                ));
+            }
+            if !(1..=1_000_000_000).contains(&assign.version) {
+                return Err(ItError::Invalid(
+                    "agent assignment version is out of range; reload the assignment".into(),
+                ));
+            }
+            if !revoke_reason_ok(reason) {
+                return Err(ItError::Invalid(
+                    "reason must be 3 to 1,000 characters without control characters".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(ItError::Invalid("idempotency key is invalid".into()));
+            }
+            let body = agent_revoke_body(assign, reason);
+            let reply = self.post(
+                "/agents",
+                &body,
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            let data = data_of(&reply.body).map_err(|_| {
+                ItError::Uncertain(
+                    "agent revoke result could not be read; reload the agent assignment before trying again"
+                        .into(),
+                )
+            })?;
+            let id_ok = data.get("id").and_then(Value::as_str) == Some(assign.id.as_str());
+            let status_ok =
+                data.get("status").and_then(Value::as_str) == Some("revoked");
+            let version_ok =
+                data.get("version").and_then(Value::as_i64) == Some(assign.version + 1);
+            if !(id_ok && status_ok && version_ok) {
+                return Err(ItError::Uncertain(
+                    "agent revoke receipt did not confirm the change; reload the agent assignment before trying again"
+                        .into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
         Box::pin(async move {
             let reply = self.get("/workflow/approvals")?;
@@ -2523,6 +2609,69 @@ mod revoke_tests {
         let mut changed = sample();
         changed.version = 4;
         assert_ne!(key, revoke_key(&changed, "Left the company"));
+    }
+
+    fn agent_sample() -> AgentAssign {
+        AgentAssign {
+            id: "aga-1".to_owned(),
+            agent_version_id: "av-1".to_owned(),
+            version_number: 2,
+            agent_name: "Support agent".to_owned(),
+            pool_id: "pool-1".to_owned(),
+            user_id: "u-1".to_owned(),
+            scope_path: "/work".to_owned(),
+            status: "active".to_owned(),
+            effective_status: "active".to_owned(),
+            version: 3,
+            created_at: 100,
+            updated_at: 200,
+        }
+    }
+
+    #[test]
+    fn agent_revoke_key_is_stable_scoped_and_well_formed() {
+        let assign = agent_sample();
+        let key = agent_revoke_key(&assign, "No longer needed");
+        assert_eq!(key, agent_revoke_key(&assign, "  No longer needed  "));
+        assert_ne!(key, agent_revoke_key(&assign, "Different reason"));
+        assert!(valid_command_key(&key));
+        assert!(key.len() <= 180);
+        assert!(key.starts_with("erpx-v1-"));
+        let mut changed = agent_sample();
+        changed.version = 4;
+        assert_ne!(key, agent_revoke_key(&changed, "No longer needed"));
+        assert_ne!(key, revoke_key(
+            &Assignment {
+                id: "aga-1".to_owned(),
+                user_id: "u-1".to_owned(),
+                role: "role-admin".to_owned(),
+                scope_kind: "company".to_owned(),
+                source: "manual".to_owned(),
+                version: 3,
+                active: true,
+            },
+            "No longer needed",
+        ));
+    }
+
+    #[test]
+    fn agent_revoke_body_carries_assignment_revoke_command() {
+        let assign = agent_sample();
+        let body: Value =
+            serde_json::from_str(&agent_revoke_body(&assign, "  No longer needed  "))
+                .expect("body json");
+        assert_eq!(body.get("id").and_then(Value::as_str), Some("aga-1"));
+        assert_eq!(
+            body.get("entity").and_then(Value::as_str),
+            Some("assignment")
+        );
+        assert_eq!(body.get("action").and_then(Value::as_str), Some("revoke"));
+        assert_eq!(body.get("expectedVersion").and_then(Value::as_i64), Some(3));
+        assert_eq!(
+            body.get("reason").and_then(Value::as_str),
+            Some("No longer needed")
+        );
+        assert_eq!(body.as_object().map(|row| row.len()), Some(5));
     }
 
     #[test]

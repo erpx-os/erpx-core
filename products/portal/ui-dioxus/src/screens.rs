@@ -5,8 +5,8 @@ use dioxus::prelude::*;
 use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, EvidenceSet, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt,
-    Thread, TicketItem, TicketProjection,
+    BindingScope, EvidenceSet, LinkStatus, PortalError, PortalPage, PortalPort, PortalRecord,
+    RecordReceipt, Thread, TicketItem, TicketProjection,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -189,6 +189,23 @@ pub fn evidence_pending(sets: &[EvidenceSet]) -> bool {
     sets.iter().filter(|set| support_set(set)).any(|set| set.pending())
 }
 
+pub fn evidence_refresh_ids(sets: &[EvidenceSet]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ids = Vec::new();
+    for set in sets.iter().filter(|set| support_set(set)) {
+        for link in &set.links {
+            if link.active() && !link.ready() && seen.insert(link.id.clone()) {
+                ids.push(link.id.clone());
+            }
+        }
+    }
+    ids
+}
+
+pub fn evidence_refresh_key(binding_id: &str, version: i64, ids: &[String]) -> String {
+    format!("{binding_id}:{version}:{}", ids.join("\u{1f}"))
+}
+
 pub fn name_ok(name: &str) -> bool {
     let name = name.trim();
     !name.is_empty() && name.chars().count() <= 100
@@ -334,6 +351,7 @@ pub fn RecordDetail(
     evidence: Vec<EvidenceSet>,
     evidence_loading: bool,
     evidence_error: Option<PortalError>,
+    evidence_refreshing: bool,
     mut withdraw_reason: Signal<String>,
     withdraw_attempt: Option<WithdrawAttempt>,
     withdraw_failed: Option<PortalError>,
@@ -471,6 +489,9 @@ pub fn RecordDetail(
             }
             if pending_evidence && !evidence_links.is_empty() {
                 p { class: "ptl-muted", role: "status", "Wait for every selected file to pass its security scan, or withdraw it before sending." }
+            }
+            if evidence_refreshing {
+                p { class: "ptl-muted", role: "status", "Checking whether your files have passed their security scan…" }
             }
             if can_withdraw && !evidence_links.is_empty() {
                 label { class: "ptl-label", r#for: "ptl-withdraw-reason", "Reason for withdrawing a file" }
@@ -655,6 +676,9 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let withdraw_attempt = use_signal(|| None::<WithdrawAttempt>);
     let withdraw_failed = use_signal(|| None::<PortalError>);
     let withdraw_notice = use_signal(|| None::<String>);
+    let status_attempt = use_signal(|| None::<Vec<String>>);
+    let status_error = use_signal(|| None::<PortalError>);
+    let status_seen = use_signal(|| None::<String>);
     let quick_attempt = use_signal(|| None::<QuickAttempt>);
     let quick_failed = use_signal(|| None::<PortalError>);
     let quick_notice = use_signal(|| None::<String>);
@@ -683,6 +707,12 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         wn.set(None);
         let mut wr = withdraw_reason;
         wr.set(String::new());
+        let mut sa = status_attempt;
+        sa.set(None);
+        let mut se = status_error;
+        se.set(None);
+        let mut ss = status_seen;
+        ss.set(None);
     });
     use_effect(move || {
         if pins.read().is_some() {
@@ -864,6 +894,75 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let s_port = port.clone();
+    let status_run = use_resource(move || {
+        let p = s_port.clone();
+        async move {
+            match status_attempt.read().clone() {
+                Some(ids) => {
+                    let mut done: Vec<LinkStatus> = Vec::new();
+                    let mut first_error: Option<PortalError> = None;
+                    for id in &ids {
+                        match p.get_evidence_status(id).await {
+                            Ok(status) => done.push(status),
+                            Err(error) => {
+                                if first_error.is_none() {
+                                    first_error = Some(error);
+                                }
+                            }
+                        }
+                    }
+                    Some((ids.join("\u{1f}"), done, first_error))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(binding_id) = picked.read().clone() else {
+            return;
+        };
+        let Some(version) = picked_ver.read().clone() else {
+            return;
+        };
+        let Some(Ok(sets)) = (*evidence.read()).clone().flatten() else {
+            return;
+        };
+        let ids = evidence_refresh_ids(&sets);
+        if ids.is_empty() {
+            return;
+        }
+        let key = evidence_refresh_key(&binding_id, version, &ids);
+        if status_seen.read().as_deref() == Some(key.as_str()) || status_attempt.read().is_some() {
+            return;
+        }
+        let mut seen = status_seen;
+        seen.set(Some(key));
+        let mut a = status_attempt;
+        a.set(Some(ids));
+        let mut f = status_error;
+        f.set(None);
+    });
+    use_effect(move || {
+        let Some(current) = status_attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, done, first_error))) = (*status_run.read()).clone() else {
+            return;
+        };
+        if came_key != current.join("\u{1f}") {
+            return;
+        }
+        let mut a = status_attempt;
+        a.set(None);
+        if done.is_empty() {
+            let mut f = status_error;
+            f.set(first_error);
+        } else {
+            let mut ev = evidence;
+            ev.restart();
+        }
+    });
     let page_value = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -912,7 +1011,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                 match view(evidence_value.as_ref()) {
                                     View::Wait => (Vec::new(), true, None),
                                     View::Fail(error) => (Vec::new(), false, Some(error.clone())),
-                                    View::Ready(sets) => (sets.clone(), false, None),
+                                    View::Ready(sets) => (sets.clone(), false, status_error.read().clone()),
                                 };
                             let record_ack = record.clone();
                             let mut att_ack = attempt;
@@ -982,6 +1081,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         evidence: evidence_sets,
                                         evidence_loading,
                                         evidence_error,
+                                        evidence_refreshing: status_attempt.read().is_some(),
                                         withdraw_reason,
                                         withdraw_attempt: withdraw_attempt.read().clone(),
                                         withdraw_failed: withdraw_failed.read().clone(),
@@ -1369,6 +1469,7 @@ fn ticket_card(
     schema_available: bool,
 ) -> Element {
     let acknowledged = ticket_acked(item, notice_for.as_ref());
+    let ack_ready = ticket_ack_ready(schema_available, item) && !acknowledged;
     let marked = notice_for.as_ref().is_some_and(|(item_id, response_id, version)| {
         item_id == &item.id
             && item
@@ -1431,7 +1532,7 @@ fn ticket_card(
                             maxlength: "500",
                             rows: "3",
                             value: "{note_value}",
-                            disabled: busy || acknowledged || !schema_available,
+                            disabled: busy || !ack_ready,
                             oninput: move |event| {
                                 let mut map = notes;
                                 let mut next = (*map.read()).clone();
@@ -1446,7 +1547,7 @@ fn ticket_card(
                             button {
                                 class: "ptl-btn",
                                 type: "button",
-                                disabled: other_busy || acknowledged || !note_valid || !schema_available,
+                                disabled: other_busy || !ack_ready || !note_valid,
                                 onclick: move |_| {
                                     let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
                                     if note_ok(&note_text) {

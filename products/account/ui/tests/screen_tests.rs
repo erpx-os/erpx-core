@@ -4,15 +4,15 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, FirstAdminInput,
-    HttpAccountPort, Invitation, Profile, ProfileSave, ProviderContext, RevokeInput, RevokeScope,
-    Revoked, RoleSelected, RoleSelection, RoleVersion, SwitcherContext, SwitcherRole,
-    SwitcherUser, SwitcherWorkspace,
+    HttpAccountPort, Invitation, Profile, ProfileSave, ProviderChoice, ProviderContext,
+    RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection, RoleVersion,
+    SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace,
 };
 use erpx_account_product_ui::screens::{
     assignment_row, assignment_rows, can_revoke, decision_line, error_line, family_row,
     first_admin_created_line, first_admin_issue, mint_key, password_issue, profile_issue,
-    profile_saved_line, reason_issue, retryable, revoked_line, role_row, role_selected_line,
-    security_rows, view, visible_decisions, workspace_row,
+    profile_saved_line, provider_row, provider_selection, reason_issue, retryable, revoked_line,
+    role_row, role_selected_line, security_rows, view, visible_decisions, workspace_row,
 };
 use erpx_client::{Transport, TransportResponse};
 
@@ -359,7 +359,7 @@ fn holding_port(rec: Rec) -> HttpAccountPort<Rec> {
     )
 }
 
-const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}"#;
+const ASSIGNMENTS_BODY: &str = r#"{"data":{"assignments":[{"id":"assignment-1","company":"Acme · Acme HQ","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted by the selected role."],"conditions":[]},{"result":"unavailable","permission":"people.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["This capability is unavailable."],"conditions":[]}]}],"context":{"userId":"user-1"}}}"#;
 
 fn sample_read_assignment() -> Assignment {
     Assignment {
@@ -497,8 +497,13 @@ fn assignments_preserve_denied_not_found_and_transport_semantics() {
 #[test]
 fn assignments_reject_malformed_bodies_without_fabricating_fields() {
     let row = r#"{"id":"assignment-1","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","decisions":[]}"#;
+    let syntax = Rec::new(200, "not json");
+    assert!(matches!(
+        run(holding_port(syntax.clone()).list_assignments()),
+        Err(AccountError::Unavailable(_))
+    ));
+    assert_eq!(syntax.calls().len(), 1);
     let bodies = [
-        "not json".to_owned(),
         r#"{"data":{"context":{"userId":"user-1"}}}"#.to_owned(),
         r#"{"data":{"assignments":{}}}"#.to_owned(),
         format!(
@@ -1171,6 +1176,82 @@ fn select_role_posts_text_version_for_provider_choices() {
             .contains(&format!(r#""version":"{}""#, "e".repeat(64))),
         "{}",
         calls[0].0
+    );
+}
+
+#[test]
+fn provider_choices_capture_seed_cas_and_post_selected_choice() {
+    let parsed = run(port(Rec::new(200, &switcher_body())).get_switcher_context(None))
+        .expect("switcher");
+    let seed = parsed.provider.expect("provider seed");
+    assert_eq!(
+        provider_selection(&seed, &seed.choices[0]).assignment_id,
+        "choice-1"
+    );
+    let provider = ProviderContext {
+        account_key: "user-1".to_owned(),
+        context_key: "ctx-1".to_owned(),
+        selected_id: "choice-1".to_owned(),
+        revision: 4,
+        choices: vec![
+            ProviderChoice {
+                id: "choice-1".to_owned(),
+                label: "Platform".to_owned(),
+                version: "d".repeat(64),
+            },
+            ProviderChoice {
+                id: "choice-2".to_owned(),
+                label: "Auditor".to_owned(),
+                version: "f".repeat(64),
+            },
+        ],
+    };
+    let selected = provider_row(&provider, &provider.choices[0]);
+    assert_eq!(selected.sub, "Selected");
+    assert_eq!(selected.amount, "d".repeat(64));
+    let available = provider_row(&provider, &provider.choices[1]);
+    assert_eq!(available.title, "Auditor");
+    assert_eq!(available.sub, "Available");
+    assert_eq!(
+        provider_selection(&provider, &provider.choices[1]),
+        RoleSelection {
+            workspace_key: "provider".to_owned(),
+            assignment_id: "choice-2".to_owned(),
+            revision: 4,
+            version: RoleVersion::Text("f".repeat(64)),
+            account_key: "user-1".to_owned(),
+            key: String::new(),
+        }
+    );
+    let rec = Rec::new(200, r#"{"data":{"href":"/provider"}}"#);
+    let mut input = provider_selection(&provider, &provider.choices[1]);
+    input.key = "provider-test-key-1".to_owned();
+    let got = run(port(rec.clone()).select_role(&input)).expect("select provider choice");
+    assert_eq!(got.href.as_deref(), Some("/provider"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/role-selection"
+    );
+    for fragment in [
+        "\"workspaceKey\":\"provider\"",
+        "\"assignmentId\":\"choice-2\"",
+        "\"revision\":4",
+        "\"accountKey\":\"user-1\"",
+    ] {
+        assert!(calls[0].0.contains(fragment), "{}: {fragment}", calls[0].0);
+    }
+    assert!(
+        calls[0]
+            .0
+            .contains(&format!(r#""version":"{}""#, "f".repeat(64))),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("provider-test-key-1")
     );
 }
 

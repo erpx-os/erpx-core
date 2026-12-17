@@ -4,12 +4,15 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest, CreateRequest,
-    CreateWorkRequest, FinanceOption, IssuePartRequest, LinkFinanceRequest, LotAllocation,
-    NodeOption, Plan, PlanChangeRequest, PlanDetailView, PlanPage, PlaceRequest, RetireRequest,
-    RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
-    WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView, decimal_cost_ok, valid_date,
+    AccountOption, Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError,
+    AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
+    CreateRequest, CreateWorkRequest, FinanceOption, FinancialAsset, FinancialDepreciation,
+    FinancialDetailView, FinancialDisposal, FinancialEvent, FinancialLink, FinancialPage,
+    FinancialPrerequisites, IssuePartRequest, LinkFinanceRequest, LotAllocation, NodeOption,
+    PeriodOption, Plan, PlanChangeRequest, PlanDetailView, PlanPage, PlaceRequest, RateOption,
+    RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work,
+    WorkAssetOption, WorkChangeRequest, WorkDetailView, WorkPage, WorkWorkspaceView,
+    decimal_cost_ok, valid_date,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -4460,6 +4463,411 @@ fn PlanActions(
     }
 }
 
+pub fn financial_row(asset: &FinancialAsset) -> Row {
+    Row {
+        id: asset.id.clone(),
+        title: join_bits(&[&asset.asset_number, &asset.name]),
+        sub: join_bits(&[&asset.status, &asset.currency]),
+        amount: money(asset.book_value_minor, &asset.currency),
+    }
+}
+
+pub fn financial_rows(page: &FinancialPage) -> Vec<Row> {
+    if !page.available {
+        return Vec::new();
+    }
+    page.items.iter().map(financial_row).collect()
+}
+
+pub fn financial_create_blocker(page: &FinancialPage) -> Option<String> {
+    if !page.available {
+        return Some(
+            page.unavailable_reason
+                .clone()
+                .unwrap_or_else(|| "Financial assets are unavailable right now.".to_owned()),
+        );
+    }
+    if !page.can_create {
+        return Some(
+            "You don't have permission to prepare financial assets in this workspace."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn financial_action_blocker(view: &FinancialDetailView, action: &str) -> Option<String> {
+    let detail = &view.detail;
+    match action {
+        "edit" if detail.can_edit => None,
+        "edit" => Some(
+            "Only a preparer with Finance write permission can edit this draft.".to_owned(),
+        ),
+        "cancel" if detail.can_cancel => None,
+        "cancel" => Some("This financial asset can no longer be cancelled.".to_owned()),
+        "recognize" if detail.can_recognize => None,
+        "recognize" => Some(
+            "Only a different authorised Finance approver can recognise this draft.".to_owned(),
+        ),
+        "prepare-disposal" if detail.can_prepare_disposal => None,
+        "prepare-disposal" => Some(
+            "Only an in-service recognised asset without a draft disposal can take a new disposal."
+                .to_owned(),
+        ),
+        _ => Some("That action is not available for this financial asset.".to_owned()),
+    }
+}
+
+pub fn disposal_blocker(disposal: &FinancialDisposal, action: &str) -> Option<String> {
+    match action {
+        "post" if disposal.can_post => None,
+        "post" => Some(
+            "Only a different authorised Finance approver can post this disposal.".to_owned(),
+        ),
+        "cancel" if disposal.can_cancel => None,
+        "cancel" => Some("This disposal can no longer be cancelled.".to_owned()),
+        _ => Some("That action is not available for this disposal.".to_owned()),
+    }
+}
+
+pub fn prerequisites_blocker(prerequisites: &FinancialPrerequisites) -> Option<String> {
+    if !prerequisites.available {
+        return Some(
+            prerequisites
+                .unavailable_reason
+                .clone()
+                .unwrap_or_else(|| "Posting setup is unavailable right now.".to_owned()),
+        );
+    }
+    None
+}
+
+pub fn chart_row(chart: &ChartOption) -> Row {
+    Row {
+        id: chart.id.clone(),
+        title: join_bits(&[&chart.name, &chart.base_currency]),
+        sub: "Chart".to_owned(),
+        amount: String::new(),
+    }
+}
+
+pub fn account_row(account: &AccountOption) -> Row {
+    Row {
+        id: account.id.clone(),
+        title: join_bits(&[&account.code, &account.name]),
+        sub: join_bits(&[&account.category, account.control_kind.as_deref().unwrap_or("")]),
+        amount: account.currency.clone().unwrap_or_default(),
+    }
+}
+
+pub fn period_row(period: &PeriodOption) -> Row {
+    Row {
+        id: period.id.clone(),
+        title: join_bits(&[&period.name, &period.state]),
+        sub: join_bits(&[&period.start_date, &period.end_date]),
+        amount: String::new(),
+    }
+}
+
+pub fn rate_row(rate: &RateOption) -> Row {
+    Row {
+        id: rate.id.clone(),
+        title: join_bits(&[&rate.currency, &rate.effective_date]),
+        sub: rate.currency_per_usd.clone(),
+        amount: String::new(),
+    }
+}
+
+pub fn disposal_row(disposal: &FinancialDisposal) -> Row {
+    Row {
+        id: disposal.id.clone(),
+        title: join_bits(&[&disposal.status, &disposal.entry_date]),
+        sub: String::new(),
+        amount: money(disposal.proceeds_minor, ""),
+    }
+}
+
+pub fn depreciation_row(depreciation: &FinancialDepreciation) -> Row {
+    Row {
+        id: depreciation.id.clone(),
+        title: join_bits(&[&depreciation.month, &depreciation.journal_id]),
+        sub: depreciation.entry_date.clone(),
+        amount: money(depreciation.amount_minor, ""),
+    }
+}
+
+pub fn financial_event_row(event: &FinancialEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: event.action.clone(),
+        sub: String::new(),
+        amount: format!("v{}", event.asset_version),
+    }
+}
+
+pub fn financial_link_row(link: &FinancialLink) -> Row {
+    Row {
+        id: link.id.clone(),
+        title: join_bits(&[&link.code, &link.name]),
+        sub: link.status.clone(),
+        amount: format!("v{}", link.version),
+    }
+}
+
+fn rows_view(title: &str, rows: Vec<Row>, empty: &str) -> Element {
+    rsx! {
+        h3 { class: "ast-h3", "{title}" }
+        if rows.is_empty() {
+            p { class: "ast-muted", "{empty}" }
+        }
+        div { class: "ast-rows",
+            for row in rows.clone() {
+                div { key: "{row.id}", class: "ast-row",
+                    span {
+                        span { class: "ast-row-title", "{row.title}" }
+                        span { class: "ast-row-sub", "{row.sub}" }
+                    }
+                    span { class: "ast-row-amount", "{row.amount}" }
+                }
+            }
+        }
+    }
+}
+
+fn prerequisites_view(prerequisites: &FinancialPrerequisites) -> Element {
+    if let Some(blocker) = prerequisites_blocker(prerequisites) {
+        return rsx! {
+            div { class: "ast-empty",
+                p { class: "ast-empty-title", "Posting setup unavailable" }
+                p { class: "ast-muted", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div {
+            {rows_view(
+                "Charts of accounts",
+                prerequisites.charts.iter().map(chart_row).collect(),
+                "No active chart is available.",
+            )}
+            {rows_view(
+                "Accounts",
+                prerequisites.accounts.iter().map(account_row).collect(),
+                "No active account is available.",
+            )}
+            {rows_view(
+                "Periods",
+                prerequisites.periods.iter().map(period_row).collect(),
+                "No period is available.",
+            )}
+            {rows_view(
+                "Exchange rates",
+                prerequisites.rates.iter().map(rate_row).collect(),
+                "No exchange rate is available.",
+            )}
+        }
+    }
+}
+
+fn financial_detail_view(view: &FinancialDetailView) -> Element {
+    let detail = &view.detail;
+    rsx! {
+        div {
+            dl { class: "ast-fields",
+                div { class: "ast-field", dt { "Asset number" } dd { "{detail.asset_number}" } }
+                div { class: "ast-field", dt { "Name" } dd { "{detail.name}" } }
+                div { class: "ast-field", dt { "Status" } dd { "{detail.status}" } }
+                div { class: "ast-field", dt { "Cost" } dd { "{money(detail.cost_minor, &detail.currency)}" } }
+                div { class: "ast-field", dt { "Book value" } dd { "{money(detail.book_value_minor, &detail.currency)}" } }
+                div { class: "ast-field", dt { "Residual" } dd { "{money(detail.residual_minor, &detail.currency)}" } }
+                div { class: "ast-field", dt { "Useful life" } dd { "{detail.useful_life_months} months" } }
+                div { class: "ast-field", dt { "In service" } dd { "{detail.in_service_date}" } }
+                div { class: "ast-field", dt { "Version" } dd { "{detail.version}" } }
+            }
+            for action in ["edit", "cancel", "recognize", "prepare-disposal"] {
+                if let Some(blocker) = financial_action_blocker(view, action) {
+                    p { key: "fin-block-{action}", class: "ast-muted", "{blocker}" }
+                }
+            }
+            {rows_view(
+                "Disposals",
+                view.disposals.iter().map(disposal_row).collect(),
+                "No disposals yet.",
+            )}
+            div { class: "ast-rows",
+                for disposal in view.disposals.clone() {
+                    if let Some(blocker) = disposal_blocker(&disposal, "post") {
+                        p { key: "disp-post-{disposal.id}", class: "ast-muted", "{blocker}" }
+                    }
+                    if let Some(blocker) = disposal_blocker(&disposal, "cancel") {
+                        p { key: "disp-cancel-{disposal.id}", class: "ast-muted", "{blocker}" }
+                    }
+                }
+            }
+            {rows_view(
+                "Depreciation history",
+                view.depreciations.iter().map(depreciation_row).collect(),
+                "No depreciation posted yet.",
+            )}
+            {rows_view(
+                "Physical register",
+                view.physical_links.iter().map(financial_link_row).collect(),
+                "No physical asset is linked in this workspace.",
+            )}
+            {rows_view(
+                "History",
+                view.events.iter().map(financial_event_row).collect(),
+                "No history yet.",
+            )}
+            {prerequisites_view(&view.prerequisites)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_financial().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_financial_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, create_blocker) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            financial_rows(page),
+            None,
+            financial_create_blocker(page),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ast-root",
+            style { "{CSS}" }
+            {head("Financial assets", &holding_slug)}
+            section { class: "ast-card", aria_label: "Financial assets",
+                h2 { class: "ast-h2", "Financial assets" }
+                if waiting {
+                    p { class: "ast-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() {
+                    if let Some(blocker) = &create_blocker {
+                        p { class: "ast-muted", "{blocker}" }
+                    }
+                    if rows.is_empty() && create_blocker.is_none() {
+                        div { class: "ast-empty",
+                            p { class: "ast-empty-title", "No financial assets yet" }
+                            p { class: "ast-muted", "Prepared financial assets will appear here as soon as they arrive." }
+                        }
+                    }
+                    div { class: "ast-rows",
+                        for row in rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "ast-row-title", "{row.title}" }
+                                    span { class: "ast-row-sub", "{row.sub}" }
+                                }
+                                span { class: "ast-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    match view((*got).as_ref()) {
+                        View::Ready(page) => rsx! { {prerequisites_view(&page.prerequisites)} },
+                        _ => rsx! {},
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "ast-card", aria_label: "Financial asset record",
+                    div { class: "ast-detail-head",
+                        h2 { class: "ast-h2", "Financial asset {id}" }
+                        button {
+                            class: "ast-btn ast-btn-ghost ast-clear",
+                            onclick: move |_| picked.set(None),
+                            "Clear"
+                        }
+                    }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            {financial_detail_view(detail)}
+                        },
+                        View::Ready(None) => not_found("Financial asset not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinancialRecord(
+    port: Arc<dyn AssetsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_financial_detail(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ast-root",
+            style { "{CSS}" }
+            {head("Financial asset", &holding_slug)}
+            section { class: "ast-card", aria_label: "Financial asset record",
+                h2 { class: "ast-h2", "Financial asset {id}" }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        {financial_detail_view(detail)}
+                    },
+                    View::Ready(None) => not_found("Financial asset not found"),
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -5312,6 +5720,7 @@ pub fn AssetsStandalone(port: Arc<dyn AssetsPort>, holding_slug: String) -> Elem
             { AssetList(port.clone(), holding_slug.clone()) }
             { WorkList(port.clone(), holding_slug.clone()) }
             { PlanList(port.clone(), holding_slug.clone()) }
+            { FinancialList(port.clone(), holding_slug.clone()) }
         }
     }
 }

@@ -8,7 +8,8 @@ use erpx_portal_product_ui::port::{
     PurchaseControls, QuickAccess, TicketItem, TicketProjection, TicketResponse,
 };
 use erpx_portal_product_ui::screens::{
-    action_done, error_line, evidence_attach, evidence_pending, find_ticket, name_ok, note_ok,
+    action_done, error_line, evidence_attach, evidence_pending, evidence_refresh_ids,
+    evidence_refresh_key, find_ticket, name_ok, note_ok,
     password_ok, quick_access_key, record_action_key, record_open, record_rows, retryable,
     signup_ok, thread_rows, ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows,
     verification_delivery_failed, withdraw_key, withdraw_ok,
@@ -970,6 +971,52 @@ fn evidence_gates_attach_only_bindable_draft_support_sets() {
     assert!(evidence_attach(&[withdrawn]).is_empty());
     assert!(evidence_attach(&[]).is_empty());
     assert!(!evidence_pending(&[]));
+}
+
+#[test]
+fn evidence_refresh_ids_only_pending_active_support_links() {
+    let scanning = sample_set("draft", Some("request_support"), 0, vec![sample_link("l2", Some("scanning"), "draft")]);
+    assert_eq!(evidence_refresh_ids(&[scanning]), vec!["l2".to_owned()]);
+
+    let ready = sample_set("draft", Some("request_support"), 1, vec![sample_link("l1", Some("available"), "draft")]);
+    assert!(evidence_refresh_ids(&[ready]).is_empty());
+
+    let no_source = sample_set("draft", Some("request_support"), 0, vec![sample_link("l7", None, "draft")]);
+    assert_eq!(evidence_refresh_ids(&[no_source]), vec!["l7".to_owned()]);
+
+    let withdrawn = sample_set("draft", Some("request_support"), 0, vec![sample_link("l6", Some("available"), "withdrawn")]);
+    assert!(evidence_refresh_ids(&[withdrawn]).is_empty());
+
+    let expired = sample_set("draft", Some("request_support"), 0, vec![sample_link("l8", Some("scanning"), "expired")]);
+    assert!(evidence_refresh_ids(&[expired]).is_empty());
+
+    let bound = sample_set("bound", Some("request_support"), 0, vec![sample_link("l3", Some("scanning"), "draft")]);
+    assert!(evidence_refresh_ids(&[bound]).is_empty());
+
+    let other_ref = sample_set("draft", None, 0, vec![sample_link("l4", Some("scanning"), "draft")]);
+    assert!(evidence_refresh_ids(&[other_ref]).is_empty());
+
+    let first = sample_set("draft", Some("request_support"), 0, vec![sample_link("la", Some("scanning"), "draft"), sample_link("lb", Some("available"), "draft")]);
+    let second = sample_set("draft", Some("request_support"), 0, vec![sample_link("la", Some("scanning"), "draft"), sample_link("lc", None, "draft")]);
+    assert_eq!(
+        evidence_refresh_ids(&[first, second]),
+        vec!["la".to_owned(), "lc".to_owned()]
+    );
+    assert!(evidence_refresh_ids(&[]).is_empty());
+}
+
+#[test]
+fn evidence_refresh_key_is_deterministic_per_snapshot() {
+    let ids = vec!["la".to_owned(), "lc".to_owned()];
+    let key = evidence_refresh_key("binding-1", 3, &ids);
+    assert_eq!(key, evidence_refresh_key("binding-1", 3, &ids));
+    assert_ne!(key, evidence_refresh_key("binding-2", 3, &ids));
+    assert_ne!(key, evidence_refresh_key("binding-1", 4, &ids));
+    assert_ne!(key, evidence_refresh_key("binding-1", 3, &["la"]));
+    assert_ne!(
+        evidence_refresh_key("binding-1", 3, &["la"]),
+        evidence_refresh_key("binding-1", 3, &["lb"])
+    );
 }
 
 #[test]

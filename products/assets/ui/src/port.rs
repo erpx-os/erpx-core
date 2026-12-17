@@ -434,6 +434,175 @@ pub struct PlanOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialAsset {
+    pub id: String,
+    pub asset_number: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub currency: String,
+    pub cost_minor: i64,
+    pub book_value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDetail {
+    pub id: String,
+    pub asset_number: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub currency: String,
+    pub cost_minor: i64,
+    pub book_value_minor: i64,
+    pub chart_id: String,
+    pub account_id: String,
+    pub depreciation_account_id: Option<String>,
+    pub depreciation_expense_account_id: Option<String>,
+    pub residual_minor: i64,
+    pub useful_life_months: i64,
+    pub in_service_date: String,
+    pub accumulated_depreciation_minor: i64,
+    pub activation_journal_id: Option<String>,
+    pub can_edit: bool,
+    pub can_cancel: bool,
+    pub can_recognize: bool,
+    pub can_prepare_disposal: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDisposal {
+    pub id: String,
+    pub asset_id: String,
+    pub status: String,
+    pub version: i64,
+    pub asset_version: i64,
+    pub entry_date: String,
+    pub proceeds_minor: i64,
+    pub journal_id: Option<String>,
+    pub can_post: bool,
+    pub can_cancel: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialEvent {
+    pub id: String,
+    pub action: String,
+    pub asset_version: i64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDepreciation {
+    pub id: String,
+    pub month: String,
+    pub entry_date: String,
+    pub amount_minor: i64,
+    pub journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialLink {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartOption {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountOption {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: Option<String>,
+    pub control_kind: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeriodOption {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateOption {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionOption {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DimensionValueOption {
+    pub dimension_id: String,
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPrerequisites {
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub charts: Vec<ChartOption>,
+    pub accounts: Vec<AccountOption>,
+    pub periods: Vec<PeriodOption>,
+    pub rates: Vec<RateOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialPage {
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+    pub can_create: bool,
+    pub can_read_physical_register: bool,
+    pub can_register_physical: bool,
+    pub items: Vec<FinancialAsset>,
+    pub accounts: Vec<AccountOption>,
+    pub periods: Vec<PeriodOption>,
+    pub dimensions: Vec<DimensionOption>,
+    pub dimension_values: Vec<DimensionValueOption>,
+    pub prerequisites: FinancialPrerequisites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDetailView {
+    pub detail: FinancialDetail,
+    pub disposals: Vec<FinancialDisposal>,
+    pub events: Vec<FinancialEvent>,
+    pub depreciations: Vec<FinancialDepreciation>,
+    pub physical_links: Vec<FinancialLink>,
+    pub prerequisites: FinancialPrerequisites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssetsError {
     Unauthorized,
     Forbidden,
@@ -745,6 +914,25 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Cancelling preventive plans is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_financial<'a>(&'a self) -> Fut<'a, FinancialPage> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Financial assets are unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_financial_detail<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<FinancialDetailView>> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Financial asset detail is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -1669,6 +1857,303 @@ fn occurrence_of(row: &Value) -> Result<Occurrence, AssetsError> {
         due_at: req_minor(row, "due_at", "occurrence")?,
         status: req_text(row, "status", "occurrence")?,
         work_version,
+    })
+}
+
+fn bool_of(row: &Value, key: &str, kind: &str) -> Result<bool, AssetsError> {
+    row.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn opt_reason(row: &Value, key: &str, kind: &str) -> Result<Option<String>, AssetsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn opt_field(row: &Value, key: &str, kind: &str) -> Result<Option<String>, AssetsError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn fin_rows<'a>(data: &'a Value, key: &str, kind: &str) -> Result<&'a Vec<Value>, AssetsError> {
+    data.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| AssetsError::Unavailable(format!("missing {kind} list")))
+}
+
+fn financial_asset_of(row: &Value) -> Result<FinancialAsset, AssetsError> {
+    let id = req_text(row, "id", "financial asset")?;
+    let version = req_minor(row, "version", "financial asset")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("financial asset"));
+    }
+    Ok(FinancialAsset {
+        id,
+        asset_number: req_text(row, "assetNumber", "financial asset")?,
+        name: opt_text(row, "name", "financial asset")?,
+        status: req_text(row, "status", "financial asset")?,
+        version,
+        currency: req_text(row, "currency", "financial asset")?,
+        cost_minor: req_minor(row, "costMinor", "financial asset")?,
+        book_value_minor: req_minor(row, "bookValueMinor", "financial asset")?,
+    })
+}
+
+fn financial_detail_of(row: &Value) -> Result<FinancialDetail, AssetsError> {
+    let id = req_text(row, "id", "financial asset")?;
+    let version = req_minor(row, "version", "financial asset")?;
+    if id.is_empty() || version < 1 {
+        return Err(malformed("financial asset"));
+    }
+    Ok(FinancialDetail {
+        id,
+        asset_number: req_text(row, "assetNumber", "financial asset")?,
+        name: opt_text(row, "name", "financial asset")?,
+        status: req_text(row, "status", "financial asset")?,
+        version,
+        currency: req_text(row, "currency", "financial asset")?,
+        cost_minor: req_minor(row, "costMinor", "financial asset")?,
+        book_value_minor: req_minor(row, "bookValueMinor", "financial asset")?,
+        chart_id: req_text(row, "chartId", "financial asset")?,
+        account_id: req_text(row, "accountId", "financial asset")?,
+        depreciation_account_id: opt_field(row, "depreciationAccountId", "financial asset")?,
+        depreciation_expense_account_id: opt_field(
+            row,
+            "depreciationExpenseAccountId",
+            "financial asset",
+        )?,
+        residual_minor: req_minor(row, "residualMinor", "financial asset")?,
+        useful_life_months: req_minor(row, "usefulLifeMonths", "financial asset")?,
+        in_service_date: req_text(row, "inServiceDate", "financial asset")?,
+        accumulated_depreciation_minor: req_minor(
+            row,
+            "accumulatedDepreciationMinor",
+            "financial asset",
+        )?,
+        activation_journal_id: opt_field(row, "activationJournalId", "financial asset")?,
+        can_edit: bool_of(row, "canEdit", "financial asset")?,
+        can_cancel: bool_of(row, "canCancel", "financial asset")?,
+        can_recognize: bool_of(row, "canRecognize", "financial asset")?,
+        can_prepare_disposal: bool_of(row, "canPrepareDisposal", "financial asset")?,
+    })
+}
+
+fn disposal_of(row: &Value) -> Result<FinancialDisposal, AssetsError> {
+    let id = req_text(row, "id", "disposal")?;
+    if id.is_empty() {
+        return Err(malformed("disposal"));
+    }
+    Ok(FinancialDisposal {
+        id,
+        asset_id: req_text(row, "assetId", "disposal")?,
+        status: req_text(row, "status", "disposal")?,
+        version: req_minor(row, "version", "disposal")?,
+        asset_version: req_minor(row, "assetVersion", "disposal")?,
+        entry_date: req_text(row, "entryDate", "disposal")?,
+        proceeds_minor: req_minor(row, "proceedsMinor", "disposal")?,
+        journal_id: opt_field(row, "journalId", "disposal")?,
+        can_post: bool_of(row, "canPost", "disposal")?,
+        can_cancel: bool_of(row, "canCancel", "disposal")?,
+    })
+}
+
+fn financial_event_of(row: &Value) -> Result<FinancialEvent, AssetsError> {
+    Ok(FinancialEvent {
+        id: req_text(row, "id", "financial event")?,
+        action: req_text(row, "action", "financial event")?,
+        asset_version: req_minor(row, "assetVersion", "financial event")?,
+        created_at: req_minor(row, "createdAt", "financial event")?,
+    })
+}
+
+fn depreciation_of(row: &Value) -> Result<FinancialDepreciation, AssetsError> {
+    Ok(FinancialDepreciation {
+        id: req_text(row, "id", "depreciation")?,
+        month: req_text(row, "month", "depreciation")?,
+        entry_date: req_text(row, "entryDate", "depreciation")?,
+        amount_minor: req_minor(row, "amountMinor", "depreciation")?,
+        journal_id: req_text(row, "journalId", "depreciation")?,
+    })
+}
+
+fn financial_link_of(row: &Value) -> Result<FinancialLink, AssetsError> {
+    Ok(FinancialLink {
+        id: req_text(row, "id", "physical link")?,
+        code: req_text(row, "code", "physical link")?,
+        name: opt_text(row, "name", "physical link")?,
+        status: req_text(row, "status", "physical link")?,
+        version: req_minor(row, "version", "physical link")?,
+    })
+}
+
+fn chart_of(row: &Value) -> Result<ChartOption, AssetsError> {
+    Ok(ChartOption {
+        id: req_text(row, "id", "chart")?,
+        name: req_text(row, "name", "chart")?,
+        base_currency: req_text(row, "baseCurrency", "chart")?,
+    })
+}
+
+fn account_of(row: &Value) -> Result<AccountOption, AssetsError> {
+    Ok(AccountOption {
+        id: req_text(row, "id", "account")?,
+        chart_id: req_text(row, "chartId", "account")?,
+        code: req_text(row, "code", "account")?,
+        name: opt_text(row, "name", "account")?,
+        category: req_text(row, "category", "account")?,
+        currency: opt_field(row, "currency", "account")?,
+        control_kind: opt_field(row, "controlKind", "account")?,
+        status: opt_field(row, "status", "account")?,
+    })
+}
+
+fn period_of(row: &Value, with_version: bool) -> Result<PeriodOption, AssetsError> {
+    Ok(PeriodOption {
+        id: req_text(row, "id", "period")?,
+        name: req_text(row, "name", "period")?,
+        start_date: req_text(row, "startDate", "period")?,
+        end_date: req_text(row, "endDate", "period")?,
+        state: req_text(row, "state", "period")?,
+        version: if with_version {
+            Some(req_minor(row, "version", "period")?)
+        } else {
+            None
+        },
+    })
+}
+
+fn rate_of(row: &Value) -> Result<RateOption, AssetsError> {
+    Ok(RateOption {
+        id: req_text(row, "id", "rate")?,
+        currency: req_text(row, "currency", "rate")?,
+        effective_date: req_text(row, "effectiveDate", "rate")?,
+        currency_per_usd: req_text(row, "currencyPerUsd", "rate")?,
+        confirmed_at: req_minor(row, "confirmedAt", "rate")?,
+    })
+}
+
+fn dimension_of(row: &Value) -> Result<DimensionOption, AssetsError> {
+    Ok(DimensionOption {
+        id: req_text(row, "id", "dimension")?,
+        code: req_text(row, "code", "dimension")?,
+        name: req_text(row, "name", "dimension")?,
+        required: bool_of(row, "required", "dimension")?,
+    })
+}
+
+fn dimension_value_of(row: &Value) -> Result<DimensionValueOption, AssetsError> {
+    Ok(DimensionValueOption {
+        dimension_id: req_text(row, "dimensionId", "dimension value")?,
+        code: req_text(row, "code", "dimension value")?,
+        name: req_text(row, "name", "dimension value")?,
+    })
+}
+
+fn prerequisites_of(data: &Value) -> Result<FinancialPrerequisites, AssetsError> {
+    Ok(FinancialPrerequisites {
+        available: bool_of(data, "available", "prerequisites")?,
+        unavailable_reason: opt_reason(data, "unavailableReason", "prerequisites")?,
+        can_create_chart: bool_of(data, "canCreateChart", "prerequisites")?,
+        can_create_account: bool_of(data, "canCreateAccount", "prerequisites")?,
+        can_create_period: bool_of(data, "canCreatePeriod", "prerequisites")?,
+        can_confirm_rate: bool_of(data, "canConfirmRate", "prerequisites")?,
+        charts: fin_rows(data, "charts", "chart")?
+            .iter()
+            .map(chart_of)
+            .collect::<Result<Vec<ChartOption>, AssetsError>>()?,
+        accounts: fin_rows(data, "accounts", "account")?
+            .iter()
+            .map(account_of)
+            .collect::<Result<Vec<AccountOption>, AssetsError>>()?,
+        periods: fin_rows(data, "periods", "period")?
+            .iter()
+            .map(|row| period_of(row, true))
+            .collect::<Result<Vec<PeriodOption>, AssetsError>>()?,
+        rates: fin_rows(data, "rates", "rate")?
+            .iter()
+            .map(rate_of)
+            .collect::<Result<Vec<RateOption>, AssetsError>>()?,
+    })
+}
+
+fn financial_page_of(
+    workspace: &Value,
+    prerequisites: &Value,
+) -> Result<FinancialPage, AssetsError> {
+    Ok(FinancialPage {
+        available: bool_of(workspace, "available", "financial workspace")?,
+        unavailable_reason: opt_reason(
+            workspace,
+            "unavailableReason",
+            "financial workspace",
+        )?,
+        can_create: bool_of(workspace, "canCreate", "financial workspace")?,
+        can_read_physical_register: bool_of(
+            workspace,
+            "canReadPhysicalRegister",
+            "financial workspace",
+        )?,
+        can_register_physical: bool_of(
+            workspace,
+            "canRegisterPhysical",
+            "financial workspace",
+        )?,
+        items: fin_rows(workspace, "assets", "financial asset")?
+            .iter()
+            .map(financial_asset_of)
+            .collect::<Result<Vec<FinancialAsset>, AssetsError>>()?,
+        accounts: fin_rows(workspace, "accounts", "account")?
+            .iter()
+            .map(account_of)
+            .collect::<Result<Vec<AccountOption>, AssetsError>>()?,
+        periods: fin_rows(workspace, "periods", "period")?
+            .iter()
+            .map(|row| period_of(row, false))
+            .collect::<Result<Vec<PeriodOption>, AssetsError>>()?,
+        dimensions: fin_rows(workspace, "dimensions", "dimension")?
+            .iter()
+            .map(dimension_of)
+            .collect::<Result<Vec<DimensionOption>, AssetsError>>()?,
+        dimension_values: fin_rows(workspace, "dimensionValues", "dimension value")?
+            .iter()
+            .map(dimension_value_of)
+            .collect::<Result<Vec<DimensionValueOption>, AssetsError>>()?,
+        prerequisites: prerequisites_of(prerequisites)?,
+    })
+}
+
+fn financial_detail_view_of(
+    workspace: &Value,
+    prerequisites: &Value,
+) -> Result<FinancialDetailView, AssetsError> {
+    let detail = row_of(workspace, "detail", "financial detail")?;
+    let asset = financial_detail_of(row_of(detail, "asset", "financial detail")?)?;
+    Ok(FinancialDetailView {
+        detail: asset,
+        disposals: fin_rows(detail, "disposals", "disposal")?
+            .iter()
+            .map(disposal_of)
+            .collect::<Result<Vec<FinancialDisposal>, AssetsError>>()?,
+        events: fin_rows(detail, "events", "financial event")?
+            .iter()
+            .map(financial_event_of)
+            .collect::<Result<Vec<FinancialEvent>, AssetsError>>()?,
+        depreciations: fin_rows(detail, "depreciations", "depreciation")?
+            .iter()
+            .map(depreciation_of)
+            .collect::<Result<Vec<FinancialDepreciation>, AssetsError>>()?,
+        physical_links: fin_rows(detail, "physicalLinks", "physical link")?
+            .iter()
+            .map(financial_link_of)
+            .collect::<Result<Vec<FinancialLink>, AssetsError>>()?,
+        prerequisites: prerequisites_of(prerequisites)?,
     })
 }
 
@@ -2654,5 +3139,42 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         request: &'a PlanChangeRequest,
     ) -> Fut<'a, PlanOutcome> {
         Box::pin(async move { self.plan_action_post(id, "cancel", "cancelled", request) })
+    }
+
+    fn list_financial<'a>(&'a self) -> Fut<'a, FinancialPage> {
+        Box::pin(async move {
+            let reply = self.get("/assets/financial-assets")?;
+            let data = data_of(&reply.body)?;
+            let workspace = row_of(&data, "workspace", "financial workspace")?;
+            let prerequisites = row_of(&data, "prerequisites", "prerequisites")?;
+            financial_page_of(workspace, prerequisites)
+        })
+    }
+
+    fn get_financial_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<FinancialDetailView>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(AssetsError::Invalid(
+                    "financial asset id is required".into(),
+                ));
+            }
+            let suffix = format!("/assets/financial-assets/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["ASSET_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let workspace = row_of(&data, "workspace", "financial workspace")?;
+            let prerequisites = row_of(&data, "prerequisites", "prerequisites")?;
+            let view = financial_detail_view_of(workspace, prerequisites)?;
+            if view.detail.id != id {
+                return Err(AssetsError::Unavailable(
+                    "financial asset id mismatch".into(),
+                ));
+            }
+            Ok(Some(view))
+        })
     }
 }

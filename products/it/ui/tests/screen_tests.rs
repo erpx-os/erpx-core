@@ -1005,3 +1005,176 @@ fn http_it_port_revoke_executive_share_denied_is_unauthorized() {
     .expect_err("denied must fail");
     assert_eq!(err, ItError::Unauthorized);
 }
+
+fn agent_assign() -> erpx_it_product_ui::port::AgentAssign {
+    erpx_it_product_ui::port::AgentAssign {
+        id: "aga-1".to_owned(),
+        agent_version_id: "av-1".to_owned(),
+        version_number: 2,
+        agent_name: "Support agent".to_owned(),
+        pool_id: "pool-1".to_owned(),
+        user_id: "u-1".to_owned(),
+        scope_path: "/work".to_owned(),
+        status: "active".to_owned(),
+        effective_status: "active".to_owned(),
+        version: 3,
+        created_at: 100,
+        updated_at: 200,
+    }
+}
+
+fn agent_revoke_port(rec: PostRec) -> HttpItPort<PostRec> {
+    HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    )
+    .with_context(ctx())
+}
+
+#[test]
+fn http_revoke_agent_assignment_sends_assignment_revoke() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"aga-1","status":"revoked","version":4},"context":{}}"#,
+    );
+    let port = agent_revoke_port(rec.clone());
+    let key = agent_revoke_key(&assign, "No longer needed");
+    run(port.revoke_agent_assignment(&assign, "No longer needed", &key)).expect("revoke");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let body: serde_json::Value = serde_json::from_str(&calls[0].3).expect("body");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "id": "aga-1",
+            "entity": "assignment",
+            "action": "revoke",
+            "expectedVersion": 3,
+            "reason": "No longer needed",
+        })
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+}
+
+#[test]
+fn http_revoke_agent_assignment_receipt_mismatch_is_uncertain() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"aga-1","status":"revoked","version":9},"context":{}}"#,
+    );
+    let port = agent_revoke_port(rec);
+    let key = agent_revoke_key(&assign, "No longer needed");
+    let err = run(port.revoke_agent_assignment(&assign, "No longer needed", &key))
+        .expect_err("mismatched receipt must fail");
+    assert!(matches!(err, ItError::Uncertain(_)));
+}
+
+#[test]
+fn http_revoke_agent_assignment_transport_failure_is_uncertain() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let key = agent_revoke_key(&assign, "No longer needed");
+    let err = run(port.revoke_agent_assignment(&assign, "No longer needed", &key))
+        .expect_err("transport failure must fail");
+    assert!(matches!(err, ItError::Uncertain(_)));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_revoke_agent_assignment_denied_is_unauthorized() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"ai.manage required"}}"#,
+    );
+    let port = agent_revoke_port(rec);
+    let key = agent_revoke_key(&assign, "No longer needed");
+    let err = run(port.revoke_agent_assignment(&assign, "No longer needed", &key))
+        .expect_err("denied must fail");
+    assert_eq!(err, ItError::Unauthorized);
+}
+
+#[test]
+fn http_revoke_agent_assignment_stale_version_is_conflict() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"Record changed"}}"#,
+    );
+    let port = agent_revoke_port(rec);
+    let key = agent_revoke_key(&assign, "No longer needed");
+    let err = run(port.revoke_agent_assignment(&assign, "No longer needed", &key))
+        .expect_err("stale version must fail");
+    assert_eq!(err, ItError::Conflict("Record changed".to_owned()));
+}
+
+#[test]
+fn http_revoke_agent_assignment_invalid_inputs_never_send() {
+    use erpx_it_product_ui::port::agent_revoke_key;
+    let assign = agent_assign();
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"aga-1","status":"revoked","version":4},"context":{}}"#,
+    );
+    let port = agent_revoke_port(rec.clone());
+    let key = agent_revoke_key(&assign, "No longer needed");
+    let short_reason =
+        run(port.revoke_agent_assignment(&assign, "ab", &key)).expect_err("short reason");
+    assert!(matches!(short_reason, ItError::Invalid(_)));
+    let bad_key =
+        run(port.revoke_agent_assignment(&assign, "No longer needed", "short"))
+            .expect_err("bad key");
+    assert!(matches!(bad_key, ItError::Invalid(_)));
+    let mut stale = agent_assign();
+    stale.version = 0;
+    let bad_version = run(port.revoke_agent_assignment(
+        &stale,
+        "No longer needed",
+        &agent_revoke_key(&stale, "No longer needed"),
+    ))
+    .expect_err("bad version");
+    assert!(matches!(bad_version, ItError::Invalid(_)));
+    let mut blank = agent_assign();
+    blank.id = String::new();
+    let blank_id = run(port.revoke_agent_assignment(
+        &blank,
+        "No longer needed",
+        &agent_revoke_key(&blank, "No longer needed"),
+    ))
+    .expect_err("blank id");
+    assert!(matches!(blank_id, ItError::Invalid(_)));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_agent_revoke_uses_default_unavailable_path() {
+    let mock = Mock::sample();
+    let assign = agent_assign();
+    let err = run(mock.revoke_agent_assignment(&assign, "No longer needed", "valid-key-123"))
+        .expect_err("default path must fail");
+    assert_eq!(
+        err,
+        ItError::Invalid("agents are not available on this access path".to_owned())
+    );
+}

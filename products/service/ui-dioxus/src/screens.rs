@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use crate::port::{
     DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
-    Job, JobDetail, JobPage, OpenContext, Person, ServiceError, ServicePort,
+    Job, JobDetail, JobPage, OpenContext, Person, Reservation, ServiceError, ServicePort, Support,
+    SupportDetail,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -101,6 +102,18 @@ pub fn job_rows(page: &JobPage) -> Vec<Row> {
 
 pub fn exception_rows(page: &ExceptionPage) -> Vec<Row> {
     page.items.iter().map(exception_row).collect()
+}
+
+pub fn support_title(support: &Support) -> String {
+    support.title.trim().to_owned()
+}
+
+pub fn support_managed_text(managed: bool) -> &'static str {
+    if managed {
+        "This case is managed in Field Service. Continue its service order to change its state."
+    } else {
+        "Support case readback. Continue in the Support workspace to manage this case."
+    }
 }
 
 pub fn actions_for(job: &Job) -> Vec<DispatchAction> {
@@ -261,6 +274,136 @@ pub fn billing_release_draft_ok(reason: &str) -> bool {
 
 pub fn billing_release_open(job: &Job) -> bool {
     job.status == "completed"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpareChoice {
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub label: String,
+    pub unit: String,
+    pub available_milli: i64,
+}
+
+pub fn spare_choices(stock: &[Value]) -> Vec<SpareChoice> {
+    let mut out = Vec::new();
+    for row in stock {
+        let Some(warehouse_id) = row.get("warehouse_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(product_id) = row.get("product_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(sku) = row.get("sku").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(product_name) = row.get("product_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(warehouse_name) = row.get("warehouse_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(unit) = row.get("unit").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(available_milli) = row.get("available_milli").and_then(Value::as_i64) else {
+            continue;
+        };
+        if warehouse_id.trim().is_empty()
+            || product_id.trim().is_empty()
+            || available_milli < 1
+        {
+            continue;
+        }
+        let label = join_bits(&[product_name, sku, warehouse_name]);
+        out.push(SpareChoice {
+            warehouse_id: warehouse_id.to_owned(),
+            product_id: product_id.to_owned(),
+            label,
+            unit: unit.to_owned(),
+            available_milli,
+        });
+    }
+    out
+}
+
+pub fn quantity_milli_of(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 3
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole_value: i64 = whole.parse().ok()?;
+    let mut scale = 100_i64;
+    let mut fraction_value = 0_i64;
+    for byte in fraction.bytes() {
+        fraction_value += i64::from(byte - b'0') * scale;
+        scale /= 10;
+    }
+    let milli = whole_value.checked_mul(1000)?.checked_add(fraction_value)?;
+    if milli < 1 || milli > 9_007_199_254_740_991 {
+        return None;
+    }
+    Some(milli)
+}
+
+pub fn milli_label(milli: i64) -> String {
+    if milli < 0 {
+        return "0".to_owned();
+    }
+    let whole = milli / 1000;
+    let fraction = milli % 1000;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let mut text = format!("{whole}.{fraction:03}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    text
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub expires_at: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn reserve_draft_ok(
+    choice: Option<&SpareChoice>,
+    quantity: &str,
+    expires: &str,
+    reason: &str,
+) -> bool {
+    let Some(choice) = choice else {
+        return false;
+    };
+    let Some(milli) = quantity_milli_of(quantity) else {
+        return false;
+    };
+    milli <= choice.available_milli
+        && epoch_at(expires).is_some_and(|at| at >= 1)
+        && (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn reserve_open(job: &Job, can_use_parts: bool) -> bool {
+    can_use_parts && job.can_work && matches!(job.status.as_str(), "open" | "scheduled")
 }
 
 fn intent_key() -> Option<String> {
@@ -1291,6 +1434,189 @@ fn billing_release_view(
     }
 }
 
+pub struct ReserveHandlers {
+    pub spare: Callback<String>,
+    pub quantity: Callback<String>,
+    pub expires: Callback<String>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reserve_view(
+    job: &Job,
+    can_use_parts: bool,
+    choices: &[SpareChoice],
+    spare_pick: &str,
+    quantity: &str,
+    expires: &str,
+    reason: &str,
+    roster: View<DispatchRoster>,
+    saving: bool,
+    saved: Option<&Reservation>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: ReserveHandlers,
+) -> Element {
+    let picked = spare_choice_of(choices, spare_pick).or_else(|| choices.first());
+    let ready_ok = reserve_draft_ok(picked, quantity, expires, reason);
+    rsx! {
+        section { class: "svc-card", aria_label: "Reserve spare parts",
+            h2 { class: "svc-h2", "Reserve spare parts" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "Reservation {done.id} · {milli_label(done.quantity_milli)} reserved. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so parts cannot be reserved here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_none() && !can_use_parts {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot use spare parts, so parts cannot be reserved here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so parts cannot be reserved here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "Spare parts have been reserved. Refresh to reload parts, history and billing." } }
+                    } else if !matches!(job.status.as_str(), "open" | "scheduled") {
+                        rsx! { p { class: "svc-muted", "Parts can be reserved while this job is open or scheduled." } }
+                    } else if choices.is_empty() {
+                        rsx! { p { class: "svc-muted", "No available spare stock. Receive the required parts before reserving them." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-spare", "Spare and warehouse" }
+                                    select {
+                                        id: "svc-spare",
+                                        class: "svc-input",
+                                        value: "{spare_pick}",
+                                        disabled: saving,
+                                        onchange: move |event| h.spare.call(event.value()),
+                                        option { value: "", "Choose spare" }
+                                        for choice in choices.iter() {
+                                            option {
+                                                key: "{choice.warehouse_id}:{choice.product_id}",
+                                                value: "{choice.warehouse_id}:{choice.product_id}",
+                                                "{choice.label} · {milli_label(choice.available_milli)} {choice.unit}"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-quantity", if let Some(choice) = picked { "Quantity {choice.unit}" } else { "Quantity" } }
+                                    input {
+                                        id: "svc-quantity",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        inputmode: "decimal",
+                                        placeholder: if let Some(choice) = picked { "Up to {milli_label(choice.available_milli)} {choice.unit}" } else { "Quantity" },
+                                        value: "{quantity}",
+                                        disabled: saving,
+                                        oninput: move |event| h.quantity.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-expires", "Reservation expires (UTC)" }
+                                    input {
+                                        id: "svc-expires",
+                                        class: "svc-input",
+                                        r#type: "datetime-local",
+                                        value: "{expires}",
+                                        disabled: saving,
+                                        oninput: move |event| h.expires.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-reserve-reason", "Reason" }
+                                    input {
+                                        id: "svc-reserve-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is this part being reserved?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Reserve parts" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+fn spare_pick_of(choices: &[SpareChoice], held: &str) -> String {
+    if choices
+        .iter()
+        .any(|choice| format!("{}:{}", choice.warehouse_id, choice.product_id) == held)
+    {
+        return held.to_owned();
+    }
+    choices
+        .first()
+        .map(|choice| format!("{}:{}", choice.warehouse_id, choice.product_id))
+        .unwrap_or_default()
+}
+
+fn spare_choice_of<'a>(choices: &'a [SpareChoice], pick: &str) -> Option<&'a SpareChoice> {
+    choices
+        .iter()
+        .find(|choice| format!("{}:{}", choice.warehouse_id, choice.product_id) == pick)
+}
+
 pub struct OpenHandlers {
     pub policy: Callback<String>,
     pub owner: Callback<String>,
@@ -1455,6 +1781,27 @@ fn source_line(source: &Value, key: &str) -> String {
     match scalar_of(source.get(key)) {
         Some(text) if !text.is_empty() => text,
         _ => "\u{2014}".to_owned(),
+    }
+}
+
+fn support_detail(detail: &SupportDetail) -> Element {
+    let case = &detail.support;
+    rsx! {
+        div {
+            dl { class: "svc-fields",
+                div { class: "svc-field", dt { "Title" } dd { "{support_title(case)}" } }
+                div { class: "svc-field", dt { "Status" } dd { "{case.status}" } }
+                div { class: "svc-field", dt { "Version" } dd { "{case.version}" } }
+                div { class: "svc-field", dt { "Source" } dd { "{case.source_kind}" } }
+            }
+            p {
+                class: "svc-muted",
+                style: "white-space:pre-wrap;overflow-wrap:anywhere",
+                "{case.issue}"
+            }
+            p { class: "svc-notice", "{support_managed_text(detail.managed_in_field_service)}" }
+            {section("History", &detail.history, "No history recorded yet.")}
+        }
     }
 }
 
@@ -1820,6 +2167,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut billing_reason = use_signal(String::new);
     let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
     let mut billing_key_error = use_signal(|| None::<String>);
+    let mut spare_pick = use_signal(String::new);
+    let mut quantity_text = use_signal(String::new);
+    let mut expires_text = use_signal(String::new);
+    let mut reserve_reason = use_signal(String::new);
+    let mut reserve_draft = use_signal(|| None::<ReserveDraft>);
+    let mut reserve_key_error = use_signal(|| None::<String>);
     let fifth = port.clone();
     let complete = use_resource(move || {
         let p = fifth.clone();
@@ -1883,6 +2236,29 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             match current {
                 Some(want) => p
                     .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let eleventh = port.clone();
+    let reserve = use_resource(move || {
+        let p = eleventh.clone();
+        async move {
+            let current = reserve_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .reserve_part(
+                        &want.id,
+                        want.expected_version,
+                        &want.warehouse_id,
+                        &want.product_id,
+                        want.quantity_milli,
+                        want.expires_at,
+                        &want.reason,
+                        &want.key,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -1974,6 +2350,19 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let got_reserve = reserve.read();
+    let saved_reserve = match view((*got_reserve).as_ref()) {
+        View::Ready(Some(reservation)) => Some(reservation.clone()),
+        _ => None,
+    };
+    let reserve_error = match view((*got_reserve).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let (can_use_parts_now, spare_choices_now) = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => (detail.can_use_parts, spare_choices(&detail.stock)),
+        _ => (false, Vec::new()),
+    };
     let shown_job = saved_billing
         .clone()
         .or_else(|| saved_resume.clone())
@@ -1987,6 +2376,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
+    let saving_reserve = reserve_draft.read().is_some() && (*got_reserve).is_none();
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
     let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
@@ -1994,11 +2384,20 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let show_billing_release =
         shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
+    let show_reserve = shown_job
+        .as_ref()
+        .is_some_and(|job| reserve_open(job, can_use_parts_now))
+        || saved_reserve.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let billing_key_error_now = billing_key_error.read().clone();
+    let reserve_key_error_now = reserve_key_error.read().clone();
+    let spare_now = spare_pick_of(&spare_choices_now, &spare_pick.read().clone());
+    let quantity_now = quantity_text.read().clone();
+    let expires_now = expires_text.read().clone();
+    let reserve_reason_now = reserve_reason.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
@@ -2090,6 +2489,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         billing_reason.set(String::new());
         billing_draft.set(None);
         billing_key_error.set(None);
+        spare_pick.set(String::new());
+        quantity_text.set(String::new());
+        expires_text.set(String::new());
+        reserve_reason.set(String::new());
+        reserve_draft.set(None);
+        reserve_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -2319,6 +2724,71 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             billing_key_error.set(None);
         }),
     };
+    let retry_reserve = Callback::new(move |_: ()| {
+        let mut r = reserve;
+        r.restart();
+    });
+    let reserve_handlers = ReserveHandlers {
+        spare: Callback::new(move |value: String| spare_pick.set(value)),
+        quantity: Callback::new(move |value: String| quantity_text.set(value)),
+        expires: Callback::new(move |value: String| expires_text.set(value)),
+        reason: Callback::new(move |value: String| reserve_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let choices_for_submit = spare_choices_now.clone();
+            let spare_for_submit = spare_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !reserve_open(&job, can_use_parts_now) {
+                    return;
+                }
+                let quantity = quantity_text.read().clone();
+                let expires = expires_text.read().clone();
+                let text = reserve_reason.read().clone();
+                let choice = spare_choice_of(&choices_for_submit, &spare_for_submit)
+                    .cloned()
+                    .or_else(|| choices_for_submit.first().cloned());
+                if !reserve_draft_ok(choice.as_ref(), &quantity, &expires, &text) {
+                    return;
+                }
+                let Some(choice) = choice else {
+                    return;
+                };
+                let Some(milli) = quantity_milli_of(&quantity) else {
+                    return;
+                };
+                let Some(at) = epoch_at(&expires) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    reserve_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                reserve_key_error.set(None);
+                reserve_draft.set(Some(ReserveDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    warehouse_id: choice.warehouse_id.clone(),
+                    product_id: choice.product_id.clone(),
+                    quantity_milli: milli,
+                    expires_at: at,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_reserve,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            reserve_draft.set(None);
+            reserve_key_error.set(None);
+        }),
+    };
     let clear_filters = Callback::new(move |_: ()| {
         queue_pick.set("all".to_owned());
         query.set(String::new());
@@ -2413,6 +2883,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 billing_reason.set(String::new());
                                 billing_draft.set(None);
                                 billing_key_error.set(None);
+                                spare_pick.set(String::new());
+                                quantity_text.set(String::new());
+                                expires_text.set(String::new());
+                                reserve_reason.set(String::new());
+                                reserve_draft.set(None);
+                                reserve_key_error.set(None);
                             },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
@@ -2453,6 +2929,11 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 if show_billing_release {
                                     if let Some(shown) = &shown_job {
                                         {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
+                                    }
+                                }
+                                if show_reserve {
+                                    if let Some(shown) = &shown_job {
+                                        {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
                                     }
                                 }
                             }
@@ -2500,6 +2981,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut billing_reason = use_signal(String::new);
     let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
     let mut billing_key_error = use_signal(|| None::<String>);
+    let mut spare_pick = use_signal(String::new);
+    let mut quantity_text = use_signal(String::new);
+    let mut expires_text = use_signal(String::new);
+    let mut reserve_reason = use_signal(String::new);
+    let mut reserve_draft = use_signal(|| None::<ReserveDraft>);
+    let mut reserve_key_error = use_signal(|| None::<String>);
     let mut open_policy_pick = use_signal(String::new);
     let mut open_owner_pick = use_signal(String::new);
     let mut open_priority_pick = use_signal(|| "normal".to_owned());
@@ -2592,6 +3079,29 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             match current {
                 Some(want) => p
                     .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let eleventh = port.clone();
+    let reserve = use_resource(move || {
+        let p = eleventh.clone();
+        async move {
+            let current = reserve_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .reserve_part(
+                        &want.id,
+                        want.expected_version,
+                        &want.warehouse_id,
+                        &want.product_id,
+                        want.quantity_milli,
+                        want.expires_at,
+                        &want.reason,
+                        &want.key,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -2691,6 +3201,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
     let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
+    let got_reserve = reserve.read();
+    let saved_reserve = match view((*got_reserve).as_ref()) {
+        View::Ready(Some(reservation)) => Some(reservation.clone()),
+        _ => None,
+    };
+    let reserve_error = match view((*got_reserve).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let (can_use_parts_now, spare_choices_now) = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => (detail.can_use_parts, spare_choices(&detail.stock)),
+        _ => (false, Vec::new()),
+    };
+    let saving_reserve = reserve_draft.read().is_some() && (*got_reserve).is_none();
     let got_open_ctx = open_ctx.read();
     let got_opened = opened.read();
     let open_error = match view((*got_opened).as_ref()) {
@@ -2734,11 +3258,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
     let show_billing_release =
         shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
+    let show_reserve = shown_job
+        .as_ref()
+        .is_some_and(|job| reserve_open(job, can_use_parts_now))
+        || saved_reserve.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
     let billing_key_error_now = billing_key_error.read().clone();
+    let reserve_key_error_now = reserve_key_error.read().clone();
+    let spare_now = spare_pick_of(&spare_choices_now, &spare_pick.read().clone());
+    let quantity_now = quantity_text.read().clone();
+    let expires_now = expires_text.read().clone();
+    let reserve_reason_now = reserve_reason.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
@@ -2824,6 +3357,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         billing_reason.set(String::new());
         billing_draft.set(None);
         billing_key_error.set(None);
+        spare_pick.set(String::new());
+        quantity_text.set(String::new());
+        expires_text.set(String::new());
+        reserve_reason.set(String::new());
+        reserve_draft.set(None);
+        reserve_key_error.set(None);
         let mut oc = open_ctx;
         oc.restart();
     });
@@ -3055,6 +3594,71 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             billing_key_error.set(None);
         }),
     };
+    let retry_reserve = Callback::new(move |_: ()| {
+        let mut r = reserve;
+        r.restart();
+    });
+    let reserve_handlers = ReserveHandlers {
+        spare: Callback::new(move |value: String| spare_pick.set(value)),
+        quantity: Callback::new(move |value: String| quantity_text.set(value)),
+        expires: Callback::new(move |value: String| expires_text.set(value)),
+        reason: Callback::new(move |value: String| reserve_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let choices_for_submit = spare_choices_now.clone();
+            let spare_for_submit = spare_now.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !reserve_open(&job, can_use_parts_now) {
+                    return;
+                }
+                let quantity = quantity_text.read().clone();
+                let expires = expires_text.read().clone();
+                let text = reserve_reason.read().clone();
+                let choice = spare_choice_of(&choices_for_submit, &spare_for_submit)
+                    .cloned()
+                    .or_else(|| choices_for_submit.first().cloned());
+                if !reserve_draft_ok(choice.as_ref(), &quantity, &expires, &text) {
+                    return;
+                }
+                let Some(choice) = choice else {
+                    return;
+                };
+                let Some(milli) = quantity_milli_of(&quantity) else {
+                    return;
+                };
+                let Some(at) = epoch_at(&expires) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    reserve_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                reserve_key_error.set(None);
+                reserve_draft.set(Some(ReserveDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    warehouse_id: choice.warehouse_id.clone(),
+                    product_id: choice.product_id.clone(),
+                    quantity_milli: milli,
+                    expires_at: at,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_reserve,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            reserve_draft.set(None);
+            reserve_key_error.set(None);
+        }),
+    };
     let retry_open_ctx = Callback::new(move |_: ()| {
         let mut r = open_ctx;
         r.restart();
@@ -3158,6 +3762,11 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                             if show_billing_release {
                                 if let Some(shown) = &shown_job {
                                     {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
+                                }
+                            }
+                            if show_reserve {
+                                if let Some(shown) = &shown_job {
+                                    {reserve_view(shown, can_use_parts_now, &spare_choices_now, &spare_now, &quantity_now, &expires_now, &reserve_reason_now, view((*got_roster).as_ref()), saving_reserve, saved_reserve.as_ref(), reserve_error.as_ref(), reserve_key_error_now.as_deref(), reserve_handlers)}
                                 }
                             }
                             {open_view(view((*got_open_ctx).as_ref()), &open_policy_now, &open_owner_now, &open_priority_now, &open_title_now, &open_issue_now, saving_open, open_replay_held_now, saved_open.as_ref(), open_error.as_ref(), open_key_error_now.as_deref(), open_handlers)}
@@ -3675,6 +4284,40 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
     }
 }
 
+#[allow(non_snake_case)]
+pub fn SupportRecord(port: Arc<dyn ServicePort>, holding_slug: String, ticket_id: String) -> Element {
+    let first = port.clone();
+    let want = ticket_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_support(&want).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let got = record.read();
+    rsx! {
+        div { class: "svc-root",
+            style { "{CSS}" }
+            {head("Support case", &holding_slug)}
+            section { class: "svc-card", aria_label: "Support case record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "svc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        div {
+                            {support_detail(detail)}
+                        }
+                    },
+                    View::Ready(None) => not_found("Support case not found"),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4153,6 +4796,103 @@ mod tests {
     }
 
     #[test]
+    fn reserve_open_needs_parts_role_and_open_states() {
+        assert!(reserve_open(&job("j1", "open"), true));
+        assert!(reserve_open(&job("j1", "scheduled"), true));
+        assert!(!reserve_open(&job("j1", "open"), false));
+        assert!(!reserve_open(&job("j1", "dispatched"), true));
+        assert!(!reserve_open(&job("j1", "in_visit"), true));
+        assert!(!reserve_open(&job("j1", "completed"), true));
+        assert!(!reserve_open(&job("j1", "cancelled"), true));
+        let mut quiet = job("j1", "open");
+        quiet.can_work = false;
+        assert!(!reserve_open(&quiet, true));
+    }
+
+    #[test]
+    fn spare_choices_skip_unavailable_and_malformed_rows() {
+        let rows = vec![
+            json!({"warehouse_id":"wh1","warehouse_name":"Main","product_id":"p1","sku":"VLV-1","product_name":"Valve","unit":"pcs","tracking_mode":"none","available_milli":2500}),
+            json!({"warehouse_id":"wh1","warehouse_name":"Main","product_id":"p2","sku":"OLD-1","product_name":"Gasket","unit":"pcs","tracking_mode":"none","available_milli":0}),
+            json!({"warehouse_id":"wh2","product_id":"p3","sku":"X","available_milli":5}),
+            json!({"warehouse_id":"","warehouse_name":"Main","product_id":"p4","sku":"Y","product_name":"Bolt","unit":"pcs","tracking_mode":"none","available_milli":5}),
+            json!({"warehouse_id":"wh3","warehouse_name":"Port","product_id":"p5","sku":"FLT-9","product_name":"Filter","unit":"pcs","tracking_mode":"lot","available_milli":"many"}),
+        ];
+        let choices = spare_choices(&rows);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].warehouse_id, "wh1");
+        assert_eq!(choices[0].product_id, "p1");
+        assert_eq!(choices[0].label, "Valve · VLV-1 · Main");
+        assert_eq!(choices[0].available_milli, 2500);
+        assert!(spare_choices(&[]).is_empty());
+    }
+
+    #[test]
+    fn quantity_milli_parses_decimal_to_milli() {
+        assert_eq!(quantity_milli_of("1"), Some(1000));
+        assert_eq!(quantity_milli_of("0.001"), Some(1));
+        assert_eq!(quantity_milli_of("1.5"), Some(1500));
+        assert_eq!(quantity_milli_of("2.250"), Some(2250));
+        assert_eq!(quantity_milli_of(" 3 "), Some(3000));
+        assert_eq!(quantity_milli_of("0"), None);
+        assert_eq!(quantity_milli_of("0.000"), None);
+        assert_eq!(quantity_milli_of("1.2345"), None);
+        assert_eq!(quantity_milli_of("-1"), None);
+        assert_eq!(quantity_milli_of("1e3"), None);
+        assert_eq!(quantity_milli_of("abc"), None);
+        assert_eq!(quantity_milli_of(""), None);
+        assert_eq!(quantity_milli_of(".5"), None);
+        assert_eq!(quantity_milli_of("9007199254740992"), None);
+        assert_eq!(milli_label(0), "0");
+        assert_eq!(milli_label(1), "0.001");
+        assert_eq!(milli_label(1500), "1.5");
+        assert_eq!(milli_label(2000), "2");
+        assert_eq!(milli_label(-5), "0");
+    }
+
+    #[test]
+    fn reserve_draft_ok_mirrors_wire_rules() {
+        let choice = SpareChoice {
+            warehouse_id: "wh1".to_owned(),
+            product_id: "p1".to_owned(),
+            label: "Valve".to_owned(),
+            unit: "pcs".to_owned(),
+            available_milli: 2500,
+        };
+        assert!(reserve_draft_ok(
+            Some(&choice),
+            "2.5",
+            "2030-01-01T09:00:00",
+            "Needed for repair"
+        ));
+        assert!(!reserve_draft_ok(
+            Some(&choice),
+            "2.501",
+            "2030-01-01T09:00:00",
+            "Needed for repair"
+        ));
+        assert!(!reserve_draft_ok(
+            Some(&choice),
+            "0",
+            "2030-01-01T09:00:00",
+            "Needed for repair"
+        ));
+        assert!(!reserve_draft_ok(Some(&choice), "1", "", "Needed for repair"));
+        assert!(!reserve_draft_ok(
+            Some(&choice),
+            "1",
+            "2030-01-01T09:00:00",
+            "no"
+        ));
+        assert!(!reserve_draft_ok(
+            None,
+            "1",
+            "2030-01-01T09:00:00",
+            "Needed for repair"
+        ));
+    }
+
+    #[test]
     fn conflict_error_line_and_retry() {
         let err = ServiceError::Conflict("Refresh the service order before continuing.".to_owned());
         assert_eq!(
@@ -4279,5 +5019,26 @@ mod tests {
         let mut wrong_source = good.clone();
         wrong_source.source_id = "job9".to_owned();
         assert!(!open_receipt_matches(&draft, &wrong_source));
+    }
+
+    #[test]
+    fn support_helpers_trim_title_and_route_text() {
+        let case = Support {
+            id: "t1".to_owned(),
+            title: "  Gate locked  ".to_owned(),
+            issue: "Gate locked on arrival".to_owned(),
+            status: "open".to_owned(),
+            source_kind: "field_service".to_owned(),
+            version: 2,
+        };
+        assert_eq!(support_title(&case), "Gate locked");
+        assert_eq!(
+            support_managed_text(true),
+            "This case is managed in Field Service. Continue its service order to change its state."
+        );
+        assert_eq!(
+            support_managed_text(false),
+            "Support case readback. Continue in the Support workspace to manage this case."
+        );
     }
 }

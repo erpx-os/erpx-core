@@ -6,11 +6,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
     DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
-    Fut, HttpServicePort, Job, JobDetail, JobPage, OpenContext, Person, Policy, ServiceError,
-    ServicePort,
+    Fut, HttpServicePort, Job, JobDetail, JobPage, OpenContext, Person, Policy, Reservation,
+    ServiceError, ServicePort, Support, SupportDetail,
 };
 use erpx_service_product_ui::screens::{
-    actions_for, error_line, exception_actions_for, exception_rows, job_rows, retryable, stamp,
+    actions_for, error_line, exception_actions_for, exception_rows, job_rows, quantity_milli_of,
+    reserve_draft_ok, reserve_open, retryable, spare_choices, stamp,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -101,6 +102,7 @@ struct Mock {
     exceptions: Vec<Exception>,
     people: Vec<Person>,
     policies: Vec<Policy>,
+    supports: Vec<SupportDetail>,
     can_write: bool,
     fail: Option<ServiceError>,
 }
@@ -154,6 +156,18 @@ impl Mock {
                 name: "Field response".to_owned(),
                 area: "field".to_owned(),
                 version: 2,
+            }],
+            supports: vec![SupportDetail {
+                support: Support {
+                    id: "t1".to_owned(),
+                    title: "Gate locked".to_owned(),
+                    issue: "Gate locked on arrival".to_owned(),
+                    status: "open".to_owned(),
+                    source_kind: "field_service".to_owned(),
+                    version: 2,
+                },
+                managed_in_field_service: true,
+                history: vec![serde_json::json!({"event": "opened"})],
             }],
             can_write: true,
             fail: None,
@@ -218,6 +232,7 @@ impl ServicePort for Mock {
                 Some(error) => Err(error),
                 None => Ok(found.map(|job| JobDetail {
                     job,
+                    can_use_parts: true,
                     can_edit_visit_files: false,
                     parts: Vec::new(),
                     consumptions: Vec::new(),
@@ -226,6 +241,37 @@ impl ServicePort for Mock {
                     lots: Vec::new(),
                     billing: None,
                 })),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_part<'a>(
+        &'a self,
+        id: &'a str,
+        _expected_version: i64,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        quantity_milli: i64,
+        expires_at: i64,
+        _reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Reservation> {
+        let reservation = Reservation {
+            id: format!("field-part-{key}"),
+            order_id: id.to_owned(),
+            warehouse_id: warehouse_id.to_owned(),
+            product_id: product_id.to_owned(),
+            quantity_milli,
+            consumed_milli: 0,
+            released_milli: 0,
+            expires_at,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(reservation),
             }
         })
     }
@@ -266,6 +312,21 @@ impl ServicePort for Mock {
                         source,
                     }
                 })),
+            }
+        })
+    }
+
+    fn get_support<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+        let found = self
+            .supports
+            .iter()
+            .find(|detail| detail.support.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
             }
         })
     }
@@ -342,11 +403,13 @@ fn empty_pages_have_no_rows() {
         exceptions: Vec::new(),
         people: Vec::new(),
         policies: Vec::new(),
+        supports: Vec::new(),
         can_write: false,
         fail: None,
     };
     assert_eq!(run(mock.get_job("x")).expect("missing read"), None);
     assert_eq!(run(mock.get_exception("x")).expect("missing read"), None);
+    assert_eq!(run(mock.get_support("x")).expect("missing read"), None);
 }
 
 #[test]
@@ -858,6 +921,66 @@ fn mock_detail_roster_and_open_context_derive_from_records() {
     assert_eq!(ctx.policies.len(), 1);
     assert_eq!(ctx.policies[0].id, "pol1");
     assert_eq!(ctx.people.len(), 1);
+}
+
+#[test]
+fn mock_reserve_part_uses_detail_stock_and_role_gate() {
+    let mock = Mock::sample();
+    let detail = run(mock.get_job_detail("job1"))
+        .expect("job detail")
+        .expect("some detail");
+    assert!(detail.can_use_parts);
+    assert!(reserve_open(&detail.job, detail.can_use_parts));
+    let stock = vec![serde_json::json!({
+        "warehouse_id": "wh1",
+        "warehouse_name": "Main",
+        "product_id": "p1",
+        "sku": "VLV-1",
+        "product_name": "Valve",
+        "unit": "pcs",
+        "tracking_mode": "none",
+        "available_milli": 2500
+    })];
+    let choices = spare_choices(&stock);
+    assert_eq!(choices.len(), 1);
+    assert!(reserve_draft_ok(
+        choices.first(),
+        "2.5",
+        "2030-01-01T09:00:00",
+        "Needed for repair"
+    ));
+    let milli = quantity_milli_of("2.5").expect("milli");
+    let reservation = run(mock.reserve_part(
+        &detail.job.id,
+        detail.job.version,
+        &choices[0].warehouse_id,
+        &choices[0].product_id,
+        milli,
+        1_800_000_000_000,
+        "Needed for repair",
+        "k1",
+    ))
+    .expect("reservation");
+    assert_eq!(reservation.id, "field-part-k1");
+    assert_eq!(reservation.order_id, "job1");
+    assert_eq!(reservation.warehouse_id, "wh1");
+    assert_eq!(reservation.product_id, "p1");
+    assert_eq!(reservation.quantity_milli, 2500);
+    assert_eq!(reservation.consumed_milli, 0);
+    let mut denied = Mock::sample();
+    denied.fail = Some(ServiceError::Forbidden);
+    let err = run(denied.reserve_part(
+        "job1",
+        3,
+        "wh1",
+        "p1",
+        1000,
+        1_800_000_000_000,
+        "Needed for repair",
+        "k2",
+    ))
+    .expect_err("denied reserve");
+    assert_eq!(err, ServiceError::Forbidden);
 }
 
 #[test]
@@ -1897,4 +2020,63 @@ fn exception_actions_fail_closed_without_proven_actor_or_independence() {
     let proven = exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), Some("u3"));
     assert!(proven.contains(&ExceptionAction::Approve));
     assert!(proven.contains(&ExceptionAction::Reject));
+}
+
+#[test]
+fn mock_support_read_then_missing() {
+    let mock = Mock::sample();
+    let found = run(mock.get_support("t1")).expect("support read");
+    assert_eq!(
+        found.map(|detail| detail.support.title),
+        Some("Gate locked".to_owned())
+    );
+    let detail = run(mock.get_support("t1")).expect("support read");
+    assert!(detail.is_some_and(|value| value.managed_in_field_service));
+    assert_eq!(run(mock.get_support("nope")).expect("missing read"), None);
+}
+
+#[test]
+fn http_support_request_shape_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"t1","company_id":"co1","source_kind":"field_service","title":"Gate locked","issue":"Gate locked on arrival","status":"open","version":2},"history":[{"event":"opened"}],"managedInFieldService":true,"canWork":false,"canManage":false,"canReport":false,"canConfirm":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let detail = run(port.get_support("t1"))
+        .expect("support read")
+        .expect("some support");
+    assert_eq!(detail.support.issue, "Gate locked on arrival");
+    assert_eq!(detail.support.version, 2);
+    assert!(detail.managed_in_field_service);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/support/t1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_support_not_found_denied_and_foreign_company() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_support("t9")).expect("missing read"), None);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"SUPPORT_SCOPE_REQUIRED","message":"Use the current Company."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_support("t9")).expect_err("denied read must fail"),
+        ServiceError::Forbidden
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"t1","company_id":"co2","source_kind":"general","title":"Gate locked","issue":"Gate locked","status":"open","version":1},"history":[],"managedInFieldService":false,"canWork":false,"canManage":false,"canReport":false,"canConfirm":false},"context":{}}"#,
+    ));
+    let err = run(port.get_support("t1")).expect_err("foreign company must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
 }
