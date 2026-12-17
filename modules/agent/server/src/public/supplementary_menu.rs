@@ -5,3 +5,7 @@ pub use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuFieldRule,
     MenuStorageBinding,
 };
+pub use crate::domain::menu_impact::{
+    classify_menu_impact, MenuHumanDecision, MenuImpact, MenuImpactAssessment,
+    MenuImpactDecision, MenuImpactLevel, MenuImpactReason,
+};

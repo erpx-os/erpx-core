@@ -58,7 +58,7 @@ fn binding(value: &str) -> bool {
         })
 }
 
-fn core_reference(value: &str) -> bool {
+pub(crate) fn core_reference(value: &str) -> bool {
     value.split(['.', '_', '-']).next() == Some("core")
 }
 
