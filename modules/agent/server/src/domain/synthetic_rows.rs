@@ -1,0 +1,332 @@
+use super::schema_projection::{MAX_MENU_FIELDS, field_name};
+use super::supplementary_menu::{MenuField, MenuFieldKind, core_reference};
+use erpx_platform_shared_server::public::BusinessError;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const MAX_SYNTHETIC_ROWS: usize = 100;
+pub(crate) const SYNTHETIC_ROW_ID_PREFIX: &str = "synthetic-";
+
+fn invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("MENU_SYNTHETIC_ROWS_INVALID", message)
+}
+
+fn core_binding() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_SYNTHETIC_ROWS_CORE_BINDING",
+        "Synthetic rows may be generated only for approved extension fields, never Core bindings.",
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyntheticRow {
+    pub id: String,
+    pub synthetic: bool,
+    pub values: BTreeMap<String, Value>,
+}
+
+fn fit_text(value: String, field: &MenuField) -> String {
+    let mut value = value;
+    if let Some(rule) = &field.validation {
+        if let Some(max) = rule.max_length {
+            let max = max.max(0) as usize;
+            if value.len() > max {
+                value.truncate(max);
+            }
+        }
+        if let Some(min) = rule.min_length {
+            let min = min.max(0) as usize;
+            while value.len() < min {
+                value.push('x');
+            }
+        }
+    }
+    value
+}
+
+fn bounded_number(field: &MenuField, base: i64, step: i64, row: usize) -> i64 {
+    let mut candidate = base + (row as i64 - 1) * step;
+    if let Some(rule) = &field.validation {
+        if let Some(floor) = rule.min_value {
+            candidate = candidate.max(floor);
+        }
+        if let Some(cap) = rule.max_value {
+            candidate = candidate.min(cap);
+        }
+    }
+    candidate
+}
+
+fn value(field: &MenuField, row: usize) -> Value {
+    match field.kind {
+        MenuFieldKind::Text => {
+            Value::String(fit_text(format!("synthetic {} {row}", field.name), field))
+        }
+        MenuFieldKind::Date => Value::String(fit_text(
+            format!("2026-01-{:02}", (row - 1) % 28 + 1),
+            field,
+        )),
+        MenuFieldKind::Number => Value::from(bounded_number(field, 10, 7, row)),
+        MenuFieldKind::Money => Value::from(bounded_number(field, 1250, 250, row)),
+        MenuFieldKind::Boolean => Value::from(row % 2 == 1),
+    }
+}
+
+pub fn synthetic_rows(
+    fields: &[MenuField],
+    count: usize,
+) -> Result<Vec<SyntheticRow>, BusinessError> {
+    if count > MAX_SYNTHETIC_ROWS {
+        return Err(invalid("Provide at most 100 synthetic rows."));
+    }
+    if fields.is_empty() || fields.len() > MAX_MENU_FIELDS {
+        return Err(invalid(
+            "Provide between 1 and 100 fields for synthetic rows.",
+        ));
+    }
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    for field in fields {
+        if !field_name(&field.name) || !names.insert(field.name.as_str()) {
+            return Err(invalid(
+                "Provide unique snake_case fields for synthetic rows.",
+            ));
+        }
+        if core_reference(&field.extension_field) {
+            return Err(core_binding());
+        }
+        if let Some(rule) = &field.validation {
+            let negative = [
+                rule.min_length,
+                rule.max_length,
+                rule.min_value,
+                rule.max_value,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|value| value < 0);
+            let inverted = rule
+                .min_length
+                .zip(rule.max_length)
+                .is_some_and(|(min, max)| min > max)
+                || rule
+                    .min_value
+                    .zip(rule.max_value)
+                    .is_some_and(|(min, max)| min > max);
+            if negative || inverted {
+                return Err(invalid("Provide valid field bounds for synthetic rows."));
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(count);
+    for row in 1..=count {
+        rows.push(SyntheticRow {
+            id: format!("{SYNTHETIC_ROW_ID_PREFIX}{row:04}"),
+            synthetic: true,
+            values: fields
+                .iter()
+                .map(|field| (field.name.clone(), value(field, row)))
+                .collect(),
+        });
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::schema_projection::{FieldAccess, project_schema};
+    use crate::domain::supplementary_menu::{
+        MenuDefinition, MenuDefinitionState, MenuFieldRule, MenuStorageBinding,
+    };
+    use serde_json::json;
+
+    fn field(name: &str, kind: MenuFieldKind, extension_field: &str) -> MenuField {
+        MenuField {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            kind,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            extension_field: extension_field.to_owned(),
+        }
+    }
+
+    fn fields() -> Vec<MenuField> {
+        vec![
+            field("note", MenuFieldKind::Text, "shift.note"),
+            field("hours", MenuFieldKind::Number, "shift.hours"),
+            field("amount", MenuFieldKind::Money, "shift.amount"),
+            field("reviewed", MenuFieldKind::Boolean, "shift.reviewed"),
+            field("starts_on", MenuFieldKind::Date, "shift.starts_on"),
+        ]
+    }
+
+    #[test]
+    fn generates_tagged_deterministic_rows_with_kind_shaped_values() {
+        let rows = synthetic_rows(&fields(), 5).unwrap();
+        assert_eq!(rows.len(), 5);
+        for (index, row) in rows.iter().enumerate() {
+            assert!(row.synthetic);
+            assert_eq!(row.id, format!("synthetic-{:04}", index + 1));
+            assert!(row.values["note"].is_string());
+            assert!(row.values["hours"].is_i64());
+            assert!(row.values["amount"].is_i64());
+            assert!(row.values["reviewed"].is_boolean());
+            assert_eq!(row.values["starts_on"].as_str().unwrap().len(), 10);
+        }
+        assert_eq!(rows[0].values["reviewed"], json!(true));
+        assert_eq!(rows[1].values["reviewed"], json!(false));
+        let again = synthetic_rows(&fields(), 5).unwrap();
+        assert_eq!(rows, again);
+        assert_eq!(
+            serde_json::to_string(&rows).unwrap(),
+            serde_json::to_string(&again).unwrap()
+        );
+    }
+
+    #[test]
+    fn never_copies_labels_defaults_or_planted_record_ids() {
+        let mut planted = fields();
+        planted[0].label = "PRODUCTION-SECRET-918273".to_owned();
+        planted[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        planted[1].default = Some(json!(918273));
+        let rows = synthetic_rows(&planted, 3).unwrap();
+        let payload = serde_json::to_string(&rows).unwrap();
+        assert!(!payload.contains("PRODUCTION-SECRET-918273"), "{payload}");
+        assert!(!payload.contains("918273"), "{payload}");
+        assert!(!payload.contains("shift.note"), "{payload}");
+    }
+
+    #[test]
+    fn respects_validation_bounds() {
+        let mut bounded = fields();
+        bounded[0].validation = Some(MenuFieldRule {
+            min_length: Some(30),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        });
+        bounded[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(5),
+            max_value: Some(9),
+        });
+        bounded[2].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(5),
+            min_value: None,
+            max_value: None,
+        });
+        let rows = synthetic_rows(&bounded, 4).unwrap();
+        for row in &rows {
+            assert!(row.values["note"].as_str().unwrap().len() >= 30);
+            let hours = row.values["hours"].as_i64().unwrap();
+            assert!((5..=9).contains(&hours), "{hours}");
+            assert!(row.values["amount"].as_i64().unwrap() > 0);
+        }
+    }
+
+    #[test]
+    fn allows_zero_rows_and_rejects_malformed_input() {
+        assert!(synthetic_rows(&fields(), 0).unwrap().is_empty());
+        assert_eq!(
+            synthetic_rows(&fields(), MAX_SYNTHETIC_ROWS + 1)
+                .unwrap_err()
+                .code,
+            "MENU_SYNTHETIC_ROWS_INVALID"
+        );
+        assert!(synthetic_rows(&[], 1).is_err());
+        let mut duplicate = fields();
+        duplicate.push(field("note", MenuFieldKind::Text, "shift.other"));
+        assert!(synthetic_rows(&duplicate, 1).is_err());
+        let mut bad_name = fields();
+        bad_name[0].name = "Bad Name".to_owned();
+        assert!(synthetic_rows(&bad_name, 1).is_err());
+        let mut inverted = fields();
+        inverted[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(9),
+            max_value: Some(5),
+        });
+        assert!(synthetic_rows(&inverted, 1).is_err());
+        let mut negative = fields();
+        negative[0].validation = Some(MenuFieldRule {
+            min_length: Some(-1),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        });
+        assert!(synthetic_rows(&negative, 1).is_err());
+        let mut core = fields();
+        core[0].extension_field = "core.shift.note".to_owned();
+        assert_eq!(
+            synthetic_rows(&core, 1).unwrap_err().code,
+            "MENU_SYNTHETIC_ROWS_CORE_BINDING"
+        );
+    }
+
+    #[test]
+    fn rows_for_a_projected_schema_carry_only_permitted_fields() {
+        let mut definition = MenuDefinition {
+            id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Draft,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                field("note", MenuFieldKind::Text, "shift.note"),
+                field("secret_note", MenuFieldKind::Text, "shift.secret"),
+                field("amount", MenuFieldKind::Money, "shift.amount"),
+            ],
+        };
+        definition.fields[1].label = "Secret Production Label".to_owned();
+        let access = BTreeMap::from([
+            (
+                "note".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            ),
+            (
+                "secret_note".to_owned(),
+                FieldAccess {
+                    locked: true,
+                    readable: true,
+                },
+            ),
+            (
+                "amount".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            ),
+        ]);
+        let projected = project_schema(&definition, &access, false).unwrap();
+        let rows = synthetic_rows(&projected.fields, 2).unwrap();
+        let payload = serde_json::to_string(&rows).unwrap();
+        assert!(payload.contains("note"));
+        for forbidden in [
+            "secret_note",
+            "Secret Production Label",
+            "shift.secret",
+            "amount",
+        ] {
+            assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
+        }
+        for row in &rows {
+            assert!(row.synthetic);
+            assert!(row.id.starts_with(SYNTHETIC_ROW_ID_PREFIX));
+        }
+    }
+}

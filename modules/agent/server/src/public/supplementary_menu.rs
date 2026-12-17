@@ -14,3 +14,5 @@ pub use crate::domain::menu_impact::{
     classify_menu_impact, MenuHumanDecision, MenuImpact, MenuImpactAssessment,
     MenuImpactDecision, MenuImpactLevel, MenuImpactReason,
 };
+pub use crate::domain::schema_projection::{project_schema, FieldAccess, ProjectedSchema};
+pub use crate::domain::synthetic_rows::{synthetic_rows, SyntheticRow};
