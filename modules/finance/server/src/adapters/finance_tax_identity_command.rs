@@ -284,7 +284,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -303,7 +303,7 @@ fn trimmed_range(value: &str, min: usize, max: usize) -> Option<String> {
 
 /// Retained Thai tax-id check digit (`validThaiTaxId`).
 fn valid_thai_tax_id(value: &str) -> bool {
-    if value.len() != 13
+    if value.chars().count() != 13
         || !value.bytes().all(|byte| byte.is_ascii_digit())
         || value == "0000000000000"
     {
@@ -338,7 +338,7 @@ pub fn validate_tax_identity_input(
         None => Some(None),
     };
     let branch_ok =
-        input.branch_code.len() == 5 && input.branch_code.bytes().all(|byte| byte.is_ascii_digit());
+        input.branch_code.chars().count() == 5 && input.branch_code.bytes().all(|byte| byte.is_ascii_digit());
     let party_ok = input
         .party_id
         .as_ref()

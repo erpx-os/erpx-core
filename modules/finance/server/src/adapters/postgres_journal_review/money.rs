@@ -118,7 +118,7 @@ pub(super) fn prepare(
     };
     for value in [&amount, &usd] {
         let digits = value.strip_prefix('-').unwrap_or(value);
-        if digits.is_empty() || digits.len() > 38 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if digits.is_empty() || digits.chars().count() > 38 || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return Err(JournalError::new(
                 "MONEY_OVERFLOW",
                 "Money evidence exceeds the original NUMERIC(38,0) precision.",

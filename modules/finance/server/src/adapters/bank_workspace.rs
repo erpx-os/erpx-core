@@ -127,14 +127,14 @@ fn scope_hash(scope: &Value) -> Result<String, Error> {
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.scope.len() != 64 {
+    if cursor.scope.chars().count() != 64 {
         return Err(invalid_cursor());
     }
     Ok(cursor)

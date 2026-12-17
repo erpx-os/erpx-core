@@ -1371,6 +1371,22 @@ mod tests {
                 body: "{\"data\":{\"enrolled\":true}}".to_owned(),
             })
         }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"enrolled\":true}}".to_owned(),
+            })
+        }
     }
 
     fn sent_headers(fake: &FakeTransport) -> Vec<(String, String)> {
@@ -1478,6 +1494,18 @@ mod tests {
             }
 
             fn post(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                Ok(TransportResponse {
+                    status: 200,
+                    body: "{\"data\":{\"enrolled\":true}}".to_owned(),
+                })
+            }
+
+            fn patch(
                 &self,
                 _url: &str,
                 _headers: &[(String, String)],

@@ -379,7 +379,7 @@ pub fn require_actor_scope(
     scope_kind: &str,
 ) -> Result<(), BusinessError> {
     if company_id.is_empty()
-        || company_id.len() > 200
+        || company_id.chars().count() > 200
         || assignment_id.is_empty()
         || user_id.is_empty()
         || (scope_kind != "company"

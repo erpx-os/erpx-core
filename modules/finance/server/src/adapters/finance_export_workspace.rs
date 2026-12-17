@@ -128,7 +128,7 @@ pub async fn lock_finance_export_workspace_sources(c: &mut PgConnection) -> Resu
 }
 
 fn valid_id(value: &str) -> Result<(), Error> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())

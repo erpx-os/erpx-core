@@ -368,7 +368,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -404,7 +404,7 @@ fn valid_money(value: &str) -> bool {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 6
+                && fraction.chars().count() <= 6
                 && !fraction.contains('.')
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }

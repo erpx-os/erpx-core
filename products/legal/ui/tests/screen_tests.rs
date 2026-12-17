@@ -78,6 +78,20 @@ impl Transport for Rec {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 fn sample_record(id: &str, kind: &str, title: &str) -> LegalRecord {
@@ -728,6 +742,20 @@ impl Transport for Map {
         ));
         Err("post is not used by reads".to_owned())
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
 }
 
 fn http_map(map: Map) -> HttpLegalPort<Map> {
@@ -1134,6 +1162,24 @@ impl Transport for CmdRec {
     ) -> Result<TransportResponse, String> {
         self.log.lock().expect("log lock").push((
             "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(TransportResponse {
+            status: self.reply.0,
+            body: self.reply.1.clone(),
+        })
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "PATCH".to_owned(),
             url.to_owned(),
             headers.to_vec(),
             body.to_owned(),

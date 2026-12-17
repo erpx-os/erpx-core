@@ -401,7 +401,7 @@ fn amount_shape(value: &str, max_fraction: usize) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && !fraction.is_empty()
-        && fraction.len() <= max_fraction
+        && fraction.chars().count() <= max_fraction
         && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -417,7 +417,7 @@ fn decimal_to_units(value: &str) -> Option<i128> {
     if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if fraction.len() > 2 {
+    if fraction.chars().count() > 2 {
         if fraction[2..].bytes().any(|b| b != b'0') {
             return None;
         }
@@ -458,7 +458,7 @@ fn decimal_to_minor(value: &str) -> Result<i64, Error> {
             "Money must be a decimal string.",
         ));
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
         return Err(unprocessable(
             "INVALID_MONEY",
             "Money supports at most 2 decimal places.",

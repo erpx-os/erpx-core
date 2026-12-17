@@ -187,7 +187,7 @@ fn valid_dimension_code(code: &str) -> bool {
         return false;
     };
     first.is_ascii_lowercase()
-        && code.len() <= 40
+        && code.chars().count() <= 40
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 

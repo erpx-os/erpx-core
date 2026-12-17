@@ -84,6 +84,20 @@ impl Transport for Rec {
         ));
         self.step()
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.step()
+    }
 }
 
 struct Mock {

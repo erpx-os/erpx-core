@@ -2003,6 +2003,19 @@ mod tests {
             let (status, body) = self.reply.lock().unwrap().clone().unwrap();
             Ok(TransportResponse { status, body })
         }
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let (status, body) = self.reply.lock().unwrap().clone().unwrap();
+            Ok(TransportResponse { status, body })
+        }
     }
 
     fn port(fake: Fake) -> HttpBookingPort<Fake> {

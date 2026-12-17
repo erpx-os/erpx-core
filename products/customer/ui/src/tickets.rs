@@ -892,6 +892,14 @@ mod tests {
         ) -> Result<TransportResponse, String> {
             self.next("POST", url, headers, body)
         }
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next("PATCH", url, headers, body)
+        }
     }
 
     struct Bump {
@@ -912,6 +920,18 @@ mod tests {
             })
         }
         fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.generation.lock().unwrap() += 1;
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+        fn patch(
             &self,
             _url: &str,
             _headers: &[(String, String)],

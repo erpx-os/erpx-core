@@ -318,7 +318,7 @@ pub async fn read_journal_detail(
         origin_bytes = origin_bytes
             .checked_add(origin.retained_text_bytes())
             .ok_or_else(limit)?;
-        if origin_bytes > 4 * 1024 * 1024 || origin.result().as_str().len() > 16384 {
+        if origin_bytes > 4 * 1024 * 1024 || origin.result().as_str().chars().count() > 16384 {
             return Err(limit());
         }
         let result: Value = serde_json::from_str(origin.result().as_str()).map_err(|_| denied())?;

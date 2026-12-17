@@ -480,7 +480,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -547,7 +547,7 @@ fn money_units(value: &str) -> Option<BigInt> {
     let (whole, fraction) = trimmed.split_once('.').unwrap_or((trimmed, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || trimmed.contains('.') && (fraction.is_empty() || fraction.len() > 2)
+        || trimmed.contains('.') && (fraction.is_empty() || fraction.chars().count() > 2)
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return None;
@@ -662,7 +662,7 @@ pub fn validate_contract_input(
     let mut obligations = Vec::with_capacity(input.obligations.len());
     for obligation in &input.obligations {
         let key_ok = !obligation.key.is_empty()
-            && obligation.key.len() <= 40
+            && obligation.key.chars().count() <= 40
             && obligation
                 .key
                 .bytes()
@@ -766,7 +766,7 @@ pub fn validate_decision_input(
 }
 
 fn valid_month(value: &str) -> bool {
-    value.len() == 7
+    value.chars().count() == 7
         && value.as_bytes().get(4) == Some(&b'-')
         && value.get(0..4).is_some_and(|year| {
             year.bytes().all(|byte| byte.is_ascii_digit())

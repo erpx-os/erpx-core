@@ -21256,7 +21256,7 @@ fn legal_setup_join_capability_fragments(fragments: &[String]) -> Result<String,
     }
     for fragment in fragments {
         if fragment.is_empty()
-            || fragment.len() > 512 * 1024
+            || fragment.chars().count() > 512 * 1024
             || fragment.contains(';')
             || fragment.contains("--")
             || fragment.contains("/*")
@@ -21293,7 +21293,7 @@ pub fn assembled_fragment_read(kind: &str, fragments: &[String]) -> Option<Resul
 }
 
 fn legal_setup_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
+    s.chars().count() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -21326,7 +21326,7 @@ fn legal_setup_release_stamp(version: &str) -> bool {
 }
 
 fn legal_setup_scheduled_bans_ok(fragment: &str) -> bool {
-    if fragment.is_empty() || fragment.len() > 32768 {
+    if fragment.is_empty() || fragment.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";

@@ -157,7 +157,7 @@ pub async fn lock_sales_invoice_edit_sources(c: &mut PgConnection) -> Result<(),
 }
 
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
             "Use a positive quantity and unit price.",
@@ -167,7 +167,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
@@ -205,7 +205,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_AMOUNT",
             "Use a nonnegative tax amount.",
@@ -215,7 +215,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_INVOICE_AMOUNT",
@@ -240,7 +240,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -250,7 +250,7 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -292,7 +292,7 @@ fn minor_decimal(value: i64) -> String {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -304,13 +304,13 @@ fn valid_date(value: &str) -> bool {
 fn validate(input: &SalesInvoiceEditInput) -> Result<(), Error> {
     if input.kind != "receivable"
         || input.party_id.is_empty()
-        || input.party_id.len() > 200
+        || input.party_id.chars().count() > 200
         || input.invoice_number.trim().is_empty()
-        || input.invoice_number.trim().len() > 100
+        || input.invoice_number.trim().chars().count() > 100
         || !valid_date(&input.invoice_date)
         || !valid_date(&input.due_date)
         || input.due_date < input.invoice_date
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.expected_version < 1
         || input.debit_account_id.is_empty()
@@ -501,7 +501,7 @@ async fn line(
     input: &SalesInvoiceEditLine,
 ) -> Result<Line, Error> {
     if input.description.trim().is_empty()
-        || input.description.trim().len() > 500
+        || input.description.trim().chars().count() > 500
         || !(0..=10_000).contains(&input.tax_bps)
     {
         return Err(invalid("INVALID_INVOICE_LINE", "Use a valid service line."));

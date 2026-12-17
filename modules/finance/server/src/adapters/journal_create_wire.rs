@@ -174,7 +174,7 @@ fn decimal(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction
-            .is_none_or(|v| !v.is_empty() && v.len() <= 6 && v.bytes().all(|b| b.is_ascii_digit()))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 6 && v.bytes().all(|b| b.is_ascii_digit()))
 }
 /// The journal editor supplies dimension codes and values from PostgreSQL
 /// UTF-8 text. Unpaired UTF-16 in dimensions is outside this private profile;
@@ -189,7 +189,7 @@ pub fn normalize_manual_journal_create(
     let (chart_raw, chart_id) = required(&doc, "chartId", 1, 128)?;
     let (period_raw, period_id) = required(&doc, "periodId", 1, 128)?;
     let (date_raw, entry_date) = required(&doc, "entryDate", 10, 10)?;
-    if entry_date.len() != 10
+    if entry_date.chars().count() != 10
         || time::Date::parse(
             &entry_date,
             time::macros::format_description!("[year]-[month]-[day]"),

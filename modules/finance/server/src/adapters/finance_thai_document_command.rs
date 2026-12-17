@@ -596,7 +596,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -863,7 +863,7 @@ fn thai_integer(value: i128) -> String {
                 }
             }
         } else if place == 0 {
-            result.push_str(if digit == 1 && text.len() > 1 {
+            result.push_str(if digit == 1 && text.chars().count() > 1 {
                 "เอ็ด"
             } else {
                 digits[digit]

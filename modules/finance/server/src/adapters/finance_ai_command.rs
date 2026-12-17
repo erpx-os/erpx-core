@@ -664,7 +664,7 @@ fn production_enabled(facts: &AiCommandFacts) -> Result<(), Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -824,7 +824,7 @@ pub fn validate_ai_prepare(input: &AiPrepareInput) -> Result<AiPrepareInput, Bus
         && bounded(&input.period_id)
         && bounded(&input.chart_id)
         && input.filing_month.as_ref().is_none_or(|month| {
-            month.len() == 7
+            month.chars().count() == 7
                 && month.as_bytes().get(4) == Some(&b'-')
                 && matches!(
                     &month[5..7],

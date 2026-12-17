@@ -68,7 +68,7 @@ fn resolve(target_type: &str) -> Result<AttachmentVersionTarget, Error> {
 /// (Files `validate` bounds it to 400), so both fail closed as not found
 /// before any receipt or row read, never as a fabricated version.
 fn require_target_id(target_id: &str) -> Result<(), Error> {
-    if target_id.is_empty() || target_id.len() > 400 {
+    if target_id.is_empty() || target_id.chars().count() > 400 {
         return Err(crate::domain::attachment_version::target_not_found().into());
     }
     Ok(())

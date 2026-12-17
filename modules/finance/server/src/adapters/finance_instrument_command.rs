@@ -375,7 +375,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -422,7 +422,7 @@ fn positive_money(value: &str) -> bool {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || value.contains('.') && (fraction.is_empty() || fraction.len() > 2)
+        || value.contains('.') && (fraction.is_empty() || fraction.chars().count() > 2)
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return false;

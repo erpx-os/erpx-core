@@ -361,7 +361,7 @@ pub fn validate_starter_input(
 ) -> Result<PreparedStarter, BusinessError> {
     let name = trimmed_range(&input.name, 2, 120);
     let reason = trimmed_range(&input.reason, 10, 2000);
-    let first_month_ok = input.first_month.len() == 7
+    let first_month_ok = input.first_month.chars().count() == 7
         && input.first_month.as_bytes().get(4) == Some(&b'-')
         && input.first_month[..4].bytes().all(|b| b.is_ascii_digit())
         && input.first_month[5..].bytes().all(|b| b.is_ascii_digit())

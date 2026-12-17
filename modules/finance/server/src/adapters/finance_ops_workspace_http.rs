@@ -337,7 +337,7 @@ impl FinanceOpsWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(data["data"]["asOf"], "2026-01-01");
         assert_eq!(data["data"]["q"], "acme");
         assert_eq!(data["data"]["invoiceCursor"], Value::Null);
-        assert!(data["data"]["today"].as_str().unwrap().len() == 10);
+        assert!(data["data"]["today"].as_str().unwrap().chars().count() == 10);
 
         let (status, _, body) = body_text(
             state

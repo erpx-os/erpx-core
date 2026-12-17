@@ -15,14 +15,14 @@ fn billing_id_for_key(key: &str) -> String {
 }
 fn decode_journals(raw: Option<String>) -> Result<Vec<ServiceJournalStatus>, Error> {
     let raw = raw.ok_or_else(unavailable)?;
-    if raw.len() > DETAIL_LIMIT_BYTES {
+    if raw.chars().count() > DETAIL_LIMIT_BYTES {
         return Err(unavailable());
     }
     serde_json::from_str(&raw).map_err(|_| unavailable())
 }
 fn bounded_id(id: Option<String>) -> Result<String, Error> {
     let id = id.ok_or_else(unavailable)?;
-    if id.len() > DETAIL_LIMIT_BYTES {
+    if id.chars().count() > DETAIL_LIMIT_BYTES {
         return Err(unavailable());
     }
     Ok(id)

@@ -406,7 +406,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -435,7 +435,7 @@ fn valid_group_code(value: &str) -> bool {
         Some(first) if first.is_ascii_alphanumeric() => {}
         _ => return false,
     }
-    value.len() <= 80
+    value.chars().count() <= 80
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
@@ -450,7 +450,7 @@ fn valid_rate(value: &str) -> bool {
     }
     if let Some(fraction) = fraction
         && (fraction.is_empty()
-            || fraction.len() > 6
+            || fraction.chars().count() > 6
             || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
         {
             return false;
@@ -472,7 +472,7 @@ fn valid_existing_balance(value: &str) -> bool {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
@@ -1746,7 +1746,7 @@ fn validate_pair_definition(definition: &PairDefinition) -> Result<(), Error> {
         !whole.is_empty()
             && whole.bytes().all(|b| b.is_ascii_digit())
             && fraction
-                .is_none_or(|f| !f.is_empty() && f.len() <= 2 && f.bytes().all(|b| b.is_ascii_digit()))
+                .is_none_or(|f| !f.is_empty() && f.chars().count() <= 2 && f.bytes().all(|b| b.is_ascii_digit()))
             && decimal_to_units(body, 2).is_ok_and(|units| units > BigInt::from(0))
     };
     if reference.is_none()

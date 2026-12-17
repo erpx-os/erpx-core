@@ -183,11 +183,11 @@ fn valuation_error(error: JournalError) -> Error {
 }
 
 fn valid_currency(currency: &str) -> bool {
-    currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase())
+    currency.chars().count() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_identity(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200
+    !value.is_empty() && value.chars().count() <= 200
 }
 
 /// Strict ISO calendar date (`YYYY-MM-DD`): the functional quote selection
@@ -196,7 +196,7 @@ fn valid_identity(value: &str) -> bool {
 /// and leak a PostgreSQL cast failure instead of the typed refusal. Matches
 /// the retained TS `z.iso.date()` gate and sibling Finance adapters.
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value

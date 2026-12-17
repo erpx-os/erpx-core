@@ -497,7 +497,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -527,7 +527,7 @@ fn valid_decimal(value: &str, max_fraction: usize, signed: bool) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=max_fraction).contains(&fraction.len())
+            (1..=max_fraction).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -549,7 +549,7 @@ fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             "Money supports at most 2 decimal places.",
@@ -856,7 +856,7 @@ pub fn validate_bank_evidence_input(
         .closing_fx_rate
         .as_ref()
         .is_none_or(|value| valid_decimal(value, 2, false));
-    let source_ok = input.source_hash.len() == 64
+    let source_ok = input.source_hash.chars().count() == 64
         && input
             .source_hash
             .bytes()

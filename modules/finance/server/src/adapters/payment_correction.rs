@@ -251,7 +251,7 @@ pub async fn reverse_payment(
     if input.expected_version <= 0
         || input.period_id.is_empty()
         || input.entry_date.is_empty()
-        || input.reason.trim().len() < 3
+        || input.reason.trim().chars().count() < 3
     {
         return Err(invalid(
             "PAYMENT_REVERSAL_INVALID",

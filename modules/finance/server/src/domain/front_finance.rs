@@ -60,7 +60,7 @@ pub fn validate_preference_currency(
     rules: &CurrencyRules,
     currency: &str,
 ) -> Result<(), BusinessError> {
-    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(BusinessError::invalid(
             "INVALID_CURRENCY",
             "Invalid string: must match pattern /^[A-Z]{3}$/",

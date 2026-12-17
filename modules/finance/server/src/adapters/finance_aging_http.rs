@@ -187,7 +187,7 @@ fn parse_query(raw: Option<&str>) -> Result<ParsedAgingQuery, BusinessError> {
             return Err(query_invalid());
         }
     if let Some(value) = &chart_id
-        && (value.is_empty() || value.len() > 200) {
+        && (value.is_empty() || value.chars().count() > 200) {
             return Err(query_invalid());
         }
     Ok(ParsedAgingQuery {
@@ -243,7 +243,7 @@ impl FinanceAgingHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

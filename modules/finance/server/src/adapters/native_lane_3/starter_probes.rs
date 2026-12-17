@@ -66,7 +66,7 @@ impl ProbeRequest {
     fn validate(&self) -> Result<(), BusinessError> {
         // ISO date bounds: YYYY-MM-DD, bounded and lexically ordered.
         let iso = |v: &str| {
-            v.len() == 10
+            v.chars().count() == 10
                 && v.as_bytes()[4] == b'-'
                 && v.as_bytes()[7] == b'-'
                 && v.bytes()
@@ -238,7 +238,7 @@ fn bounded(body: impl Serialize) -> Response {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')

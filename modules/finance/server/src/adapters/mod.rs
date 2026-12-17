@@ -230,6 +230,7 @@ pub(crate) mod finance_deferred_effects;
 pub(crate) mod finance_owner_write;
 pub(crate) mod finance_owner_write_http;
 pub(crate) mod finance_owner_write_postgres;
+pub(crate) mod finance_plan_execute;
 pub mod finance_root_aggregate;
 pub(crate) mod hospitality_tax_documents_backend;
 pub(crate) mod hospitality_tax_documents_http;

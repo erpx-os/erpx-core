@@ -45,5 +45,5 @@
 .crm-area{resize:vertical;min-height:88px;font-family:inherit}
 .crm-root button:focus-visible,.crm-root input:focus-visible,.crm-root select:focus-visible,.crm-root textarea:focus-visible{outline:2px solid var(--ui-brand,#2f69f5);outline-offset:2px}
 .crm-btn:disabled{opacity:.55;cursor:not-allowed}
-@media (prefers-reduced-motion:reduce){.crm-root *{transition:none!important;animation:none!important}}
+@media (prefers-reduced-motion: reduce){.crm-root *{transition:none!important;animation:none!important}}
 @media (max-width:640px){.crm-actions{grid-template-columns:1fr}.crm-field{flex-direction:column;gap:2px}.crm-steps{gap:6px}.crm-step{padding:5px 10px}.crm-input{font-size:16px}}

@@ -287,7 +287,7 @@ pub async fn lock_supplier_bill_read_sources(c: &mut PgConnection) -> Result<(),
 }
 
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
             "Use a positive quantity and unit price.",
@@ -297,7 +297,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
@@ -335,7 +335,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
             "Use a nonnegative tax amount.",
@@ -345,7 +345,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
@@ -383,7 +383,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -393,7 +393,7 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -453,7 +453,7 @@ fn minor_decimal(value: i64) -> String {
 /// `z.string().date()` / `z.iso.date()` schemas: the ten-byte shape alone
 /// would accept impossible days such as `2026-02-30`.
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -517,15 +517,15 @@ fn validate_header(
 ) -> Result<(), Error> {
     if kind != "payable"
         || party_id.is_empty()
-        || party_id.len() > 200
+        || party_id.chars().count() > 200
         || invoice_number.trim().is_empty()
-        || invoice_number.trim().len() > 100
+        || invoice_number.trim().chars().count() > 100
         || !valid_date(invoice_date)
         || !valid_date(due_date)
         || due_date < invoice_date
-        || currency.len() != 3
+        || currency.chars().count() != 3
         || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
-        || tax_code.is_some_and(|value| value.trim().is_empty() || value.trim().len() > 64)
+        || tax_code.is_some_and(|value| value.trim().is_empty() || value.trim().chars().count() > 64)
         || debit_account_id.is_empty()
         || credit_account_id.is_empty()
         || debit_account_id == credit_account_id
@@ -997,7 +997,7 @@ async fn bill_line(
     input: &SupplierBillLine,
 ) -> Result<BillLine, Error> {
     if input.description.trim().is_empty()
-        || input.description.trim().len() > 1000
+        || input.description.trim().chars().count() > 1000
         || !(0..=10_000).contains(&input.tax_bps)
     {
         return Err(invalid(
@@ -1558,7 +1558,7 @@ pub async fn void_supplier_bill(
         actor,
         "Use a Company Finance assignment for supplier bills.",
     )?;
-    if id.is_empty() || id.len() > 128 || input.expected_version < 1 {
+    if id.is_empty() || id.chars().count() > 128 || input.expected_version < 1 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL",
             "Use a current supplier bill draft and version.",
@@ -1897,7 +1897,7 @@ pub async fn void_posted_supplier_bill(
         .period_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 128)
         .ok_or_else(|| {
             invalid(
                 "INVALID_SUPPLIER_BILL_VOID",
@@ -1915,13 +1915,13 @@ pub async fn void_posted_supplier_bill(
             )
         })?;
     let memo = input.memo.as_deref().unwrap_or("").trim().to_owned();
-    if memo.len() > 500 || memo.chars().any(char::is_control) {
+    if memo.chars().count() > 500 || memo.chars().any(char::is_control) {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_VOID",
             "Use a reason of at most 500 characters.",
         ));
     }
-    if id.is_empty() || id.len() > 128 || input.expected_version < 1 {
+    if id.is_empty() || id.chars().count() > 128 || input.expected_version < 1 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL",
             "Use a current posted supplier bill and version.",
@@ -2547,7 +2547,7 @@ where
         .into());
     }
     if input.period_id.trim().is_empty()
-        || input.period_id.len() > 128
+        || input.period_id.chars().count() > 128
         || !valid_date(&input.entry_date)
         || input.expected_version.is_some_and(|value| value < 1)
     {
@@ -2896,7 +2896,7 @@ pub async fn read_supplier_bill(
     id: &str,
 ) -> Result<SupplierBillDetail, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || id.is_empty() || id.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 || id.is_empty() || id.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::NotFound,
             "INVOICE_NOT_FOUND",

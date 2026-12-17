@@ -408,7 +408,7 @@ pub async fn issue_customer_receipt(
 ) -> Result<SalesReceiptIssueResult, Error> {
     serializable(c).await?;
     if payment_id.is_empty()
-        || payment_id.len() > 200
+        || payment_id.chars().count() > 200
         || actor.company_id.is_empty()
         || actor.user_id.is_empty()
         || actor.assignment_id.is_empty()

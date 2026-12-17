@@ -446,7 +446,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -457,7 +457,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_month(value: &str) -> bool {
-    value.len() == 7
+    value.chars().count() == 7
         && value.as_bytes().get(4) == Some(&b'-')
         && value.get(0..4).is_some_and(|year| {
             year.bytes().all(|byte| byte.is_ascii_digit())

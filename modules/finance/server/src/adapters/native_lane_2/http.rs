@@ -84,7 +84,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 }
 
 fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= 512 && !host.chars().any(|c| c.is_control())
+    !host.is_empty() && host.chars().count() <= 512 && !host.chars().any(|c| c.is_control())
 }
 
 /// Resolve the exact Host and Company headers. HeaderMap is a parts extractor

@@ -110,7 +110,7 @@ pub async fn post_pos_journal<C: Clock + Sync>(
     clock: &C,
     posting: &PosJournalPosting,
 ) -> Result<String, Error> {
-    if posting.branch_id.is_empty() || posting.branch_id.len() > 200 {
+    if posting.branch_id.is_empty() || posting.branch_id.chars().count() > 200 {
         return Err(invalid(
             "POS_FINANCE_BRANCH_REQUIRED",
             "The POS source branch is required.",
@@ -380,7 +380,7 @@ pub async fn insert_pos_invoice(
         if line.source_line_id.is_empty()
             || !identities.insert(&line.source_line_id)
             || line.description.trim().is_empty()
-            || line.description.len() > 2000
+            || line.description.chars().count() > 2000
             || !(1..=SAFE).contains(&line.quantity_milli)
             || !(0..=SAFE).contains(&line.unit_price_minor)
             || !(0..=10000).contains(&line.tax_bps)

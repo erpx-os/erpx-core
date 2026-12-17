@@ -18,6 +18,8 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 use std::{collections::BTreeMap, sync::Arc};
 
 const BODY_LIMIT: usize = 512 * 1024;
@@ -89,6 +91,26 @@ pub trait FinanceOwnerWriteBackend: Send + Sync {
     fn execute<'a>(&'a self, request: FinanceOwnerWriteRequest<'a>) -> FinanceOwnerWriteFuture<'a>;
 }
 
+pub type FinancePlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, BusinessError>> + Send + 'a>>;
+
+pub struct FinancePlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+}
+
+pub trait FinancePlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: FinancePlanExecuteRequest<'a>,
+    ) -> FinancePlanExecuteFuture<'a>;
+}
+
+
 #[derive(Clone, Debug, Serialize)]
 pub struct FinanceOwnerWriteResponse {
     pub data: OwnerWriteOutcome,
@@ -114,6 +136,7 @@ pub struct FinanceOwnerWriteTarget {
 
 pub struct FinanceOwnerWriteHttpState {
     targets: BTreeMap<(String, String), FinanceOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
     company_targets: BTreeMap<String, Arc<dyn FinanceOwnerWriteBackend>>,
     /// Present only for a single registered Company. A static one-Company
     /// deployment keeps working when the private caller's Company path is a
@@ -142,7 +165,7 @@ fn unique_header(
 fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?
         .filter(|key| {
-            (8..=180).contains(&key.len())
+            (8..=180).contains(&key.chars().count())
                 && key
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -161,7 +184,9 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty()
+                && port.chars().count() <= 5
+                && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -324,10 +349,142 @@ async fn company_write(
     }
 }
 
-/// Plan an owner-owned caller-unit read. No SQL is accepted from the wire: the
-/// allow-listed read `kind` resolves to the exact statement in the native read
-/// registry, which the TS caller prepares and executes on its own open unit.
-/// Reads carry no write ledger and never execute here.
+struct ResolvedPlan {
+    kind: String,
+    sql: String,
+    values: Vec<Value>,
+    data: Value,
+}
+
+fn resolve_read_plan(
+    command: &OwnerWriteCommand,
+    headers: &HeaderMap,
+) -> Result<ResolvedPlan, BusinessError> {
+    if let Some(fragments) = &command.fragments {
+        let statement =
+            crate::adapters::native_finance_read_sql::fragment_template(&command.kind)
+                .ok_or_else(invalid)?;
+        let assembled = match &command.scheduled_fragment {
+            Some(scheduled) => crate::adapters::native_finance_read_sql::assembled_scheduled_fragment_read(
+                &command.kind,
+                fragments,
+                scheduled,
+            ),
+            None => crate::adapters::native_finance_read_sql::assembled_fragment_read(
+                &command.kind,
+                fragments,
+            ),
+        }
+        .and_then(|result| result.ok())
+        .ok_or_else(invalid)?;
+        if command.values.len() != statement.bind_count
+            || assembled.matches('?').count() != statement.bind_count
+        {
+            return Err(invalid());
+        }
+        return Ok(ResolvedPlan {
+            kind: command.kind.clone(),
+            sql: assembled.clone(),
+            values: command.values.clone(),
+            data: json!({
+                "statements": [{ "sql": assembled, "values": command.values }]
+            }),
+        });
+    }
+    if command.scheduled_fragment.is_some() {
+        return Err(invalid());
+    }
+    if let Some(guard) = crate::adapters::native_finance_read_sql::guard_statement(&command.kind) {
+        let operation = command.operation.as_deref().ok_or_else(invalid)?;
+        if command.values.len() != guard.bind_count {
+            return Err(invalid());
+        }
+        let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?;
+        let mut values = vec![json!(key), json!(operation)];
+        values.extend(command.values.iter().cloned());
+        let sql = format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition);
+        return Ok(ResolvedPlan {
+            kind: command.kind.clone(),
+            values: values.clone(),
+            data: json!({
+                "statements": [{ "sql": sql.clone(), "values": values }]
+            }),
+            sql,
+        });
+    }
+    if crate::adapters::native_finance_read_sql::is_fragment_read(&command.kind) {
+        return Err(invalid());
+    }
+    let statement = crate::adapters::native_finance_read_sql::read_statement(&command.kind)
+        .ok_or_else(invalid)?;
+    if command.values.len() != statement.bind_count {
+        return Err(invalid());
+    }
+    Ok(ResolvedPlan {
+        kind: command.kind.clone(),
+        sql: statement.sql.to_owned(),
+        values: command.values.clone(),
+        data: json!({
+            "statements": [{ "sql": statement.sql, "values": command.values }]
+        }),
+    })
+}
+
+fn resolve_lock_plan(command: &OwnerWriteCommand) -> Result<ResolvedPlan, BusinessError> {
+    if !command.kind.starts_with("finance_lock_") {
+        return Err(invalid());
+    }
+    let lock = crate::adapters::native_finance_lock_sql::lock_statement(&command.kind)
+        .ok_or_else(invalid)?;
+    if command.values.len() != lock.bind_count {
+        return Err(invalid());
+    }
+    Ok(ResolvedPlan {
+        kind: command.kind.clone(),
+        sql: lock.sql.to_owned(),
+        values: command.values.clone(),
+        data: json!({
+            "kind": command.kind,
+            "statements": [{ "sql": lock.sql, "values": command.values }]
+        }),
+    })
+}
+
+async fn execute_resolved(
+    state: &FinanceOwnerWriteHttpState,
+    host: &str,
+    holding_slug: &str,
+    headers: &HeaderMap,
+    plan: ResolvedPlan,
+) -> Result<Value, BusinessError> {
+    let mut data = plan.data;
+    if let Some(executor) = &state.plan_executor {
+        let outcome = executor
+            .execute_plan(FinancePlanExecuteRequest {
+                host,
+                holding_slug,
+                headers,
+                kind: &plan.kind,
+                sql: &plan.sql,
+                values: &plan.values,
+            })
+            .await?;
+        if let Value::Object(object) = &mut data {
+            match outcome {
+                Value::Object(values) => {
+                    for (key, value) in values {
+                        object.insert(key, value);
+                    }
+                }
+                other => {
+                    object.insert("rows".to_owned(), other);
+                }
+            }
+        }
+    }
+    Ok(data)
+}
+
 async fn plan_read(
     State(state): State<Arc<FinanceOwnerWriteHttpState>>,
     Path(slug): Path<String>,
@@ -335,7 +492,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -346,63 +503,9 @@ async fn plan_read(
             .await
             .map_err(|_| invalid())?;
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if let Some(fragments) = &command.fragments {
-            // Fragment-template channel (ops/collaboration precedent): the
-            // kind must resolve to a registered template, every fragment
-            // must pass the planner guards and byte-match the closed
-            // allow-list, and the assembled statement must carry exactly
-            // the template bind count before any caller value is planned.
-            let statement =
-                crate::adapters::native_finance_read_sql::fragment_template(&command.kind)
-                    .ok_or_else(invalid)?;
-            let assembled = match &command.scheduled_fragment {
-                Some(scheduled) => crate::adapters::native_finance_read_sql::assembled_scheduled_fragment_read(
-                    &command.kind,
-                    fragments,
-                    scheduled,
-                ),
-                None => crate::adapters::native_finance_read_sql::assembled_fragment_read(
-                    &command.kind,
-                    fragments,
-                ),
-            }
-            .and_then(|result| result.ok())
-            .ok_or_else(invalid)?;
-            if command.values.len() != statement.bind_count
-                || assembled.matches('?').count() != statement.bind_count
-            {
-                return Err(invalid());
-            }
-            return Ok(json!({
-                "statements": [{ "sql": assembled, "values": command.values }]
-            }));
-        }
-        if command.scheduled_fragment.is_some() {
-            return Err(invalid());
-        }
-        if let Some(guard) = crate::adapters::native_finance_read_sql::guard_statement(&command.kind) {
-            let operation = command.operation.as_deref().ok_or_else(invalid)?;
-            if command.values.len() != guard.bind_count {
-                return Err(invalid());
-            }
-            let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?;
-            let mut values = vec![json!(key), json!(operation)];
-            values.extend(command.values.iter().cloned());
-            return Ok(json!({
-                "statements": [{ "sql": format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition), "values": values }]
-            }));
-        }
-        if crate::adapters::native_finance_read_sql::is_fragment_read(&command.kind) {
-            return Err(invalid());
-        }
-        let statement = crate::adapters::native_finance_read_sql::read_statement(&command.kind)
-            .ok_or_else(invalid)?;
-        if command.values.len() != statement.bind_count {
-            return Err(invalid());
-        }
-        Ok(json!({
-            "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
+        validate(&command.kind, &command.values)?;
+        let resolved = resolve_read_plan(&command, &headers)?;
+        execute_resolved(&state, &target.host, &target.holding_slug, &headers, resolved).await
     }
     .await;
     match result {
@@ -411,9 +514,6 @@ async fn plan_read(
     }
 }
 
-/// Plan a fixed caller-unit lock. The owner returns the registered statement
-/// and the caller batches it on its own open unit, preserving lock order and
-/// the surrounding serializable transaction.
 async fn plan_lock(
     State(state): State<Arc<FinanceOwnerWriteHttpState>>,
     Path(slug): Path<String>,
@@ -421,7 +521,7 @@ async fn plan_lock(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -432,18 +532,9 @@ async fn plan_lock(
             .await
             .map_err(|_| invalid())?;
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if !command.kind.starts_with("finance_lock_") {
-            return Err(invalid());
-        }
-        let lock = crate::adapters::native_finance_lock_sql::lock_statement(&command.kind)
-            .ok_or_else(invalid)?;
-        if command.values.len() != lock.bind_count {
-            return Err(invalid());
-        }
-        Ok(json!({
-            "kind": command.kind,
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        }))
+        validate(&command.kind, &command.values)?;
+        let resolved = resolve_lock_plan(&command)?;
+        execute_resolved(&state, &target.host, &target.holding_slug, &headers, resolved).await
     }
     .await;
     match result {
@@ -452,14 +543,15 @@ async fn plan_lock(
     }
 }
 
-/// Browser-facing router: exact registered Holding host/origin + one key.
-pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
+fn configured_targets(
+    targets: Vec<FinanceOwnerWriteTarget>,
+) -> Result<BTreeMap<(String, String), FinanceOwnerWriteTarget>, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         let host = target.host.split(':').next().unwrap_or_default().to_owned();
         if host.is_empty()
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target.holding_slug.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
             })
@@ -471,6 +563,17 @@ pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Route
             return Err(invalid());
         }
     }
+    Ok(configured)
+}
+
+pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
+    owner_write_router_with_plan_executor(targets, None)
+}
+
+pub fn owner_write_router_with_plan_executor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/finance/owner-write",
@@ -485,32 +588,21 @@ pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Route
             post(plan_lock),
         )
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
-            targets: configured,
+            targets: configured_targets(targets)?,
+            plan_executor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })))
 }
 
-/// Read-only command-plan router. It exposes only the owner read planner; the
-/// browser owner-write route remains on the authenticated owner-write mount.
 pub fn command_plan_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        let host = target.host.split(':').next().unwrap_or_default().to_owned();
-        if host.is_empty()
-            || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
-            || !target.holding_slug.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-            })
-            || !valid_origin(&target.origin)
-            || configured
-                .insert((host, target.holding_slug.clone()), target)
-                .is_some()
-        {
-            return Err(invalid());
-        }
-    }
+    command_plan_router_with_plan_executor(targets, None)
+}
+
+pub fn command_plan_router_with_plan_executor(
+    targets: Vec<FinanceOwnerWriteTarget>,
+    plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/finance/command-plan",
@@ -521,13 +613,13 @@ pub fn command_plan_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Rout
             post(plan_lock),
         )
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
-            targets: configured,
+            targets: configured_targets(targets)?,
+            plan_executor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })))
 }
 
-/// System router keyed by exact Company id.
 pub fn owner_write_company_router(
     pairs: Vec<(String, Arc<dyn FinanceOwnerWriteBackend>)>,
 ) -> Result<Router, BusinessError> {
@@ -549,6 +641,7 @@ pub fn owner_write_company_router(
         )
         .with_state(Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::new(),
+            plan_executor: None,
             company_targets,
             default_company,
         })))
@@ -589,8 +682,16 @@ mod tests {
     }
 
     fn state(target: FinanceOwnerWriteTarget) -> Arc<FinanceOwnerWriteHttpState> {
+        state_with_executor(target, None)
+    }
+
+    fn state_with_executor(
+        target: FinanceOwnerWriteTarget,
+        plan_executor: Option<Arc<dyn FinancePlanExecutePort>>,
+    ) -> Arc<FinanceOwnerWriteHttpState> {
         Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+            plan_executor,
             company_targets: BTreeMap::new(),
             default_company: None,
         })
@@ -1037,6 +1138,7 @@ mod tests {
         let backend_dyn: Arc<dyn FinanceOwnerWriteBackend> = backend.clone();
         let mounted = Arc::new(FinanceOwnerWriteHttpState {
             targets: BTreeMap::new(),
+            plan_executor: None,
             company_targets: BTreeMap::from([("company-1".to_owned(), backend_dyn)]),
             default_company: None,
         });
@@ -1178,6 +1280,231 @@ mod tests {
         let (status, text) = body_text(response).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(text, INVALID_BODY);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<Mutex<Vec<(String, String, Vec<Value>)>>>,
+        deny: bool,
+    }
+
+    impl FinancePlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: FinancePlanExecuteRequest<'a>,
+        ) -> FinancePlanExecuteFuture<'a> {
+            self.seen.lock().unwrap().push((
+                request.kind.to_owned(),
+                request.sql.to_owned(),
+                request.values.to_vec(),
+            ));
+            let deny = self.deny;
+            Box::pin(async move {
+                if deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                if request.sql.starts_with("SELECT") {
+                    Ok(json!({"rows": [{"id": "policy-1", "company_id": "company-1"}]}))
+                } else {
+                    Ok(json!({"affected": 1}))
+                }
+            })
+        }
+    }
+
+    fn executor_state(
+        backend: Arc<FakeBackend>,
+        seen: Arc<Mutex<Vec<(String, String, Vec<Value>)>>>,
+        deny: bool,
+    ) -> Arc<FinanceOwnerWriteHttpState> {
+        let executor: Arc<dyn FinancePlanExecutePort> = Arc::new(ProbeExecutor { seen, deny });
+        state_with_executor(target(backend), Some(executor))
+    }
+
+    #[tokio::test]
+    async fn executor_present_reads_execute_with_full_payload() {
+        let backend = Arc::new(FakeBackend::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let response = plan_read(
+            State(mounted),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_rd_asset_policy_row","values":["company-1","policy-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (status, text) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        let expected =
+            crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
+                .expect("registered read")
+                .sql;
+        assert_eq!(payload["data"]["statements"][0]["sql"], expected);
+        assert_eq!(payload["data"]["statements"][0]["values"][1], "policy-1");
+        assert_eq!(payload["data"]["rows"][0]["id"], "policy-1");
+        assert_eq!(payload["data"]["rows"][0]["company_id"], "company-1");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "finance_rd_asset_policy_row");
+        assert_eq!(seen[0].1, expected);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_present_guard_and_lock_execute_in_rust() {
+        let backend = Arc::new(FakeBackend::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-guard"),
+                r#"{"kind":"finance_guard_commerce_fulfillment_invoiced","values":["fulfillment-1",3],"operation":"finance.order.fulfill"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (status, text) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["data"]["affected"], 1);
+        assert!(payload["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("INSERT INTO command_assertions"));
+        let response = plan_lock(
+            State(mounted),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_lock_charts_dimensions_share","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, text) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["data"]["kind"], "finance_lock_charts_dimensions_share");
+        assert_eq!(payload["data"]["affected"], 1);
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "LOCK TABLE finance_charts,finance_accounts,finance_periods,finance_dimension_definitions,finance_dimension_values,finance_book_rules,finance_book_account_mappings,finance_book_adjustments,company_money_settings,company_currency_scales,company_fx_rates IN SHARE MODE"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "finance_guard_commerce_fulfillment_invoiced");
+        assert_eq!(seen[0].2[0], "owner-key-guard");
+        assert_eq!(seen[0].2[1], "finance.order.fulfill");
+        assert_eq!(seen[0].2[2], "fulfillment-1");
+        assert_eq!(seen[0].2[3], 3);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_route_preserves_origin_denial_and_unknown_kind_semantics() {
+        let backend = Arc::new(FakeBackend::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let body = r#"{"kind":"finance_rd_asset_policy_row","values":["company-1","policy-1"]}"#;
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(Some("https://evil.test"), None, body),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_rd_missing_kind","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(seen.lock().unwrap().is_empty());
+        let denied = executor_state(backend.clone(), seen.clone(), true);
+        let response = plan_read(State(denied), Path("acme".into()), post(Some("https://acme.example.test"), None, body)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let (status, text) = body_text(response).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(text.contains("PLAN_DENIED"), "{text}");
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn configured_targets_accept_executor_router_variants() {
+        let backend = Arc::new(FakeBackend::default());
+        let executor: Arc<dyn FinancePlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            deny: false,
+        });
+        assert!(owner_write_router_with_plan_executor(
+            vec![target(backend.clone())],
+            Some(executor.clone()),
+        )
+        .is_ok());
+        assert!(command_plan_router_with_plan_executor(
+            vec![target(backend.clone())],
+            Some(executor),
+        )
+        .is_ok());
+        assert!(command_plan_router(vec![target(backend)]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn executor_route_rejects_oversized_and_composite_values_before_execution() {
+        let backend = Arc::new(FakeBackend::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let oversized = format!(
+            "{{\"kind\":\"finance_rd_asset_policy_row\",\"values\":[\"company-1\",\"{}\"]}}",
+            "\u{1F600}".repeat(8193)
+        );
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), None, &oversized),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_rd_asset_policy_row","values":["company-1",["policy-1"]]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = plan_lock(
+            State(mounted),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"finance_lock_charts_dimensions_share","values":[{"x":1}]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(seen.lock().unwrap().is_empty());
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 }

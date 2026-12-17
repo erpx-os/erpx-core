@@ -104,7 +104,7 @@ pub async fn read_initial_count_readiness(
     date: &str,
 ) -> Result<CurrentInitialCountReadiness, Error> {
     let fmt = time::macros::format_description!("[year]-[month]-[day]");
-    if date.len() != 10 || time::Date::parse(date, fmt).is_err() {
+    if date.chars().count() != 10 || time::Date::parse(date, fmt).is_err() {
         return Err(BusinessError::invalid("INVALID_COUNT_DATE", "Use a valid Count date.").into());
     }
     let transaction = unit(c).await?;
@@ -148,7 +148,7 @@ async fn capture(
         let exact: String = row
             .try_get::<Option<String>, _>("image")?
             .ok_or_else(limit)?;
-        if exact.len() > 4194304 {
+        if exact.chars().count() > 4194304 {
             return Err(limit());
         }
         (
@@ -194,7 +194,7 @@ pub async fn read_service_count_display_currency(
     .bind(chart)
     .fetch_optional(&mut *c)
     .await?;
-    if value.as_ref().is_some_and(|v| v.len() > 100) {
+    if value.as_ref().is_some_and(|v| v.chars().count() > 100) {
         return Err(limit());
     }
     Ok(value)

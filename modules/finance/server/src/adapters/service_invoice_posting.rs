@@ -186,7 +186,7 @@ async fn require_posted_journal(
 async fn journal_image(c: &mut PgConnection, company: &str, id: &str) -> Result<String, Error> {
     let image:Option<String>=sqlx::query_scalar("SELECT jsonb_build_object('journal',to_jsonb(j),'lines',COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM finance_journal_lines l WHERE l.journal_id=j.id),'[]'::jsonb))::text FROM finance_journals j WHERE j.company_id=$1 AND j.id=$2").bind(company).bind(id).fetch_optional(c).await?;
     let image = image.ok_or_else(invalid)?;
-    if image.len() > 2 * 1024 * 1024 {
+    if image.chars().count() > 2 * 1024 * 1024 {
         return Err(invalid().into());
     }
     Ok(image)

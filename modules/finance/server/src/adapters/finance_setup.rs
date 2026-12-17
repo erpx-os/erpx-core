@@ -211,7 +211,7 @@ pub async fn lock_finance_setup_sources(c: &mut PgConnection) -> Result<(), Erro
 }
 
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -325,7 +325,7 @@ pub async fn read_finance_setup(
     now: i64,
 ) -> Result<FinanceSetupWorkspace, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || !(0..=9_007_199_254_740_991).contains(&now) {
+    if company.is_empty() || company.chars().count() > 200 || !(0..=9_007_199_254_740_991).contains(&now) {
         return Err(unavailable());
     }
     let charts: Vec<Value> = sqlx::query_scalar::<_, String>(
@@ -535,8 +535,8 @@ pub async fn create_chart(
         ));
     };
     if input.name.trim().is_empty()
-        || input.name.trim().len() > 160
-        || input.accounting_basis.trim().len() > 40
+        || input.name.trim().chars().count() > 160
+        || input.accounting_basis.trim().chars().count() > 40
     {
         return Err(invalid(
             "INVALID_CHART",
@@ -628,9 +628,9 @@ pub async fn create_account(
     require_company(actor)?;
     if input.chart_id.is_empty()
         || input.code.trim().is_empty()
-        || input.code.trim().len() > 40
+        || input.code.trim().chars().count() > 40
         || input.name.trim().is_empty()
-        || input.name.trim().len() > 160
+        || input.name.trim().chars().count() > 160
         || !valid_category(&input.category)
         || !valid_control(&input.control_kind)
         || input
@@ -733,9 +733,9 @@ pub async fn import_accounts(
         || input.rows.len() > 500
         || input.rows.iter().any(|row| {
             row.code.trim().is_empty()
-                || row.code.trim().len() > 40
+                || row.code.trim().chars().count() > 40
                 || row.name.trim().is_empty()
-                || row.name.trim().len() > 160
+                || row.name.trim().chars().count() > 160
                 || !valid_category(&row.category)
                 || row
                     .control_kind
@@ -843,8 +843,8 @@ pub async fn change_account_status(
     require_company(actor)?;
     if !matches!(input.status.as_str(), "active" | "inactive")
         || input.expected_version < 1
-        || input.reason.trim().len() < 3
-        || input.reason.trim().len() > 2000
+        || input.reason.trim().chars().count() < 3
+        || input.reason.trim().chars().count() > 2000
     {
         return Err(invalid(
             "INVALID_ACCOUNT_STATUS",
@@ -975,7 +975,7 @@ pub async fn create_period(
     serializable(c).await?;
     require_company(actor)?;
     if input.name.trim().is_empty()
-        || input.name.trim().len() > 100
+        || input.name.trim().chars().count() > 100
         || !valid_date(&input.start_date)
         || !valid_date(&input.end_date)
         || input.end_date < input.start_date

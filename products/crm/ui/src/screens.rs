@@ -1380,7 +1380,7 @@ fn change_context_state(
 #[allow(non_snake_case)]
 pub fn ActivityChangePanel(
     port: Arc<dyn CrmPort>,
-    holding_slug: String,
+    _holding_slug: String,
     activity_id: String,
 ) -> Element {
     let first = port.clone();

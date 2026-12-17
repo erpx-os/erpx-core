@@ -325,6 +325,15 @@ impl<T: Transport> Transport for Shared<T> {
     ) -> Result<TransportResponse, String> {
         self.0.post(url, headers, body)
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.0.patch(url, headers, body)
+    }
 }
 
 pub struct HttpCustomerPort<T: Transport> {
@@ -1348,6 +1357,18 @@ mod tests {
         }
 
         fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
             &self,
             _url: &str,
             _headers: &[(String, String)],

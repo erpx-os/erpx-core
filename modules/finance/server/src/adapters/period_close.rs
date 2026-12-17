@@ -1131,8 +1131,8 @@ pub async fn cancel_period_close(
 ) -> Result<PeriodCloseResult, Error> {
     serializable(c).await?;
     require_company(actor)?;
-    if input.reason.trim().len() < 3
-        || input.reason.trim().len() > 2000
+    if input.reason.trim().chars().count() < 3
+        || input.reason.trim().chars().count() > 2000
         || input.expected_version < 1
     {
         return Err(invalid(
@@ -1231,7 +1231,7 @@ pub async fn close_period_with_evidence<E: PgPeriodCloseEvidence>(
             "Use a current Finance approver to close the period.",
         ));
     }
-    if input.proof.trim().is_empty() || input.proof.trim().len() > 2000 {
+    if input.proof.trim().is_empty() || input.proof.trim().chars().count() > 2000 {
         return Err(invalid(
             "INVALID_CLOSE_PROOF",
             "Record the review evidence before approving the close.",
@@ -1455,7 +1455,7 @@ pub async fn reopen_period(
             "Use a current Finance approver to reopen the period.",
         ));
     }
-    if input.proof.trim().is_empty() || input.proof.trim().len() > 2000 {
+    if input.proof.trim().is_empty() || input.proof.trim().chars().count() > 2000 {
         return Err(invalid(
             "INVALID_CLOSE_PROOF",
             "Record the review evidence before reopening the period.",

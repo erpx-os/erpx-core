@@ -129,7 +129,7 @@ async fn read_guard_value(
     let currency = currency
         .filter(|value| {
             !value.is_empty()
-                && value.len() <= 16
+                && value.chars().count() <= 16
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
         .ok_or_else(invalid)?;

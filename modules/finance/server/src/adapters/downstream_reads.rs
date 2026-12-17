@@ -169,7 +169,7 @@ pub async fn lock_downstream_read_sources(c: &mut PgConnection) -> Result<(), Er
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -292,7 +292,7 @@ pub async fn read_payments_list(
 }
 
 fn valid_date_shape(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value

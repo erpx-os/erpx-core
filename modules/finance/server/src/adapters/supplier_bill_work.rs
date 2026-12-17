@@ -202,7 +202,7 @@ fn invalid_actor() -> BusinessError {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.chars().count() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
@@ -215,7 +215,7 @@ fn valid_date(value: &str) -> bool {
     }
     let digits = |from: usize, to: usize| -> Option<u32> {
         let part = value.get(from..to)?;
-        if part.len() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part.chars().count() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         part.parse::<u32>().ok()

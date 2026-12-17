@@ -334,14 +334,14 @@ impl PgSupplierBatchNotifications for NoSupplierBatchNotifications {
 
 fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 2
+        || fraction.chars().count() > 2
     {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }

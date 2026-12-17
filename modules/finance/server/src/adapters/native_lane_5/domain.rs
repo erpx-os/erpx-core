@@ -184,7 +184,7 @@ pub fn invalid_cursor() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -193,7 +193,7 @@ pub fn valid_slug(slug: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -209,7 +209,7 @@ pub fn valid_branch(value: &str) -> bool {
 }
 
 fn bounded_text(value: &Option<String>, max: usize) -> bool {
-    value.as_deref().is_none_or(|v| v.len() <= max)
+    value.as_deref().is_none_or(|v| v.chars().count() <= max)
 }
 
 pub fn validate_request(request: &CustomerReadRequest) -> Result<(), BusinessError> {
@@ -227,7 +227,7 @@ pub fn validate_request(request: &CustomerReadRequest) -> Result<(), BusinessErr
             if !request
                 .currency
                 .as_deref()
-                .is_some_and(|currency| !currency.is_empty() && currency.len() <= 16)
+                .is_some_and(|currency| !currency.is_empty() && currency.chars().count() <= 16)
             {
                 return Err(invalid());
             }
@@ -271,7 +271,7 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
             if request
                 .chart_id
                 .as_deref()
-                .is_some_and(|id| id.is_empty() || id.len() > 200)
+                .is_some_and(|id| id.is_empty() || id.chars().count() > 200)
             {
                 return Err(invalid());
             }
@@ -281,7 +281,7 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
                 &request.value4,
                 &request.value5,
             ] {
-                if bound.as_deref().is_some_and(|value| value.len() > 40) {
+                if bound.as_deref().is_some_and(|value| value.chars().count() > 40) {
                     return Err(invalid());
                 }
             }
@@ -348,7 +348,7 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     if request
         .currency
         .as_deref()
-        .is_some_and(|value| value.len() != 3)
+        .is_some_and(|value| value.chars().count() != 3)
     {
         return Err(invalid());
     }
@@ -362,7 +362,7 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     if request
         .cursor
         .as_deref()
-        .is_some_and(|value| value.len() > 4096)
+        .is_some_and(|value| value.chars().count() > 4096)
     {
         return Err(invalid());
     }
@@ -457,7 +457,7 @@ pub fn encode_cursor(
     reverse: bool,
     scope: &str,
 ) -> Result<String, BusinessError> {
-    if key.is_empty() || id.is_empty() || key.len() > 4096 || id.len() > 4096 {
+    if key.is_empty() || id.is_empty() || key.chars().count() > 4096 || id.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     serde_json::to_vec(&Cursor {
@@ -477,7 +477,7 @@ pub fn decode_cursor(raw: Option<&str>, scope: &str) -> Result<Option<Cursor>, B
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.len() > 4096 {
+    if raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD

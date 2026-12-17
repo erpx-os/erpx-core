@@ -122,7 +122,7 @@ fn parse_query(raw: Option<&str>) -> Result<SalesWorkspaceQuery, BusinessError> 
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
         let key = percent_decode(key).ok_or_else(query_invalid)?;
         let value = percent_decode(value).ok_or_else(query_invalid)?;
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.clone())
@@ -218,7 +218,7 @@ impl FinanceSalesWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

@@ -88,6 +88,26 @@ impl Transport for Rec {
             Err(message) => Err(message.clone()),
         }
     }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, reply_body)) => Ok(TransportResponse {
+                status: *status,
+                body: reply_body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
 }
 
 struct Mock {

@@ -273,7 +273,7 @@ impl FinanceMoneyHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -438,7 +438,7 @@ impl FinanceMoneyHttpState {
 }
 
 fn check_command_key(key: &str) -> Result<(), BusinessError> {
-    if (8..=180).contains(&key.len())
+    if (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -572,7 +572,7 @@ fn check_currency(
     value: &str,
     code: &'static str,
 ) -> Result<(), BusinessError> {
-    if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if value.chars().count() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid(
             code,
             "Invalid string: must match pattern /^[A-Z]{3}$/",
@@ -626,14 +626,14 @@ fn valid_rate_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    if whole.is_empty() || whole.len() > 20 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+    if whole.is_empty() || whole.chars().count() > 20 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 18
+                && fraction.chars().count() <= 18
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
@@ -645,14 +645,14 @@ fn valid_amount_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (digits, None),
     };
-    if whole.is_empty() || whole.len() > 26 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+    if whole.is_empty() || whole.chars().count() > 26 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 12
+                && fraction.chars().count() <= 12
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
