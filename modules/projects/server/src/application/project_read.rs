@@ -38,9 +38,9 @@ pub trait ProjectReadRepository: Send + Sync {
 }
 
 fn apply_proof(row: &mut ProjectRow, user_id: &str, can_write_records: bool) {
-    let (is_owner, can_write) = viewer_proof(&row.owner_user_id, user_id, can_write_records);
-    row.is_owner = is_owner;
-    row.can_write = can_write;
+    let (raw_owner, _) = viewer_proof(&row.owner_user_id, user_id, can_write_records);
+    row.is_owner = row.is_owner || raw_owner;
+    row.can_write = row.is_owner && can_write_records;
 }
 
 /// Point read: `None` is the retained not-visible outcome; the HTTP backend
@@ -216,6 +216,22 @@ mod tests {
             .unwrap();
         assert!(rows[1].is_owner);
         assert!(!rows[1].can_write);
+    }
+
+    #[tokio::test]
+    async fn adapter_proven_owner_keeps_proof_for_alias_viewer() {
+        let mut aliased = repo();
+        aliased.projects[0].is_owner = true;
+        let rows = read_visible_projects("company-1", "user-2", true, &aliased)
+            .await
+            .unwrap();
+        assert!(rows[0].is_owner);
+        assert!(rows[0].can_write);
+        let rows = read_visible_projects("company-1", "user-2", false, &aliased)
+            .await
+            .unwrap();
+        assert!(rows[0].is_owner);
+        assert!(!rows[0].can_write);
     }
 
     #[tokio::test]

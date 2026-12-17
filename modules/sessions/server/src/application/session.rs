@@ -13,6 +13,10 @@ pub trait SessionRepository: Send + Sync {
     fn list_by_user<'a>(&'a self, user_id: &'a str) -> SessionFuture<'a, Vec<SessionRow>>;
     fn load_by_id<'a>(&'a self, id: &'a str) -> SessionFuture<'a, Option<SessionRow>>;
     fn save_revoke<'a>(&'a self, plan: &'a RevokePlan) -> SessionFuture<'a, SessionRow>;
+    fn save_revoke_others<'a>(
+        &'a self,
+        plans: &'a [RevokePlan],
+    ) -> SessionFuture<'a, Vec<SessionRow>>;
     fn save_renewal<'a>(&'a self, plan: &'a RenewPlan) -> SessionFuture<'a, SessionRow>;
 }
 
@@ -66,12 +70,8 @@ pub async fn revoke_other_sessions(
     let actor = validate_actor(user_id)?;
     let rows = repo.list_by_user(&actor).await?;
     let plans = plan_revoke_others(&actor, &rows, current_id, now)?;
-    let mut ids = Vec::new();
-    for plan in &plans {
-        repo.save_revoke(plan).await?;
-        ids.push(plan.id.clone());
-    }
-    Ok(ids)
+    repo.save_revoke_others(&plans).await?;
+    Ok(plans.into_iter().map(|plan| plan.id).collect())
 }
 
 pub async fn renew_session_if_due(

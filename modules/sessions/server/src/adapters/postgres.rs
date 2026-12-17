@@ -91,6 +91,13 @@ fn check_revoke(plan: &RevokePlan) -> Result<(), BusinessError> {
     Ok(())
 }
 
+fn check_revokes(plans: &[RevokePlan]) -> Result<(), BusinessError> {
+    for plan in plans {
+        check_revoke(plan)?;
+    }
+    Ok(())
+}
+
 fn check_renewal(plan: &RenewPlan) -> Result<(), BusinessError> {
     if !valid_id(&plan.id)
         || !(2..=MAX_VERSION).contains(&plan.version)
@@ -199,6 +206,41 @@ impl SessionRepository for PgSessions {
                         })
                     },
                 )
+                .await
+                .map_err(map)
+        })
+    }
+
+    fn save_revoke_others<'a>(
+        &'a self,
+        plans: &'a [RevokePlan],
+    ) -> SessionFuture<'a, Vec<SessionRow>> {
+        Box::pin(async move {
+            check_revokes(plans)?;
+            if plans.is_empty() {
+                return Ok(Vec::new());
+            }
+            let plans = plans.to_vec();
+            self.unit
+                .run_once(TransactionOptions::default(), |connection| {
+                    let plans = plans.clone();
+                    Box::pin(async move {
+                        let mut saved = Vec::with_capacity(plans.len());
+                        for plan in &plans {
+                            let row = sqlx::query(SQL_REVOKE)
+                                .bind(&plan.id)
+                                .bind(&plan.user_id)
+                                .bind(plan.revoked_at)
+                                .bind(plan.version)
+                                .bind(plan.version - 1)
+                                .fetch_optional(&mut *connection)
+                                .await?;
+                            let row = row.ok_or_else(session_changed)?;
+                            saved.push(from_row(&row)?);
+                        }
+                        Ok(saved)
+                    })
+                })
                 .await
                 .map_err(map)
         })
@@ -355,6 +397,28 @@ mod tests {
         let mut bad = revoke_plan();
         bad.user_id = String::new();
         assert_eq!(check_revoke(&bad).unwrap_err().code, "SESSION_INVALID");
+    }
+
+    #[test]
+    fn revoke_others_plan_validation_covers_every_plan() {
+        assert!(check_revokes(&[]).is_ok());
+        assert!(check_revokes(&[revoke_plan(), revoke_plan()]).is_ok());
+        let mut bad = RevokePlan {
+            id: "s-2".to_owned(),
+            user_id: "user-1".to_owned(),
+            version: 1,
+            revoked_at: 1_700_000_000_000,
+        };
+        assert_eq!(
+            check_revokes(&[revoke_plan(), bad.clone()]).unwrap_err().code,
+            "SESSION_INVALID"
+        );
+        bad.version = 2;
+        bad.user_id = String::new();
+        assert_eq!(
+            check_revokes(&[revoke_plan(), bad]).unwrap_err().code,
+            "SESSION_INVALID"
+        );
     }
 
     #[test]

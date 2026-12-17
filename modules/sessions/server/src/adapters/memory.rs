@@ -1,7 +1,9 @@
 use crate::application::session::{SessionFuture, SessionRepository};
 use crate::domain::session::{
-    RenewPlan, RevokePlan, SessionRow, session_changed, source_invalid, validate_row,
+    MAX_VERSION, RenewPlan, RevokePlan, SessionRow, session_changed, session_invalid,
+    source_invalid, valid_id, validate_actor, validate_row,
 };
+use std::collections::BTreeSet;
 use erpx_platform_shared_server::public::BusinessError;
 use std::sync::Mutex;
 
@@ -74,6 +76,51 @@ impl SessionRepository for MemorySessions {
             row.revoked_at = Some(plan.revoked_at);
             row.version = plan.version;
             Ok(row.clone())
+        })
+    }
+
+    fn save_revoke_others<'a>(
+        &'a self,
+        plans: &'a [RevokePlan],
+    ) -> SessionFuture<'a, Vec<SessionRow>> {
+        Box::pin(async move {
+            for plan in plans {
+                if !valid_id(&plan.id)
+                    || validate_actor(&plan.user_id).is_err()
+                    || !(2..=MAX_VERSION).contains(&plan.version)
+                    || plan.revoked_at < 1
+                {
+                    return Err(session_invalid());
+                }
+            }
+            let mut rows = self.lock()?;
+            let mut seen = BTreeSet::new();
+            for plan in plans {
+                if !seen.insert(plan.id.as_str()) {
+                    return Err(session_changed());
+                }
+                let row = rows
+                    .iter()
+                    .find(|row| row.id == plan.id)
+                    .ok_or_else(session_changed)?;
+                if row.user_id != plan.user_id
+                    || row.version.checked_add(1) != Some(plan.version)
+                    || row.revoked_at.is_some()
+                {
+                    return Err(session_changed());
+                }
+            }
+            let mut saved = Vec::with_capacity(plans.len());
+            for plan in plans {
+                let row = rows
+                    .iter_mut()
+                    .find(|row| row.id == plan.id)
+                    .ok_or_else(session_changed)?;
+                row.revoked_at = Some(plan.revoked_at);
+                row.version = plan.version;
+                saved.push(row.clone());
+            }
+            Ok(saved)
         })
     }
 

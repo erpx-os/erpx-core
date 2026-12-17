@@ -59,6 +59,29 @@ async fn revoke_wrong_owner_plan_shape_never_reaches_store() {
 }
 
 #[tokio::test]
+async fn revoke_others_invalid_plan_never_reaches_store() {
+    let store = store();
+    let valid = RevokePlan {
+        id: "s-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        version: 2,
+        revoked_at: NOW,
+    };
+    let mut bad = valid.clone();
+    bad.id = "s-2".to_owned();
+    bad.version = 1;
+    let error = store.save_revoke_others(&[valid, bad]).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
+}
+
+#[tokio::test]
+async fn revoke_others_empty_never_reaches_store() {
+    let store = store();
+    let saved = store.save_revoke_others(&[]).await.unwrap();
+    assert!(saved.is_empty());
+}
+
+#[tokio::test]
 async fn renew_invalid_plan_never_reaches_store() {
     let store = store();
     let plan = RenewPlan {

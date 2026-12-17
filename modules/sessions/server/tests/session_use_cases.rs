@@ -1,7 +1,8 @@
 use erpx_sessions_server::public::session::{
     ABSOLUTE_LIFETIME_MS, FRESH_AGE_MS, LIFETIME_MS, MAX_ROWS, MemorySessions, RenewPlan,
-    SessionRow, UPDATE_AGE_MS, create_session, list_sessions, plan_create, renew_session_if_due,
-    renewal_due, renewed_expiry, revoke_other_sessions, revoke_session,
+    RevokePlan, SessionRepository, SessionRow, UPDATE_AGE_MS, create_session, list_sessions,
+    plan_create, renew_session_if_due, renewal_due, renewed_expiry, revoke_other_sessions,
+    revoke_session,
 };
 
 const NOW: i64 = 1_700_000_000_000;
@@ -288,6 +289,93 @@ async fn renew_unknown_session_is_not_found() {
         .await
         .unwrap_err();
     assert_eq!(error.code, "SESSION_NOT_FOUND");
+}
+
+fn revoke_plan(id: &str) -> RevokePlan {
+    RevokePlan {
+        id: id.to_owned(),
+        user_id: USER.to_owned(),
+        version: 2,
+        revoked_at: NOW,
+    }
+}
+
+#[tokio::test]
+async fn revoke_others_batch_revokes_all_atomically() {
+    let store = repo(vec![row("s-a"), row("s-b")]);
+    let saved = store
+        .save_revoke_others(&[revoke_plan("s-a"), revoke_plan("s-b")])
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().all(|value| value.revoked_at == Some(NOW)));
+    assert!(saved.iter().all(|value| value.version == 2));
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert!(views.is_empty());
+}
+
+#[tokio::test]
+async fn revoke_others_batch_stale_plan_revokes_none() {
+    let store = repo(vec![row("s-a"), row("s-b")]);
+    let mut stale = revoke_plan("s-b");
+    stale.version = 3;
+    let error = store
+        .save_revoke_others(&[revoke_plan("s-a"), stale])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 2);
+}
+
+#[tokio::test]
+async fn revoke_others_batch_wrong_owner_revokes_none() {
+    let store = repo(vec![row("s-a")]);
+    let mut foreign = revoke_plan("s-a");
+    foreign.user_id = "user-2".to_owned();
+    let error = store.save_revoke_others(&[foreign]).await.unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+}
+
+#[tokio::test]
+async fn revoke_others_batch_invalid_shape_revokes_none() {
+    let store = repo(vec![row("s-a"), row("s-b")]);
+    let mut bad = revoke_plan("s-b");
+    bad.version = 1;
+    let error = store
+        .save_revoke_others(&[revoke_plan("s-a"), bad])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_INVALID");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 2);
+}
+
+#[tokio::test]
+async fn revoke_others_batch_duplicate_ids_revoke_none() {
+    let store = repo(vec![row("s-a")]);
+    let error = store
+        .save_revoke_others(&[revoke_plan("s-a"), revoke_plan("s-a")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SESSION_CHANGED");
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
+}
+
+#[tokio::test]
+async fn revoke_others_batch_empty_is_noop_and_current_only_ok() {
+    let store = repo(vec![row("s-current")]);
+    let saved = store.save_revoke_others(&[]).await.unwrap();
+    assert!(saved.is_empty());
+    let ids = revoke_other_sessions(&store, USER, "s-current", NOW)
+        .await
+        .unwrap();
+    assert!(ids.is_empty());
+    let views = list_sessions(&store, USER, None, NOW).await.unwrap();
+    assert_eq!(views.len(), 1);
 }
 
 #[test]
