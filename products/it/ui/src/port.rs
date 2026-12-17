@@ -6,6 +6,25 @@ use erpx_client::wire::{command_key, cursor_suffix, error_message, escape, valid
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
+use crate::ai_admin::{
+    AiAdminPort, AiConnectionInput, AiDiscovery, AiDiscoveryInput, AiFut, AiOverview,
+    AiSaveReceipt, AiSelectionInput, AiTestReceipt, AiVersionReceipt, HttpAiAdminPort,
+};
+use crate::approvals::{
+    ApprovalEvidence, ApprovalQueue, evidence_query_ok, parse_evidence, parse_queue,
+};
+use crate::executive::{
+    ExecutiveFut, ExecutiveLibrary, ExecutivePort, HttpExecutivePort, PreviewContextChoice,
+    Recipient, ReportData, ReportView, SharePreview, ShareRequest,
+};
+use crate::notifications::{
+    HttpNotificationsPort, NotificationPort, PushFut, PushPreferenceInput, PushSettings,
+};
+use crate::readiness::{
+    Feature, HttpReadiness, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt,
+};
+use crate::usage::{HttpUsagePort, UsageFut, UsagePort, UsageReport};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
@@ -51,6 +70,179 @@ pub struct EntryPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentPage {
     pub items: Vec<Assignment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentKind {
+    Version,
+    Pool,
+    Assignment,
+    Invocation,
+    Session,
+}
+
+impl AgentKind {
+    pub const ALL: [AgentKind; 5] = [
+        AgentKind::Version,
+        AgentKind::Pool,
+        AgentKind::Assignment,
+        AgentKind::Invocation,
+        AgentKind::Session,
+    ];
+
+    pub fn parse(segment: &str) -> Option<Self> {
+        match segment {
+            "agent_version" => Some(Self::Version),
+            "agent_pool" => Some(Self::Pool),
+            "agent_assignment" => Some(Self::Assignment),
+            "agent_invocation" => Some(Self::Invocation),
+            "agent_session" => Some(Self::Session),
+            _ => None,
+        }
+    }
+
+    pub fn segment(self) -> &'static str {
+        match self {
+            Self::Version => "agent_version",
+            Self::Pool => "agent_pool",
+            Self::Assignment => "agent_assignment",
+            Self::Invocation => "agent_invocation",
+            Self::Session => "agent_session",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Version => "Version",
+            Self::Pool => "Pool",
+            Self::Assignment => "Assignment",
+            Self::Invocation => "Invocation",
+            Self::Session => "Session",
+        }
+    }
+
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Version => "agent versions",
+            Self::Pool => "agent pools",
+            Self::Assignment => "agent assignments",
+            Self::Invocation => "agent invocations",
+            Self::Session => "agent sessions",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCatalog {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentVersion {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub version_number: i64,
+    pub status: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPool {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub members: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentAssign {
+    pub id: String,
+    pub agent_version_id: String,
+    pub version_number: i64,
+    pub agent_name: String,
+    pub pool_id: String,
+    pub user_id: String,
+    pub scope_path: String,
+    pub status: String,
+    pub effective_status: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInvocation {
+    pub id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub user_id: String,
+    pub agent_version_id: String,
+    pub outcome: String,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSession {
+    pub id: String,
+    pub user_id: String,
+    pub assignment_id: String,
+    pub agent_assignment_id: String,
+    pub conversation_key: String,
+    pub generation: i64,
+    pub status: String,
+    pub effective_status: String,
+    pub expires_at: i64,
+    pub last_used_at: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentDetail {
+    Version(AgentVersion),
+    Pool(AgentPool),
+    Assignment(AgentAssign),
+    Invocation(AgentInvocation),
+    Session(AgentSession),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPage {
+    pub catalog: Vec<AgentCatalog>,
+    pub versions: Vec<AgentVersion>,
+    pub pools: Vec<AgentPool>,
+    pub assignments: Vec<AgentAssign>,
+    pub invocations: Vec<AgentInvocation>,
+    pub sessions: Vec<AgentSession>,
+}
+
+impl AgentPage {
+    pub fn count(&self, kind: AgentKind) -> usize {
+        match kind {
+            AgentKind::Version => self.versions.len(),
+            AgentKind::Pool => self.pools.len(),
+            AgentKind::Assignment => self.assignments.len(),
+            AgentKind::Invocation => self.invocations.len(),
+            AgentKind::Session => self.sessions.len(),
+        }
+    }
+}
+
+pub fn agent_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,11 +368,7 @@ pub trait ItPort: Send + Sync {
         })
     }
 
-    fn apply_access_change<'a>(
-        &'a self,
-        token: &'a str,
-        key: &'a str,
-    ) -> Fut<'a, AccessReceipt> {
+    fn apply_access_change<'a>(&'a self, token: &'a str, key: &'a str) -> Fut<'a, AccessReceipt> {
         let _ = (token, key);
         Box::pin(async {
             Err(ItError::Invalid(
@@ -188,8 +376,313 @@ pub trait ItPort: Send + Sync {
             ))
         })
     }
-}
 
+    fn list_agents<'a>(&'a self) -> Fut<'a, AgentPage> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "agents are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_agent_record<'a>(
+        &'a self,
+        _kind: AgentKind,
+        _id: &'a str,
+    ) -> Fut<'a, Option<AgentDetail>> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "agents are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "approvals are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_approval_evidence<'a>(
+        &'a self,
+        kind: &'a str,
+        record_id: &'a str,
+    ) -> Fut<'a, ApprovalEvidence> {
+        let _ = (kind, record_id);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "approvals are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn approval_scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn ai_overview<'a>(&'a self) -> Fut<'a, AiOverview> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_discover<'a>(&'a self, input: &'a AiDiscoveryInput) -> Fut<'a, AiDiscovery> {
+        let _ = input;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_save<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a AiConnectionInput,
+        key: &'a str,
+    ) -> Fut<'a, AiSaveReceipt> {
+        let _ = (id, input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_test<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiTestReceipt> {
+        let _ = (id, expected_version, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_activate<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiVersionReceipt> {
+        let _ = (id, expected_version, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_set_disabled<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        disable_uses: bool,
+        remove: bool,
+        key: &'a str,
+    ) -> Fut<'a, AiVersionReceipt> {
+        let _ = (id, expected_version, disable_uses, remove, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn ai_select<'a>(&'a self, input: &'a AiSelectionInput, key: &'a str) -> Fut<'a, i64> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "AI admin is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_notification_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "notification settings are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn save_notification_preferences<'a>(
+        &'a self,
+        input: &'a PushPreferenceInput,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "notification settings are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn notification_scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn list_executive_reports<'a>(&'a self) -> Fut<'a, ExecutiveLibrary> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_executive_report<'a>(&'a self, report_id: &'a str) -> Fut<'a, ReportView> {
+        let _ = report_id;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_executive_data<'a>(&'a self, report_id: &'a str) -> Fut<'a, ReportData> {
+        let _ = report_id;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn search_executive_recipients<'a>(
+        &'a self,
+        report_id: &'a str,
+        query: &'a str,
+    ) -> Fut<'a, Vec<Recipient>> {
+        let _ = (report_id, query);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_executive_preview_contexts<'a>(
+        &'a self,
+        report_id: &'a str,
+        recipient_id: &'a str,
+    ) -> Fut<'a, Vec<PreviewContextChoice>> {
+        let _ = (report_id, recipient_id);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn create_executive_report<'a>(&'a self, title: &'a str, key: &'a str) -> Fut<'a, String> {
+        let _ = (title, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn preview_executive_share<'a>(&'a self, request: &'a ShareRequest) -> Fut<'a, SharePreview> {
+        let _ = request;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn share_executive_report<'a>(
+        &'a self,
+        request: &'a ShareRequest,
+        key: &'a str,
+    ) -> Fut<'a, String> {
+        let _ = (request, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "executive reports are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn executive_scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn get_readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "readiness is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn list_pilot_features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "readiness is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn set_pilot_rollout<'a>(
+        &'a self,
+        feature: &'a Feature,
+        state: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RolloutReceipt> {
+        let _ = (feature, state, reason, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "readiness is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "readiness is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_usage<'a>(&'a self, month: &'a str) -> Fut<'a, UsageReport> {
+        let _ = month;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "usage is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn get_platform_usage<'a>(
+        &'a self,
+        month: &'a str,
+        holding_id: Option<&'a str>,
+    ) -> Fut<'a, UsageReport> {
+        let _ = (month, holding_id);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "usage is not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn usage_scope_stamp(&self) -> String {
+        String::new()
+    }
+}
 
 const CTX_HEADERS: [&str; 6] = [
     "x-erpx-context-company",
@@ -200,12 +693,38 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+const SERVER_ONLY_HEADERS: [&str; 4] = [
+    "x-erpx-context-user",
+    "x-erpx-context-permissions",
+    "x-erpx-context-scope-kind",
+    "x-erpx-context-scope-node",
+];
+
 pub struct HttpItPort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
     transport: T,
+}
+
+struct SharedTransport<'a, T: Transport> {
+    inner: &'a HttpItPort<T>,
+}
+
+impl<T: Transport> Transport for SharedTransport<'_, T> {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.inner.transport.get(url, headers)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.inner.transport.post(url, headers, body)
+    }
 }
 
 impl<T: Transport> HttpItPort<T> {
@@ -215,6 +734,14 @@ impl<T: Transport> HttpItPort<T> {
         headers: Vec<(String, String)>,
         transport: T,
     ) -> Self {
+        let headers = headers
+            .into_iter()
+            .filter(|(name, _)| {
+                !SERVER_ONLY_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+            })
+            .collect();
         Self {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
@@ -229,6 +756,93 @@ impl<T: Transport> HttpItPort<T> {
         self
     }
 
+    pub fn scope_stamp(&self) -> String {
+        match &self.context {
+            Some(context) => [
+                self.slug.clone(),
+                context.company().to_owned(),
+                context.assignment().to_owned(),
+                context.revision().to_string(),
+                context.assignment_version().to_string(),
+                context.branch().unwrap_or_default().to_owned(),
+                context.department().unwrap_or_default().to_owned(),
+            ]
+            .join("\u{1f}"),
+            None => self.slug.clone(),
+        }
+    }
+
+    fn company(&self) -> Option<String> {
+        self.context
+            .as_ref()
+            .map(|context| context.company().to_owned())
+    }
+
+    fn ai_adapter<'a>(&'a self) -> HttpAiAdminPort<SharedTransport<'a, T>> {
+        let port = HttpAiAdminPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn notification_adapter<'a>(&'a self) -> HttpNotificationsPort<SharedTransport<'a, T>> {
+        let port = HttpNotificationsPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn executive_adapter<'a>(&'a self) -> HttpExecutivePort<SharedTransport<'a, T>> {
+        let port = HttpExecutivePort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn readiness_adapter<'a>(&'a self) -> HttpReadiness<SharedTransport<'a, T>> {
+        let port = HttpReadiness::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn usage_adapter<'a>(&'a self) -> HttpUsagePort<SharedTransport<'a, T>> {
+        let port = HttpUsagePort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
     fn send_headers(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .headers
@@ -237,16 +851,16 @@ impl<T: Transport> HttpItPort<T> {
                 !CTX_HEADERS
                     .iter()
                     .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !SERVER_ONLY_HEADERS
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
             })
             .cloned()
             .collect();
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -414,8 +1028,7 @@ fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
 
 pub fn revoke_reason_ok(reason: &str) -> bool {
     let reason = reason.trim();
-    (3..=1000).contains(&reason.encode_utf16().count())
-        && !reason.chars().any(char::is_control)
+    (3..=1000).contains(&reason.encode_utf16().count()) && !reason.chars().any(char::is_control)
 }
 
 pub fn revoke_key(assignment: &Assignment, reason: &str) -> String {
@@ -497,7 +1110,12 @@ fn role_change(
             picked.push(permission.clone());
         }
     }
-    if scopes.is_empty() || scopes.len() > 3 || scopes.iter().any(|scope| !SCOPE_KINDS.contains(&scope.as_str())) {
+    if scopes.is_empty()
+        || scopes.len() > 3
+        || scopes
+            .iter()
+            .any(|scope| !SCOPE_KINDS.contains(&scope.as_str()))
+    {
         return None;
     }
     let picked_scopes: Vec<Value> = SCOPE_KINDS
@@ -672,7 +1290,11 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719468;
-    let era = if shifted >= 0 { shifted } else { shifted - 146096 } / 146097;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146096
+    } / 146097;
     let doe = shifted - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let year = yoe + era * 400;
@@ -717,7 +1339,11 @@ pub fn parse_local_millis(text: &str) -> Option<i64> {
         Some(part) => part.parse().ok()?,
         None => 0,
     };
-    if times.next().is_some() || !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+    if times.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..60).contains(&second)
+    {
         return None;
     }
     let days = days_from_civil(year, month, day);
@@ -744,6 +1370,187 @@ fn str_list_of(row: &Value, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn opt_num_of(row: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_i64))
+}
+
+fn agent_title(row: &Value, id: &str, keys: &[&str]) -> String {
+    let found = text_of(row, keys);
+    if found.is_empty() {
+        id.to_owned()
+    } else {
+        found
+    }
+}
+
+fn catalog_of(row: &Value) -> Option<AgentCatalog> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentCatalog {
+        name: agent_title(row, &id, &["name", "label"]),
+        status: text_of(row, &["status", "effective_status", "effectiveStatus"]),
+        version: num_of(row, &["version"]),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+        id,
+    })
+}
+
+fn agent_version_of(row: &Value) -> Option<AgentVersion> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentVersion {
+        agent_id: text_of(row, &["agent_id", "agentId"]),
+        agent_name: agent_title(row, &id, &["agent_name", "agentName", "name", "label"]),
+        version_number: num_of(row, &["version_number", "versionNumber"]),
+        status: text_of(row, &["status"]),
+        version: num_of(row, &["version"]),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+        id,
+    })
+}
+
+fn agent_pool_of(row: &Value, members: &[String]) -> Option<AgentPool> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentPool {
+        name: agent_title(row, &id, &["name", "label"]),
+        status: text_of(row, &["status", "effective_status", "effectiveStatus"]),
+        version: num_of(row, &["version"]),
+        members: members.to_vec(),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+        id,
+    })
+}
+
+fn agent_assign_of(row: &Value) -> Option<AgentAssign> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentAssign {
+        agent_version_id: text_of(row, &["agent_version_id", "agentVersionId"]),
+        version_number: num_of(row, &["version_number", "versionNumber"]),
+        agent_name: agent_title(row, &id, &["agent_name", "agentName", "name", "label"]),
+        pool_id: text_of(row, &["pool_id", "poolId"]),
+        user_id: text_of(row, &["user_id", "userId"]),
+        scope_path: text_of(row, &["scope_path", "scopePath"]),
+        status: text_of(row, &["status"]),
+        effective_status: text_of(row, &["effective_status", "effectiveStatus", "status"]),
+        version: num_of(row, &["version"]),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+        id,
+    })
+}
+
+fn agent_invocation_of(row: &Value) -> Option<AgentInvocation> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentInvocation {
+        session_id: text_of(row, &["session_id", "sessionId"]),
+        turn_id: text_of(row, &["turn_id", "turnId", "name"]),
+        user_id: text_of(row, &["user_id", "userId"]),
+        agent_version_id: text_of(row, &["agent_version_id", "agentVersionId"]),
+        outcome: text_of(row, &["outcome", "status"]),
+        input_tokens: opt_num_of(row, &["input_tokens", "inputTokens"]),
+        output_tokens: opt_num_of(row, &["output_tokens", "outputTokens"]),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        id,
+    })
+}
+
+fn agent_session_of(row: &Value) -> Option<AgentSession> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(AgentSession {
+        user_id: text_of(row, &["user_id", "userId"]),
+        assignment_id: text_of(row, &["assignment_id", "assignmentId"]),
+        agent_assignment_id: text_of(row, &["agent_assignment_id", "agentAssignmentId"]),
+        conversation_key: text_of(row, &["conversation_key", "conversationKey", "name"]),
+        generation: num_of(row, &["generation"]),
+        status: text_of(row, &["status"]),
+        effective_status: text_of(row, &["effective_status", "effectiveStatus", "status"]),
+        expires_at: num_of(row, &["expires_at", "expiresAt"]),
+        last_used_at: num_of(row, &["last_used_at", "lastUsedAt"]),
+        created_at: num_of(row, &["created_at", "createdAt"]),
+        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+        id,
+    })
+}
+
+fn agent_page_of(data: &Value) -> Result<AgentPage, ItError> {
+    let members: Vec<(String, String)> = rows_req(data, "members")?
+        .iter()
+        .filter_map(|row| {
+            if row.get("revoked_at").is_some_and(|value| !value.is_null()) {
+                return None;
+            }
+            let pool_id = text_of(row, &["pool_id", "poolId"]);
+            let user_id = text_of(row, &["user_id", "userId"]);
+            if pool_id.is_empty() || user_id.is_empty() {
+                None
+            } else {
+                Some((pool_id, user_id))
+            }
+        })
+        .collect();
+    let pools = rows_req(data, "pools")?
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id")?.as_str()?;
+            let own: Vec<String> = members
+                .iter()
+                .filter(|(pool_id, _)| pool_id == id)
+                .map(|(_, user_id)| user_id.clone())
+                .collect();
+            agent_pool_of(row, &own)
+        })
+        .collect();
+    Ok(AgentPage {
+        catalog: rows_req(data, "agents")?
+            .iter()
+            .filter_map(|row| catalog_of(row))
+            .collect(),
+        versions: rows_req(data, "versions")?
+            .iter()
+            .filter_map(|row| agent_version_of(row))
+            .collect(),
+        pools,
+        assignments: rows_req(data, "assignments")?
+            .iter()
+            .filter_map(|row| agent_assign_of(row))
+            .collect(),
+        invocations: rows_req(data, "invocations")?
+            .iter()
+            .filter_map(|row| agent_invocation_of(row))
+            .collect(),
+        sessions: rows_req(data, "sessions")?
+            .iter()
+            .filter_map(|row| agent_session_of(row))
+            .collect(),
+    })
+}
+
+fn agent_detail_of(kind: AgentKind, page: &AgentPage, id: &str) -> Option<AgentDetail> {
+    match kind {
+        AgentKind::Version => page
+            .versions
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .map(AgentDetail::Version),
+        AgentKind::Pool => page
+            .pools
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .map(AgentDetail::Pool),
+        AgentKind::Assignment => page
+            .assignments
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .map(AgentDetail::Assignment),
+        AgentKind::Invocation | AgentKind::Session => None,
+    }
 }
 
 fn opt_text_of(row: &Value, keys: &[&str]) -> Option<String> {
@@ -1018,11 +1825,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
-    fn apply_access_change<'a>(
-        &'a self,
-        token: &'a str,
-        key: &'a str,
-    ) -> Fut<'a, AccessReceipt> {
+    fn apply_access_change<'a>(&'a self, token: &'a str, key: &'a str) -> Fut<'a, AccessReceipt> {
         Box::pin(async move {
             if !valid_preview_token(token) {
                 return Err(ItError::Invalid("preview token is invalid".into()));
@@ -1059,8 +1862,502 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             })
         })
     }
+
+    fn list_agents<'a>(&'a self) -> Fut<'a, AgentPage> {
+        Box::pin(async move {
+            let reply = self.get("/agents")?;
+            let data = data_of(&reply.body)?;
+            agent_page_of(&data)
+        })
+    }
+
+    fn get_agent_record<'a>(
+        &'a self,
+        kind: AgentKind,
+        id: &'a str,
+    ) -> Fut<'a, Option<AgentDetail>> {
+        Box::pin(async move {
+            if !agent_id_ok(id) {
+                return Err(ItError::Invalid("agent record id is required".into()));
+            }
+            match kind {
+                AgentKind::Version | AgentKind::Pool | AgentKind::Assignment => {
+                    let page = self.list_agents().await?;
+                    Ok(agent_detail_of(kind, &page, id))
+                }
+                AgentKind::Invocation | AgentKind::Session => {
+                    let body = serde_json::json!({
+                        "kind": "record",
+                        "recordKind": kind.segment(),
+                        "id": id,
+                    })
+                    .to_string();
+                    let reply = match self.post(
+                        "/agent/workspace-read",
+                        &body,
+                        &[("content-type".to_owned(), "application/json".to_owned())],
+                    ) {
+                        Ok(reply) => reply,
+                        Err(ItError::NotFound) => return Ok(None),
+                        Err(ItError::Uncertain(message)) => {
+                            return Err(ItError::Unavailable(message));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let data = data_of(&reply.body)?;
+                    let row = nested(&data, "row");
+                    let detail = match kind {
+                        AgentKind::Invocation => {
+                            agent_invocation_of(row).map(AgentDetail::Invocation)
+                        }
+                        AgentKind::Session => agent_session_of(row).map(AgentDetail::Session),
+                        _ => None,
+                    };
+                    match detail {
+                        Some(detail) if detail_id(&detail) == id => Ok(Some(detail)),
+                        _ => Err(ItError::Unavailable("malformed agent record".into())),
+                    }
+                }
+            }
+        })
+    }
+
+    fn list_approvals<'a>(&'a self) -> Fut<'a, ApprovalQueue> {
+        Box::pin(async move {
+            let reply = self.get("/workflow/approvals")?;
+            parse_queue(&reply.body, self.company().as_deref())
+        })
+    }
+
+    fn get_approval_evidence<'a>(
+        &'a self,
+        kind: &'a str,
+        record_id: &'a str,
+    ) -> Fut<'a, ApprovalEvidence> {
+        Box::pin(async move {
+            if !evidence_query_ok(kind, record_id) {
+                return Err(ItError::Invalid(
+                    "approval kind or record is invalid".into(),
+                ));
+            }
+            let suffix = format!("/workflow/approvals/{}/{}", escape(kind), escape(record_id));
+            let reply = self.get(&suffix)?;
+            parse_evidence(&reply.body, kind, record_id, self.company().as_deref())
+        })
+    }
+
+    fn approval_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn ai_overview<'a>(&'a self) -> Fut<'a, AiOverview> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.load().await
+        })
+    }
+
+    fn ai_discover<'a>(&'a self, input: &'a AiDiscoveryInput) -> Fut<'a, AiDiscovery> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.discover(input).await
+        })
+    }
+
+    fn ai_save<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a AiConnectionInput,
+        key: &'a str,
+    ) -> Fut<'a, AiSaveReceipt> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.save(id, input, key).await
+        })
+    }
+
+    fn ai_test<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiTestReceipt> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.test(id, expected_version, key).await
+        })
+    }
+
+    fn ai_activate<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AiVersionReceipt> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.activate(id, expected_version, key).await
+        })
+    }
+
+    fn ai_set_disabled<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        disable_uses: bool,
+        remove: bool,
+        key: &'a str,
+    ) -> Fut<'a, AiVersionReceipt> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.set_disabled(id, expected_version, disable_uses, remove, key)
+                .await
+        })
+    }
+
+    fn ai_select<'a>(&'a self, input: &'a AiSelectionInput, key: &'a str) -> Fut<'a, i64> {
+        Box::pin(async move {
+            let port = self.ai_adapter();
+            port.select(input, key).await
+        })
+    }
+
+    fn get_notification_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async move {
+            let port = self.notification_adapter();
+            port.get_settings().await
+        })
+    }
+
+    fn save_notification_preferences<'a>(
+        &'a self,
+        input: &'a PushPreferenceInput,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let port = self.notification_adapter();
+            port.save_preferences(input, key).await
+        })
+    }
+
+    fn notification_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn list_executive_reports<'a>(&'a self) -> Fut<'a, ExecutiveLibrary> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.library().await
+        })
+    }
+
+    fn get_executive_report<'a>(&'a self, report_id: &'a str) -> Fut<'a, ReportView> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.view(report_id).await
+        })
+    }
+
+    fn get_executive_data<'a>(&'a self, report_id: &'a str) -> Fut<'a, ReportData> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.data(report_id).await
+        })
+    }
+
+    fn search_executive_recipients<'a>(
+        &'a self,
+        report_id: &'a str,
+        query: &'a str,
+    ) -> Fut<'a, Vec<Recipient>> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.recipients(report_id, query).await
+        })
+    }
+
+    fn get_executive_preview_contexts<'a>(
+        &'a self,
+        report_id: &'a str,
+        recipient_id: &'a str,
+    ) -> Fut<'a, Vec<PreviewContextChoice>> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.preview_contexts(report_id, recipient_id).await
+        })
+    }
+
+    fn create_executive_report<'a>(&'a self, title: &'a str, key: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.create(title, key).await
+        })
+    }
+
+    fn preview_executive_share<'a>(&'a self, request: &'a ShareRequest) -> Fut<'a, SharePreview> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.preview(request).await
+        })
+    }
+
+    fn share_executive_report<'a>(
+        &'a self,
+        request: &'a ShareRequest,
+        key: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            let port = self.executive_adapter();
+            port.share(request, key).await
+        })
+    }
+
+    fn executive_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn get_readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        Box::pin(async move {
+            let port = self.readiness_adapter();
+            port.readiness().await
+        })
+    }
+
+    fn list_pilot_features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
+        Box::pin(async move {
+            let port = self.readiness_adapter();
+            port.features().await
+        })
+    }
+
+    fn set_pilot_rollout<'a>(
+        &'a self,
+        feature: &'a Feature,
+        state: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RolloutReceipt> {
+        Box::pin(async move {
+            let port = self.readiness_adapter();
+            port.set_rollout(feature, state, reason, key).await
+        })
+    }
+
+    fn get_platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
+        Box::pin(async move {
+            let port = self.readiness_adapter();
+            port.platform_health().await
+        })
+    }
+
+    fn get_usage<'a>(&'a self, month: &'a str) -> Fut<'a, UsageReport> {
+        Box::pin(async move {
+            let port = self.usage_adapter();
+            port.usage(month).await
+        })
+    }
+
+    fn get_platform_usage<'a>(
+        &'a self,
+        month: &'a str,
+        holding_id: Option<&'a str>,
+    ) -> Fut<'a, UsageReport> {
+        Box::pin(async move {
+            let port = self.usage_adapter();
+            port.platform_usage(month, holding_id).await
+        })
+    }
+
+    fn usage_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
 }
 
+impl<T: Transport + Send + Sync> crate::approvals::ApprovalPort for HttpItPort<T> {
+    fn list_queue<'a>(&'a self) -> crate::approvals::ApprovalFut<'a, ApprovalQueue> {
+        self.list_approvals()
+    }
+
+    fn get_evidence<'a>(
+        &'a self,
+        kind: &'a str,
+        record_id: &'a str,
+    ) -> crate::approvals::ApprovalFut<'a, ApprovalEvidence> {
+        self.get_approval_evidence(kind, record_id)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+}
+
+impl<T: Transport + Send + Sync> AiAdminPort for HttpItPort<T> {
+    fn load<'a>(&'a self) -> AiFut<'a, AiOverview> {
+        self.ai_overview()
+    }
+
+    fn discover<'a>(&'a self, input: &'a AiDiscoveryInput) -> AiFut<'a, AiDiscovery> {
+        self.ai_discover(input)
+    }
+
+    fn save<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a AiConnectionInput,
+        key: &'a str,
+    ) -> AiFut<'a, AiSaveReceipt> {
+        self.ai_save(id, input, key)
+    }
+
+    fn test<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> AiFut<'a, AiTestReceipt> {
+        self.ai_test(id, expected_version, key)
+    }
+
+    fn activate<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> AiFut<'a, AiVersionReceipt> {
+        self.ai_activate(id, expected_version, key)
+    }
+
+    fn set_disabled<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        disable_uses: bool,
+        remove: bool,
+        key: &'a str,
+    ) -> AiFut<'a, AiVersionReceipt> {
+        self.ai_set_disabled(id, expected_version, disable_uses, remove, key)
+    }
+
+    fn select<'a>(&'a self, input: &'a AiSelectionInput, key: &'a str) -> AiFut<'a, i64> {
+        self.ai_select(input, key)
+    }
+}
+
+impl<T: Transport + Send + Sync> NotificationPort for HttpItPort<T> {
+    fn get_settings<'a>(&'a self) -> PushFut<'a, PushSettings> {
+        self.get_notification_settings()
+    }
+
+    fn save_preferences<'a>(
+        &'a self,
+        input: &'a PushPreferenceInput,
+        key: &'a str,
+    ) -> PushFut<'a, ()> {
+        self.save_notification_preferences(input, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+}
+
+impl<T: Transport + Send + Sync> ExecutivePort for HttpItPort<T> {
+    fn library<'a>(&'a self) -> ExecutiveFut<'a, ExecutiveLibrary> {
+        self.list_executive_reports()
+    }
+
+    fn view<'a>(&'a self, report_id: &'a str) -> ExecutiveFut<'a, ReportView> {
+        self.get_executive_report(report_id)
+    }
+
+    fn data<'a>(&'a self, report_id: &'a str) -> ExecutiveFut<'a, ReportData> {
+        self.get_executive_data(report_id)
+    }
+
+    fn recipients<'a>(
+        &'a self,
+        report_id: &'a str,
+        query: &'a str,
+    ) -> ExecutiveFut<'a, Vec<Recipient>> {
+        self.search_executive_recipients(report_id, query)
+    }
+
+    fn preview_contexts<'a>(
+        &'a self,
+        report_id: &'a str,
+        recipient_id: &'a str,
+    ) -> ExecutiveFut<'a, Vec<PreviewContextChoice>> {
+        self.get_executive_preview_contexts(report_id, recipient_id)
+    }
+
+    fn create<'a>(&'a self, title: &'a str, key: &'a str) -> ExecutiveFut<'a, String> {
+        self.create_executive_report(title, key)
+    }
+
+    fn preview<'a>(&'a self, request: &'a ShareRequest) -> ExecutiveFut<'a, SharePreview> {
+        self.preview_executive_share(request)
+    }
+
+    fn share<'a>(&'a self, request: &'a ShareRequest, key: &'a str) -> ExecutiveFut<'a, String> {
+        self.share_executive_report(request, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+}
+
+impl<T: Transport + Send + Sync> ReadinessPort for HttpItPort<T> {
+    fn readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        self.get_readiness()
+    }
+
+    fn features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
+        self.list_pilot_features()
+    }
+
+    fn set_rollout<'a>(
+        &'a self,
+        feature: &'a Feature,
+        state: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RolloutReceipt> {
+        self.set_pilot_rollout(feature, state, reason, key)
+    }
+
+    fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
+        self.get_platform_health()
+    }
+}
+
+impl<T: Transport + Send + Sync> UsagePort for HttpItPort<T> {
+    fn usage<'a>(&'a self, month: &'a str) -> UsageFut<'a, UsageReport> {
+        self.get_usage(month)
+    }
+
+    fn platform_usage<'a>(
+        &'a self,
+        month: &'a str,
+        holding_id: Option<&'a str>,
+    ) -> UsageFut<'a, UsageReport> {
+        self.get_platform_usage(month, holding_id)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+}
+
+fn detail_id(detail: &AgentDetail) -> &str {
+    match detail {
+        AgentDetail::Version(row) => &row.id,
+        AgentDetail::Pool(row) => &row.id,
+        AgentDetail::Assignment(row) => &row.id,
+        AgentDetail::Invocation(row) => &row.id,
+        AgentDetail::Session(row) => &row.id,
+    }
+}
 
 #[cfg(test)]
 mod revoke_tests {
@@ -1118,7 +2415,10 @@ mod revoke_tests {
             map_status(422, "{\"error\":{\"message\":\"bad change\"}}"),
             ItError::Invalid("bad change".to_owned())
         );
-        assert_eq!(map_status(503, ""), ItError::Unavailable("http 503".to_owned()));
+        assert_eq!(
+            map_status(503, ""),
+            ItError::Unavailable("http 503".to_owned())
+        );
         assert_eq!(map_status(401, ""), ItError::Unauthorized);
     }
 }
@@ -1202,41 +2502,52 @@ mod access_tests {
         .expect("valid role change");
         assert_eq!(change["operation"], "role");
         assert_eq!(change["expectedVersion"], 0);
-        assert_eq!(change["scopes"], serde_json::json!(["holding", "department"]));
-        assert!(new_role_change(
-            &snap,
-            "Support reader",
-            &texts(&["company.owner"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
-        assert!(new_role_change(
-            &snap,
-            "Support reader",
-            &texts(&["module.unknown.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
-        assert!(new_role_change(
-            &snap,
-            "x",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert_eq!(
+            change["scopes"],
+            serde_json::json!(["holding", "department"])
+        );
+        assert!(
+            new_role_change(
+                &snap,
+                "Support reader",
+                &texts(&["company.owner"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
+        assert!(
+            new_role_change(
+                &snap,
+                "Support reader",
+                &texts(&["module.unknown.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
+        assert!(
+            new_role_change(
+                &snap,
+                "x",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
         let mut denied = snapshot();
         denied.can_apply = false;
-        assert!(new_role_change(
-            &denied,
-            "Support reader",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert!(
+            new_role_change(
+                &denied,
+                "Support reader",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1264,57 +2575,67 @@ mod access_tests {
         .expect("valid role create");
         assert!(created.get("id").is_none());
         assert_eq!(created["expectedVersion"], 0);
-        assert!(new_role_edit_change(
-            &snap,
-            "missing_role",
-            "Support reader",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert!(
+            new_role_edit_change(
+                &snap,
+                "missing_role",
+                "Support reader",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
         let mut built = snapshot();
         built.roles[0].built_in = true;
-        assert!(new_role_edit_change(
-            &built,
-            "custom_read",
-            "Support reader",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert!(
+            new_role_edit_change(
+                &built,
+                "custom_read",
+                "Support reader",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
         let mut prefixed = snapshot();
         prefixed.roles[0].id = "reader".to_owned();
-        assert!(new_role_edit_change(
-            &prefixed,
-            "reader",
-            "Support reader",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
-        assert!(new_role_edit_change(
-            &snap,
-            "custom_read",
-            "Support reader",
-            &texts(&["company.owner"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert!(
+            new_role_edit_change(
+                &prefixed,
+                "reader",
+                "Support reader",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
+        assert!(
+            new_role_edit_change(
+                &snap,
+                "custom_read",
+                "Support reader",
+                &texts(&["company.owner"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
         let mut denied = snapshot();
         denied.can_apply = false;
-        assert!(new_role_edit_change(
-            &denied,
-            "custom_read",
-            "Support reader",
-            &texts(&["module.collaboration.read"]),
-            &texts(&["holding"]),
-            "Cover team inbox",
-        )
-        .is_none());
+        assert!(
+            new_role_edit_change(
+                &denied,
+                "custom_read",
+                "Support reader",
+                &texts(&["module.collaboration.read"]),
+                &texts(&["holding"]),
+                "Cover team inbox",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1332,61 +2653,71 @@ mod access_tests {
         .expect("valid grant change");
         assert_eq!(change["operation"], "grant");
         assert_eq!(change["scopeNodeId"], Value::Null);
-        assert!(new_grant_change(
-            &snap,
-            "employee:p-2",
-            "custom_read",
-            "holding",
-            None,
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_grant_change(
-            &snap,
-            "employee:p-1",
-            "custom_read",
-            "holding",
-            Some("branch-1"),
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_grant_change(
-            &snap,
-            "employee:p-1",
-            "custom_read",
-            "branch",
-            Some("branch-1"),
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_grant_change(
-            &snap,
-            "employee:p-1",
-            "custom_read",
-            "holding",
-            None,
-            1_900_000_000_001,
-            "Join support rota",
-        )
-        .is_none());
+        assert!(
+            new_grant_change(
+                &snap,
+                "employee:p-2",
+                "custom_read",
+                "holding",
+                None,
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_grant_change(
+                &snap,
+                "employee:p-1",
+                "custom_read",
+                "holding",
+                Some("branch-1"),
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_grant_change(
+                &snap,
+                "employee:p-1",
+                "custom_read",
+                "branch",
+                Some("branch-1"),
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_grant_change(
+                &snap,
+                "employee:p-1",
+                "custom_read",
+                "holding",
+                None,
+                1_900_000_000_001,
+                "Join support rota",
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn invite_change_is_fail_closed() {
         let snap = snapshot();
-        assert!(new_invite_change(
-            &snap,
-            "employee:p-3",
-            "custom_read",
-            "branch",
-            Some("branch-1"),
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
+        assert!(
+            new_invite_change(
+                &snap,
+                "employee:p-3",
+                "custom_read",
+                "branch",
+                Some("branch-1"),
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
         let change = new_invite_change(
             &snap,
             "employee:p-3",
@@ -1399,46 +2730,54 @@ mod access_tests {
         .expect("valid invite change");
         assert_eq!(change["operation"], "invite");
         assert_eq!(change["subjectId"], "employee:p-3");
-        assert!(new_invite_change(
-            &snap,
-            "employee:p-1",
-            "custom_read",
-            "holding",
-            None,
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_invite_change(
-            &snap,
-            "employee:p-2",
-            "custom_read",
-            "holding",
-            None,
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_invite_change(
-            &snap,
-            "employee:p-3",
-            "custom_read",
-            "holding",
-            None,
-            1_900_000_000_001,
-            "Join support rota",
-        )
-        .is_none());
-        assert!(new_grant_change(
-            &snap,
-            "employee:p-3",
-            "custom_read",
-            "holding",
-            None,
-            1_800_000_000_000,
-            "Join support rota",
-        )
-        .is_none());
+        assert!(
+            new_invite_change(
+                &snap,
+                "employee:p-1",
+                "custom_read",
+                "holding",
+                None,
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_invite_change(
+                &snap,
+                "employee:p-2",
+                "custom_read",
+                "holding",
+                None,
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_invite_change(
+                &snap,
+                "employee:p-3",
+                "custom_read",
+                "holding",
+                None,
+                1_900_000_000_001,
+                "Join support rota",
+            )
+            .is_none()
+        );
+        assert!(
+            new_grant_change(
+                &snap,
+                "employee:p-3",
+                "custom_read",
+                "holding",
+                None,
+                1_800_000_000_000,
+                "Join support rota",
+            )
+            .is_none()
+        );
         let _ = change;
     }
 
@@ -1456,7 +2795,10 @@ mod access_tests {
     #[test]
     fn local_millis_parses_and_formats_utc() {
         assert_eq!(parse_local_millis("1970-01-01T00:00"), Some(0));
-        assert_eq!(parse_local_millis("2024-02-29T12:30:15"), Some(1_709_209_815_000));
+        assert_eq!(
+            parse_local_millis("2024-02-29T12:30:15"),
+            Some(1_709_209_815_000)
+        );
         assert_eq!(parse_local_millis("2023-02-29T12:30"), None);
         assert_eq!(parse_local_millis("2024-13-01T12:30"), None);
         assert_eq!(parse_local_millis("2024-01-01T24:00"), None);
@@ -1475,5 +2817,220 @@ mod access_tests {
         let parsed = subject_of(&subject).expect("subject row");
         assert_eq!(parsed.name, "p9@example.test");
         assert!(!parsed.has_user);
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+    use erpx_client::{Transport, TransportResponse};
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<(String, String, String)>>>,
+        get_body: String,
+        post_body: String,
+        status: u16,
+    }
+
+    impl Rec {
+        fn new(get_body: &str, post_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                get_body: get_body.to_owned(),
+                post_body: post_body.to_owned(),
+                status: 200,
+            }
+        }
+        fn calls(&self) -> Vec<(String, String, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.get_body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.post_body.clone(),
+            })
+        }
+    }
+
+    fn workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "agents": [{"id": "ag-1", "name": "Helper", "status": "approved", "version": 1, "created_at": 10, "updated_at": 11, "purpose": "SECRET_PURPOSE"}],
+                "versions": [{"id": "v-1", "agent_id": "ag-1", "agent_name": "Helper", "version_number": 2, "prompt": "SECRET_PROMPT", "allowed_sources_json": "SECRET_SOURCES", "status": "approved", "version": 3, "created_at": 20, "updated_at": 21}],
+                "pools": [{"id": "pool-1", "name": "Ops", "status": "active", "version": 1, "created_at": 30, "updated_at": 31}],
+                "assignments": [{"id": "asg-1", "agent_version_id": "v-1", "version_number": 2, "agent_name": "Helper", "pool_id": "pool-1", "user_id": null, "scope_path": "/holdings/acme", "status": "active", "version": 1, "created_at": 40, "updated_at": 41}],
+                "invocations": [{"id": "inv-1", "session_id": "sess-1", "turn_id": "turn-1", "user_id": "u-1", "agent_version_id": "v-1", "outcome": "succeeded", "input_tokens": 12, "output_tokens": null, "created_at": 50, "question_digest": "SECRET_DIGEST", "error": "SECRET_ERROR"}],
+                "people": [],
+                "members": [{"id": "m-1", "pool_id": "pool-1", "user_id": "u-9", "revoked_at": null}, {"id": "m-2", "pool_id": "pool-1", "user_id": "u-old", "revoked_at": 99}],
+                "poolHistory": [],
+                "sessions": [{"id": "sess-1", "user_id": "u-1", "assignment_id": "iam-1", "agent_assignment_id": "asg-1", "conversation_key": "conv-1", "generation": 1, "status": "active", "effective_status": "expired", "expires_at": 60, "created_at": 55, "updated_at": 56, "hold_reason": "SECRET_HOLD"}],
+            }
+        })
+        .to_string()
+    }
+
+    fn http(rec: Rec) -> HttpItPort<Rec> {
+        HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+    }
+
+    #[test]
+    fn server_only_identity_headers_never_sent() {
+        let headers = vec![
+            ("x-erpx-context-user".to_owned(), "u-1".to_owned()),
+            (
+                "X-ERPX-Context-Permissions".to_owned(),
+                "iam.read".to_owned(),
+            ),
+            ("x-erpx-context-scope-kind".to_owned(), "holding".to_owned()),
+            ("x-erpx-context-scope-node".to_owned(), "node-1".to_owned()),
+            ("authorization".to_owned(), "Bearer token".to_owned()),
+        ];
+        let rec = Rec::new(&workspace_body(), "");
+        let port = HttpItPort::new("http://127.0.0.1:4100", "acme", headers, rec);
+        let sent = port.send_headers();
+        for name in SERVER_ONLY_HEADERS {
+            assert!(
+                !sent
+                    .iter()
+                    .any(|(sent_name, _)| sent_name.eq_ignore_ascii_case(name)),
+                "leaked {name}"
+            );
+        }
+        assert!(
+            sent.iter()
+                .any(|(name, value)| name == "authorization" && value == "Bearer token")
+        );
+    }
+
+    #[test]
+    fn workspace_parse_drops_prompt_and_secrets() {
+        let rec = Rec::new(&workspace_body(), "");
+        let port = http(rec.clone());
+        let page = run(port.list_agents()).expect("agents page");
+        assert_eq!(page.catalog.len(), 1);
+        assert_eq!(page.versions[0].agent_name, "Helper");
+        assert_eq!(page.versions[0].version_number, 2);
+        assert_eq!(page.pools[0].members, vec!["u-9".to_owned()]);
+        assert_eq!(page.assignments[0].pool_id, "pool-1");
+        assert_eq!(page.invocations[0].input_tokens, Some(12));
+        assert_eq!(page.invocations[0].output_tokens, None);
+        assert_eq!(page.sessions[0].effective_status, "expired");
+        let shown = format!("{page:?}");
+        for secret in [
+            "SECRET_PROMPT",
+            "SECRET_SOURCES",
+            "SECRET_PURPOSE",
+            "SECRET_DIGEST",
+            "SECRET_ERROR",
+            "SECRET_HOLD",
+        ] {
+            assert!(!shown.contains(secret), "leaked {secret}");
+        }
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+        );
+    }
+
+    #[test]
+    fn record_read_uses_workspace_read_and_bounds_id() {
+        let post_body = serde_json::json!({
+            "data": {"row": {"id": "inv-1", "turn_id": "turn-1", "outcome": "failed", "user_id": "u-1", "authority_snapshot_json": "SECRET_AUTH"}}
+        })
+        .to_string();
+        let rec = Rec::new(&workspace_body(), &post_body);
+        let port = http(rec.clone());
+        let detail = run(port.get_agent_record(AgentKind::Invocation, "inv-1"))
+            .expect("record")
+            .expect("some record");
+        assert_eq!(detail_id(&detail), "inv-1");
+        assert!(!format!("{detail:?}").contains("SECRET_AUTH"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/workspace-read"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[0].2).expect("post body"),
+            serde_json::json!({"kind": "record", "recordKind": "agent_invocation", "id": "inv-1"})
+        );
+        let bad = run(port.get_agent_record(AgentKind::Session, "bad\nid"));
+        assert_eq!(
+            bad,
+            Err(ItError::Invalid("agent record id is required".to_owned()))
+        );
+        assert_eq!(rec.calls().len(), 1);
+        assert_eq!(AgentKind::parse("agent_pool"), Some(AgentKind::Pool));
+        assert_eq!(AgentKind::parse("pool"), None);
+        assert!(!agent_id_ok(""));
+        assert!(!agent_id_ok(&"x".repeat(201)));
+    }
+
+    #[test]
+    fn pool_detail_comes_from_discovery() {
+        let rec = Rec::new(&workspace_body(), "");
+        let port = http(rec);
+        let detail = run(port.get_agent_record(AgentKind::Pool, "pool-1"))
+            .expect("record")
+            .expect("some record");
+        match detail {
+            AgentDetail::Pool(pool) => {
+                assert_eq!(pool.name, "Ops");
+                assert_eq!(pool.members, vec!["u-9".to_owned()]);
+            }
+            other => panic!("unexpected detail {other:?}"),
+        }
+        let missing = run(port.get_agent_record(AgentKind::Version, "v-none"));
+        assert_eq!(missing, Ok(None));
     }
 }

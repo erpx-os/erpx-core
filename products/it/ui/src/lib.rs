@@ -1,15 +1,40 @@
+pub mod ai_admin;
+pub mod approvals;
+pub mod executive;
+pub mod notifications;
 pub mod port;
+pub mod readiness;
 pub mod screens;
+pub mod usage;
 
+pub use ai_admin::{AiAdminPort, HttpAiAdminPort, ai_admin};
+pub use ai_admin::ai_admin as AiAdmin;
+
+pub use approvals::{
+    APPROVAL_KINDS, ApprovalEvidence, ApprovalFut, ApprovalList, ApprovalPort, ApprovalQueue,
+    ApprovalRecord, AuditEvent, CommandReceipt, EvidenceDecision, EvidenceInstance, EvidenceStep,
+    HttpApprovalPort, OutboxEvent, QueueRow, blocked_count, evidence_query_ok, find_row,
+    kind_label, parse_evidence, parse_queue, visible_rows,
+};
+pub use executive::{ExecutiveList, ExecutivePort, ExecutiveRecord, HttpExecutivePort};
+pub use notifications::{HttpNotificationsPort, NotificationPort, Notifications};
 pub use port::{
-    format_millis, new_grant_change, new_invite_change, new_role_change,
-    new_role_edit_change, parse_local_millis, permission_available, role_editable,
-    people_text_ok, role_delegable, valid_preview_token, AccessPermission, AccessPreview,
-    AccessReceipt, AccessRole, AccessSnapshot, AccessSubject, AccessUnit, Assignment,
-    AssignmentPage, Entry, EntryDetail, EntryPage, Fut, HttpItPort, ItError, ItPort, SCOPE_KINDS,
-    revoke_key, revoke_reason_ok,
+    AccessPermission, AccessPreview, AccessReceipt, AccessRole, AccessSnapshot, AccessSubject,
+    AccessUnit, AgentAssign, AgentCatalog, AgentDetail, AgentInvocation, AgentKind, AgentPage,
+    AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
+    EntryPage, Fut, HttpItPort, ItError, ItPort, SCOPE_KINDS, agent_id_ok, format_millis,
+    new_grant_change, new_invite_change, new_role_change, new_role_edit_change, parse_local_millis,
+    people_text_ok, permission_available, revoke_key, revoke_reason_ok, role_delegable,
+    role_editable, valid_preview_token,
 };
+pub use readiness::{HttpReadiness, ReadinessPort, ReadinessSuite};
 pub use screens::{
-    open_sections, section_grant, AccessSetup, AssignmentList, AssignmentRecord, EntryList,
-    EntryRecord, Grant, HeldApply, ItHome, ItSuite, Section,
+    AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
+    AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, Grant, HeldApply, ItSuite,
+    NotificationsSection, ReadinessSection, Section, UsageSection, agent_row, agent_row_matches,
+    agent_rows, ai_grant, approval_grant, executive_grant, it_home, notification_grant, open_sections,
+    pick_agent, readiness_grant, section_grant, section_open, section_retry, tile_open,
+    usage_grant, visible_agent_rows,
 };
+pub use screens::it_home as ItHome;
+pub use usage::{HttpUsagePort, PlatformUsageList, UsageList, UsagePort, UsageRecord};

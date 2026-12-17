@@ -5,17 +5,35 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::port::{
-    access_apply_key, format_millis, new_grant_change, new_invite_change, new_role_change,
-    new_role_edit_change,
-    parse_local_millis,
-    permission_available, role_delegable, role_editable, Assignment, AssignmentPage,
-    AccessPreview, AccessSnapshot,
-    Entry, EntryDetail, EntryPage, ItError, ItPort, SCOPE_KINDS, revoke_key, revoke_reason_ok,
+    AccessPreview, AccessSnapshot, AgentAssign, AgentDetail, AgentInvocation, AgentKind, AgentPage,
+    AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
+    EntryPage, Fut, ItError, ItPort, SCOPE_KINDS, access_apply_key, format_millis,
+    new_grant_change, new_invite_change, new_role_change, new_role_edit_change, parse_local_millis,
+    permission_available, revoke_key, revoke_reason_ok, role_delegable, role_editable,
 };
 
+use crate::ai_admin::{
+    ai_admin, AiAdminPort, AiConnectionInput, AiDiscovery, AiDiscoveryInput, AiFut, AiOverview,
+    AiSaveReceipt, AiSelectionInput, AiTestReceipt, AiVersionReceipt,
+};
+use crate::approvals::{
+    ApprovalEvidence, ApprovalFut, ApprovalList, ApprovalPort, ApprovalQueue, blocked_count,
+};
+use crate::executive::{
+    ExecutiveFut, ExecutiveLibrary, ExecutiveList, ExecutivePort, PreviewContextChoice, Recipient,
+    ReportData, ReportView, SharePreview, ShareRequest,
+};
+use crate::notifications::{
+    NotificationPort, Notifications, PushFut, PushPreferenceInput, PushSettings,
+};
+use crate::readiness::{
+    Feature, PlatformHealth, Readiness, ReadinessPort, ReadinessSuite, RolloutReceipt,
+    pending_gate_count,
+};
+use crate::usage::{UsageFut, UsageList, UsagePort, UsageReport};
+
 const CSS: &str = include_str!("it.css");
-const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
+const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -141,15 +159,17 @@ pub enum Section {
     Home,
     Entries,
     Assignments,
+    Agents,
     AccessSetup,
 }
 
 impl Section {
-    pub fn all() -> [Section; 4] {
+    pub fn all() -> [Section; 5] {
         [
             Section::Home,
             Section::Entries,
             Section::Assignments,
+            Section::Agents,
             Section::AccessSetup,
         ]
     }
@@ -159,6 +179,7 @@ impl Section {
             Section::Home => "Home",
             Section::Entries => "People & access",
             Section::Assignments => "Assignments",
+            Section::Agents => "Agents",
             Section::AccessSetup => "Access setup",
         }
     }
@@ -182,6 +203,7 @@ pub fn tab_id(section: Section) -> String {
         Section::Home => "it-tab-home".to_owned(),
         Section::Entries => "it-tab-entries".to_owned(),
         Section::Assignments => "it-tab-assignments".to_owned(),
+        Section::Agents => "it-tab-agents".to_owned(),
         Section::AccessSetup => "it-tab-access-setup".to_owned(),
     }
 }
@@ -207,11 +229,13 @@ pub fn section_grant(
     section: Section,
     entries: Option<&Result<EntryPage, ItError>>,
     assignments: Option<&Result<AssignmentPage, ItError>>,
+    agents: Option<&Result<AgentPage, ItError>>,
     snapshot: Option<&Result<AccessSnapshot, ItError>>,
 ) -> Grant {
     match section {
         Section::Entries => probe_grant(entries),
         Section::Assignments => probe_grant(assignments),
+        Section::Agents => probe_grant(agents),
         Section::AccessSetup => match snapshot {
             Some(Ok(snap)) if snap.can_apply => Grant::Granted,
             Some(Ok(_)) => Grant::Denied,
@@ -233,16 +257,82 @@ pub fn section_grant(
     }
 }
 
+pub fn approval_grant(queue: Option<&Result<ApprovalQueue, ItError>>) -> Grant {
+    probe_grant(queue)
+}
+
+pub fn ai_grant(overview: Option<&Result<AiOverview, ItError>>) -> Grant {
+    probe_grant(overview)
+}
+
+pub fn notification_grant(settings: Option<&Result<PushSettings, ItError>>) -> Grant {
+    probe_grant(settings)
+}
+
+pub fn executive_grant(library: Option<&Result<ExecutiveLibrary, ItError>>) -> Grant {
+    probe_grant(library)
+}
+
+pub fn readiness_grant(readiness: Option<&Result<Readiness, ItError>>) -> Grant {
+    probe_grant(readiness)
+}
+
+pub fn usage_grant(report: Option<&Result<UsageReport, ItError>>) -> Grant {
+    probe_grant(report)
+}
+
+pub fn tile_open(grant: Grant) -> bool {
+    grant != Grant::Denied
+}
+
+pub fn section_open(grant: Grant) -> bool {
+    grant == Grant::Granted
+}
+
+pub fn section_retry(grant: Grant) -> bool {
+    grant == Grant::Unknown
+}
+
+pub fn bangkok_month_at(secs: i64) -> String {
+    let local = secs + 25_200;
+    let days = local.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bangkok_month_now() -> String {
+    String::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bangkok_month_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    bangkok_month_at(secs)
+}
+
 pub fn open_sections(
     entries: Option<&Result<EntryPage, ItError>>,
     assignments: Option<&Result<AssignmentPage, ItError>>,
+    agents: Option<&Result<AgentPage, ItError>>,
     snapshot: Option<&Result<AccessSnapshot, ItError>>,
 ) -> Vec<Section> {
     Section::all()
         .into_iter()
         .filter(|sec| {
             matches!(
-                section_grant(*sec, entries, assignments, snapshot),
+                section_grant(*sec, entries, assignments, agents, snapshot),
                 Grant::Granted | Grant::Unknown
             )
         })
@@ -286,6 +376,240 @@ pub fn visible_entries<'a>(page: &'a EntryPage, query: &str) -> Vec<&'a Entry> {
         .iter()
         .filter(|entry| entry_matches(entry, query))
         .collect()
+}
+
+pub fn agent_row(kind: AgentKind, page: &AgentPage, id: &str) -> Option<Row> {
+    match kind {
+        AgentKind::Version => page
+            .versions
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| Row {
+                id: row.id.clone(),
+                title: row.agent_name.clone(),
+                sub: join_bits(&[&format!("Version {}", row.version_number), &row.agent_id]),
+                tag: row.status.clone(),
+            }),
+        AgentKind::Pool => page.pools.iter().find(|row| row.id == id).map(|row| Row {
+            id: row.id.clone(),
+            title: row.name.clone(),
+            sub: row.status.clone(),
+            tag: format!("{} members", row.members.len()),
+        }),
+        AgentKind::Assignment => page
+            .assignments
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| Row {
+                id: row.id.clone(),
+                title: row.agent_name.clone(),
+                sub: join_bits(&[&row.scope_path, &row.pool_id, &row.user_id]),
+                tag: row.effective_status.clone(),
+            }),
+        AgentKind::Invocation => page
+            .invocations
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| Row {
+                id: row.id.clone(),
+                title: if row.turn_id.is_empty() {
+                    row.id.clone()
+                } else {
+                    row.turn_id.clone()
+                },
+                sub: row.user_id.clone(),
+                tag: row.outcome.clone(),
+            }),
+        AgentKind::Session => page
+            .sessions
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| Row {
+                id: row.id.clone(),
+                title: if row.conversation_key.is_empty() {
+                    row.id.clone()
+                } else {
+                    row.conversation_key.clone()
+                },
+                sub: row.user_id.clone(),
+                tag: row.effective_status.clone(),
+            }),
+    }
+}
+
+pub fn agent_rows(kind: AgentKind, page: &AgentPage) -> Vec<Row> {
+    let ids: Vec<String> = match kind {
+        AgentKind::Version => page.versions.iter().map(|row| row.id.clone()).collect(),
+        AgentKind::Pool => page.pools.iter().map(|row| row.id.clone()).collect(),
+        AgentKind::Assignment => page.assignments.iter().map(|row| row.id.clone()).collect(),
+        AgentKind::Invocation => page.invocations.iter().map(|row| row.id.clone()).collect(),
+        AgentKind::Session => page.sessions.iter().map(|row| row.id.clone()).collect(),
+    };
+    ids.iter()
+        .filter_map(|id| agent_row(kind, page, id))
+        .collect()
+}
+
+pub fn agent_row_matches(row: &Row, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    [&row.id, &row.title, &row.sub, &row.tag]
+        .iter()
+        .any(|field| field.to_lowercase().contains(&needle))
+}
+
+pub fn visible_agent_rows(kind: AgentKind, page: &AgentPage, query: &str) -> Vec<Row> {
+    agent_rows(kind, page)
+        .into_iter()
+        .filter(|row| agent_row_matches(row, query))
+        .collect()
+}
+
+pub fn pick_agent(page: &AgentPage, kind: AgentKind, id: &str) -> Pick {
+    match agent_row(kind, page, id) {
+        Some(row) => Pick::Show(row.id),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+fn ts_text(value: i64) -> String {
+    if value > 0 {
+        format_millis(value)
+    } else {
+        "\u{2014}".to_owned()
+    }
+}
+
+fn field_row(label: &str, value: &str) -> Element {
+    rsx! {
+        div { class: "it-field",
+            dt { "{label}" }
+            dd { "{value}" }
+        }
+    }
+}
+
+fn version_fields(row: &AgentVersion) -> Element {
+    rsx! {
+        dl { class: "it-fields",
+            { field_row("Agent", &row.agent_name) }
+            if !row.agent_id.is_empty() {
+                { field_row("Agent ID", &row.agent_id) }
+            }
+            { field_row("Version", &row.version_number.to_string()) }
+            { field_row("Status", &row.status) }
+            { field_row("Revision", &row.version.to_string()) }
+            { field_row("Created", &ts_text(row.created_at)) }
+            { field_row("Updated", &ts_text(row.updated_at)) }
+        }
+        p { class: "it-muted", "Prompt content is not shown." }
+    }
+}
+
+fn pool_fields(row: &AgentPool) -> Element {
+    let members = if row.members.is_empty() {
+        "No members".to_owned()
+    } else {
+        row.members.join(" \u{00b7} ")
+    };
+    rsx! {
+        dl { class: "it-fields",
+            { field_row("Pool", &row.name) }
+            { field_row("Status", &row.status) }
+            { field_row("Revision", &row.version.to_string()) }
+            { field_row("Members", &members) }
+            { field_row("Created", &ts_text(row.created_at)) }
+            { field_row("Updated", &ts_text(row.updated_at)) }
+        }
+    }
+}
+
+fn agent_assign_fields(row: &AgentAssign) -> Element {
+    rsx! {
+        dl { class: "it-fields",
+            { field_row("Agent", &row.agent_name) }
+            { field_row("Version", &row.version_number.to_string()) }
+            if !row.scope_path.is_empty() {
+                { field_row("Scope", &row.scope_path) }
+            }
+            if !row.pool_id.is_empty() {
+                { field_row("Pool", &row.pool_id) }
+            }
+            if !row.user_id.is_empty() {
+                { field_row("User", &row.user_id) }
+            }
+            { field_row("Status", &row.effective_status) }
+            { field_row("Revision", &row.version.to_string()) }
+            { field_row("Created", &ts_text(row.created_at)) }
+            { field_row("Updated", &ts_text(row.updated_at)) }
+        }
+    }
+}
+
+fn invocation_fields(row: &AgentInvocation) -> Element {
+    rsx! {
+        dl { class: "it-fields",
+            { field_row("Outcome", &row.outcome) }
+            if !row.turn_id.is_empty() {
+                { field_row("Turn", &row.turn_id) }
+            }
+            if !row.user_id.is_empty() {
+                { field_row("User", &row.user_id) }
+            }
+            if !row.agent_version_id.is_empty() {
+                { field_row("Agent version", &row.agent_version_id) }
+            }
+            if !row.session_id.is_empty() {
+                { field_row("Session", &row.session_id) }
+            }
+            if let Some(tokens) = row.input_tokens {
+                { field_row("Input tokens", &tokens.to_string()) }
+            }
+            if let Some(tokens) = row.output_tokens {
+                { field_row("Output tokens", &tokens.to_string()) }
+            }
+            { field_row("Created", &ts_text(row.created_at)) }
+        }
+    }
+}
+
+fn session_fields(row: &AgentSession) -> Element {
+    rsx! {
+        dl { class: "it-fields",
+            { field_row("Status", &row.effective_status) }
+            if !row.conversation_key.is_empty() {
+                { field_row("Conversation", &row.conversation_key) }
+            }
+            if !row.user_id.is_empty() {
+                { field_row("User", &row.user_id) }
+            }
+            if !row.assignment_id.is_empty() {
+                { field_row("Assignment", &row.assignment_id) }
+            }
+            if !row.agent_assignment_id.is_empty() {
+                { field_row("Agent assignment", &row.agent_assignment_id) }
+            }
+            { field_row("Generation", &row.generation.to_string()) }
+            { field_row("Expires", &ts_text(row.expires_at)) }
+            if row.last_used_at > 0 {
+                { field_row("Last used", &ts_text(row.last_used_at)) }
+            }
+            { field_row("Created", &ts_text(row.created_at)) }
+            { field_row("Updated", &ts_text(row.updated_at)) }
+        }
+    }
+}
+
+fn agent_detail_view(detail: &AgentDetail) -> Element {
+    match detail {
+        AgentDetail::Version(row) => version_fields(row),
+        AgentDetail::Pool(row) => pool_fields(row),
+        AgentDetail::Assignment(row) => agent_assign_fields(row),
+        AgentDetail::Invocation(row) => invocation_fields(row),
+        AgentDetail::Session(row) => session_fields(row),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -485,7 +809,13 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
         .read()
         .clone()
         .filter(|(who, _)| *who == owner)
-        .and_then(|(_, id)| detail.assignments.iter().find(|item| item.id == id).cloned());
+        .and_then(|(_, id)| {
+            detail
+                .assignments
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+        });
     let open_link_id = open_linked
         .read()
         .clone()
@@ -712,7 +1042,262 @@ fn assignment_panel(
 }
 
 #[allow(non_snake_case)]
-pub fn ItHome(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+struct ApprovalBridge(Arc<dyn ItPort>);
+
+impl ApprovalPort for ApprovalBridge {
+    fn list_queue<'a>(&'a self) -> ApprovalFut<'a, ApprovalQueue> {
+        self.0.list_approvals()
+    }
+
+    fn get_evidence<'a>(
+        &'a self,
+        kind: &'a str,
+        record_id: &'a str,
+    ) -> ApprovalFut<'a, ApprovalEvidence> {
+        self.0.get_approval_evidence(kind, record_id)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.approval_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ApprovalSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn ApprovalPort> = Arc::new(ApprovalBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Approval administration",
+            { ApprovalList(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct AiBridge(Arc<dyn ItPort>);
+
+impl AiAdminPort for AiBridge {
+    fn load<'a>(&'a self) -> AiFut<'a, AiOverview> {
+        self.0.ai_overview()
+    }
+
+    fn discover<'a>(&'a self, input: &'a AiDiscoveryInput) -> AiFut<'a, AiDiscovery> {
+        self.0.ai_discover(input)
+    }
+
+    fn save<'a>(
+        &'a self,
+        id: Option<&'a str>,
+        input: &'a AiConnectionInput,
+        key: &'a str,
+    ) -> AiFut<'a, AiSaveReceipt> {
+        self.0.ai_save(id, input, key)
+    }
+
+    fn test<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> AiFut<'a, AiTestReceipt> {
+        self.0.ai_test(id, expected_version, key)
+    }
+
+    fn activate<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> AiFut<'a, AiVersionReceipt> {
+        self.0.ai_activate(id, expected_version, key)
+    }
+
+    fn set_disabled<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        disable_uses: bool,
+        remove: bool,
+        key: &'a str,
+    ) -> AiFut<'a, AiVersionReceipt> {
+        self.0
+            .ai_set_disabled(id, expected_version, disable_uses, remove, key)
+    }
+
+    fn select<'a>(&'a self, input: &'a AiSelectionInput, key: &'a str) -> AiFut<'a, i64> {
+        self.0.ai_select(input, key)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AiAdminSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn AiAdminPort> = Arc::new(AiBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "AI providers",
+            { ai_admin(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct NotificationBridge(Arc<dyn ItPort>);
+
+impl NotificationPort for NotificationBridge {
+    fn get_settings<'a>(&'a self) -> PushFut<'a, PushSettings> {
+        self.0.get_notification_settings()
+    }
+
+    fn save_preferences<'a>(
+        &'a self,
+        input: &'a PushPreferenceInput,
+        key: &'a str,
+    ) -> PushFut<'a, ()> {
+        self.0.save_notification_preferences(input, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.notification_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn NotificationsSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn NotificationPort> = Arc::new(NotificationBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Notification settings",
+            { Notifications(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct ExecutiveBridge(Arc<dyn ItPort>);
+
+impl ExecutivePort for ExecutiveBridge {
+    fn library<'a>(&'a self) -> ExecutiveFut<'a, ExecutiveLibrary> {
+        self.0.list_executive_reports()
+    }
+
+    fn view<'a>(&'a self, report_id: &'a str) -> ExecutiveFut<'a, ReportView> {
+        self.0.get_executive_report(report_id)
+    }
+
+    fn data<'a>(&'a self, report_id: &'a str) -> ExecutiveFut<'a, ReportData> {
+        self.0.get_executive_data(report_id)
+    }
+
+    fn recipients<'a>(
+        &'a self,
+        report_id: &'a str,
+        query: &'a str,
+    ) -> ExecutiveFut<'a, Vec<Recipient>> {
+        self.0.search_executive_recipients(report_id, query)
+    }
+
+    fn preview_contexts<'a>(
+        &'a self,
+        report_id: &'a str,
+        recipient_id: &'a str,
+    ) -> ExecutiveFut<'a, Vec<PreviewContextChoice>> {
+        self.0
+            .get_executive_preview_contexts(report_id, recipient_id)
+    }
+
+    fn create<'a>(&'a self, title: &'a str, key: &'a str) -> ExecutiveFut<'a, String> {
+        self.0.create_executive_report(title, key)
+    }
+
+    fn preview<'a>(&'a self, request: &'a ShareRequest) -> ExecutiveFut<'a, SharePreview> {
+        self.0.preview_executive_share(request)
+    }
+
+    fn share<'a>(&'a self, request: &'a ShareRequest, key: &'a str) -> ExecutiveFut<'a, String> {
+        self.0.share_executive_report(request, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.executive_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExecutiveSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn ExecutivePort> = Arc::new(ExecutiveBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Executive reports",
+            { ExecutiveList(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct ReadinessBridge(Arc<dyn ItPort>);
+
+impl ReadinessPort for ReadinessBridge {
+    fn readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        self.0.get_readiness()
+    }
+
+    fn features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
+        self.0.list_pilot_features()
+    }
+
+    fn set_rollout<'a>(
+        &'a self,
+        feature: &'a Feature,
+        state: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RolloutReceipt> {
+        self.0.set_pilot_rollout(feature, state, reason, key)
+    }
+
+    fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
+        self.0.get_platform_health()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReadinessSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let bridge: Arc<dyn ReadinessPort> = Arc::new(ReadinessBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Business readiness",
+            { ReadinessSuite(bridge, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct UsageBridge(Arc<dyn ItPort>);
+
+impl UsagePort for UsageBridge {
+    fn usage<'a>(&'a self, month: &'a str) -> UsageFut<'a, UsageReport> {
+        self.0.get_usage(month)
+    }
+
+    fn platform_usage<'a>(
+        &'a self,
+        month: &'a str,
+        holding_id: Option<&'a str>,
+    ) -> UsageFut<'a, UsageReport> {
+        self.0.get_platform_usage(month, holding_id)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.usage_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn UsageSection(port: Arc<dyn ItPort>, holding_slug: String, month: String) -> Element {
+    let bridge: Arc<dyn UsagePort> = Arc::new(UsageBridge(port));
+    rsx! {
+        section { class: "it-admin-section", aria_label: "Usage and cost details",
+            { UsageList(bridge, holding_slug, month) }
+        }
+    }
+}
+
+pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let entries = use_resource(move || {
         let p = first.clone();
@@ -723,29 +1308,360 @@ pub fn ItHome(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_assignments().await }
     });
+    let third = port.clone();
+    let agents = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_agents().await }
+    });
+    let fourth = port.clone();
+    let approvals = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_approvals().await }
+    });
+    let fifth = port.clone();
+    let ai_overview_r = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.ai_overview().await }
+    });
+    let sixth = port.clone();
+    let notifications = use_resource(move || {
+        let p = sixth.clone();
+        async move { p.get_notification_settings().await }
+    });
+    let seventh = port.clone();
+    let executive = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.list_executive_reports().await }
+    });
+    let eighth = port.clone();
+    let readiness = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.get_readiness().await }
+    });
+    let usage_month = bangkok_month_now();
+    let ninth = port.clone();
+    let month_probe = usage_month.clone();
+    let usage = use_resource(move || {
+        let p = ninth.clone();
+        let m = month_probe.clone();
+        async move {
+            if m.is_empty() {
+                Err(ItError::Invalid("month is required".to_owned()))
+            } else {
+                p.get_usage(&m).await
+            }
+        }
+    });
     let got_entries = entries.read();
     let (ent_value, ent_caption) = tile(view((*got_entries).as_ref()), |page: &EntryPage| {
         (page.items.len(), page.next_cursor.is_some())
     });
     let got_assignments = assignments.read();
-    let (asg_value, asg_caption) =
-        tile(view((*got_assignments).as_ref()), |page: &AssignmentPage| {
-            (page.items.len(), false)
-        });
+    let (asg_value, asg_caption) = tile(
+        view((*got_assignments).as_ref()),
+        |page: &AssignmentPage| (page.items.len(), false),
+    );
+    let got_agents = agents.read();
+    let (agt_value, agt_caption) = tile(view((*got_agents).as_ref()), |page: &AgentPage| {
+        (
+            page.versions.len() + page.pools.len() + page.assignments.len(),
+            false,
+        )
+    });
+    let got_approvals = approvals.read();
+    let approval_queue: Option<ApprovalQueue> = (*got_approvals)
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .cloned();
+    let appr_grant = approval_grant((*got_approvals).as_ref());
+    let (apv_value, apv_caption) = tile(view((*got_approvals).as_ref()), |page: &ApprovalQueue| {
+        (page.approvals.len(), false)
+    });
+    let blocked = approval_queue.as_ref().map(blocked_count).unwrap_or(0);
+    let blocked_caption = match &*got_approvals {
+        Some(Ok(_)) if blocked == 0 => "No blocked routes".to_owned(),
+        Some(Ok(_)) => format!("{blocked} blocked route(s)"),
+        _ => apv_caption.clone(),
+    };
+    let got_ai = ai_overview_r.read();
+    let ai_g = ai_grant((*got_ai).as_ref());
+    let (ai_value, ai_caption) = tile(view((*got_ai).as_ref()), |page: &AiOverview| {
+        (page.connections.len(), false)
+    });
+    let ai_caption = match &*got_ai {
+        Some(Ok(page)) if page.key_storage_ready => "Key storage ready".to_owned(),
+        Some(Ok(_)) => "Key storage unavailable".to_owned(),
+        _ => ai_caption,
+    };
+    let got_notif = notifications.read();
+    let notif_g = notification_grant((*got_notif).as_ref());
+    let (notif_value, notif_caption) = tile(view((*got_notif).as_ref()), |page: &PushSettings| {
+        (page.device_count.max(0) as usize, false)
+    });
+    let notif_caption = match &*got_notif {
+        Some(Ok(page)) if !page.available => "Push unavailable".to_owned(),
+        Some(Ok(page)) => match page.preferences.as_ref().map(|prefs| prefs.enabled) {
+            Some(true) => "Push on".to_owned(),
+            _ => "Push off".to_owned(),
+        },
+        _ => notif_caption,
+    };
+    let got_exec = executive.read();
+    let exec_g = executive_grant((*got_exec).as_ref());
+    let (exec_value, exec_caption) = tile(view((*got_exec).as_ref()), |page: &ExecutiveLibrary| {
+        (page.reports.len(), false)
+    });
+    let exec_caption = match &*got_exec {
+        Some(Ok(page)) if page.can_create => "Can create reports".to_owned(),
+        Some(Ok(_)) => "View only".to_owned(),
+        _ => exec_caption,
+    };
+    let got_ready = readiness.read();
+    let ready_g = readiness_grant((*got_ready).as_ref());
+    let (ready_value, ready_caption) = tile(view((*got_ready).as_ref()), |page: &Readiness| {
+        (pending_gate_count(&page.capabilities), false)
+    });
+    let ready_caption = match &*got_ready {
+        Some(Ok(page)) if !page.release_acceptance.state.is_empty() => {
+            page.release_acceptance.state.clone()
+        }
+        _ => ready_caption,
+    };
+    let got_usage = usage.read();
+    let usage_g = usage_grant((*got_usage).as_ref());
+    let (usage_value, usage_caption) = tile(view((*got_usage).as_ref()), |page: &UsageReport| {
+        (page.items.len(), false)
+    });
+    let usage_caption = match &*got_usage {
+        Some(Ok(page)) => {
+            if page.measured {
+                "Measured usage".to_owned()
+            } else {
+                "Pricing pending".to_owned()
+            }
+        }
+        _ => usage_caption,
+    };
+    let ent_g = section_grant(
+        Section::Entries,
+        (*got_entries).as_ref(),
+        (*got_assignments).as_ref(),
+        (*got_agents).as_ref(),
+        None,
+    );
+    let asg_g = section_grant(
+        Section::Assignments,
+        (*got_entries).as_ref(),
+        (*got_assignments).as_ref(),
+        (*got_agents).as_ref(),
+        None,
+    );
+    let agt_g = section_grant(
+        Section::Agents,
+        (*got_entries).as_ref(),
+        (*got_assignments).as_ref(),
+        (*got_agents).as_ref(),
+        None,
+    );
+    let usage_denied = usage_month.is_empty() || usage_g == Grant::Denied;
+    let settled_home = (*got_entries).is_some()
+        && (*got_assignments).is_some()
+        && (*got_agents).is_some()
+        && (*got_approvals).is_some()
+        && (*got_ai).is_some()
+        && (*got_notif).is_some()
+        && (*got_exec).is_some()
+        && (*got_ready).is_some()
+        && (*got_usage).is_some();
+    let none_open = settled_home
+        && ent_g == Grant::Denied
+        && asg_g == Grant::Denied
+        && agt_g == Grant::Denied
+        && appr_grant == Grant::Denied
+        && ai_g == Grant::Denied
+        && notif_g == Grant::Denied
+        && exec_g == Grant::Denied
+        && ready_g == Grant::Denied
+        && usage_denied;
+    let apv_retry = match &*got_approvals {
+        Some(Err(error)) if section_retry(appr_grant) => Some(error_line(error)),
+        _ => None,
+    };
+    let ai_retry = match &*got_ai {
+        Some(Err(error)) if section_retry(ai_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let notif_retry = match &*got_notif {
+        Some(Err(error)) if section_retry(notif_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let exec_retry = match &*got_exec {
+        Some(Err(error)) if section_retry(exec_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let ready_retry = match &*got_ready {
+        Some(Err(error)) if section_retry(ready_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let usage_retry = match &*got_usage {
+        Some(Err(error)) if !usage_month.is_empty() && section_retry(usage_g) => {
+            Some(error_line(error))
+        }
+        _ => None,
+    };
+    let retry_approvals = Callback::new(move |_: ()| {
+        let mut r = approvals;
+        r.restart();
+    });
+    let retry_ai = Callback::new(move |_: ()| {
+        let mut r = ai_overview_r;
+        r.restart();
+    });
+    let retry_notif = Callback::new(move |_: ()| {
+        let mut r = notifications;
+        r.restart();
+    });
+    let retry_exec = Callback::new(move |_: ()| {
+        let mut r = executive;
+        r.restart();
+    });
+    let retry_ready = Callback::new(move |_: ()| {
+        let mut r = readiness;
+        r.restart();
+    });
+    let retry_usage = Callback::new(move |_: ()| {
+        let mut r = usage;
+        r.restart();
+    });
     rsx! {
-        div { class: "it-root",
+        div { class: "it-root it-admin-root",
             style { "{CSS}" }
             {head("Technology home", &holding_slug)}
             section { class: "it-tiles", aria_label: "Technology summary",
-                div { class: "it-tile",
-                    span { class: "it-tile-label", "Access entries" }
-                    span { class: "it-tile-value", "{ent_value}" }
-                    span { class: "it-tile-caption", "{ent_caption}" }
+                if tile_open(ent_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Access entries" }
+                        span { class: "it-tile-value", "{ent_value}" }
+                        span { class: "it-tile-caption", "{ent_caption}" }
+                    }
                 }
-                div { class: "it-tile",
-                    span { class: "it-tile-label", "Assignments" }
-                    span { class: "it-tile-value", "{asg_value}" }
-                    span { class: "it-tile-caption", "{asg_caption}" }
+                if tile_open(asg_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Assignments" }
+                        span { class: "it-tile-value", "{asg_value}" }
+                        span { class: "it-tile-caption", "{asg_caption}" }
+                    }
+                }
+                if tile_open(agt_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Agents" }
+                        span { class: "it-tile-value", "{agt_value}" }
+                        span { class: "it-tile-caption", "{agt_caption}" }
+                    }
+                }
+                if tile_open(appr_grant) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Open approvals" }
+                        span { class: "it-tile-value", "{apv_value}" }
+                        span { class: "it-tile-caption", "{blocked_caption}" }
+                    }
+                }
+                if tile_open(ai_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "AI providers" }
+                        span { class: "it-tile-value", "{ai_value}" }
+                        span { class: "it-tile-caption", "{ai_caption}" }
+                    }
+                }
+                if tile_open(notif_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Notifications" }
+                        span { class: "it-tile-value", "{notif_value}" }
+                        span { class: "it-tile-caption", "{notif_caption}" }
+                    }
+                }
+                if tile_open(exec_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Executive reports" }
+                        span { class: "it-tile-value", "{exec_value}" }
+                        span { class: "it-tile-caption", "{exec_caption}" }
+                    }
+                }
+                if tile_open(ready_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Business readiness" }
+                        span { class: "it-tile-value", "{ready_value}" }
+                        span { class: "it-tile-caption", "{ready_caption}" }
+                    }
+                }
+                if !usage_month.is_empty() && tile_open(usage_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Usage" }
+                        span { class: "it-tile-value", "{usage_value}" }
+                        span { class: "it-tile-caption", "{usage_caption}" }
+                    }
+                }
+            }
+            if none_open {
+                section { class: "it-card", aria_label: "Technology sections",
+                    div { class: "it-empty",
+                        p { class: "it-empty-title", "No Technology sections are open to your access" }
+                        p { class: "it-muted", "Ask a holding administrator if access to Technology administration is required." }
+                    }
+                }
+            }
+            if section_open(appr_grant) {
+                { ApprovalSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = apv_retry.clone() {
+                section { class: "it-card", aria_label: "Approval administration", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_approvals.call(()), "Try again" }
+                }
+            }
+            if section_open(ai_g) {
+                { AiAdminSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = ai_retry.clone() {
+                section { class: "it-card", aria_label: "AI providers", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_ai.call(()), "Try again" }
+                }
+            }
+            if section_open(notif_g) {
+                { NotificationsSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = notif_retry.clone() {
+                section { class: "it-card", aria_label: "Notification settings", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_notif.call(()), "Try again" }
+                }
+            }
+            if section_open(exec_g) {
+                { ExecutiveSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = exec_retry.clone() {
+                section { class: "it-card", aria_label: "Executive reports", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_exec.call(()), "Try again" }
+                }
+            }
+            if section_open(ready_g) {
+                { ReadinessSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = ready_retry.clone() {
+                section { class: "it-card", aria_label: "Business readiness", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_ready.call(()), "Try again" }
+                }
+            }
+            if section_open(usage_g) && !usage_month.is_empty() {
+                { UsageSection(port.clone(), holding_slug.clone(), usage_month.clone()) }
+            }
+            if let Some(text) = usage_retry.clone() {
+                section { class: "it-card", aria_label: "Usage and cost details", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_usage.call(()), "Try again" }
                 }
             }
         }
@@ -944,11 +1860,7 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn EntryRecord(
-    port: Arc<dyn ItPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn EntryRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -990,7 +1902,7 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = first.clone();
         async move { p.list_assignments().await }
     });
-    let mut picked = use_signal(|| None::<String>);
+    let picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -1002,10 +1914,10 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let mut attempt = use_signal(|| None::<RevokeAttempt>);
-    let mut reason = use_signal(String::new);
-    let mut notice = use_signal(|| None::<String>);
-    let mut failed = use_signal(|| None::<ItError>);
+    let attempt = use_signal(|| None::<RevokeAttempt>);
+    let reason = use_signal(String::new);
+    let notice = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<ItError>);
     let third = port.clone();
     let trans = use_resource(move || {
         let p = third.clone();
@@ -1141,11 +2053,7 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn AssignmentRecord(
-    port: Arc<dyn ItPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -1159,10 +2067,10 @@ pub fn AssignmentRecord(
             }
         }
     });
-    let mut attempt = use_signal(|| None::<RevokeAttempt>);
-    let mut reason = use_signal(String::new);
-    let mut notice = use_signal(|| None::<String>);
-    let mut failed = use_signal(|| None::<ItError>);
+    let attempt = use_signal(|| None::<RevokeAttempt>);
+    let reason = use_signal(String::new);
+    let notice = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<ItError>);
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -1236,6 +2144,209 @@ pub fn AssignmentRecord(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_agents().await }
+    });
+    let mut kind = use_signal(|| AgentKind::Version);
+    let mut picked = use_signal(|| None::<String>);
+    let mut query = use_signal(String::new);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            let k = *kind.read();
+            match want {
+                Some(id) => p.get_agent_record(k, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got_list = list.read();
+    let page_now = match &*got_list {
+        Some(Ok(page)) => Some(page.clone()),
+        _ => None,
+    };
+    let load_error = match &*got_list {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let busy = (*got_list).is_none();
+    let kind_now = *kind.read();
+    let query_text = query.read().clone();
+    let rows: Vec<Row> = page_now
+        .as_ref()
+        .map(|page| visible_agent_rows(kind_now, page, &query_text))
+        .unwrap_or_default();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let clear_query = Callback::new(move |_: ()| {
+        query.set(String::new());
+    });
+    rsx! {
+        div { class: "it-root",
+            style { "{CSS}" }
+            {head("Agents", &holding_slug)}
+            section { class: "it-card", aria_label: "Admin agents",
+                h2 { class: "it-h2", "Admin agents" }
+                p { class: "it-muted", "Versions, pools, assignments, invocations and sessions in this workspace. Prompt content is not shown." }
+                div { class: "it-nav", role: "group", aria_label: "Agent record kind",
+                    for k in AgentKind::ALL {
+                        {
+                            let count = page_now.as_ref().map(|page| page.count(k)).unwrap_or(0);
+                            rsx! {
+                                button {
+                                    key: "{k.segment()}",
+                                    class: if k == kind_now { "it-tab it-tab-active" } else { "it-tab" },
+                                    aria_pressed: if k == kind_now { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        kind.set(k);
+                                        picked.set(None);
+                                    },
+                                    "{k.plural()} ({count})"
+                                }
+                            }
+                        }
+                    }
+                }
+                if page_now.is_some() {
+                    div { class: "it-search",
+                        label { class: "it-search-label", for: "it-agent-filter", "Filter loaded records" }
+                        input {
+                            id: "it-agent-filter",
+                            class: "it-search-input",
+                            r#type: "search",
+                            value: "{query_text}",
+                            placeholder: "Name, user, pool or status",
+                            aria_label: "Filter loaded agent records",
+                            oninput: move |evt| query.set(evt.value()),
+                        }
+                        if !query_text.is_empty() {
+                            button {
+                                class: "it-btn it-btn-ghost",
+                                onclick: move |_| clear_query.call(()),
+                                "Clear filter"
+                            }
+                        }
+                    }
+                }
+                if page_now.is_none() && busy {
+                    p { class: "it-muted", "Loading\u{2026}" }
+                }
+                if let Some(error) = &load_error {
+                    { fail_block(error, retry_list) }
+                }
+                if page_now.is_some() && rows.is_empty() && query_text.is_empty() {
+                    div { class: "it-empty",
+                        p { class: "it-empty-title", "No {kind_now.plural()} yet" }
+                        p { class: "it-muted", "Records in this workspace will appear here as soon as they arrive." }
+                    }
+                }
+                if page_now.is_some() && rows.is_empty() && !query_text.is_empty() {
+                    div { class: "it-empty",
+                        p { class: "it-empty-title", "No loaded records match your filter" }
+                        p { class: "it-muted", "Try a different name, user, pool or status." }
+                        button {
+                            class: "it-btn it-btn-ghost",
+                            onclick: move |_| query.set(String::new()),
+                            "Clear filter"
+                        }
+                    }
+                }
+                div { class: "it-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "it-row it-row-active" } else { "it-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "it-row-title", "{row.title}" }
+                                span { class: "it-row-sub", "{row.sub}" }
+                            }
+                            span { class: "it-row-amount", "{row.tag}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "it-card", aria_label: "Agent record",
+                    h2 { class: "it-h2", "{kind_now.label()} {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! { { agent_detail_view(detail) } },
+                        View::Ready(None) => not_found("Agent record not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AgentRecord(
+    port: Arc<dyn ItPort>,
+    holding_slug: String,
+    kind: String,
+    id: String,
+) -> Element {
+    let parsed = AgentKind::parse(&kind).filter(|_| crate::port::agent_id_ok(&id));
+    let first = port.clone();
+    let want_kind = parsed;
+    let want_id = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want_id = want_id.clone();
+        async move {
+            match want_kind {
+                Some(k) if crate::port::agent_id_ok(&want_id) => {
+                    p.get_agent_record(k, &want_id).await
+                }
+                _ => Ok(None),
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "it-root",
+            style { "{CSS}" }
+            { head("Agent record", &holding_slug) }
+            section { class: "it-card", aria_label: "Agent record",
+                if let Some(k) = parsed {
+                    h2 { class: "it-h2", "{k.label()} {id}" }
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(Some(detail)) => rsx! { { agent_detail_view(detail) } },
+                        View::Ready(None) => not_found("Agent record not found"),
+                    }
+                } else {
+                    div { class: "it-empty",
+                        p { class: "it-empty-title", "Choose a valid agent record" }
+                        p { class: "it-muted", "Use an agent version, pool, assignment, invocation or session record." }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldApply {
@@ -1449,7 +2560,9 @@ fn role_setup_panel(
             &reason_text,
         )
         .is_some(),
-        None => new_role_change(snapshot, &name_text, &perms_now, &scopes_now, &reason_text).is_some(),
+        None => {
+            new_role_change(snapshot, &name_text, &perms_now, &scopes_now, &reason_text).is_some()
+        }
     };
     let editable_rows: Vec<(String, String)> = snapshot
         .roles
@@ -1467,7 +2580,11 @@ fn role_setup_panel(
     } else {
         "A reason of 3 to 1,000 characters is required. Creating roles needs iam.roles.manage access."
     };
-    let review_label = if is_edit { "Review role change" } else { "Review role" };
+    let review_label = if is_edit {
+        "Review role change"
+    } else {
+        "Review role"
+    };
     let snap_edit = snapshot.clone();
     let permission_rows: Vec<(String, String)> = snapshot
         .permissions
@@ -2006,7 +3123,6 @@ fn grant_setup_panel(
     }
 }
 
-
 #[allow(non_snake_case)]
 pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -2326,7 +3442,9 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             Ok(receipt) => {
                 let text = match &receipt.invitation_id {
                     Some(invitation_id) => {
-                        format!("Invitation sent. Invitation {invitation_id} is ready for the person to accept.")
+                        format!(
+                            "Invitation sent. Invitation {invitation_id} is ready for the person to accept."
+                        )
                     }
                     None => "Invitation sent.".to_owned(),
                 };
@@ -2549,6 +3667,11 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let p = asg_port.clone();
         async move { p.list_assignments().await }
     });
+    let agt_port = port.clone();
+    let agt_probe = use_resource(move || {
+        let p = agt_port.clone();
+        async move { p.list_agents().await }
+    });
     let snap_port = port.clone();
     let snap_probe = use_resource(move || {
         let p = snap_port.clone();
@@ -2559,6 +3682,7 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let list = open_sections(
             (*ent_probe.read()).as_ref(),
             (*asg_probe.read()).as_ref(),
+            (*agt_probe.read()).as_ref(),
             (*snap_probe.read()).as_ref(),
         );
         let cur = *section.read();
@@ -2571,22 +3695,77 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     });
     let got_ent = ent_probe.read();
     let got_asg = asg_probe.read();
+    let got_agt = agt_probe.read();
     let got_snap = snap_probe.read();
     let open = open_sections(
         (*got_ent).as_ref(),
         (*got_asg).as_ref(),
+        (*got_agt).as_ref(),
         (*got_snap).as_ref(),
     );
-    let settled = (*got_ent).is_some() && (*got_asg).is_some() && (*got_snap).is_some();
+    let settled = (*got_ent).is_some()
+        && (*got_asg).is_some()
+        && (*got_agt).is_some()
+        && (*got_snap).is_some();
     let cur = *section.read();
-    let retry_probes = Callback::new(move |_: ()| {
-        let mut ent = ent_probe;
-        ent.restart();
-        let mut asg = asg_probe;
-        asg.restart();
-        let mut snap = snap_probe;
-        snap.restart();
-    });
+    let cur_grant = section_grant(
+        cur,
+        (*got_ent).as_ref(),
+        (*got_asg).as_ref(),
+        (*got_agt).as_ref(),
+        (*got_snap).as_ref(),
+    );
+    let cur_error = match cur {
+        Section::Home => match (&*got_ent, &*got_asg) {
+            (Some(Err(error)), _) => error_line(error),
+            (_, Some(Err(error))) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Entries => match &*got_ent {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Assignments => match &*got_asg {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Agents => match &*got_agt {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::AccessSetup => match &*got_snap {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+    };
+    let ent_unknown = section_retry(section_grant(
+        Section::Entries,
+        (*got_ent).as_ref(),
+        None,
+        None,
+        None,
+    ));
+    let asg_unknown = section_retry(section_grant(
+        Section::Assignments,
+        None,
+        (*got_asg).as_ref(),
+        None,
+        None,
+    ));
+    let agt_unknown = section_retry(section_grant(
+        Section::Agents,
+        None,
+        None,
+        (*got_agt).as_ref(),
+        None,
+    ));
+    let snap_unknown = section_retry(section_grant(
+        Section::AccessSetup,
+        None,
+        None,
+        None,
+        (*got_snap).as_ref(),
+    ));
     rsx! {
         div { class: "it-root",
             style { "{CSS}" }
@@ -2604,6 +3783,7 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             let list = open_sections(
                                 (*ent_probe.read()).as_ref(),
                                 (*asg_probe.read()).as_ref(),
+                                (*agt_probe.read()).as_ref(),
                                 (*snap_probe.read()).as_ref(),
                             );
                             let next = match evt.key() {
@@ -2630,25 +3810,48 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 section { class: "it-card", aria_label: "Technology sections",
                     div { class: "it-empty",
                         p { class: "it-empty-title", "No Technology sections are open to your access" }
-                        p { class: "it-muted", "Your access does not open the access entries, assignments, or access setup reads. Ask a holding administrator if this access is required." }
-                        button {
-                            class: "it-btn it-btn-ghost",
-                            onclick: move |_| retry_probes.call(()),
-                            "Check again"
-                        }
+                        p { class: "it-muted", "Your access does not open the access entries, assignments, agents, or access setup reads. Ask a holding administrator if this access is required." }
                     }
                 }
             }
-            if open.contains(&cur) {
+            if open.contains(&cur) && section_open(cur_grant) {
                 div {
                     role: "tabpanel",
                     aria_labelledby: "{tab_id(cur)}",
                     class: "it-panel",
                     match cur {
-                        Section::Home => rsx! { { ItHome(port.clone(), holding_slug.clone()) } },
+                        Section::Home => rsx! { { it_home(port.clone(), holding_slug.clone()) } },
                         Section::Entries => rsx! { { EntryList(port.clone(), holding_slug.clone()) } },
                         Section::Assignments => rsx! { { AssignmentList(port.clone(), holding_slug.clone()) } },
+                        Section::Agents => rsx! { { AgentList(port.clone(), holding_slug.clone()) } },
                         Section::AccessSetup => rsx! { { AccessSetup(port.clone(), holding_slug.clone()) } },
+                    }
+                }
+            }
+            if open.contains(&cur) && section_retry(cur_grant) {
+                section { class: "it-card", aria_label: "{cur.label()}", role: "alert",
+                    p { class: "it-error", "{cur_error}" }
+                    button {
+                        class: "it-btn it-btn-ghost",
+                        onclick: move |_| {
+                            if ent_unknown {
+                                let mut ent = ent_probe;
+                                ent.restart();
+                            }
+                            if asg_unknown {
+                                let mut asg = asg_probe;
+                                asg.restart();
+                            }
+                            if agt_unknown {
+                                let mut agt = agt_probe;
+                                agt.restart();
+                            }
+                            if snap_unknown {
+                                let mut snap = snap_probe;
+                                snap.restart();
+                            }
+                        },
+                        "Try again"
                     }
                 }
             }
@@ -2682,10 +3885,12 @@ mod suite_tests {
     fn section_step_wraps_both_ways() {
         assert_eq!(section_step(Section::Home, true), Section::Entries);
         assert_eq!(section_step(Section::Entries, true), Section::Assignments);
-        assert_eq!(section_step(Section::Assignments, true), Section::AccessSetup);
+        assert_eq!(section_step(Section::Assignments, true), Section::Agents);
+        assert_eq!(section_step(Section::Agents, true), Section::AccessSetup);
         assert_eq!(section_step(Section::AccessSetup, true), Section::Home);
         assert_eq!(section_step(Section::Home, false), Section::AccessSetup);
-        assert_eq!(section_step(Section::AccessSetup, false), Section::Assignments);
+        assert_eq!(section_step(Section::AccessSetup, false), Section::Agents);
+        assert_eq!(section_step(Section::Agents, false), Section::Assignments);
         assert_eq!(section_step(Section::Entries, false), Section::Home);
     }
 
@@ -2698,6 +3903,7 @@ mod suite_tests {
                 "it-tab-home",
                 "it-tab-entries",
                 "it-tab-assignments",
+                "it-tab-agents",
                 "it-tab-access-setup"
             ]
         );
@@ -2794,17 +4000,78 @@ mod suite_tests {
         let denied: Result<EntryPage, ItError> = Err(ItError::Unauthorized);
         let granted = empty_assignments();
         assert_eq!(
-            section_grant(Section::Entries, Some(&denied), None, None),
+            section_grant(Section::Entries, Some(&denied), None, None, None),
             Grant::Denied
         );
         assert_eq!(
-            section_grant(Section::Home, Some(&denied), Some(&granted), None),
+            section_grant(Section::Home, Some(&denied), Some(&granted), None, None),
             Grant::Denied
         );
-        let open = open_sections(Some(&denied), Some(&granted), None);
+        let open = open_sections(Some(&denied), Some(&granted), None, None);
         assert!(!open.contains(&Section::Entries));
         assert!(!open.contains(&Section::Home));
         assert!(open.contains(&Section::Assignments));
+    }
+
+    #[test]
+    fn approval_grant_follows_probe() {
+        let queue = ApprovalQueue {
+            evaluated_at: 0,
+            approvals: Vec::new(),
+        };
+        assert_eq!(approval_grant(Some(&Ok(queue))), Grant::Granted);
+        assert_eq!(
+            approval_grant(Some(&Err(ItError::Unauthorized))),
+            Grant::Denied
+        );
+        assert_eq!(approval_grant(Some(&Err(ItError::NotFound))), Grant::Denied);
+        assert_eq!(
+            approval_grant(Some(&Err(ItError::Unavailable("down".to_owned())))),
+            Grant::Unknown
+        );
+        assert_eq!(approval_grant(None), Grant::Pending);
+    }
+
+    #[test]
+    fn admin_grants_follow_probe() {
+        let denied = ItError::Unauthorized;
+        let missing = ItError::NotFound;
+        let down = ItError::Unavailable("down".to_owned());
+        assert_eq!(ai_grant(Some(&Err(denied.clone()))), Grant::Denied);
+        assert_eq!(ai_grant(Some(&Err(missing.clone()))), Grant::Denied);
+        assert_eq!(ai_grant(Some(&Err(down.clone()))), Grant::Unknown);
+        assert_eq!(ai_grant(None), Grant::Pending);
+        assert_eq!(
+            notification_grant(Some(&Err(denied.clone()))),
+            Grant::Denied
+        );
+        assert_eq!(
+            notification_grant(Some(&Err(missing.clone()))),
+            Grant::Denied
+        );
+        assert_eq!(notification_grant(Some(&Err(down.clone()))), Grant::Unknown);
+        assert_eq!(notification_grant(None), Grant::Pending);
+        assert_eq!(executive_grant(Some(&Err(denied.clone()))), Grant::Denied);
+        assert_eq!(executive_grant(Some(&Err(missing.clone()))), Grant::Denied);
+        assert_eq!(executive_grant(Some(&Err(down.clone()))), Grant::Unknown);
+        assert_eq!(executive_grant(None), Grant::Pending);
+        assert_eq!(readiness_grant(Some(&Err(denied.clone()))), Grant::Denied);
+        assert_eq!(readiness_grant(Some(&Err(missing.clone()))), Grant::Denied);
+        assert_eq!(readiness_grant(Some(&Err(down.clone()))), Grant::Unknown);
+        assert_eq!(readiness_grant(None), Grant::Pending);
+        assert_eq!(usage_grant(Some(&Err(denied.clone()))), Grant::Denied);
+        assert_eq!(usage_grant(Some(&Err(missing.clone()))), Grant::Denied);
+        assert_eq!(usage_grant(Some(&Err(down.clone()))), Grant::Unknown);
+        assert_eq!(usage_grant(None), Grant::Pending);
+    }
+
+    #[test]
+    fn bangkok_month_uses_plus_seven_boundary() {
+        assert_eq!(bangkok_month_at(0), "1970-01");
+        assert_eq!(bangkok_month_at(951_782_400), "2000-02");
+        assert_eq!(bangkok_month_at(1_704_041_999), "2023-12");
+        assert_eq!(bangkok_month_at(1_704_042_000), "2024-01");
+        assert_eq!(bangkok_month_at(1_704_067_200), "2024-01");
     }
 
     #[test]
@@ -2812,24 +4079,23 @@ mod suite_tests {
         let ent = empty_entries();
         let asg = empty_assignments();
         assert_eq!(
-            section_grant(Section::Home, Some(&ent), Some(&asg), None),
+            section_grant(Section::Home, Some(&ent), Some(&asg), None, None),
             Grant::Granted
         );
         assert_eq!(
-            section_grant(Section::Home, Some(&ent), None, None),
+            section_grant(Section::Home, Some(&ent), None, None, None),
             Grant::Pending
         );
-        let down: Result<AssignmentPage, ItError> =
-            Err(ItError::Unavailable("down".to_owned()));
+        let down: Result<AssignmentPage, ItError> = Err(ItError::Unavailable("down".to_owned()));
         assert_eq!(
-            section_grant(Section::Home, Some(&ent), Some(&down), None),
+            section_grant(Section::Home, Some(&ent), Some(&down), None, None),
             Grant::Unknown
         );
         assert_eq!(
-            section_grant(Section::Assignments, Some(&ent), Some(&down), None),
+            section_grant(Section::Assignments, Some(&ent), Some(&down), None, None),
             Grant::Unknown
         );
-        assert!(open_sections(Some(&ent), Some(&down), None).contains(&Section::Assignments));
+        assert!(open_sections(Some(&ent), Some(&down), None, None).contains(&Section::Assignments));
     }
 
     #[test]
@@ -2837,6 +4103,7 @@ mod suite_tests {
         assert_eq!(
             section_grant(
                 Section::AccessSetup,
+                None,
                 None,
                 None,
                 Some(&Ok(snap(true)))
@@ -2848,24 +4115,158 @@ mod suite_tests {
                 Section::AccessSetup,
                 None,
                 None,
+                None,
                 Some(&Ok(snap(false)))
             ),
             Grant::Denied
         );
-        let down: Result<AccessSnapshot, ItError> =
-            Err(ItError::Unavailable("down".to_owned()));
+        let down: Result<AccessSnapshot, ItError> = Err(ItError::Unavailable("down".to_owned()));
         assert_eq!(
-            section_grant(Section::AccessSetup, None, None, Some(&down)),
+            section_grant(Section::AccessSetup, None, None, None, Some(&down)),
             Grant::Unknown
         );
         assert_eq!(
-            section_grant(Section::AccessSetup, None, None, None),
+            section_grant(Section::AccessSetup, None, None, None, None),
             Grant::Pending
         );
         assert!(
-            !open_sections(None, None, Some(&Ok(snap(false))))
+            !open_sections(None, None, None, Some(&Ok(snap(false))))
                 .contains(&Section::AccessSetup)
         );
+    }
+
+    fn empty_agents() -> Result<AgentPage, ItError> {
+        Ok(AgentPage {
+            catalog: Vec::new(),
+            versions: Vec::new(),
+            pools: Vec::new(),
+            assignments: Vec::new(),
+            invocations: Vec::new(),
+            sessions: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn agents_open_only_from_the_agents_probe() {
+        let denied: Result<AgentPage, ItError> = Err(ItError::Unauthorized);
+        let granted = empty_agents();
+        assert_eq!(
+            section_grant(Section::Agents, None, None, Some(&denied), None),
+            Grant::Denied
+        );
+        assert_eq!(
+            section_grant(Section::Agents, None, None, Some(&granted), None),
+            Grant::Granted
+        );
+        assert_eq!(
+            section_grant(Section::Agents, None, None, None, None),
+            Grant::Pending
+        );
+        let ent = empty_entries();
+        let asg = empty_assignments();
+        assert!(
+            open_sections(Some(&ent), Some(&asg), Some(&granted), None).contains(&Section::Agents)
+        );
+        assert!(
+            !open_sections(Some(&ent), Some(&asg), Some(&denied), None).contains(&Section::Agents)
+        );
+        assert_eq!(
+            section_grant(Section::Home, Some(&ent), Some(&asg), Some(&denied), None),
+            Grant::Granted
+        );
+    }
+
+    fn sample_page() -> AgentPage {
+        AgentPage {
+            catalog: Vec::new(),
+            versions: vec![AgentVersion {
+                id: "v-1".to_owned(),
+                agent_id: "ag-1".to_owned(),
+                agent_name: "Helper".to_owned(),
+                version_number: 2,
+                status: "approved".to_owned(),
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            }],
+            pools: vec![AgentPool {
+                id: "pool-1".to_owned(),
+                name: "Ops".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+                members: vec!["u-1".to_owned()],
+                created_at: 0,
+                updated_at: 0,
+            }],
+            assignments: vec![AgentAssign {
+                id: "asg-1".to_owned(),
+                agent_version_id: "v-1".to_owned(),
+                version_number: 2,
+                agent_name: "Helper".to_owned(),
+                pool_id: "pool-1".to_owned(),
+                user_id: String::new(),
+                scope_path: "/holdings/acme".to_owned(),
+                status: "active".to_owned(),
+                effective_status: "active".to_owned(),
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            }],
+            invocations: vec![AgentInvocation {
+                id: "inv-1".to_owned(),
+                session_id: "sess-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                user_id: "u-1".to_owned(),
+                agent_version_id: "v-1".to_owned(),
+                outcome: "succeeded".to_owned(),
+                input_tokens: Some(3),
+                output_tokens: None,
+                created_at: 0,
+            }],
+            sessions: vec![AgentSession {
+                id: "sess-1".to_owned(),
+                user_id: "u-1".to_owned(),
+                assignment_id: "iam-1".to_owned(),
+                agent_assignment_id: "asg-1".to_owned(),
+                conversation_key: "conv-1".to_owned(),
+                generation: 1,
+                status: "active".to_owned(),
+                effective_status: "expired".to_owned(),
+                expires_at: 0,
+                last_used_at: 0,
+                created_at: 0,
+                updated_at: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn agent_rows_filter_and_pick_by_kind() {
+        let page = sample_page();
+        let versions = agent_rows(AgentKind::Version, &page);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].title, "Helper");
+        assert_eq!(versions[0].tag, "approved");
+        assert_eq!(page.count(AgentKind::Pool), 1);
+        assert_eq!(visible_agent_rows(AgentKind::Pool, &page, "ops").len(), 1);
+        assert_eq!(
+            visible_agent_rows(AgentKind::Pool, &page, "missing").len(),
+            0
+        );
+        assert_eq!(
+            visible_agent_rows(AgentKind::Session, &page, "EXPIRED").len(),
+            1
+        );
+        assert_eq!(
+            pick_agent(&page, AgentKind::Invocation, "inv-1"),
+            Pick::Show("inv-1".to_owned())
+        );
+        assert_eq!(
+            pick_agent(&page, AgentKind::Invocation, "gone"),
+            Pick::Missing("gone".to_owned())
+        );
+        assert_eq!(AgentKind::parse("agent_session"), Some(AgentKind::Session));
+        assert_eq!(AgentKind::parse("session"), None);
     }
 
     #[test]
@@ -2884,5 +4285,21 @@ mod suite_tests {
             Some(Section::AccessSetup)
         );
         assert_eq!(step_in(&[], Section::Home, true), None);
+    }
+
+    #[test]
+    fn denied_tiles_stay_closed_and_unknown_sections_retry_without_mounting() {
+        assert!(!tile_open(Grant::Denied));
+        assert!(tile_open(Grant::Pending));
+        assert!(tile_open(Grant::Granted));
+        assert!(tile_open(Grant::Unknown));
+        assert!(section_open(Grant::Granted));
+        assert!(!section_open(Grant::Pending));
+        assert!(!section_open(Grant::Denied));
+        assert!(!section_open(Grant::Unknown));
+        assert!(section_retry(Grant::Unknown));
+        assert!(!section_retry(Grant::Pending));
+        assert!(!section_retry(Grant::Granted));
+        assert!(!section_retry(Grant::Denied));
     }
 }
