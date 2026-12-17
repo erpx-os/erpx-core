@@ -6,6 +6,7 @@ pub(crate) mod field_service_detail;
 pub(crate) mod initial_count_history;
 
 pub mod quality_http;
+pub mod quality_plan_execute;
 pub mod quality_work_context_http;
 pub(crate) mod native_quality_lock_sql;
 pub(crate) mod native_quality_read_sql;

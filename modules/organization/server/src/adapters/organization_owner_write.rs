@@ -1095,7 +1095,7 @@ pub fn statement_supported(kind: &str) -> bool {
 
 /// Tables admitted for the generic attachment owner version step. Column is
 /// always `version`; only a table from this list can be interpolated.
-const ATTACHMENT_VERSION_TABLES: &[&str] = &[
+pub(crate) const ATTACHMENT_VERSION_TABLES: &[&str] = &[
     "organization_node_changes",
     "finance_bank_statements",
     "finance_periods",
@@ -2217,7 +2217,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     ))
 }
 
-fn eng_guard_module(kind: &str) -> Option<&'static str> {
+pub(crate) fn eng_guard_module(kind: &str) -> Option<&'static str> {
     match kind {
         ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG => Some("operations"),
         ORG_GUARD_CONVERSATION_ROLLOUT_ENG => Some("collaboration"),
@@ -2659,6 +2659,9 @@ pub async fn execute_owner_write(
     let mut bound = values.to_vec();
     if kind == ATTACHMENT_OWNER_VERSION_STEP {
         bound.remove(0); // allow-listed table identifier is consumed here
+    }
+    if eng_guard_module(kind).is_some() {
+        bound.pop();
     }
     let expected = statement.matches('?').count();
     if bound.len() != expected {

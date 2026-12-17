@@ -118,12 +118,12 @@ function post(
 
 function validReceipt(receipt: SupportReceipt): boolean {
   return /^[A-Za-z0-9_.-]{1,180}$/.test(receipt.operation) &&
-    typeof receipt.recordId === 'string' && receipt.recordId.length >= 1 && receipt.recordId.length <= 200 &&
+    typeof receipt.recordId === 'string' && [...receipt.recordId].length >= 1 && [...receipt.recordId].length <= 200 &&
     !/[\x00-\x1f]/.test(receipt.recordId) &&
     /^[0-9a-f]{64}$/.test(receipt.requestHash) &&
     !!receipt.authority && typeof receipt.authority === 'object' && !Array.isArray(receipt.authority) &&
-    Buffer.byteLength(JSON.stringify(receipt.result), 'utf8') <= 64 * 1024 &&
-    Buffer.byteLength(JSON.stringify(receipt.authority), 'utf8') <= 16 * 1024;
+    [...JSON.stringify(receipt.result)].length <= 64 * 1024 &&
+    [...JSON.stringify(receipt.authority)].length <= 16 * 1024;
 }
 
 /**
@@ -159,7 +159,7 @@ async function supportNativeCommandReceipt(
     authority: receipt.authority,
     now,
   });
-  if (Buffer.byteLength(body, 'utf8') > 256 * 1024)
+  if ([...body].length > 256 * 1024)
     throw new ApiError(503, 'NATIVE_SUPPORT_COMMAND_INVALID', 'The native Support command is too large.');
   let response: { status: number; value: unknown };
   try {

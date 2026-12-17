@@ -27,7 +27,7 @@ type SlaPolicyPoint = {
 const unavailable = (): never => { throw new ApiError(503, 'NATIVE_SUPPORT_SLA_POLICY_READ_UNAVAILABLE', 'The native Support SLA policy reader is unavailable.'); };
 const fail = (status: number, code: string, message: string): never => { throw new ApiError(status, code, message); };
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
+const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= 200;
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const queues = new Set(['todo', 'waiting', 'completed']);
 const relations = new Set(['requested', 'assigned', 'approval', 'team']);

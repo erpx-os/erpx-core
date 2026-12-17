@@ -113,7 +113,7 @@ pub struct SearchQuery {
 impl SearchQuery {
     pub fn new(raw: &str) -> Result<Self, BusinessError> {
         if raw.is_empty()
-            || raw.len() > MAX_QUERY_BYTES
+            || raw.chars().count() > MAX_QUERY_BYTES
             || raw.chars().count() > MAX_QUERY_CHARS
             || raw.chars().any(|c| c == '\0' || c.is_control())
         {
@@ -220,6 +220,9 @@ mod tests {
         assert!(SearchQuery::new("\0").is_err());
         assert!(SearchQuery::new(&"x".repeat(201)).is_err());
         assert!(SearchQuery::new(&"ก".repeat(200)).is_ok());
+        assert!(SearchQuery::new(&"\u{00e9}".repeat(MAX_QUERY_CHARS)).is_ok());
+        assert!(SearchQuery::new(&"\u{1f600}".repeat(MAX_QUERY_CHARS)).is_ok());
+        assert!(SearchQuery::new(&"\u{00e9}".repeat(MAX_QUERY_CHARS + 1)).is_err());
         assert!(SearchQuery::new(&"😀".repeat(201)).is_err());
         assert!(valid_id(&"ก".repeat(MAX_ID)));
         assert!(!valid_id(&"😀".repeat(MAX_ID + 1)));

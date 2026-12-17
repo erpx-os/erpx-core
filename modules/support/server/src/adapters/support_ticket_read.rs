@@ -84,7 +84,7 @@ pub fn parse_source_link(raw: &str) -> Option<SupportSourceReference> {
     let id = value["id"].as_str()?;
     if kind.is_empty()
         || id.is_empty()
-        || id.encode_utf16().count() > 180
+        || id.chars().count() > 180
         || id.contains('\0')
     {
         return None;
@@ -1386,6 +1386,20 @@ mod tests {
         ] {
             assert!(sql.contains(fragment), "{fragment}");
         }
+    }
+
+    #[test]
+    fn source_link_id_bounds_count_unicode_scalars() {
+        let wide = format!(
+            "{{\"kind\":\"sales_order\",\"id\":\"{}\",\"version\":2}}",
+            "😀".repeat(180)
+        );
+        assert!(parse_source_link(&wide).is_some());
+        let wider = format!(
+            "{{\"kind\":\"sales_order\",\"id\":\"{}\",\"version\":2}}",
+            "😀".repeat(181)
+        );
+        assert!(parse_source_link(&wider).is_none());
     }
 
     #[test]

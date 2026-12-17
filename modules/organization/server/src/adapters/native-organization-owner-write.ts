@@ -19,7 +19,7 @@ type Settings = Readonly<{
 }>;
 
 type Reply = Readonly<{
-  data?: Readonly<{ kind?: string; rows?: number; sql?: string; values?: unknown[] }>;
+  data?: Readonly<{ kind?: string; rows?: number | unknown[]; sql?: string; values?: unknown[] }>;
   error?: Readonly<{ code?: string; message?: string }>;
 }>;
 
@@ -42,7 +42,7 @@ function configuration(): Settings {
 }
 
 function identifier(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= 200;
+  return typeof value === 'string' && value.length > 0 && [...value].length <= 200;
 }
 
 async function post(path: string, headers: Record<string, string>, body: unknown, timeoutMs: number): Promise<Reply> {
@@ -210,7 +210,7 @@ export async function nativeOrgLock(
   return nativeStatement(db, { sql: planned.query, values: planned.args });
 }
 
-async function planUnbound(kind: string, values: readonly unknown[]): Promise<Readonly<{ sql: string; values: unknown[] }>> {
+async function planUnbound(kind: string, values: readonly unknown[]): Promise<Readonly<{ sql: string; values: unknown[]; rows?: unknown[] }>> {
   const config = configuration();
   const key = randomUUID();
   const payload = await post(
@@ -222,7 +222,9 @@ async function planUnbound(kind: string, values: readonly unknown[]): Promise<Re
   const data = payload.data!;
   if (typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length > 64)
     throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
-  return { sql: data.sql, values: data.values };
+  if (data.rows !== undefined && (!Array.isArray(data.rows) || !data.rows.every(row => !!row && typeof row === 'object' && !Array.isArray(row))))
+    throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
+  return Array.isArray(data.rows) ? { sql: data.sql, values: data.values, rows: data.rows } : { sql: data.sql, values: data.values };
 }
 
 /** Execute one allow-listed unbound system read on the caller's unit. The read
@@ -232,7 +234,9 @@ export async function nativeOrgUnboundAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[] = [],
 ): Promise<T[]> {
-  return (await executeNativeAll<T>(db, await planUnbound(kind, values))).results;
+  const planned = await planUnbound(kind, values);
+  if (planned.rows) return planned.rows as T[];
+  return (await executeNativeAll<T>(db, { sql: planned.sql, values: planned.values })).results;
 }
 
 /** Execute one allow-listed unbound system read and return its first row. */
@@ -241,7 +245,9 @@ export async function nativeOrgUnboundOne<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[] = [],
 ): Promise<T | null> {
-  return executeNativeFirst<T>(db, await planUnbound(kind, values));
+  const planned = await planUnbound(kind, values);
+  if (planned.rows) return (planned.rows[0] as T | undefined) ?? null;
+  return executeNativeFirst<T>(db, { sql: planned.sql, values: planned.values });
 }
 
 /** Plan one allow-listed caller-unit guard and hand it to the unchanged

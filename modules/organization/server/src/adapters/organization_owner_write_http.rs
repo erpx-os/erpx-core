@@ -7,10 +7,11 @@
 //! owner executor on one serializable unit with receipt/audit/outbox.
 use crate::adapters::organization_owner_write::{
     admit_caller_receipt, lock_supported, owner_statement, statement_supported, supported,
-    unbound_read_supported, unbound_statement_supported, CallerReceiptEnvelope, OwnerWriteResult,
-    COMMAND_RECEIPT,
+    unbound_statement_supported, CallerReceiptEnvelope, OwnerWriteResult, COMMAND_RECEIPT,
 };
-use crate::adapters::organization_plan_execute::returns_rows;
+use crate::adapters::organization_plan_execute::{
+    resolves, unavailable as plan_unavailable, MAX_ROWS,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -96,6 +97,7 @@ pub struct OrganizationPlanExecuteRequest<'a> {
     pub headers: &'a HeaderMap,
     pub kind: &'a str,
     pub values: &'a [serde_json::Value],
+    pub sql: Option<&'a str>,
 }
 
 pub trait OrganizationPlanExecutePort: Send + Sync {
@@ -415,7 +417,7 @@ async fn write_company(
                 key: &key,
             })
             .await?;
-        data_with_statement_rows(&state, "", "", &headers, result).await
+        Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
     }
     .await;
     match result {
@@ -424,36 +426,25 @@ async fn write_company(
     }
 }
 
-async fn data_with_statement_rows(
-    state: &AppState,
-    host: &str,
-    holding_slug: &str,
-    headers: &HeaderMap,
-    result: OwnerWriteResult,
-) -> Result<serde_json::Value, BusinessError> {
-    let mut data = serde_json::to_value(&result).map_err(|_| malformed())?;
-    let Some(executor) = &state.plan_executor else {
-        return Ok(data);
-    };
-    let Some(sql) = result.sql.as_deref() else {
-        return Ok(data);
-    };
-    if lock_supported(&result.kind) || !returns_rows(sql) {
-        return Ok(data);
+fn validated_executed(executed: serde_json::Value) -> Result<serde_json::Value, BusinessError> {
+    let object = executed.as_object().ok_or_else(plan_unavailable)?;
+    if let Some(rows) = object.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= MAX_ROWS && items.iter().all(serde_json::Value::is_object)
+        });
+        if !valid {
+            return Err(plan_unavailable());
+        }
     }
-    let rows = executor
-        .execute_plan(OrganizationPlanExecuteRequest {
-            host,
-            holding_slug,
-            headers,
-            kind: &result.kind,
-            values: &result.values,
-        })
-        .await?;
-    if let serde_json::Value::Object(object) = &mut data {
-        object.insert("statementRows".to_owned(), rows);
+    if let Some(affected) = object.get("affected") {
+        if !affected.is_number() {
+            return Err(plan_unavailable());
+        }
     }
-    Ok(data)
+    if !object.contains_key("rows") && !object.contains_key("affected") {
+        return Err(plan_unavailable());
+    }
+    Ok(executed)
 }
 
 /// Plan one allow-listed unbound statement without a Company context. The
@@ -467,24 +458,31 @@ async fn plan_unbound_statement(
         let headers = request.headers().clone();
         let command = decode_unbound(bounded_body(request).await?)?;
         let (sql, values) = owner_statement(&command.kind, &command.values)?;
-        let rows = match &state.plan_executor {
-            Some(executor) if unbound_read_supported(&command.kind) => Some(
-                executor
+        let mut data = serde_json::json!({"sql": sql, "values": values});
+        if let Some(executor) = &state.plan_executor {
+            if resolves(&command.kind) && !lock_supported(&command.kind) {
+                let executed = executor
                     .execute_plan(OrganizationPlanExecuteRequest {
                         host: "",
                         holding_slug: "",
                         headers: &headers,
                         kind: &command.kind,
                         values: &values,
+                        sql: None,
                     })
-                    .await?,
-            ),
-            _ => None,
-        };
-        Ok(match rows {
-            Some(rows) => serde_json::json!({"sql": sql, "values": values, "rows": rows}),
-            None => serde_json::json!({"sql": sql, "values": values}),
-        })
+                    .await?;
+                let executed = validated_executed(executed)?;
+                if let serde_json::Value::Object(object) = &mut data {
+                    if let Some(rows) = executed.get("rows") {
+                        object.insert("rows".to_owned(), rows.clone());
+                    }
+                    if let Some(affected) = executed.get("affected") {
+                        object.insert("affected".to_owned(), affected.clone());
+                    }
+                }
+            }
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -518,8 +516,7 @@ async fn write(
                 key: &key,
             })
             .await?;
-        data_with_statement_rows(&state, &target.host, &target.holding_slug, &headers, result)
-            .await
+        Ok(serde_json::to_value(&result).map_err(|_| malformed())?)
     }
     .await;
     match result {
@@ -661,8 +658,18 @@ mod tests {
                         "Denied.",
                     ));
                 }
-                Ok(serde_json::json!([{"company_id": "company-1"}]))
+                Ok(serde_json::json!({"rows": [{"company_id": "company-1"}]}))
             })
+        }
+    }
+
+    struct BadShapeProbe;
+    impl OrganizationPlanExecutePort for BadShapeProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            _request: OrganizationPlanExecuteRequest<'a>,
+        ) -> OrganizationPlanExecuteFuture<'a> {
+            Box::pin(async { Ok(serde_json::json!({"rows": [1, 2]})) })
         }
     }
 
@@ -749,7 +756,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_route_executes_unbound_reads_and_keeps_locks_planned() {
+    async fn plan_route_executes_unbound_reads_and_returns_locks_for_caller_unit() {
         let backend_seen = Arc::new(Mutex::new(Vec::new()));
         let plan_seen = Arc::new(Mutex::new(Vec::new()));
         let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
@@ -806,6 +813,12 @@ mod tests {
         assert_eq!(status, 200);
         assert!(payload["data"]["sql"].is_string());
         assert!(payload["data"].get("rows").is_none());
+        assert!(payload["data"].get("affected").is_none());
+        assert_eq!(payload["data"]["values"], serde_json::json!([]));
+        assert_eq!(
+            plan_seen.lock().unwrap().as_slice(),
+            &["org_read_system_commercial_companies:0".to_owned()]
+        );
         let bad_body = r#"{"kind":"org_read_company_display_name","values":["company"]}"#;
         let (status, _) = http(
             addr,
@@ -854,7 +867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn statement_mode_reads_execute_writes_stay_planned() {
+    async fn statement_mode_returns_owner_sql_for_caller_unit_without_executor_call() {
         let plan_seen = Arc::new(Mutex::new(Vec::new()));
         let executor: Arc<dyn OrganizationPlanExecutePort> = Arc::new(PlanProbe {
             seen: plan_seen.clone(),
@@ -888,14 +901,10 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert!(payload["data"]["sql"].is_string());
-        assert_eq!(
-            payload["data"]["statementRows"],
-            serde_json::json!([{"company_id": "company-1"}])
-        );
-        assert_eq!(
-            plan_seen.lock().unwrap().as_slice(),
-            &["org_read_system_branch_company:1".to_owned()]
-        );
+        assert_eq!(payload["data"]["values"], serde_json::json!(["branch-1"]));
+        assert!(payload["data"].get("statementRows").is_none());
+        assert!(payload["data"].get("statementAffected").is_none());
+        assert!(plan_seen.lock().unwrap().is_empty());
         let _ = server.abort();
 
         let write_seen = Arc::new(Mutex::new(Vec::new()));
@@ -928,8 +937,78 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert!(payload["data"]["sql"].is_string());
+        assert_eq!(payload["data"]["values"], serde_json::json!(["Name", "node-1"]));
         assert!(payload["data"].get("statementRows").is_none());
+        assert!(payload["data"].get("statementAffected").is_none());
         assert!(write_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+
+        let guard_seen = Arc::new(Mutex::new(Vec::new()));
+        let guard_backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: Some(
+                "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=?)".to_owned(),
+            ),
+            values: vec![serde_json::json!("branch-1"), serde_json::json!("acme")],
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), guard_backend)],
+            None,
+            Some(Arc::new(PlanProbe {
+                seen: guard_seen.clone(),
+                deny: false,
+            })),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let guard_body =
+            r#"{"kind":"org_guard_branch_active","values":["branch-1","acme"],"mode":"statement","now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/acme/organization/owner-write",
+                "acme.example.test",
+                guard_body,
+                "Idempotency-Key: statement-key-3\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert_eq!(payload["data"]["values"], serde_json::json!(["branch-1", "acme"]));
+        assert!(payload["data"].get("statementRows").is_none());
+        assert!(payload["data"].get("statementAffected").is_none());
+        assert!(guard_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_executor_invalid_shape_fails_closed() {
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            sql: None,
+            values: Vec::new(),
+        });
+        let router = organization_owner_write_company_router_with_plan_executor(
+            vec![("acme".to_owned(), backend)],
+            None,
+            Some(Arc::new(BadShapeProbe)),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"org_read_system_commercial_companies","values":[]}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/organization/owner-write-plan",
+                "acme.example.test",
+                body,
+                "Idempotency-Key: plan-key-bad\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(payload["error"]["code"], "ORGANIZATION_PLAN_EXECUTE_UNAVAILABLE");
         let _ = server.abort();
     }
 

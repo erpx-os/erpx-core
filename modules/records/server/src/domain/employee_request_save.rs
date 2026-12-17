@@ -221,14 +221,14 @@ fn valid_cost(value: &str) -> bool {
 }
 
 fn valid_date(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 10
+        && chars[4] == '-'
+        && chars[7] == '-'
+        && chars
             .iter()
             .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+            .all(|(index, c)| matches!(index, 4 | 7) || c.is_ascii_digit())
         && {
             let month: u32 = value[5..7].parse().unwrap_or(0);
             let day: u32 = value[8..10].parse().unwrap_or(0);
@@ -421,6 +421,12 @@ mod tests {
         assert!(validate(item).is_ok());
         let mut item = input("purchase");
         item.needed_date = "30-02-2026".into();
+        assert!(validate(item).is_err());
+        let mut item = input("purchase");
+        item.needed_date = "2026-1\u{00e9}-10".into();
+        assert!(validate(item).is_err());
+        let mut item = input("purchase");
+        item.needed_date = "\u{1f600}026-11-10".into();
         assert!(validate(item).is_err());
     }
 

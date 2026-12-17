@@ -1,8 +1,3 @@
-//! Single axum command router for all native Manage ERPX writes. Transport
-//! facts only: typed allow-listed kind, caller-owned positional values, exact
-//! registered Host/Holding/Origin, one Idempotency-Key and a bounded body. The
-//! backend opens the transaction and the owner adapter EXECUTES the write; this
-//! router never returns SQL and never falls back to TypeScript.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -282,6 +277,35 @@ async fn write(
 
 const PLAN_KEY: &str = "manage-plan";
 
+fn company_index(kind: &str) -> Option<usize> {
+    match kind {
+        "manage_rd_beta_policy_point_all"
+        | "manage_rd_beta_policy_point_member_limit"
+        | "manage_rd_beta_policy_point_branch_limit"
+        | "manage_rd_beta_policy_point_storage"
+        | "manage_rd_beta_team_capacity"
+        | "manage_rd_beta_ai_usage"
+        | "manage_rd_attachment_current_plain"
+        | "manage_rd_attachment_current_hr"
+        | "manage_rd_attachment_current_authority"
+        | "manage_rd_attachment_current_authority_hr"
+        | "manage_guard_beta_member_capacity"
+        | "manage_guard_beta_branch_capacity" => Some(0),
+        "manage_rd_company_provisioning_attachment_owner"
+        | "manage_rd_company_provisioning_attachment_image"
+        | "manage_guard_company_provisioning_version" => Some(1),
+        _ => None,
+    }
+}
+
+fn company_value(kind: &str, values: &[Value]) -> String {
+    company_index(kind)
+        .and_then(|index| values.get(index))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
 async fn plan(
     resolve: fn(&str) -> Option<&'static crate::adapters::native_owner_read_sql::NativeManageReadStatement>,
     state: &AppState,
@@ -306,12 +330,17 @@ async fn plan(
         if plan.values.len() != statement.bind_count {
             return Err(invalid());
         }
-        let company_id = plan
-            .values
-            .first()
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let company_id = company_value(&plan.kind, &plan.values);
+        if company_index(&plan.kind).is_some()
+            && let Some(company) = unique_header(headers, CONTEXT_COMPANY)?
+            && company != company_id
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "MANAGE_ERPX_CONTEXT_CHANGED",
+                "The Company scope changed.",
+            ));
+        }
         let command = OwnerWriteCommandInput {
             kind: plan.kind.clone(),
             values: plan.values.clone(),
@@ -614,7 +643,7 @@ mod tests {
                 "manage_guard_invitation_open".to_owned(),
                 3,
                 "manage-plan".to_owned(),
-                "inv-1".to_owned(),
+                String::new(),
             )]
         );
         let response = guard_plan(
@@ -633,5 +662,157 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    fn plan_request_with_company(
+        origin: &str,
+        company: Option<&str>,
+        body: &'static str,
+    ) -> Request {
+        let mut builder = Request::builder()
+            .header(header::HOST, "acme.example.test")
+            .header(ORIGIN_HEADER, origin)
+            .method("POST")
+            .uri("/api/v1/holdings/acme/manage/command-plan");
+        if let Some(company) = company {
+            builder = builder.header(CONTEXT_COMPANY, company);
+        }
+        builder.body(Body::from(body)).expect("request")
+    }
+
+    #[test]
+    fn company_index_covers_exactly_the_company_bound_kinds() {
+        use crate::domain::owner_write_registry::OWNER_READ_KINDS;
+        assert_eq!(OWNER_READ_KINDS.len(), 24);
+        let expected: std::collections::BTreeMap<&str, Option<usize>> = [
+            ("manage_rd_beta_policy_point_all", Some(0)),
+            ("manage_rd_beta_policy_point_member_limit", Some(0)),
+            ("manage_rd_beta_policy_point_branch_limit", Some(0)),
+            ("manage_rd_beta_policy_point_storage", Some(0)),
+            ("manage_rd_beta_bootstrap_binding", None),
+            ("manage_rd_beta_bootstrap_scope", None),
+            ("manage_rd_company_provisioning_attachment_owner", Some(1)),
+            ("manage_rd_slot_active", None),
+            ("manage_rd_invitation_by_token", None),
+            ("manage_rd_invitation_accepted_user", None),
+            ("manage_rd_company_provisioning_attachment_image", Some(1)),
+            ("manage_rd_beta_team_capacity", Some(0)),
+            ("manage_rd_beta_ai_usage", Some(0)),
+            ("manage_rd_attachment_current_plain", Some(0)),
+            ("manage_rd_attachment_current_hr", Some(0)),
+            ("manage_rd_attachment_current_authority", Some(0)),
+            ("manage_rd_attachment_current_authority_hr", Some(0)),
+            ("manage_rd_noop", None),
+            ("manage_lock_beta_policy_share", None),
+            ("manage_lock_company_provisioning_share_row_exclusive", None),
+            ("manage_guard_invitation_open", None),
+            ("manage_guard_company_provisioning_version", Some(1)),
+            ("manage_guard_beta_member_capacity", Some(0)),
+            ("manage_guard_beta_branch_capacity", Some(0)),
+        ]
+        .into_iter()
+        .collect();
+        for (kind, _) in OWNER_READ_KINDS {
+            assert!(expected.contains_key(kind), "{kind} must be enumerated");
+            assert_eq!(company_index(kind), expected[kind], "{kind}");
+        }
+        assert_eq!(expected.len(), 24);
+    }
+
+    #[tokio::test]
+    async fn command_plan_rejects_context_company_mismatch() {
+        let (state, seen) = plan_state();
+        let response = command_plan(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_request_with_company(
+                "https://acme.example.test",
+                Some("company-2"),
+                r#"{"kind":"manage_rd_beta_policy_point_all","values":["company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(seen.lock().expect("seen").is_empty());
+        let response = command_plan(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_request_with_company(
+                "https://acme.example.test",
+                Some("company-1"),
+                r#"{"kind":"manage_rd_beta_policy_point_all","values":["company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_rd_beta_policy_point_all".to_owned(),
+                1,
+                "manage-plan".to_owned(),
+                "company-1".to_owned(),
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn command_plan_derives_company_from_the_second_bind() {
+        let (state, seen) = plan_state();
+        let response = command_plan(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_request_with_company(
+                "https://acme.example.test",
+                Some("company-9"),
+                r#"{"kind":"manage_rd_company_provisioning_attachment_owner","values":["target-1","company-9"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            seen.lock().expect("seen").as_slice(),
+            &[(
+                "manage_rd_company_provisioning_attachment_owner".to_owned(),
+                2,
+                "manage-plan".to_owned(),
+                "company-9".to_owned(),
+            )]
+        );
+        let response = command_plan(
+            State(state),
+            Path("acme".into()),
+            plan_request_with_company(
+                "https://acme.example.test",
+                Some("target-1"),
+                r#"{"kind":"manage_rd_company_provisioning_attachment_owner","values":["target-1","company-9"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    #[test]
+    fn company_value_passes_multibyte_binds_through_unchanged() {
+        let thai = "ก".repeat(200);
+        let values = vec![Value::String(thai.clone())];
+        assert_eq!(
+            company_value("manage_rd_beta_policy_point_all", &values),
+            thai
+        );
+        let emoji = "😀".repeat(200);
+        let values = vec![
+            Value::String("target".into()),
+            Value::String(emoji.clone()),
+        ];
+        assert_eq!(
+            company_value("manage_rd_company_provisioning_attachment_image", &values),
+            emoji
+        );
+        assert_eq!(
+            company_value("manage_guard_invitation_open", &values),
+            ""
+        );
     }
 }

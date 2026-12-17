@@ -176,6 +176,11 @@ pub fn place_blocker(view: &AssetDetailView) -> Option<String> {
             view.asset.state
         ));
     }
+    if view.asset.cost_minor > 0 && view.finance_asset_id.trim().is_empty() {
+        return Some(
+            "Link a Finance asset before placing this cost-bearing asset.".to_owned(),
+        );
+    }
     if view.people.is_empty() {
         return Some("No active people are available to assign as custodian.".to_owned());
     }
@@ -222,6 +227,24 @@ pub fn place_key(
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("assets-place-{hash:016x}")
+}
+
+pub fn place_intent_error(
+    held: &PlaceRequest,
+    placement: &str,
+    custodian_id: &str,
+    reason: &str,
+    expected_version: i64,
+) -> Option<&'static str> {
+    if held.placement.trim() != placement.trim()
+        || held.custodian_id.trim() != custodian_id.trim()
+        || held.reason.trim() != reason.trim()
+        || held.expected_version != expected_version
+    {
+        Some("Retry the submitted custody assignment first, or refresh the record to start again.")
+    } else {
+        None
+    }
 }
 
 pub fn retire_renewable(view: &AssetDetailView) -> bool {
@@ -352,6 +375,19 @@ pub fn finance_candidate<'a>(
         .find(|option| option.id == finance_asset_id)
 }
 
+pub fn link_candidates(view: &AssetDetailView) -> Vec<&FinanceOption> {
+    view.finance_options
+        .iter()
+        .filter(|option| {
+            option.currency == view.asset.currency
+                && option.cost_minor == view.asset.cost_minor
+                && (option.status == "in_service"
+                    || (option.status == "retired"
+                        && view.asset.state == "retirement_pending"))
+        })
+        .collect()
+}
+
 fn finance_label(option: &FinanceOption) -> String {
     join_bits(&[&option.asset_number, &option.name, &option.currency])
 }
@@ -371,7 +407,7 @@ pub fn link_blocker(view: &AssetDetailView) -> Option<String> {
     if !view.finance_asset_id.trim().is_empty() {
         return Some("The recorded Finance asset cannot be replaced.".to_owned());
     }
-    if view.finance_options.is_empty() {
+    if link_candidates(view).is_empty() {
         return Some("No recognized Finance asset is available to link.".to_owned());
     }
     None
@@ -824,23 +860,42 @@ fn AssignCustody(
                         match place_input_error(&placement_text, &custodian_text, &reason_text) {
                             Some(message) => validation.set(Some(message.to_owned())),
                             None => {
-                                validation.set(None);
-                                let request = PlaceRequest {
-                                    expected_version: view_for_submit.version,
-                                    placement: placement_text.trim().to_owned(),
-                                    custodian_id: custodian_text.trim().to_owned(),
-                                    reason: reason_text.trim().to_owned(),
-                                    idempotency_key: place_key(
-                                        &view_for_submit.asset.id,
-                                        view_for_submit.version,
+                                if let Some(held) = intent.read().clone() {
+                                    match place_intent_error(
+                                        &held,
                                         &placement_text,
                                         &custodian_text,
                                         &reason_text,
-                                    ),
-                                };
-                                intent.set(Some(request));
-                                let mut s = submit;
-                                s.restart();
+                                        view_for_submit.version,
+                                    ) {
+                                        Some(message) => {
+                                            validation.set(Some(message.to_owned()))
+                                        }
+                                        None => {
+                                            validation.set(None);
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    }
+                                } else {
+                                    validation.set(None);
+                                    let request = PlaceRequest {
+                                        expected_version: view_for_submit.version,
+                                        placement: placement_text.trim().to_owned(),
+                                        custodian_id: custodian_text.trim().to_owned(),
+                                        reason: reason_text.trim().to_owned(),
+                                        idempotency_key: place_key(
+                                            &view_for_submit.asset.id,
+                                            view_for_submit.version,
+                                            &placement_text,
+                                            &custodian_text,
+                                            &reason_text,
+                                        ),
+                                    };
+                                    intent.set(Some(request));
+                                    let mut s = submit;
+                                    s.restart();
+                                }
                             }
                         }
                     },
@@ -1331,6 +1386,7 @@ fn LinkCustody(
             }
         };
     }
+    let candidates = link_candidates(&view);
     rsx! {
         div { class: "ast-assign", aria_label: "Link Finance asset",
             h3 { class: "ast-h3", "Link Finance asset" }
@@ -1374,8 +1430,8 @@ fn LinkCustody(
                         value: "{finance_now}",
                         onchange: move |event| finance.set(event.value()),
                         option { value: "", "Choose a Finance asset" }
-                        for option in view.finance_options.clone() {
-                            option { key: "{option.id}", value: "{option.id}", "{finance_label(&option)}" }
+                        for option in candidates.clone() {
+                            option { key: "{option.id}", value: "{option.id}", "{finance_label(option)}" }
                         }
                     }
                 }

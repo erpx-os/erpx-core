@@ -398,7 +398,7 @@ pub fn validate_request(module_id: &str, id: &str) -> Result<(), BusinessError> 
 }
 
 fn validate_fields(fields_json: &str) -> Result<Value, BusinessError> {
-    if fields_json.len() > MAX_FIELDS_JSON {
+    if fields_json.chars().count() > MAX_FIELDS_JSON {
         return Err(source_invalid());
     }
     let fields: Value = serde_json::from_str(fields_json).map_err(|_| source_invalid())?;
@@ -562,7 +562,7 @@ pub fn validate_mentions(rows: Vec<MentionRow>) -> Result<Vec<MentionRow>, Busin
 }
 
 fn valid_json(value: &str, expected: fn(&Value) -> bool) -> bool {
-    value.len() <= MAX_SUGGESTION_JSON
+    value.chars().count() <= MAX_SUGGESTION_JSON
         && serde_json::from_str::<Value>(value)
             .ok()
             .is_some_and(|value| expected(&value))
@@ -729,6 +729,23 @@ mod tests {
         assert!(validate_history(vec![note.clone()]).is_ok());
         note.note = "😀".repeat(MAX_NOTE + 1);
         assert!(validate_history(vec![note]).is_err());
+    }
+
+    #[test]
+    fn json_bounds_count_unicode_scalars() {
+        let head = "[{\"key\":\"k\",\"label\":\"L\",\"type\":\"text\",\"value\":\"";
+        let tail = "\"}]";
+        let pad = MAX_FIELDS_JSON - head.chars().count() - tail.chars().count();
+        let at_bound = format!("{head}{}{tail}", "\u{00e9}".repeat(pad));
+        assert_eq!(at_bound.chars().count(), MAX_FIELDS_JSON);
+        assert!(validate_fields(&at_bound).is_ok());
+        let over_bound = format!("{head}{}{tail}", "\u{00e9}".repeat(pad + 1));
+        assert!(validate_fields(&over_bound).is_err());
+        let text_at_bound = format!("\"{}\"", "\u{1f600}".repeat(MAX_SUGGESTION_JSON - 2));
+        assert_eq!(text_at_bound.chars().count(), MAX_SUGGESTION_JSON);
+        assert!(valid_json(&text_at_bound, |value| value.is_string()));
+        let text_over_bound = format!("\"{}\"", "\u{1f600}".repeat(MAX_SUGGESTION_JSON - 1));
+        assert!(!valid_json(&text_over_bound, |value| value.is_string()));
     }
 
     #[test]

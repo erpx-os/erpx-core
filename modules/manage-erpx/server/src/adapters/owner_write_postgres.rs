@@ -1,7 +1,3 @@
-//! PostgreSQL owner adapter for every native Manage ERPX write. All SQL lives
-//! here in the owner crate. The caller owns one transaction; this adapter
-//! executes the typed kind and writes the command receipt, audit event and
-//! outbox event in that same unit (CQRS command side).
 use crate::application::owner_write::{OwnerWriteCommand, OwnerWritePort};
 use crate::domain::owner_write_registry::{
     ME_COMMAND_RECEIPT,
@@ -226,10 +222,19 @@ async fn execute_guard(
     Ok(json!({"holds": holds}))
 }
 
-/// Workflow-compatible ledger for an already-native Manage command. The
-/// business effects were executed as their own native kinds under the same
-/// key; this writes the caller receipt/audit/outbox so TypeScript replay reads
-/// back the exact fingerprint.
+fn require_affected(kind: &str, affected: u64) -> Result<(), OwnerWriteError> {
+    let required = matches!(kind, ME_ATTACHMENT_VERSION_STEP | ME_BETA_INVITATION_ACCEPT);
+    if required && affected != 1 {
+        return Err(BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::NotFound,
+            "NOT_FOUND",
+            "Not found.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn write_command_receipt(
     connection: &mut PgConnection,
     command: &OwnerWriteCommand<'_>,
@@ -355,9 +360,11 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
             return execute_guard(&mut *self.connection, statement, command.values).await;
         }
         let sql = Self::sql(command.kind).map_err(OwnerWriteError::from)?;
-        bind_all(sqlx::query(sql), command.values)
+        let affected = bind_all(sqlx::query(sql), command.values)
             .execute(&mut *self.connection)
-            .await?;
+            .await?
+            .rows_affected();
+        require_affected(command.kind, affected)?;
 
         let receipt_id = format!("manage-owner-write:{}:{}", command.kind, key);
         let audit_id = format!("manage-owner-write-audit:{}:{}", command.kind, key);
@@ -435,6 +442,38 @@ mod tests {
             assert_eq!(statement.kind, *kind);
             assert_eq!(statement.bind_count, *arity, "{kind}");
             assert!(validate(kind, *arity).is_ok(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn version_step_and_invitation_accept_require_exactly_one_affected_row() {
+        for kind in [ME_ATTACHMENT_VERSION_STEP, ME_BETA_INVITATION_ACCEPT] {
+            assert!(require_affected(kind, 1).is_ok(), "{kind}");
+            let error = require_affected(kind, 0).unwrap_err();
+            match error {
+                PgTransactionError::Business(error) => assert_eq!(
+                    error.kind,
+                    erpx_platform_shared_server::public::FailureKind::NotFound,
+                    "{kind}"
+                ),
+                PgTransactionError::Persistence(error) => {
+                    panic!("{kind} must fail as not-found, got persistence {error:?}")
+                }
+            }
+            assert!(require_affected(kind, 2).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn idempotent_write_kinds_allow_zero_affected_rows() {
+        for kind in [
+            ME_BETA_MEMBERSHIP_INSERT,
+            ME_BETA_MEMBERSHIP_DELETE,
+            ME_BETA_FEEDBACK_INSERT,
+            ME_BETA_INVITATION_INSERT,
+        ] {
+            assert!(require_affected(kind, 0).is_ok(), "{kind}");
+            assert!(require_affected(kind, 1).is_ok(), "{kind}");
         }
     }
 }

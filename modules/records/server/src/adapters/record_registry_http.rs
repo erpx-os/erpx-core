@@ -393,6 +393,42 @@ fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
         .map(|guard| (guard.condition, guard.bind_count))
 }
 
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let unavailable = crate::adapters::record_plan_execute::unavailable;
+    let Value::Object(object) = &mut data else {
+        return Err(unavailable());
+    };
+    match executed {
+        Value::Array(rows) => {
+            if rows.len() > crate::adapters::record_plan_execute::MAX_ROWS
+                || !rows.iter().all(Value::is_object)
+            {
+                return Err(unavailable());
+            }
+            object.insert("rows".to_owned(), Value::Array(rows));
+        }
+        Value::Object(values) => {
+            if let Some(rows) = values.get("rows") {
+                let valid = rows.as_array().is_some_and(|items| {
+                    items.len() <= crate::adapters::record_plan_execute::MAX_ROWS
+                        && items.iter().all(Value::is_object)
+                });
+                if !valid {
+                    return Err(unavailable());
+                }
+            }
+            if let Some(affected) = values.get("affected")
+                && !affected.is_number()
+            {
+                return Err(unavailable());
+            }
+            object.extend(values);
+        }
+        _ => return Err(unavailable()),
+    }
+    Ok(data)
+}
+
 /// Render a Talent source-scope fragment from its nine planned binds
 /// `[company, branch, department, assignment, user, role, assignment, user,
 /// role]`. Branch/department may be null; company and both assignment
@@ -599,9 +635,6 @@ fn field_workspace_record_probe_from_values(
     ))
 }
 
-/// Plan an allow-listed caller-unit read or guard. No SQL is accepted from the
-/// wire: the kind resolves to the exact owner statement, which the TypeScript
-/// caller prepares and executes on its own already-open unit.
 async fn plan_read(
     State(state): State<Arc<RecordsRegistryHttpState>>,
     Path(slug): Path<String>,
@@ -741,9 +774,14 @@ async fn plan_read(
             let gate = state.point_gate.as_ref().ok_or_else(point_gate_unavailable)?;
             gate.authorize_point(&slug, actor, module_id, id).await?;
         }
-        let rows = match &state.plan_executor {
-            Some(executor) => Some(
-                executor
+        let fragment_only = runtime_predicate.is_none()
+            && crate::adapters::record_plan_execute::is_fragment_kind(kind);
+        let mut data = serde_json::json!({
+            "statements": [{ "sql": sql, "values": values }]
+        });
+        if !fragment_only {
+            if let Some(executor) = &state.plan_executor {
+                let executed = executor
                     .execute_plan(RecordPlanExecuteRequest {
                         host: &target.host,
                         holding_slug: &slug,
@@ -753,19 +791,11 @@ async fn plan_read(
                         values: &values,
                         actor: actor_context.clone(),
                     })
-                    .await?,
-            ),
-            None => None,
-        };
-        Ok(match rows {
-            Some(rows) => serde_json::json!({
-                "statements": [{ "sql": sql, "values": values }],
-                "rows": rows
-            }),
-            None => serde_json::json!({
-                "statements": [{ "sql": sql, "values": values }]
-            }),
-        })
+                    .await?;
+                data = with_executed(data, executed)?;
+            }
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -2257,6 +2287,93 @@ mod wire_parity_tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"]["code"], "RECORDS_POINT_GATE_UNAVAILABLE");
         assert!(executor.seen.lock().unwrap().is_empty());
+    }
+
+    struct ObjectExecutor {
+        seen: Mutex<Vec<String>>,
+        reply: Value,
+    }
+
+    impl RecordPlanExecutePort for ObjectExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: RecordPlanExecuteRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, Value> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{}", request.kind, request.sql));
+                Ok(self.reply.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_guard_executes_and_merges_allowed_rows() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"rows": [{"allowed": true}]}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::native_records_guard_sql::GUARD_EMPLOYEE_REQUEST_VERSION,
+            "values": ["rec-1", "company-1", 2, "draft", 1]
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["rows"][0]["allowed"], true);
+        assert!(
+            body["data"]["statements"][0]["sql"]
+                .as_str()
+                .unwrap()
+                .starts_with("EXISTS(SELECT 1")
+        );
+        let seen = executor.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with(
+            "records_guard_employee_request_version|EXISTS(SELECT 1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn plan_fragment_kind_stays_plan_only_with_executor_mounted() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"rows": [{"id": "rec-1"}]}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::talent_record_scope::FRAG_TALENT_SOURCE_RECORDS,
+            "values": ["company-1", null, "dept-1", "assignment-1", "user-1", "recruiter", "assignment-1", "user-1", "recruiter"]
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["data"]["statements"][0]["sql"].is_string());
+        assert!(body["data"].get("rows").is_none(), "{}", body["data"]);
+        assert!(executor.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_executor_affected_reply_merges_into_data() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"affected": 3}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "RECORDS_POINT_GATE_UNAVAILABLE");
+
+        let gated = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: false,
+        });
+        let state = plan_state(Some(gated), Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["affected"], 3);
+        assert!(body["data"].get("rows").is_none());
     }
 
     #[tokio::test]

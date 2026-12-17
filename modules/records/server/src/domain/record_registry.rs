@@ -127,7 +127,7 @@ fn valid_section(value: &str) -> bool {
 }
 
 fn valid_search(value: &str) -> bool {
-    value.len() <= MAX_SEARCH_BYTES
+    value.chars().count() <= MAX_SEARCH_BYTES
         && value.chars().count() <= MAX_SEARCH_CHARS
         && !value
             .chars()
@@ -342,5 +342,30 @@ mod tests {
         );
         assert!(RegistryQuery::page("operations", &"ก".repeat(128), None, None).is_ok());
         assert!(RegistryQuery::page("operations", &"😀".repeat(129), None, None).is_err());
+    }
+
+    #[test]
+    fn search_bounds_count_unicode_scalars() {
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{00e9}".repeat(MAX_SEARCH_CHARS)),
+            None
+        )
+        .is_ok());
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{1f600}".repeat(MAX_SEARCH_CHARS)),
+            None
+        )
+        .is_ok());
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{00e9}".repeat(MAX_SEARCH_CHARS + 1)),
+            None
+        )
+        .is_err());
     }
 }

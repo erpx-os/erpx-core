@@ -201,7 +201,7 @@ async fn engineering_verified(
     let Some(run) = env("ERPX_ENGINEERING_VERIFICATION_RUN") else {
         return Ok(false);
     };
-    let profile = run.len() == 12
+    let profile = run.chars().count() == 12
         && run.bytes().all(|byte| byte.is_ascii_hexdigit())
         && env("ERPX_ENVIRONMENT").as_deref() == Some("local")
         && env("ERPX_BROWSER_SIMULATION_PORT").as_deref() == Some("3104")

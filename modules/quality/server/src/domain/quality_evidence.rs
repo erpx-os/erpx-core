@@ -93,7 +93,7 @@ fn safe_id(value: &str) -> bool {
 /// validate the retained one-year window and to produce the exact `Date.parse`
 /// millisecond binds the TypeScript search sent.
 fn days_from_civil(value: &str) -> Option<i64> {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value

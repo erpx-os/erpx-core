@@ -339,7 +339,7 @@ mod tests {
                 company_id: company.to_owned(),
                 branch_id: None,
                 department_id: None,
-                version: id.len() as i64,
+                version: id.chars().count() as i64,
             };
             Box::pin(async move { Ok(Some(row)) })
         }

@@ -496,6 +496,9 @@ async fn read_plan(
             .and_then(Value::as_str)
             .ok_or_else(read_plan_invalid)?
             .to_owned();
+        if kind.chars().count() > 120 {
+            return Err(read_plan_invalid());
+        }
         let values = value
             .get("values")
             .and_then(Value::as_array)
@@ -559,6 +562,9 @@ async fn lock_plan(
             .and_then(Value::as_str)
             .ok_or_else(lock_plan_invalid)?
             .to_owned();
+        if kind.chars().count() > 120 {
+            return Err(lock_plan_invalid());
+        }
         let values = value
             .get("values")
             .and_then(Value::as_array)

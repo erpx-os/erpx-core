@@ -56,7 +56,7 @@ async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, 
     const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });
     const cookie = incoming.get('cookie');
     if (cookie) {
-        if (new TextEncoder().encode(cookie).length > 8192) return fail(503, 'NATIVE_ASSET_SOURCE_READ_COOKIE_LIMIT');
+        if ([...cookie].length > 8192) return fail(503, 'NATIVE_ASSET_SOURCE_READ_COOKIE_LIMIT');
         h.set('cookie', cookie);
     }
     h.set('x-erpx-context-company', actor.companyId);

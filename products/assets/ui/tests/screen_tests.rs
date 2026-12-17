@@ -11,8 +11,9 @@ use erpx_assets_product_ui::screens::{
     approve_blocker, asset_rows, condition_blocker, condition_input_error, condition_key,
     create_blocker, create_branches, create_departments, create_finance_options,
     create_input_error, create_key, custody_assets, custody_counts, custody_label, error_line,
-    finance_candidate, link_blocker, link_input_error, link_key, money, named_detail, place_blocker,
-    place_input_error, place_key, retire_blocker, retire_input_error, retire_key, retire_renewable,
+    finance_candidate, link_blocker, link_candidates, link_input_error, link_key, money,
+    named_detail, place_blocker, place_input_error, place_intent_error, place_key, retire_blocker,
+    retire_input_error, retire_key, retire_renewable,
     retryable, scheduled_label, work_rows, Custody,
 };
 use erpx_client::{Context, Transport, TransportResponse};
@@ -1283,6 +1284,7 @@ fn sample_detail() -> AssetDetailView {
 #[test]
 fn role_blockers_match_server_permissions() {
     let mut view = sample_detail();
+    view.finance_asset_id = "fin1".to_owned();
     assert_eq!(place_blocker(&view), None);
     view.can_create = false;
     assert!(place_blocker(&view).expect("blocker").contains("permission"));
@@ -1301,6 +1303,7 @@ fn role_blockers_match_server_permissions() {
     assert!(condition_blocker(&view).expect("blocker").contains("retired"));
     assert!(retire_blocker(&view).expect("blocker").contains("cannot be requested"));
     let mut view = sample_detail();
+    view.finance_asset_id = "fin1".to_owned();
     view.people.clear();
     assert!(place_blocker(&view).expect("blocker").contains("No active people"));
     let mut view = sample_detail();
@@ -1309,6 +1312,95 @@ fn role_blockers_match_server_permissions() {
     let mut view = sample_detail();
     view.finance_options.clear();
     assert!(link_blocker(&view).expect("blocker").contains("No recognized Finance asset"));
+}
+
+#[test]
+fn place_intent_guard_blocks_changed_retry() {
+    let held = PlaceRequest {
+        expected_version: 3,
+        placement: "Bay 1".to_owned(),
+        custodian_id: "u1".to_owned(),
+        reason: "Reason ok".to_owned(),
+        idempotency_key: place_key("ast1", 3, "Bay 1", "u1", "Reason ok"),
+    };
+    assert_eq!(
+        place_intent_error(&held, "Bay 1", "u1", "Reason ok", 3),
+        None
+    );
+    assert_eq!(
+        place_intent_error(&held, "  Bay 1 ", " u1 ", " Reason ok ", 3),
+        None
+    );
+    for error in [
+        place_intent_error(&held, "Bay 2", "u1", "Reason ok", 3),
+        place_intent_error(&held, "Bay 1", "u2", "Reason ok", 3),
+        place_intent_error(&held, "Bay 1", "u1", "Other reason", 3),
+        place_intent_error(&held, "Bay 1", "u1", "Reason ok", 4),
+    ] {
+        assert!(
+            error
+                .expect("changed retry")
+                .contains("Retry the submitted custody assignment"),
+            "guard message must name the submitted assignment"
+        );
+    }
+}
+
+#[test]
+fn place_blocker_requires_finance_link_for_cost_bearing_asset() {
+    let mut view = sample_detail();
+    assert!(
+        place_blocker(&view)
+            .expect("cost-bearing blocker")
+            .contains("Finance asset")
+    );
+    view.finance_asset_id = "fin1".to_owned();
+    assert_eq!(place_blocker(&view), None);
+    let mut blank = sample_detail();
+    blank.finance_asset_id = "  ".to_owned();
+    assert!(place_blocker(&blank).is_some());
+    let mut free = sample_detail();
+    free.asset.cost_minor = 0;
+    assert_eq!(place_blocker(&free), None);
+}
+
+#[test]
+fn link_candidates_match_server_accepted_set() {
+    let fin = |id: &str, currency: &str, cost_minor: i64, status: &str| FinanceOption {
+        id: id.to_owned(),
+        asset_number: format!("FA-{id}"),
+        name: id.to_owned(),
+        currency: currency.to_owned(),
+        cost_minor,
+        version: 2,
+        status: status.to_owned(),
+    };
+    let mut view = sample_detail();
+    view.finance_options = vec![
+        fin("fin1", "THB", 186_400, "in_service"),
+        fin("fin2", "USD", 186_400, "in_service"),
+        fin("fin3", "THB", 1, "in_service"),
+        fin("fin4", "THB", 186_400, "retired"),
+        fin("fin5", "THB", 186_400, "draft"),
+    ];
+    fn ids<'a>(view: &'a AssetDetailView) -> Vec<&'a str> {
+        link_candidates(view)
+            .iter()
+            .map(|option| option.id.as_str())
+            .collect()
+    }
+    assert_eq!(ids(&view), vec!["fin1"]);
+    view.asset.state = "retirement_pending".to_owned();
+    assert_eq!(ids(&view), vec!["fin1", "fin4"]);
+    let mut retired_only = sample_detail();
+    retired_only.finance_options = vec![fin("fin4", "THB", 186_400, "retired")];
+    assert!(
+        link_blocker(&retired_only)
+            .expect("no accepted candidate")
+            .contains("No recognized Finance asset")
+    );
+    retired_only.asset.state = "retirement_pending".to_owned();
+    assert_eq!(link_blocker(&retired_only), None);
 }
 
 #[test]
