@@ -448,34 +448,6 @@ pub fn notice_rows(page: &NoticePage) -> Vec<Row> {
     page.items.iter().map(notice_row).collect()
 }
 
-pub fn find_post<'a>(page: &'a PostPage, id: &str) -> Option<&'a Post> {
-    page.items.iter().find(|post| post.id == id)
-}
-
-pub fn find_notice<'a>(page: &'a NoticePage, id: &str) -> Option<&'a Notice> {
-    page.items.iter().find(|notice| notice.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_post(page: &PostPage, id: &str) -> Pick {
-    match find_post(page, id) {
-        Some(post) => Pick::Show(post.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_notice(page: &NoticePage, id: &str) -> Pick {
-    match find_notice(page, id) {
-        Some(notice) => Pick::Show(notice.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     All,

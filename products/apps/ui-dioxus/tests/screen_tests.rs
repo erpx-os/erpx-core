@@ -7,10 +7,7 @@ use erpx_apps_product_ui::port::{
     AppsError, AppsPort, CommentPage, Fut, HttpAppsPort, Notice, NoticePage, Post, PostPage,
     PublishedMenu, PublishedMenuPage,
 };
-use erpx_apps_product_ui::screens::{
-    Pick, error_line, find_notice, find_post, notice_rows, pick_notice, pick_post, post_rows,
-    retryable,
-};
+use erpx_apps_product_ui::screens::{error_line, notice_rows, post_rows, retryable};
 use erpx_client::{Context, Transport, TransportResponse};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -243,7 +240,7 @@ impl AppsPort for Mock {
 }
 
 #[test]
-fn mock_post_list_then_record_selection() {
+fn mock_post_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_posts(None)).expect("post page");
     let rows = post_rows(&page);
@@ -251,20 +248,14 @@ fn mock_post_list_then_record_selection() {
     assert_eq!(rows[0].title, "Ada");
     assert_eq!(rows[0].sub, "post · holding");
     assert_eq!(rows[0].meta, "3 comments");
-    assert_eq!(pick_post(&page, "post2"), Pick::Show("post2".to_owned()));
-    assert_eq!(
-        pick_post(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
     let found = run(mock.get_post("post2")).expect("post read");
     assert_eq!(found.map(|post| post.body), Some("Shipped".to_owned()));
     let absent = run(mock.get_post("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_post(&page, "post1").is_some());
 }
 
 #[test]
-fn mock_notice_list_then_record_selection() {
+fn mock_notice_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_notices()).expect("notice page");
     let rows = notice_rows(&page);
@@ -272,17 +263,10 @@ fn mock_notice_list_then_record_selection() {
     assert_eq!(rows[0].title, "Road closure");
     assert_eq!(rows[0].sub, "12 accepted");
     assert_eq!(rows[0].meta, "12 delivered");
-    assert_eq!(
-        pick_notice(&page, "notice1"),
-        Pick::Show("notice1".to_owned())
-    );
-    assert_eq!(
-        pick_notice(&page, "nope"),
-        Pick::Missing("nope".to_owned())
-    );
-    assert!(find_notice(&page, "notice1").is_some());
     let found = run(mock.get_notice("notice1")).expect("notice read");
     assert_eq!(found.map(|notice| notice.body), Some("Gate B closed".to_owned()));
+    let absent = run(mock.get_notice("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -294,8 +278,6 @@ fn empty_pages_have_no_rows() {
     let notices = NoticePage { items: Vec::new() };
     assert!(post_rows(&posts).is_empty());
     assert!(notice_rows(&notices).is_empty());
-    assert_eq!(pick_post(&posts, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(pick_notice(&notices, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -441,6 +423,7 @@ fn http_get_post_parse_detail() {
     assert_eq!(post.comment_count, 3);
     assert_eq!(post.created_at, 10);
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post1"
@@ -460,9 +443,64 @@ fn http_get_notice_parse_detail() {
     assert_eq!(notice.accepted, 12);
     assert_eq!(notice.delivered, 12);
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices/notice1"
+    );
+}
+
+#[test]
+fn http_get_published_menu_by_id_semantics() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]}}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_published_menu("shift-record")).expect("menu read");
+    let menu = got.expect("some menu");
+    assert_eq!(menu.id, "shift-record");
+    assert_eq!(menu.version, 2);
+    assert_eq!(menu.collection, "ext_shift_records");
+    assert_eq!(menu.fields.len(), 1);
+    assert_eq!(menu.fields[0].name, "note");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/published"
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MENU_PUBLISHED_NOT_FOUND","message":"No published supplementary menu exists for this menu."}}"#,
+    ));
+    assert_eq!(run(port.get_published_menu("missing")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_published_menu("shift-record")).expect_err("generic 404 must fail");
+    assert_eq!(err, AppsError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    ));
+    let err = run(port.get_published_menu("shift-record")).expect_err("denied must fail");
+    assert_eq!(err, AppsError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_published_menu("shift-record")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"definition":{"id":"other-record","companyId":"company","title":"Other","version":1,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]}}}"#,
+    ));
+    let err = run(port.get_published_menu("shift-record")).expect_err("mismatch must fail");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("published menu id mismatch".to_owned())
     );
 }
 
