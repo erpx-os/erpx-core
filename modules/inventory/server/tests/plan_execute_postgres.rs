@@ -239,6 +239,136 @@ async fn run(pool: &DatabasePool, _name: &str) {
     .unwrap();
     assert_eq!(unicode_stock, 7);
 
+    let mut order_seed = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,created_by,created_at,updated_at)VALUES('order-1','company-1','branch-1','sales','ORD-1','party-1','warehouse-1','THB','2026-01-10','2026-01-12',2500,0,'maker',1700000000000,1700000000000);\
+         INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal)VALUES('line-1','order-1','product-1','Fixture line',1000,2500,0,2500,0,1);",
+    )
+    .execute(&mut *order_seed)
+    .await
+    .unwrap();
+    order_seed.commit().await.unwrap();
+
+    let reserve_insert = run_kind(
+        "inventory_stmt_1",
+        vec![
+            json!("res-1"),
+            json!("line-1"),
+            json!("warehouse-1"),
+            json!("product-1"),
+            json!(500_i64),
+            json!(1700003600000_i64),
+            json!("maker"),
+            json!("fixture"),
+            json!(1700000000000_i64),
+        ],
+    )
+    .await
+    .expect("reservation insert writes");
+    assert_eq!(reserve_insert["affected"], 1);
+
+    let reserve_release = run_kind(
+        "inventory_stmt_2",
+        vec![json!(200_i64), json!("released fixture"), json!("res-1")],
+    )
+    .await
+    .expect("reservation release writes");
+    assert_eq!(reserve_release["affected"], 1);
+
+    let reserve_missing = run_kind(
+        "inventory_stmt_2",
+        vec![json!(200_i64), json!("released fixture"), json!("res-missing")],
+    )
+    .await
+    .expect("missing reservation release is a no-op write");
+    assert_eq!(reserve_missing["affected"], 0);
+
+    let balance_upsert = run_kind(
+        "inventory_stmt_3",
+        vec![json!("lot-1"), json!("warehouse-1"), json!(250_i64), json!(250_i64)],
+    )
+    .await
+    .expect("lot balance upsert writes");
+    assert_eq!(balance_upsert["affected"], 1);
+
+    let balance_release = run_kind(
+        "inventory_stmt_5",
+        vec![json!(250_i64), json!(250_i64), json!("lot-1"), json!("warehouse-1")],
+    )
+    .await
+    .expect("lot balance release writes");
+    assert_eq!(balance_release["affected"], 1);
+
+    let lot_activate = run_kind("inventory_stmt_4", vec![json!("lot-1")])
+        .await
+        .expect("lot activation writes");
+    assert_eq!(lot_activate["affected"], 1);
+
+    let lot_status = run_kind(
+        "inventory_stmt_6",
+        vec![json!("lot-1"), json!("lot-1")],
+    )
+    .await
+    .expect("lot status derivation writes");
+    assert_eq!(lot_status["affected"], 1);
+
+    let lot_move = run_kind(
+        "inventory_stmt_7",
+        vec![
+            json!("move-1"),
+            json!("lot-1"),
+            json!("warehouse-1"),
+            json!("fixture"),
+            json!("src-1"),
+            json!(250_i64),
+            json!(250_i64),
+            json!("2026-01-10"),
+            json!("maker"),
+            json!(1700000000000_i64),
+        ],
+    )
+    .await
+    .expect("lot move insert writes");
+    assert_eq!(lot_move["affected"], 1);
+
+    let cancel_release = run_kind("inventory_stmt_8", vec![json!("order-1")])
+        .await
+        .expect("order cancellation release writes");
+    assert_eq!(cancel_release["affected"], 1);
+
+    let mut stmt_verify = pool.raw().acquire().await.unwrap();
+    let reservation: (i64, Option<String>) = sqlx::query_as(
+        "SELECT released_milli,release_reason FROM inventory_order_reservations WHERE id=$1",
+    )
+    .bind("res-1")
+    .fetch_one(&mut *stmt_verify)
+    .await
+    .unwrap();
+    assert_eq!(reservation, (500, Some("Source order cancelled".to_owned())));
+    let balance: (i64, i64) = sqlx::query_as(
+        "SELECT quantity_milli,value_minor FROM inventory_lot_balances WHERE lot_id=$1 AND warehouse_id=$2",
+    )
+    .bind("lot-1")
+    .bind("warehouse-1")
+    .fetch_one(&mut *stmt_verify)
+    .await
+    .unwrap();
+    assert_eq!(balance, (2000, 2000));
+    let lot_status_value: String =
+        sqlx::query_scalar("SELECT status FROM inventory_lots WHERE id=$1")
+            .bind("lot-1")
+            .fetch_one(&mut *stmt_verify)
+            .await
+            .unwrap();
+    assert_eq!(lot_status_value, "active");
+    let move_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM inventory_lot_moves WHERE id=$1")
+            .bind("move-1")
+            .fetch_one(&mut *stmt_verify)
+            .await
+            .unwrap();
+    assert_eq!(move_count, 1);
+
     let row = run_kind("inventory_rd_stock_count_row", vec![json!("company-1"), json!("count-1")])
         .await
         .expect("stock count row read");

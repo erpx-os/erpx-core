@@ -4,11 +4,13 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
-    Fut, HttpSupportPort, Incident, IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage,
-    SupportError, SupportPort, Ticket, TicketDetail, TicketPage,
+    BindEvidence, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort, Incident,
+    IncidentCandidate, IncidentDetail, IncidentLink, IncidentPage, RevokeEvidence, SupportError,
+    SupportPort, Ticket, TicketDetail, TicketPage,
 };
 use erpx_support_product_ui::screens::{
-    error_line, incident_actions, incident_rows, retryable, ticket_actions, ticket_rows,
+    build_bind_evidence, build_revoke_evidence, error_line, evidence_ready, incident_actions,
+    incident_rows, retryable, ticket_actions, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -76,7 +78,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn patch(
@@ -90,7 +98,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("patch is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
 
@@ -1183,6 +1197,324 @@ fn incident_link_actions_follow_server_non_terminal_states() {
             "{status} must not offer link or unlink"
         );
     }
+}
+
+const EVIDENCE_BODY: &str = r#"{"data":{"items":[{"id":"a1","original_name":"printer.jpg","media_type":"image/jpeg","bytes":2048,"checksum_sha256":"abc","created_at":10,"created_by":"u1","revoked_at":null,"legal_hold":0},{"id":"a2","original_name":"receipt.pdf","media_type":"application/pdf","bytes":99,"checksum_sha256":"def","created_at":11,"created_by":"u1","revoked_at":55,"legal_hold":1}],"canChange":true,"canShare":false}}"#;
+
+#[test]
+fn http_evidence_workspace_parse_and_request() {
+    let rec = Rec::new(200, EVIDENCE_BODY);
+    let port = http(rec.clone());
+    let workspace = run(port.evidence_workspace("t/1")).expect("evidence workspace");
+    assert!(workspace.can_change);
+    assert!(!workspace.can_share);
+    assert_eq!(workspace.items.len(), 2);
+    let first = &workspace.items[0];
+    assert_eq!(first.id, "a1");
+    assert_eq!(first.original_name, "printer.jpg");
+    assert_eq!(first.bytes, 2048);
+    assert_eq!(first.revoked_at, None);
+    assert!(!first.legal_hold);
+    let second = &workspace.items[1];
+    assert_eq!(second.revoked_at, Some(55));
+    assert!(second.legal_hold);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/evidence?id=t%2F1"
+    );
+}
+
+#[test]
+fn http_evidence_workspace_error_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPORT_TICKET_NOT_FOUND","message":"Ticket not found in this scope."}}"#,
+    ));
+    let err = run(port.evidence_workspace("t9")).expect_err("missing ticket must fail");
+    assert_eq!(err, SupportError::NotFound);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    let err = run(port.evidence_workspace("t1")).expect_err("denied evidence must fail");
+    assert_eq!(err, SupportError::Denied("No access".to_owned()));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.evidence_workspace("t1")).expect_err("transport evidence must fail");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, EVIDENCE_BODY);
+    let port = http(rec.clone());
+    let err = run(port.evidence_workspace("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        SupportError::Invalid("ticket id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":{},"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":[{"original_name":"x"}],"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":[{"id":"","original_name":"x"}],"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":[{"id":"a1","legal_hold":"yes"}],"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":[{"id":"a1","revoked_at":"soon"}],"canChange":true,"canShare":false}}"#,
+        r#"{"data":{"items":[],"canChange":"yes","canShare":false}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.evidence_workspace("t1")).expect_err("malformed evidence must fail");
+        assert!(
+            matches!(err, SupportError::Unavailable(_)),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_bind_evidence_request_and_result() {
+    let rec = Rec::new(200, r#"{"data":{"id":"t1","version":5}}"#);
+    let port = http(rec.clone());
+    let input = BindEvidence {
+        expected_version: 4,
+        attachment_set_ids: vec!["set1".to_owned()],
+        reason: "Printer photo evidence".to_owned(),
+    };
+    let done = run(port.bind_evidence_with_key("t1", &input, "support-evidence-bind-001"))
+        .expect("bind evidence");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST {"), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""action":"bind-evidence""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""id":"t1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""attachmentSetIds":["set1"]"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""reason":"Printer photo evidence""#),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/evidence"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("support-evidence-bind-001")
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_revoke_evidence_request_and_result() {
+    let rec = Rec::new(200, r#"{"data":{"id":"t1","version":5}}"#);
+    let port = http(rec.clone());
+    let input = RevokeEvidence {
+        expected_version: 4,
+        attachment_id: "a1".to_owned(),
+        reason: "Wrong file attached".to_owned(),
+    };
+    let done = run(port.revoke_evidence_with_key("t1", &input, "support-evidence-revoke-001"))
+        .expect("revoke evidence");
+    assert_eq!(done.id, "t1");
+    assert_eq!(done.version, 5);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"revoke-evidence""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""attachmentId":"a1""#), "{}", calls[0].0);
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#), "{}", calls[0].0);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("support-evidence-revoke-001")
+    );
+}
+
+#[test]
+fn http_evidence_write_validation_and_conflicts_stay_local() {
+    let rec = Rec::new(200, r#"{"data":{"id":"t1","version":5}}"#);
+    let port = http(rec.clone());
+    let bind = BindEvidence {
+        expected_version: 4,
+        attachment_set_ids: vec!["set1".to_owned()],
+        reason: "Printer photo evidence".to_owned(),
+    };
+    let err = run(port.bind_evidence_with_key("t1", &bind, "short"))
+        .expect_err("bad key must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let no_set = BindEvidence {
+        attachment_set_ids: Vec::new(),
+        ..bind.clone()
+    };
+    let err = run(port.bind_evidence_with_key("t1", &no_set, "support-evidence-bind-001"))
+        .expect_err("missing set must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let two_sets = BindEvidence {
+        attachment_set_ids: vec!["set1".to_owned(), "set2".to_owned()],
+        ..bind.clone()
+    };
+    let err = run(port.bind_evidence_with_key("t1", &two_sets, "support-evidence-bind-001"))
+        .expect_err("two sets must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let short_reason = BindEvidence {
+        reason: "no".to_owned(),
+        ..bind
+    };
+    let err = run(port.bind_evidence_with_key("t1", &short_reason, "support-evidence-bind-001"))
+        .expect_err("short reason must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    let revoke = RevokeEvidence {
+        expected_version: 4,
+        attachment_id: String::new(),
+        reason: "Wrong file attached".to_owned(),
+    };
+    let err = run(port.revoke_evidence_with_key("t1", &revoke, "support-evidence-revoke-001"))
+        .expect_err("empty attachment must fail");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+    assert!(rec.calls().is_empty(), "invalid writes must not be sent");
+    let port = http(Rec::new(200, r#"{"data":{"id":"t1","version":9}}"#));
+    let input = BindEvidence {
+        expected_version: 4,
+        attachment_set_ids: vec!["set1".to_owned()],
+        reason: "Printer photo evidence".to_owned(),
+    };
+    let err = run(port.bind_evidence_with_key("t1", &input, "support-evidence-bind-001"))
+        .expect_err("unbound result must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "mismatched result: {err:?}"
+    );
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"SUPPORT_EVIDENCE_CHANGED","message":"The case changed before evidence was bound."}}"#,
+    ));
+    let err = run(port.bind_evidence_with_key("t1", &input, "support-evidence-bind-001"))
+        .expect_err("conflict must fail");
+    assert_eq!(
+        err,
+        SupportError::Conflict("The case changed before evidence was bound.".to_owned())
+    );
+}
+
+fn evidence_item(id: &str, revoked_at: Option<i64>, legal_hold: bool) -> EvidenceItem {
+    EvidenceItem {
+        id: id.to_owned(),
+        original_name: format!("{id}.jpg"),
+        media_type: "image/jpeg".to_owned(),
+        bytes: 10,
+        checksum_sha256: String::new(),
+        created_at: 1,
+        created_by: "u1".to_owned(),
+        revoked_at,
+        legal_hold,
+    }
+}
+
+fn evidence_workspace(can_change: bool) -> EvidenceWorkspace {
+    EvidenceWorkspace {
+        items: vec![
+            evidence_item("a1", None, false),
+            evidence_item("a2", Some(55), false),
+            evidence_item("a3", None, true),
+        ],
+        can_change,
+        can_share: false,
+    }
+}
+
+#[test]
+fn evidence_builders_follow_role_and_state_gates() {
+    let mut case = ticket("t1", "Cannot print");
+    case.version = 4;
+    let allowed = evidence_workspace(true);
+    assert!(evidence_ready(&case, &allowed));
+    let bound = build_bind_evidence(&case, &allowed, " set1 ", " Printer photo evidence ")
+        .expect("bind for the assigned colleague");
+    assert_eq!(bound.expected_version, 4);
+    assert_eq!(bound.attachment_set_ids, vec!["set1".to_owned()]);
+    assert_eq!(bound.reason, "Printer photo evidence");
+    let withdrawn =
+        build_revoke_evidence(&case, &allowed, "a1", "Wrong file attached").expect("revoke bound");
+    assert_eq!(withdrawn.attachment_id, "a1");
+    assert_eq!(withdrawn.expected_version, 4);
+    for status in ["waiting_customer", "in_progress"] {
+        let mut active = case.clone();
+        active.status = status.to_owned();
+        assert!(evidence_ready(&active, &allowed), "{status} must stay mutable");
+    }
+    let denied = evidence_workspace(false);
+    assert!(!evidence_ready(&case, &denied));
+    let err = build_bind_evidence(&case, &denied, "set1", "Printer photo evidence")
+        .expect_err("role gate must hold");
+    assert!(err.contains("assigned colleague"), "{err}");
+    let mut managed = case.clone();
+    managed.managed = true;
+    managed.source_kind = "field_service".to_owned();
+    assert!(!evidence_ready(&managed, &allowed));
+    let err = build_revoke_evidence(&managed, &allowed, "a1", "Wrong file attached")
+        .expect_err("field-service gate must hold");
+    assert!(err.contains("Field Service"), "{err}");
+    for status in ["triage", "resolved", "closed", "cancelled"] {
+        let mut frozen = case.clone();
+        frozen.status = status.to_owned();
+        assert!(!evidence_ready(&frozen, &allowed), "{status} must be frozen");
+        let err = build_bind_evidence(&frozen, &allowed, "set1", "Printer photo evidence")
+            .expect_err("frozen gate must hold");
+        assert!(err.contains("frozen"), "{status}: {err}");
+    }
+    let err = build_revoke_evidence(&case, &allowed, "a2", "Wrong file attached")
+        .expect_err("withdrawn item must hold");
+    assert!(err.contains("already withdrawn"), "{err}");
+    let err = build_revoke_evidence(&case, &allowed, "a3", "Wrong file attached")
+        .expect_err("held item must hold");
+    assert!(err.contains("legal hold"), "{err}");
+    let err = build_revoke_evidence(&case, &allowed, "gone", "Wrong file attached")
+        .expect_err("unknown item must hold");
+    assert!(err.contains("Choose the evidence"), "{err}");
+    let err = build_bind_evidence(&case, &allowed, "", "Printer photo evidence")
+        .expect_err("empty set must hold");
+    assert!(err.contains("exactly one reviewed file set"), "{err}");
+    let err = build_bind_evidence(&case, &allowed, "set1", "no").expect_err("short reason holds");
+    assert!(err.contains("at least 3 characters"), "{err}");
+}
+
+#[test]
+fn evidence_defaults_fail_closed_without_http_port() {
+    let mock = Mock::sample();
+    let err = run(mock.evidence_workspace("t1")).expect_err("evidence must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable("evidence is unavailable in this port".to_owned())
+    );
+    let bind = BindEvidence {
+        expected_version: 4,
+        attachment_set_ids: vec!["set1".to_owned()],
+        reason: "Printer photo evidence".to_owned(),
+    };
+    let err = run(mock.bind_evidence_with_key("t1", &bind, "support-evidence-bind-001"))
+        .expect_err("bind must fail closed");
+    assert_eq!(
+        err,
+        SupportError::Unavailable(
+            "evidence binding with a held key is unavailable in this port".to_owned()
+        )
+    );
+    let revoke = RevokeEvidence {
+        expected_version: 4,
+        attachment_id: "a1".to_owned(),
+        reason: "Wrong file attached".to_owned(),
+    };
+    let err = run(mock.revoke_evidence_with_key("t1", &revoke, "short"))
+        .expect_err("bad key must fail before the port default");
+    assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
 }
 
 #[test]

@@ -4178,7 +4178,7 @@ pub fn write_statement(kind: &str) -> Option<&'static NativeStatement> {
         .iter()
         .find(|statement| statement.kind == kind)
         .or_else(|| {
-            STOCK_WRITE_KINDS
+            PLAN_WRITE_KINDS
                 .contains(&kind)
                 .then(|| STATEMENTS.iter().find(|statement| statement.kind == kind))
                 .flatten()

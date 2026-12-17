@@ -234,6 +234,40 @@ pub struct SlaAcknowledge {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceItem {
+    pub id: String,
+    pub original_name: String,
+    pub media_type: String,
+    pub bytes: i64,
+    pub checksum_sha256: String,
+    pub created_at: i64,
+    pub created_by: String,
+    pub revoked_at: Option<i64>,
+    pub legal_hold: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceWorkspace {
+    pub items: Vec<EvidenceItem>,
+    pub can_change: bool,
+    pub can_share: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindEvidence {
+    pub expected_version: i64,
+    pub attachment_set_ids: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevokeEvidence {
+    pub expected_version: i64,
+    pub attachment_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketResult {
     pub id: String,
     pub status: String,
@@ -962,6 +996,43 @@ pub trait SupportPort: Send + Sync {
             }
             Err(SupportError::Unavailable(
                 "SLA acknowledgements with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn evidence_workspace<'a>(&'a self, _ticket_id: &'a str) -> Fut<'a, EvidenceWorkspace> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "evidence is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn bind_evidence_with_key<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _input: &'a BindEvidence,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "evidence binding with a held key is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn revoke_evidence_with_key<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _input: &'a RevokeEvidence,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "evidence withdrawal with a held key is unavailable in this port".into(),
             ))
         })
     }
@@ -2226,6 +2297,110 @@ fn sla_acknowledge_body(id: &str, input: &SlaAcknowledge) -> Result<String, Supp
     .to_string())
 }
 
+fn evidence_item_of(row: &Value) -> Result<EvidenceItem, SupportError> {
+    let id = req_text(row, "id", "evidence")?;
+    if id.is_empty() {
+        return Err(malformed("evidence"));
+    }
+    let legal_hold = match row.get("legal_hold") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_i64().is_some_and(|count| count != 0),
+        Some(_) => return Err(malformed("evidence")),
+    };
+    let revoked_at = match row.get("revoked_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64().ok_or_else(|| malformed("evidence"))?),
+        Some(_) => return Err(malformed("evidence")),
+    };
+    Ok(EvidenceItem {
+        id,
+        original_name: opt_text(row, "original_name", "evidence")?,
+        media_type: opt_text(row, "media_type", "evidence")?,
+        bytes: row.get("bytes").and_then(Value::as_i64).unwrap_or_default(),
+        checksum_sha256: opt_text(row, "checksum_sha256", "evidence")?,
+        created_at: row
+            .get("created_at")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        created_by: opt_text(row, "created_by", "evidence")?,
+        revoked_at,
+        legal_hold,
+    })
+}
+
+fn evidence_workspace_of(data: &Value) -> Result<EvidenceWorkspace, SupportError> {
+    let rows = items_of(data)?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(evidence_item_of(row)?);
+    }
+    Ok(EvidenceWorkspace {
+        items,
+        can_change: bool_of(data, "canChange", "evidence workspace")?,
+        can_share: bool_of(data, "canShare", "evidence workspace")?,
+    })
+}
+
+fn validate_bind_evidence(input: &BindEvidence) -> Result<(), SupportError> {
+    if !version_ok(input.expected_version) {
+        return Err(invalid("Reload the ticket before binding evidence."));
+    }
+    if input.attachment_set_ids.len() != 1
+        || input
+            .attachment_set_ids
+            .first()
+            .is_none_or(|set_id| !bounded(set_id, 1, 200))
+    {
+        return Err(invalid("Choose exactly one reviewed file set."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn bind_evidence_body(ticket_id: &str, input: &BindEvidence) -> Result<String, SupportError> {
+    validate_bind_evidence(input)?;
+    Ok(serde_json::json!({
+        "action": "bind-evidence",
+        "id": ticket_id,
+        "expectedVersion": input.expected_version,
+        "attachmentSetIds": input.attachment_set_ids.iter().map(|set_id| set_id.trim()).collect::<Vec<_>>(),
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+fn validate_revoke_evidence(input: &RevokeEvidence) -> Result<(), SupportError> {
+    if !version_ok(input.expected_version) {
+        return Err(invalid("Reload the ticket before withdrawing evidence."));
+    }
+    if !bounded(&input.attachment_id, 1, 200) {
+        return Err(invalid("Choose the evidence to withdraw."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn revoke_evidence_body(ticket_id: &str, input: &RevokeEvidence) -> Result<String, SupportError> {
+    validate_revoke_evidence(input)?;
+    Ok(serde_json::json!({
+        "action": "revoke-evidence",
+        "id": ticket_id,
+        "expectedVersion": input.expected_version,
+        "attachmentId": input.attachment_id.trim(),
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
 fn sla_spec_of(row: &Value) -> Result<SlaPolicySpec, SupportError> {
     let cal = row
         .get("calendar")
@@ -2728,6 +2903,66 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let reply = self.post("/sla", &body, key)?;
             let data = data_of(&reply.body)?;
             sla_result_bound(&data, id, want)
+        })
+    }
+
+    fn evidence_workspace<'a>(&'a self, ticket_id: &'a str) -> Fut<'a, EvidenceWorkspace> {
+        Box::pin(async move {
+            if ticket_id.is_empty() {
+                return Err(SupportError::Invalid("ticket id is required".into()));
+            }
+            let suffix = format!("/evidence{}", by_id(ticket_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            evidence_workspace_of(&data)
+        })
+    }
+
+    fn bind_evidence_with_key<'a>(
+        &'a self,
+        ticket_id: &'a str,
+        input: &'a BindEvidence,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if ticket_id.is_empty() {
+                return Err(SupportError::Invalid("ticket id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = bind_evidence_body(ticket_id, input)?;
+            let want = input
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(|| malformed("evidence result"))?;
+            let reply = self.post("/evidence", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, ticket_id, want)
+        })
+    }
+
+    fn revoke_evidence_with_key<'a>(
+        &'a self,
+        ticket_id: &'a str,
+        input: &'a RevokeEvidence,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if ticket_id.is_empty() {
+                return Err(SupportError::Invalid("ticket id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = revoke_evidence_body(ticket_id, input)?;
+            let want = input
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(|| malformed("evidence result"))?;
+            let reply = self.post("/evidence", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, ticket_id, want)
         })
     }
 }

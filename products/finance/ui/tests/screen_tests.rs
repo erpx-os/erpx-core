@@ -177,6 +177,7 @@ impl FinancePort for Mock {
         let page = InvoicePage {
             items: self.invoices.clone(),
             next_cursor: None,
+            access: erpx_finance_product_ui::port::Access::none(),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -202,6 +203,7 @@ impl FinancePort for Mock {
         let page = JournalPage {
             items: self.journals.clone(),
             next_cursor: None,
+            access: erpx_finance_product_ui::port::Access::none(),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -257,10 +259,12 @@ fn empty_pages_have_no_rows() {
     let invoices = InvoicePage {
         items: Vec::new(),
         next_cursor: None,
+        access: erpx_finance_product_ui::port::Access::none(),
     };
     let journals = JournalPage {
         items: Vec::new(),
         next_cursor: None,
+        access: erpx_finance_product_ui::port::Access::none(),
     };
     assert!(invoice_rows(&invoices).is_empty());
     assert!(journal_rows(&journals).is_empty());

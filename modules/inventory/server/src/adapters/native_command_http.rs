@@ -867,6 +867,18 @@ mod tests {
         assert_eq!(status, 200, "{payload}");
         assert_eq!(payload["data"]["affected"], 1);
         assert_eq!(seen_attach.lock().unwrap().len(), 1);
+        let (executor, seen_stmt) = make_executor(json!({"affected": 1}), false);
+        let (state, _) = plan_state(Some(executor));
+        let stmt_body = r#"{"kind":"inventory_stmt_1","values":["res-1","line-1","warehouse-1","product-1",500,1700003600000,"maker","fixture",1700000000000]}"#;
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), stmt_body, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 1);
+        assert_eq!(seen_stmt.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -3,12 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CreateIncident, CreateSession, CreateSlaPolicy, CreateTicket, Incident, IncidentChangeInput,
-    IncidentDetail, IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource,
-    SessionChangeInput, SessionDetail, SessionTicketSource, SessionWorkspace, SlaAcknowledge,
-    SlaAlert, SlaAttach, SlaCalendar, SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord,
-    SlaPolicySpec, SlaWorkspace, SupportError, SupportPort, SupportSession, Ticket,
-    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
+    BindEvidence, CreateIncident, CreateSession, CreateSlaPolicy, CreateTicket, EvidenceItem,
+    EvidenceWorkspace,
+    Incident, IncidentChangeInput, IncidentDetail, IncidentPage, IncidentTicketSource,
+    IncidentWorkspace, OrderSource, RevokeEvidence, SessionChangeInput, SessionDetail,
+    SessionTicketSource, SessionWorkspace, SlaAcknowledge, SlaAlert, SlaAttach, SlaCalendar,
+    SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord, SlaPolicySpec, SlaWorkspace,
+    SupportError, SupportPort, SupportSession, Ticket, TicketChangeInput, TicketDetail,
+    TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -1520,6 +1522,94 @@ pub fn build_sla_acknowledge(alert: &SlaAlert, reason: &str) -> Result<SlaAcknow
     })
 }
 
+pub fn same_bind_evidence(a: &BindEvidence, b: &BindEvidence) -> bool {
+    a == b
+}
+
+pub fn same_revoke_evidence(a: &RevokeEvidence, b: &RevokeEvidence) -> bool {
+    a == b
+}
+
+pub fn evidence_ready(ticket: &Ticket, workspace: &EvidenceWorkspace) -> bool {
+    evidence_gate(ticket, workspace).is_ok()
+}
+
+fn evidence_gate(ticket: &Ticket, workspace: &EvidenceWorkspace) -> Result<(), String> {
+    if ticket.managed {
+        return Err("This case is managed in Field Service.".to_owned());
+    }
+    if !workspace.can_change {
+        return Err(
+            "Only the assigned colleague or a Support manager may change case evidence."
+                .to_owned(),
+        );
+    }
+    if !matches!(
+        ticket.status.as_str(),
+        "open" | "in_progress" | "waiting_customer"
+    ) {
+        return Err(
+            "Evidence is frozen once a resolution is proposed. Return the case for rework before changing it."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+pub fn build_bind_evidence(
+    ticket: &Ticket,
+    workspace: &EvidenceWorkspace,
+    set_id: &str,
+    reason: &str,
+) -> Result<BindEvidence, String> {
+    evidence_gate(ticket, workspace)?;
+    if !bounded_text(set_id, 1, 200) {
+        return Err("Choose exactly one reviewed file set.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(BindEvidence {
+        expected_version: ticket.version,
+        attachment_set_ids: vec![set_id.trim().to_owned()],
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn build_revoke_evidence(
+    ticket: &Ticket,
+    workspace: &EvidenceWorkspace,
+    item_id: &str,
+    reason: &str,
+) -> Result<RevokeEvidence, String> {
+    evidence_gate(ticket, workspace)?;
+    let item = workspace
+        .items
+        .iter()
+        .find(|item| item.id == item_id.trim())
+        .ok_or_else(|| "Choose the evidence to withdraw.".to_owned())?;
+    if item.revoked_at.is_some() {
+        return Err("This evidence is already withdrawn.".to_owned());
+    }
+    if item.legal_hold {
+        return Err("This evidence is under legal hold and cannot be withdrawn.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(RevokeEvidence {
+        expected_version: ticket.version,
+        attachment_id: item.id.clone(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
 pub fn expiry_ms(value: &str) -> Option<i64> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != 16 && bytes.len() != 19 {
@@ -1744,6 +1834,12 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
     rsx! {
         {ticket_detail(&detail.ticket)}
         {ticket_history(&detail)}
+        EvidencePanel {
+            key: "evidence-{detail.ticket.id}-v{detail.ticket.version}",
+            port: port.clone(),
+            detail: detail.clone(),
+            on_refresh: on_refresh.clone(),
+        }
         SlaAttachPanel {
             port: port.clone(),
             detail: detail.clone(),
@@ -2878,6 +2974,443 @@ fn sla_attach_panel(
 fn SlaPolicyCreatePanel(port: TicketPort, on_refresh: Callback<()>) -> Element {
     sla_policy_create_panel(port.0, on_refresh)
 }
+
+#[component]
+fn EvidencePanel(
+    port: TicketPort,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    evidence_panel(port.0, detail, on_refresh)
+}
+
+fn evidence_panel(
+    port: Arc<dyn SupportPort>,
+    detail: TicketDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let first = port.clone();
+    let load_id = detail.ticket.id.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        let load_id = load_id.clone();
+        async move { p.evidence_workspace(&load_id).await }
+    });
+    let mut set_id = use_signal(String::new);
+    let mut bind_reason = use_signal(String::new);
+    let mut bind_intent = use_signal(|| None::<BindEvidence>);
+    let mut bind_key = use_signal(String::new);
+    let mut bind_seq = use_signal(|| 0u64);
+    let mut bind_validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let bind_ticket = detail.ticket.id.clone();
+    let bind_submit = use_resource(move || {
+        let p = second.clone();
+        let bind_ticket = bind_ticket.clone();
+        async move {
+            match bind_intent.read().clone() {
+                Some(change) => {
+                    let held = bind_key.read().clone();
+                    p.bind_evidence_with_key(&bind_ticket, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut revoke_item = use_signal(String::new);
+    let mut revoke_reason = use_signal(String::new);
+    let mut revoke_intent = use_signal(|| None::<RevokeEvidence>);
+    let mut revoke_key = use_signal(String::new);
+    let mut revoke_seq = use_signal(|| 0u64);
+    let mut revoke_validation = use_signal(|| None::<String>);
+    let third = port.clone();
+    let revoke_ticket = detail.ticket.id.clone();
+    let revoke_submit = use_resource(move || {
+        let p = third.clone();
+        let revoke_ticket = revoke_ticket.clone();
+        async move {
+            match revoke_intent.read().clone() {
+                Some(change) => {
+                    let held = revoke_key.read().clone();
+                    p.revoke_evidence_with_key(&revoke_ticket, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_load = load.read();
+    let (load_error, workspace) = match view((*got_load).as_ref()) {
+        View::Ready(found) => (None, Some(found.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got_load).is_none();
+    let got_bind = bind_submit.read();
+    let (bind_receipt, bind_error) = match ((*got_bind).as_ref(), bind_intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let bind_submitting = bind_intent.read().is_some() && (*got_bind).is_none();
+    let bind_uncertain = matches!(&bind_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_bind = on_refresh.clone();
+    let retry_bind = Callback::new(move |_: ()| {
+        bind_validation.set(None);
+        if bind_uncertain {
+            let mut s = bind_submit;
+            s.restart();
+        } else {
+            bind_intent.set(None);
+            bind_key.set(String::new());
+            let mut s = bind_submit;
+            s.restart();
+            refresh_for_bind.call(());
+        }
+    });
+    let got_revoke = revoke_submit.read();
+    let (revoke_receipt, revoke_error) =
+        match ((*got_revoke).as_ref(), revoke_intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let revoke_submitting = revoke_intent.read().is_some() && (*got_revoke).is_none();
+    let revoke_uncertain = matches!(&revoke_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_revoke = on_refresh.clone();
+    let retry_revoke = Callback::new(move |_: ()| {
+        revoke_validation.set(None);
+        if revoke_uncertain {
+            let mut s = revoke_submit;
+            s.restart();
+        } else {
+            revoke_intent.set(None);
+            revoke_key.set(String::new());
+            let mut s = revoke_submit;
+            s.restart();
+            refresh_for_revoke.call(());
+        }
+    });
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let ready_now = workspace
+        .as_ref()
+        .is_some_and(|found| evidence_ready(&detail.ticket, found));
+    let withdrawable: Vec<String> = workspace
+        .as_ref()
+        .map(|found| {
+            found
+                .items
+                .iter()
+                .filter(|item| item.revoked_at.is_none() && !item.legal_hold)
+                .map(|item| item.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let set_now = set_id.read().clone();
+    let bind_reason_now = bind_reason.read().clone();
+    let bind_validation_now = bind_validation.read().clone();
+    let revoke_item_now = revoke_item.read().clone();
+    let revoke_reason_now = revoke_reason.read().clone();
+    let revoke_validation_now = revoke_validation.read().clone();
+    let bind_receipt_done = bind_receipt.clone();
+    let revoke_receipt_done = revoke_receipt.clone();
+    let detail_for_bind = detail.clone();
+    let detail_for_revoke = detail.clone();
+    let workspace_for_bind = workspace.clone();
+    let workspace_for_revoke = workspace.clone();
+    let withdrawable_for_revoke = withdrawable.clone();
+    rsx! {
+        div { class: "sup-actions", aria_label: "Case evidence",
+            p { class: "sup-empty-title", "Support files" }
+            p { class: "sup-muted", "Internal evidence stays with authorized Support staff. Binding records a reviewed file set prepared for this case; withdrawing keeps the withdrawal on the case record." }
+            if waiting {
+                p { class: "sup-muted", "Loading…" }
+            }
+            if let Some(error) = &load_error {
+                {fail_block(error, retry_load)}
+            }
+            if let Some(found) = &workspace {
+                if found.items.is_empty() {
+                    p { class: "sup-muted", "No files are bound to this case yet." }
+                }
+                div { class: "sup-rows",
+                    for item in found.items.clone() {
+                        div {
+                            key: "{item.id}",
+                            class: "sup-row",
+                            span {
+                                span { class: "sup-row-title", "{item.original_name}" }
+                                span { class: "sup-row-sub", "{evidence_item_sub(&item)}" }
+                            }
+                            span { class: "sup-row-tag", "{evidence_item_tag(&item)}" }
+                        }
+                    }
+                }
+            }
+            if ready_now {
+                label { class: "sup-form-label", for: "sup-evidence-set",
+                    "Reviewed file set"
+                    input {
+                        id: "sup-evidence-set",
+                        class: "sup-input",
+                        value: "{set_now}",
+                        oninput: move |event| set_id.set(event.value()),
+                    }
+                }
+                label { class: "sup-form-label", for: "sup-evidence-bind-reason",
+                    "Why this evidence belongs to the case"
+                    input {
+                        id: "sup-evidence-bind-reason",
+                        class: "sup-input",
+                        value: "{bind_reason_now}",
+                        oninput: move |event| bind_reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &bind_validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if bind_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &bind_error {
+                    {fail_block(error, retry_bind)}
+                }
+                if let Some(done) = &bind_receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Evidence bound" }
+                        p { class: "sup-muted", "Ticket version {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                bind_intent.set(None);
+                                bind_key.set(String::new());
+                                set_id.set(String::new());
+                                bind_reason.set(String::new());
+                                bind_validation.set(None);
+                                let mut s = bind_submit;
+                                s.restart();
+                                let mut r = load;
+                                r.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: bind_submitting,
+                        onclick: move |_| {
+                            let Some(found) = &workspace_for_bind else {
+                                return;
+                            };
+                            match build_bind_evidence(
+                                &detail_for_bind.ticket,
+                                found,
+                                &set_id.read(),
+                                &bind_reason.read(),
+                            ) {
+                                Ok(change) => {
+                                    bind_validation.set(None);
+                                    let held = bind_intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if bind_uncertain
+                                                && !bind_key.read().is_empty()
+                                                && same_bind_evidence(&change, &prev) =>
+                                        {
+                                            bind_intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if bind_uncertain
+                                                && !bind_key.read().is_empty()
+                                                && !same_bind_evidence(&change, &prev) =>
+                                        {
+                                            bind_validation
+                                                .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = bind_seq.read().saturating_add(1);
+                                            match mint("evidence-bind", next) {
+                                                Some(fresh) => {
+                                                    bind_seq.set(next);
+                                                    bind_key.set(fresh);
+                                                }
+                                                None => {
+                                                    bind_validation
+                                                        .set(Some(ENTROPY_ERROR.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                            bind_intent.set(Some(change));
+                                        }
+                                    }
+                                    let mut s = bind_submit;
+                                    s.restart();
+                                }
+                                Err(message) => bind_validation.set(Some(message)),
+                            }
+                        },
+                        "Bind reviewed file set"
+                    }
+                }
+                if !withdrawable_for_revoke.is_empty() {
+                    label { class: "sup-form-label", for: "sup-evidence-revoke-item",
+                        "Evidence to withdraw"
+                        select {
+                            id: "sup-evidence-revoke-item",
+                            class: "sup-input",
+                            value: "{revoke_item_now}",
+                            onchange: move |event| revoke_item.set(event.value()),
+                            option { value: "", "Choose evidence" }
+                            for item_id in withdrawable_for_revoke.clone() {
+                                option { key: "{item_id}", value: "{item_id}", "{found_name(&workspace, &item_id)}" }
+                            }
+                        }
+                    }
+                    label { class: "sup-form-label", for: "sup-evidence-revoke-reason",
+                        "Reason for withdrawing"
+                        input {
+                            id: "sup-evidence-revoke-reason",
+                            class: "sup-input",
+                            value: "{revoke_reason_now}",
+                            oninput: move |event| revoke_reason.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &revoke_validation_now {
+                        p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if revoke_uncertain {
+                        {outcome_unknown_block()}
+                    }
+                    if let Some(error) = &revoke_error {
+                        {fail_block(error, retry_revoke)}
+                    }
+                    if let Some(done) = &revoke_receipt_done {
+                        div { class: "sup-done", role: "status",
+                            p { class: "sup-empty-title", "Evidence withdrawn" }
+                            p { class: "sup-muted", "Ticket version {done.version}." }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    revoke_intent.set(None);
+                                    revoke_key.set(String::new());
+                                    revoke_item.set(String::new());
+                                    revoke_reason.set(String::new());
+                                    revoke_validation.set(None);
+                                    let mut s = revoke_submit;
+                                    s.restart();
+                                    let mut r = load;
+                                    r.restart();
+                                    on_refresh.call(());
+                                },
+                                "Reload record"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: revoke_submitting,
+                            onclick: move |_| {
+                                let Some(found) = &workspace_for_revoke else {
+                                    return;
+                                };
+                                match build_revoke_evidence(
+                                    &detail_for_revoke.ticket,
+                                    found,
+                                    &revoke_item.read(),
+                                    &revoke_reason.read(),
+                                ) {
+                                    Ok(change) => {
+                                        revoke_validation.set(None);
+                                        let held = revoke_intent.read().clone();
+                                        match held {
+                                            Some(prev)
+                                                if revoke_uncertain
+                                                    && !revoke_key.read().is_empty()
+                                                    && same_revoke_evidence(&change, &prev) =>
+                                            {
+                                                revoke_intent.set(Some(prev));
+                                            }
+                                            Some(prev)
+                                                if revoke_uncertain
+                                                    && !revoke_key.read().is_empty()
+                                                    && !same_revoke_evidence(&change, &prev) =>
+                                            {
+                                                revoke_validation
+                                                    .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                                return;
+                                            }
+                                            _ => {
+                                                let next = revoke_seq.read().saturating_add(1);
+                                                match mint("evidence-revoke", next) {
+                                                    Some(fresh) => {
+                                                        revoke_seq.set(next);
+                                                        revoke_key.set(fresh);
+                                                    }
+                                                    None => {
+                                                        revoke_validation
+                                                            .set(Some(ENTROPY_ERROR.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                                revoke_intent.set(Some(change));
+                                            }
+                                        }
+                                        let mut s = revoke_submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => revoke_validation.set(Some(message)),
+                                }
+                            },
+                            "Withdraw evidence"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn evidence_item_sub(item: &EvidenceItem) -> String {
+    let media = if item.media_type.trim().is_empty() {
+        "file".to_owned()
+    } else {
+        item.media_type.clone()
+    };
+    format!("{media} · {} bytes", item.bytes)
+}
+
+fn evidence_item_tag(item: &EvidenceItem) -> &'static str {
+    if item.revoked_at.is_some() {
+        "Withdrawn"
+    } else if item.legal_hold {
+        "Legal hold"
+    } else {
+        "Bound"
+    }
+}
+
+fn found_name(workspace: &Option<EvidenceWorkspace>, item_id: &str) -> String {
+    workspace
+        .as_ref()
+        .and_then(|found| found.items.iter().find(|item| item.id == item_id))
+        .map(|item| item.original_name.clone())
+        .unwrap_or_else(|| item_id.to_owned())
+}
+
+
 
 fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>) -> Element {
     let mut name = use_signal(String::new);

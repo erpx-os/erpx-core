@@ -2277,6 +2277,48 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             visit_exception_key_error.set(None);
         }),
     };
+    let retry_billing = Callback::new(move |_: ()| {
+        let mut r = billing;
+        r.restart();
+    });
+    let billing_handlers = BillingReleaseHandlers {
+        reason: Callback::new(move |value: String| billing_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                if !billing_release_open(&job) || !job.can_release_billing {
+                    return;
+                }
+                let text = billing_reason.read().clone();
+                if !billing_release_draft_ok(&text) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    billing_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                billing_key_error.set(None);
+                billing_draft.set(Some(BillingReleaseDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_billing,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            billing_draft.set(None);
+            billing_key_error.set(None);
+        }),
+    };
     let clear_filters = Callback::new(move |_: ()| {
         queue_pick.set("all".to_owned());
         query.set(String::new());
@@ -2368,6 +2410,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 visit_exception_reason.set(String::new());
                                 visit_exception_draft.set(None);
                                 visit_exception_key_error.set(None);
+                                billing_reason.set(String::new());
+                                billing_draft.set(None);
+                                billing_key_error.set(None);
                             },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
@@ -2403,6 +2448,11 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 if show_resume {
                                     if let Some(shown) = &shown_job {
                                         {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
+                                    }
+                                }
+                                if show_billing_release {
+                                    if let Some(shown) = &shown_job {
+                                        {billing_release_view(shown, view((*got_roster).as_ref()), &billing_reason_now, saving_billing, saved_billing.as_ref(), billing_error.as_ref(), billing_key_error_now.as_deref(), billing_handlers)}
                                     }
                                 }
                             }
@@ -2447,6 +2497,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut visit_exception_reason = use_signal(String::new);
     let mut visit_exception_draft = use_signal(|| None::<VisitExceptionDraft>);
     let mut visit_exception_key_error = use_signal(|| None::<String>);
+    let mut billing_reason = use_signal(String::new);
+    let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
+    let mut billing_key_error = use_signal(|| None::<String>);
     let mut open_policy_pick = use_signal(String::new);
     let mut open_owner_pick = use_signal(String::new);
     let mut open_priority_pick = use_signal(|| "normal".to_owned());
@@ -2525,6 +2578,20 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                         &want.reason,
                         &want.key,
                     )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let tenth = port.clone();
+    let billing = use_resource(move || {
+        let p = tenth.clone();
+        async move {
+            let current = billing_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
                     .await
                     .map(Some),
                 None => Ok(None),
