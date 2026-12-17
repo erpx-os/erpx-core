@@ -16,6 +16,13 @@ node_modules/
 /playwright-report/
 /test-results/
 
+# build and tool artifacts
+**/target/
+/false/
+.playwright-mcp/
+.ruff_cache/
+dump.rdb
+
 # next.js
 .next/
 # Isolated Next development/verification output directories
