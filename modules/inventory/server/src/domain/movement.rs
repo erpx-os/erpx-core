@@ -48,6 +48,14 @@ pub fn validate_row(row: MovementRow) -> Result<MovementRow, BusinessError> {
     Ok(row)
 }
 
+pub fn not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "INVENTORY_MOVEMENT_NOT_FOUND",
+        "Inventory movement not found in this workspace.",
+    )
+}
+
 pub fn encode_cursor(created_at: i64, id: &str) -> String {
     format!("{created_at}:{id}")
 }

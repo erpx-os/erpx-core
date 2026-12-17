@@ -85,6 +85,7 @@ pub mod finance_record_head;
 pub mod native_count_reads;
 pub mod native_initial_physical_commands;
 pub mod native_initial_physical_reads;
+pub mod native_inventory_detail_reads;
 pub mod native_landed_cost_detail;
 pub mod native_landed_options;
 pub mod native_lane_17;

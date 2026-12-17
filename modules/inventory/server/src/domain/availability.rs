@@ -62,6 +62,14 @@ pub fn validate_row(mut row: AvailabilityRow) -> Result<AvailabilityRow, Busines
     Ok(row)
 }
 
+pub fn not_found() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::NotFound,
+        "INVENTORY_AVAILABILITY_NOT_FOUND",
+        "Stock position not found in this workspace.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

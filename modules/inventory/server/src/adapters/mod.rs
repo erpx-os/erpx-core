@@ -75,6 +75,7 @@ pub(crate) mod finance_record_head;
 pub(crate) mod native_count_reads;
 pub(crate) mod native_initial_physical_commands;
 pub(crate) mod native_initial_physical_reads;
+pub(crate) mod native_inventory_detail_reads;
 pub(crate) mod native_landed_cost_detail;
 pub(crate) mod native_landed_options;
 pub mod native_lane_17;
