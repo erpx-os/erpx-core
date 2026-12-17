@@ -914,4 +914,27 @@ mod tests {
         assert_eq!(totals["advance"], serde_json::json!(30.0));
         assert_eq!(totals["deposit"], serde_json::json!(0.0));
     }
+
+    #[test]
+    fn visible_records_keep_full_choice_data_for_authorized_actors() {
+        let rows = vec![
+            record(
+                "guest",
+                serde_json::json!({"name": "Ann", "email": "ann@example.com", "phone": "+66810000000", "preferences": {"floor": "high"}}),
+            ),
+            record(
+                "block",
+                serde_json::json!({"name": "Rain Group", "kind": "group", "state": "active", "roomTypeId": "deluxe", "arrival": "2026-04-01", "departure": "2026-04-03"}),
+            ),
+        ];
+        let desk = actor(&["pms.read", "pms.frontdesk"]);
+        let visible = visible_workspace_records(&desk, rows.clone()).expect("visible");
+        assert_eq!(visible.len(), rows.len());
+        for (got, want) in visible.iter().zip(rows.iter()) {
+            assert_eq!(got.data, want.data);
+        }
+        let reader = actor(&["pms.read"]);
+        let visible = visible_workspace_records(&reader, rows).expect("visible");
+        assert!(visible.is_empty());
+    }
 }

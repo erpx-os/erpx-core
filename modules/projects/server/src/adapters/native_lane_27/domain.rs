@@ -135,8 +135,8 @@ pub fn check_project(row: &ProjectRow) -> Result<(), BusinessError> {
         || !valid_id(&row.company_id)
         || !valid_id(&row.owner_user_id)
         || row.title.is_empty()
-        || row.title.len() > 200
-        || row.description.len() > 10_000
+        || row.title.chars().count() > 200
+        || row.description.chars().count() > 10_000
         || !matches!(row.lifecycle_status.as_str(), "active" | "handoff_pending" | "completed" | "cancelled")
         || row.version < 1
         || row.updated_at < 0
@@ -397,6 +397,28 @@ mod tests {
         let mut bad = row;
         bad.lifecycle_status = "unknown".into();
         assert!(check_project(&bad).is_err());
+    }
+
+    #[test]
+    fn visible_project_row_bounds_count_unicode_scalars() {
+        let mut row = ProjectRow {
+            id: "project-1".into(),
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            title: "ก".repeat(200),
+            description: "ก".repeat(10_000),
+            owner_user_id: "user-1".into(),
+            lifecycle_status: "active".into(),
+            version: 1,
+            updated_at: 1,
+        };
+        assert!(check_project(&row).is_ok());
+        row.title = "ก".repeat(201);
+        assert!(check_project(&row).is_err());
+        row.title = "😀".repeat(200);
+        row.description = "ก".repeat(10_001);
+        assert!(check_project(&row).is_err());
     }
 
     #[test]

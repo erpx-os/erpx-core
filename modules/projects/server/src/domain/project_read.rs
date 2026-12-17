@@ -99,8 +99,8 @@ pub fn validate_project_row(
         || !valid_identifier(&row.company_id)
         || !valid_identifier(&row.owner_user_id)
         || row.title.is_empty()
-        || row.title.len() > 200
-        || row.description.len() > 10_000
+        || row.title.chars().count() > 200
+        || row.description.chars().count() > 10_000
         || !matches!(
             row.lifecycle_status.as_str(),
             "active" | "handoff_pending" | "completed" | "cancelled"
@@ -172,6 +172,24 @@ mod tests {
         let mut bad_version = row();
         bad_version.version = 0;
         assert!(validate_project_row(&bad_version, &company, None).is_err());
+    }
+
+    #[test]
+    fn unicode_title_and_description_bounds_count_scalars() {
+        let company = CompanyId::new("company-1").unwrap();
+        let mut at_limit = row();
+        at_limit.title = "ก".repeat(200);
+        at_limit.description = "ก".repeat(10_000);
+        assert!(validate_project_row(&at_limit, &company, Some("project-1")).is_ok());
+        let mut long_title = row();
+        long_title.title = "ก".repeat(201);
+        assert!(validate_project_row(&long_title, &company, None).is_err());
+        let mut long_description = row();
+        long_description.description = "ก".repeat(10_001);
+        assert!(validate_project_row(&long_description, &company, None).is_err());
+        let mut emoji = row();
+        emoji.title = "😀".repeat(200);
+        assert!(validate_project_row(&emoji, &company, None).is_ok());
     }
 
     #[test]
