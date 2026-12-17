@@ -5,11 +5,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
     Assignment, AssignmentAction, AssignmentDetail, AssignmentPage, Course, CoursePage,
-    EligibilityQuery, Fut, HttpLearnPort, LearnError, LearnPort,
+    EligibilityQuery, ExecutiveMetricKind, ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError,
+    LearnPort, MetricBreakdown, MetricPage, MetricRow,
 };
 use erpx_learn_product_ui::screens::{
-    actions_for, assignment_rows, course_rows, dur_text, effective_pick, error_line, plan_draft,
-    retryable, score_text,
+    actions_for, assignment_rows, course_rows, day_ms, dur_text, effective_pick, error_line,
+    metric_lines, plan_draft, plan_metric, retryable, score_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -28,6 +29,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 struct Rec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<Result<(u16, String), String>>,
+    writes: Arc<Option<Result<(u16, String), String>>>,
 }
 
 impl Rec {
@@ -35,6 +37,15 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Ok((status, body.to_owned()))),
+            writes: Arc::new(None),
+        }
+    }
+
+    fn posting(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+            writes: Arc::new(Some(Ok((status, body.to_owned())))),
         }
     }
 
@@ -42,6 +53,7 @@ impl Rec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err(message.to_owned())),
+            writes: Arc::new(None),
         }
     }
 
@@ -77,7 +89,17 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.writes.as_ref() {
+            Some(Ok((status, reply))) => Ok(TransportResponse {
+                status: *status,
+                body: reply.clone(),
+            }),
+            Some(Err(message)) => Err(message.clone()),
+            None => match self.reply.as_ref() {
+                Err(message) => Err(message.clone()),
+                Ok(_) => Err("post is not used by reads".to_owned()),
+            },
+        }
     }
 
     fn patch(

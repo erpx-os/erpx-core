@@ -5,7 +5,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
     Application, ApplicationDetail, ApplicationPage, Fut, HttpRecruitPort, RecruitError,
-    RecruitPort, Requisition, RequisitionPage,
+    RecruitPort, Requisition, RequisitionAction, RequisitionPage, RequisitionReceipt,
 };
 use erpx_recruit_product_ui::screens::{application_rows, error_line, requisition_rows, retryable};
 
@@ -74,7 +74,13 @@ impl Transport for Rec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("post is not used by reads".to_owned())
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn patch(
@@ -109,6 +115,12 @@ impl Mock {
                     starts: "2027-01-15".to_owned(),
                     state: "open".to_owned(),
                     version: 2,
+                    created_by: Some("user-1".to_owned()),
+                    can_approve: Some(false),
+                    can_reject: Some(false),
+                    can_open: Some(false),
+                    can_close: Some(true),
+                    can_cancel: Some(false),
                 },
                 Requisition {
                     id: "req2".to_owned(),
@@ -117,6 +129,12 @@ impl Mock {
                     starts: "2027-02-01".to_owned(),
                     state: "draft".to_owned(),
                     version: 1,
+                    created_by: Some("user-1".to_owned()),
+                    can_approve: Some(true),
+                    can_reject: Some(true),
+                    can_open: Some(false),
+                    can_close: Some(false),
+                    can_cancel: Some(true),
                 },
             ],
             applications: vec![
@@ -159,6 +177,28 @@ impl RecruitPort for Mock {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn change_requisition<'a>(
+        &'a self,
+        id: &'a str,
+        action: RequisitionAction,
+        expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, RequisitionReceipt> {
+        let receipt = RequisitionReceipt {
+            id: id.to_owned(),
+            status: action.status().to_owned(),
+            version: expected_version + 1,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
             }
         })
     }

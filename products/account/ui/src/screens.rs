@@ -1029,3 +1029,171 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
         let mut r = ctx;
         r.restart();
     });
+    let retry_roles = Callback::new(move |_: ()| {
+        let mut r = roles;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = select_write;
+        w.restart();
+    });
+    let locked = busy || held;
+    let picked_now = picked.read().clone();
+    let got = ctx.read();
+    let got_roles = roles.read();
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Work role")}
+            section { class: "acc-card", aria_label: "Work role",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_ctx),
+                    View::Ready(ctx_data) => {
+                        let provider_block = match &ctx_data.provider {
+                            Some(provider) => {
+                                let rev = provider.revision.to_string();
+                                rsx! {
+                                    {field("Platform role", &provider.selected_id)}
+                                    {field("Platform revision", &rev)}
+                                }
+                            }
+                            None => rsx! {},
+                        };
+                        let picks: Vec<(Row, Callback<()>)> = ctx_data
+                            .workspaces
+                            .iter()
+                            .map(|workspace| {
+                                let key = workspace.key.clone();
+                                let cb = Callback::new(move |_: ()| {
+                                    let mut pk = picked;
+                                    pk.set(Some(key.clone()));
+                                    let mut a = attempt;
+                                    a.set(None);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut n = notice;
+                                    n.set(None);
+                                    let mut r = roles;
+                                    r.restart();
+                                });
+                                (workspace_row(workspace), cb)
+                            })
+                            .collect();
+                        rsx! {
+                            dl { class: "acc-fields",
+                                {field("Name", &ctx_data.user.name)}
+                                {field("Email", &ctx_data.user.email)}
+                                {provider_block}
+                            }
+                            p { class: "acc-muted",
+                                "Each role is evaluated separately. Choose a workspace, then use one of its roles."
+                            }
+                            if ctx_data.workspaces.is_empty() {
+                                div { class: "acc-empty",
+                                    p { class: "acc-empty-title", "No workspaces yet" }
+                                    p { class: "acc-muted",
+                                        "Your account is signed in. Ask your company administrator to arrange reviewed access."
+                                    }
+                                }
+                            } else {
+                                div { class: "acc-rows",
+                                    for (row, on_pick) in picks {
+                                        div { class: "acc-row", key: "{row.id}",
+                                            span { class: "acc-row-title", "{row.title}" }
+                                            span { class: "acc-row-sub", "{row.sub}" }
+                                            span { class: "acc-row-amount", "{row.amount}" }
+                                            div { class: "acc-tools",
+                                                button {
+                                                    class: "acc-btn acc-btn-ghost",
+                                                    disabled: locked,
+                                                    aria_label: "Show roles for this workspace",
+                                                    onclick: move |_| on_pick.call(()),
+                                                    "Show roles"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if picked_now.is_some() {
+                                match view((*got_roles).as_ref()) {
+                                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                                    View::Fail(error) => fail_block(error, retry_roles),
+                                    View::Ready(rc) => {
+                                        match &rc.workspace {
+                                            None => rsx! {
+                                                p { class: "acc-muted", role: "status",
+                                                    "This workspace is no longer available. Choose another workspace."
+                                                }
+                                            },
+                                            Some(workspace) => {
+                                                let selects: Vec<(Row, Callback<()>, bool)> = rc
+                                                    .roles
+                                                    .iter()
+                                                    .map(|role| {
+                                                        let input = RoleSelection {
+                                                            workspace_key: workspace.key.clone(),
+                                                            assignment_id: role.id.clone(),
+                                                            revision: rc.revision,
+                                                            version: role.version.clone(),
+                                                            account_key: rc.user.id.clone(),
+                                                            key: String::new(),
+                                                        };
+                                                        (
+                                                            role_row(role),
+                                                            select_cb(attempt, failed, notice, input),
+                                                            role.selected,
+                                                        )
+                                                    })
+                                                    .collect();
+                                                rsx! {
+                                                    div { class: "acc-rows",
+                                                        for (row, on_select, selected) in selects {
+                                                            div { class: "acc-row", key: "{row.id}",
+                                                                span { class: "acc-row-title", "{row.title}" }
+                                                                span { class: "acc-row-sub", "{row.sub}" }
+                                                                span { class: "acc-row-amount", "{row.amount}" }
+                                                                div { class: "acc-tools",
+                                                                    button {
+                                                                        class: "acc-btn",
+                                                                        disabled: locked || selected,
+                                                                        aria_label: "Use this role",
+                                                                        onclick: move |_| on_select.call(()),
+                                                                        "Use this role"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "acc-muted", role: "status", "Working…" }
+                }
+                if let Some(error) = &failed_now {
+                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(message) = &notice_now {
+                    p { class: "acc-muted", role: "status", "{message}" }
+                }
+                if held {
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| retry_write.call(()),
+                            "Retry role selection"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

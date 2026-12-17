@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    AdminError, AdminPort, Fut, HttpAdminPort, Invocation, KINDS, RecordDetail, RecordKind, Session,
+    AdminError, AdminPort, EvidenceWorkspace, Fut, HttpAdminPort, Invocation, KINDS,
+    RecordDetail, RecordKind, Session,
 };
 use erpx_admin_product_ui::screens::{
-    error_line, invocation_row, replay_held, retryable, session_row,
+    error_line, invocation_row, replay_held, retryable, session_row, workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
