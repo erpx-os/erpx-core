@@ -1,0 +1,15 @@
+.lp-root { display: grid; gap: 16px; padding: 16px; }
+.lp-head { display: grid; gap: 4px; }
+.lp-eyebrow { color: #52606d; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin: 0; }
+.lp-title { font-size: 28px; margin: 0; }
+.lp-muted { color: #52606d; margin: 0; }
+.lp-card { border: 1px solid #d9e2ec; border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+.lp-list { display: grid; gap: 8px; }
+.lp-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; width: 100%; text-align: left; }
+.lp-btn { border: 1px solid #9fb3c8; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.lp-btn-ghost { background: transparent; }
+.lp-error { color: #b3261e; margin: 0; }
+.lp-pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+.lp-empty { display: grid; gap: 6px; }
+.lp-empty-title { font-weight: 600; margin: 0; }
+.lp-meta { color: #52606d; font-size: 13px; margin: 0; }
