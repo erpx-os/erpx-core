@@ -24,6 +24,7 @@ root=$(CDPATH= cd -- "$dir/../../.." && pwd)
 compose_file=$root/ops/docker/erpx-operator/compose.yaml
 image=erpx-operator-runtime-$key:local
 pg_volume=$key-postgres-data
+secrets_volume=$key-secrets
 export ERPX_OPERATOR_KEY=$key
 export COMPOSE_DISABLE_ENV_FILE=1
 compose() {
@@ -73,7 +74,7 @@ if pg.get("image") != "postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d
 env = pg.get("environment") or {}
 if isinstance(env, list):
     env = dict(item.split("=", 1) if "=" in item else (item, "") for item in env)
-want_env = {"POSTGRES_USER": "erpx_operator_admin", "POSTGRES_DB": "erpx_operator_control", "POSTGRES_PASSWORD_FILE": "/run/secrets/erpx_operator_pg_password"}
+want_env = {"POSTGRES_USER": "postgres", "POSTGRES_DB": "postgres", "POSTGRES_PASSWORD_FILE": "/run/erpx-secrets/postgres"}
 if dict(env) != want_env:
     fail("postgres-env:" + repr(env))
 for role in ("gateway", "private-api", "jobs"):
@@ -81,7 +82,7 @@ for role in ("gateway", "private-api", "jobs"):
     if "ops/docker/erpx-operator/placeholder.sh" not in cmd or role not in cmd:
         fail("placeholder-command:" + role)
 volumes = data.get("volumes") or {}
-want_volumes = {key + "-postgres-data", key + "-runtime", key + "-node26.11.1-bun1.4.3-modules", key + "-scanner-socket", key + "-scanner-definitions", key + "-rust1.99.1-target", key + "-rust1.99.1-registry", key + "-rust1.99.1-git", key + "-rust1.99.1-sccache", key + "-bun1.4.3-cache"}
+want_volumes = {key + "-postgres-data", key + "-secrets", key + "-runtime", key + "-node26.11.1-bun1.4.3-modules", key + "-scanner-socket", key + "-scanner-definitions", key + "-rust1.99.1-target", key + "-rust1.99.1-registry", key + "-rust1.99.1-git", key + "-rust1.99.1-sccache", key + "-bun1.4.3-cache"}
 found_volumes = {(v or {}).get("name") for v in volumes.values()}
 if found_volumes != want_volumes:
     fail("volumes:" + repr(sorted(str(v) for v in found_volumes)))
@@ -111,6 +112,14 @@ pg_password_ok() {
   esac
   python3 -c 'import os,sys; p=sys.argv[1]; st=os.stat(p); sys.exit(0 if os.path.isfile(p) and (st.st_mode & 0o777) == 0o600 and st.st_size >= 32 else 1)' "$file" || { echo "REFUSED pg-password-unverified file=$file want-mode-0600-size>=32" >&2; exit 2; }
 }
+seed_pg_secret() {
+  file=${ERPX_OPERATOR_PG_PASSWORD_FILE:-}
+  docker --context "$ctx" volume create "$secrets_volume" >/dev/null 2>&1 || true
+  if docker --context "$ctx" run --rm --network=none -v "$secrets_volume:/mnt:ro" "$image" sh -c 'test -s /mnt/postgres' >/dev/null 2>&1; then
+    return 0
+  fi
+  docker --context "$ctx" run --rm --network=none -v "$secrets_volume:/run/erpx-secrets" -v "$file:/src/postgres-password:ro" "$image" sh -c 'cp /src/postgres-password /run/erpx-secrets/postgres && chmod 600 /run/erpx-secrets/postgres && test -s /run/erpx-secrets/postgres' || { echo "REFUSED pg-secret-seed-failed volume=$secrets_volume" >&2; exit 1; }
+}
 pg_volume_fresh() {
   if docker --context "$ctx" volume inspect "$pg_volume" >/dev/null 2>&1; then
     docker --context "$ctx" run --rm --network=none -v "$pg_volume:/mnt/pg:ro" "$image" sh -ec 'if find /mnt/pg -name PG_VERSION -print -quit 2>/dev/null | grep -q .; then exit 1; fi' || { echo "REFUSED populated-postgres-volume volume=$pg_volume" >&2; exit 1; }
@@ -138,6 +147,7 @@ case "$mode" in
     pg_password_ok
     docker --context "$ctx" image inspect "$image" >/dev/null 2>&1 || { echo "IMAGE_MISSING run-build-first" >&2; exit 1; }
     pg_volume_fresh
+    seed_pg_secret
     compose up -d --no-build workspace postgres scanner
     echo "PREPARE_OK services=workspace,postgres,scanner published_ports=none volumes=fresh"
     ;;
@@ -148,6 +158,7 @@ case "$mode" in
     pg_password_ok
     docker --context "$ctx" image inspect "$image" >/dev/null 2>&1 || { echo "IMAGE_MISSING run-build-first" >&2; exit 1; }
     pg_volume_fresh
+    seed_pg_secret
     compose --profile full up -d --no-build
     echo "UP_OK published_ports=127.0.0.1:13400,127.0.0.1:13497 placeholders=not-verified"
     ;;

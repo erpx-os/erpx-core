@@ -132,8 +132,8 @@ def container_names(keys):
         "foundation_ws": "erpx-foundation-" + keys["found"] + "-workspace-1",
         "devdest_ws": "erpx-devdest-" + dev + "-workspace-1",
         "devdest_pg": "erpx-devdest-" + dev + "-postgres-1",
-        "operator_ws": "erpx-devdest-" + keys["oper"] + "-workspace-1",
-        "operator_pg": "erpx-devdest-" + keys["oper"] + "-postgres-1",
+        "operator_ws": keys["oper"] + "-workspace-1",
+        "operator_pg": keys["oper"] + "-postgres-1",
         "full": {
             "web": project + "-web-1",
             "private-api": project + "-private-api-1",
@@ -198,6 +198,23 @@ def ps_identity(pid):
     except ValueError:
         return None
     return {"pid": int(parts[0]), "ppid": int(parts[1]), "user": parts[2], "lstart": started, "cwd": cwd, "command": parts[3], "tokens": tokens}
+
+
+def parse_start(value):
+    for fmt in ("%a %b %d %H:%M:%S %Y", "%a %d %b %H:%M:%S %Y"):
+        try:
+            return datetime.strptime(str(value or "").strip(), fmt)
+        except Exception:
+            pass
+    return None
+
+
+def same_start(a, b):
+    if a == b:
+        return True
+    pa = parse_start(a)
+    pb = parse_start(b)
+    return pa is not None and pa == pb
 
 
 def listeners_map():
@@ -416,7 +433,7 @@ def service_blockers(repo, inv):
         live = ps_identity(app["pid"]) if app["pid"] > 1 else None
         if live:
             ident = app.get("identity") or {}
-            if live["command"] != ident.get("command") or live["cwd"] != ident.get("cwd") or live["lstart"] != ident.get("started"):
+            if live["command"] != ident.get("command") or live["cwd"] != ident.get("cwd") or not same_start(live["lstart"], ident.get("started")):
                 blockers.append("lease-identity-mismatch:" + (app["id"] or "app"))
     for port_key, pids in (inv["listeners"] or {}).items():
         port = int(port_key)
@@ -548,7 +565,7 @@ def compose_base_args(repo, keys):
         return None
     env_extra = {
         "ERPX_LOCAL_KEY": keys["local"],
-        "ERPX_DEV_WORKSPACE_KEY": keys["dev"],
+        "ERPX_OPERATOR_KEY": keys["oper"],
         "ERPX_FOUNDATION_KEY": keys["found"],
         "COMPOSE_DISABLE_ENV_FILE": "1",
     }
@@ -646,7 +663,7 @@ def relay_in_running(keys):
 def run_sh_config_blockers(repo, keys):
     env = {
         "ERPX_LOCAL_KEY": keys["local"],
-        "ERPX_DEV_WORKSPACE_KEY": keys["dev"],
+        "ERPX_OPERATOR_KEY": keys["oper"],
         "ERPX_DOCKER_CONTEXT": keys["ctx"],
         "COMPOSE_DISABLE_ENV_FILE": "1",
     }

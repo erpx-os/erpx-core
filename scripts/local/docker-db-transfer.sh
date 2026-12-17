@@ -30,7 +30,7 @@ EXPECTED_DBS = [
     "erpx_dev_h004_read",
 ]
 IMAGE = "postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4"
-FINAL_TARGET_CONTAINER = "erpx-devdest-erpx-3595247530-arm64-operator-postgres-1"
+FINAL_TARGET_CONTAINER = "erpx-3595247530-arm64-operator-postgres-1"
 DEVDEST_PROJECT = "erpx-devdest-erpx-3595247530-arm64-dest"
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
 IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")

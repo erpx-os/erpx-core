@@ -14,11 +14,13 @@ that stack's project, network, volumes, secrets, or database roles.
   Compose. No volume or network is external.
 - PostgreSQL is `postgres:18.6-trixie` pinned by digest, internal to the
   workspace network namespace only. It publishes no host port.
-- The PostgreSQL superuser and database are `erpx_operator_admin` and
-  `erpx_operator_control`, hardcoded in the Compose file and asserted on every
-  rendered config. The password comes from a Docker secret file outside the
-  repository; `prepare` and `up` refuse unless that file is mode `0600` and
-  at least 32 bytes.
+- The PostgreSQL superuser and database are `postgres` and `postgres`,
+  hardcoded in the Compose file and asserted on every rendered config, so a
+  fresh cluster holds only system databases and is a valid final-transfer
+  target. The password comes from a mode `0600` file of at least 32 bytes
+  outside the repository; `prepare` and `up` seed it into the project secrets
+  volume as `/run/erpx-secrets/postgres` and refuse unless that file checks
+  out. An already-seeded secret is never overwritten.
 - `prepare` and `up` refuse a populated PostgreSQL volume (any `PG_VERSION`
   under the data volume). A started operator PostgreSQL therefore cannot be
   restarted over the same volume by these scripts.

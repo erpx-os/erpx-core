@@ -51,16 +51,16 @@ services:
     image: postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
     network_mode: service:workspace
     environment:
-      POSTGRES_USER: erpx_operator_admin
-      POSTGRES_DB: erpx_operator_control
-      POSTGRES_PASSWORD_FILE: /run/secrets/erpx_operator_pg_password
-    secrets: [pg-password]
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/erpx-secrets/postgres
     volumes:
       - postgres-data:/var/lib/postgresql
+      - operator-secrets:/run/erpx-secrets:ro
     depends_on:
       workspace: {condition: service_started}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U erpx_operator_admin -d erpx_operator_control"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -144,12 +144,11 @@ services:
       relay-in: {condition: service_started}
     stop_grace_period: 10s
     logging: *logging
-secrets:
-  pg-password:
-    file: ${ERPX_OPERATOR_PG_PASSWORD_FILE:-/run/erpx-operator/postgres-password}
 volumes:
   postgres-data:
     name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-postgres-data
+  operator-secrets:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-secrets
   runtime-data:
     name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-runtime
   node-modules:
