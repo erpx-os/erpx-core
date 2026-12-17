@@ -4,6 +4,11 @@ pub(crate) mod control_plane;
 pub(crate) mod development_lease;
 pub(crate) mod jobs;
 pub(crate) mod migrations;
+pub use migrations::{
+    MigrationFile, MigrationPreflight, MigrationTrack, preflight_from_receipts,
+    preflight_migrations, validate_n_minus_1_from_receipts, validate_n_minus_1_migrations,
+    validate_restore_from_receipts, validate_restore_migrations,
+};
 pub(crate) mod outbox_supervisor;
 pub(crate) mod pool;
 pub(crate) mod request_lease;

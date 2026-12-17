@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt, Owner,
-    RecruitError, RecruitPort, Requisition, RequisitionPage,
+    ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort, Requisition,
+    RequisitionPage,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -203,6 +204,135 @@ pub fn change_ok(
 
 pub fn change_key(id: &str, version: i64, attempts: u64) -> String {
     format!("rec:{id}:{version}:{attempts}")
+}
+
+pub fn score_of(text: &str) -> Option<i64> {
+    let score = text.trim().parse::<i64>().ok()?;
+    (0..=10_000).contains(&score).then_some(score)
+}
+
+pub fn score_label(score_bps: i64) -> String {
+    format!("{}.{:02}%", score_bps / 100, score_bps % 100)
+}
+
+pub fn recommendation_of(value: &str) -> Option<Recommendation> {
+    match value {
+        "hire" => Some(Recommendation::Hire),
+        "hold" => Some(Recommendation::Hold),
+        "reject" => Some(Recommendation::Reject),
+        _ => None,
+    }
+}
+
+pub fn recommendation_label(value: &str) -> String {
+    match value {
+        "hire" => "Hire".to_owned(),
+        "hold" => "Hold".to_owned(),
+        "reject" => "Reject".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn proposal_status_label(status: &str) -> String {
+    match status {
+        "submitted" => "Submitted".to_owned(),
+        "accepted" => "Accepted".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn review_action_label(action: ProposalAction) -> &'static str {
+    match action {
+        ProposalAction::Accept => "Accept proposal",
+        ProposalAction::Reject => "Reject proposal",
+    }
+}
+
+pub fn proposal_ok(score: &str, evidence: &str) -> bool {
+    score_of(score).is_some() && (3..=3000).contains(&evidence.trim().chars().count())
+}
+
+pub fn review_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn can_submit_proposal(detail: &ApplicationDetail) -> bool {
+    detail.can_write == Some(true)
+        && detail.application.state == "interview"
+        && detail.proposal.is_none()
+        && detail.version.is_some_and(|version| version >= 1)
+        && matches!(
+            (detail.actor_id.as_deref(), detail.owner_id.as_deref()),
+            (Some(actor), Some(owner)) if !actor.is_empty() && actor == owner
+        )
+}
+
+pub fn can_review_proposal(detail: &ApplicationDetail) -> bool {
+    let Some(proposal) = &detail.proposal else {
+        return false;
+    };
+    detail.can_write == Some(true)
+        && detail.can_review == Some(true)
+        && proposal.status == "submitted"
+        && proposal.version >= 1
+        && matches!(
+            (detail.actor_id.as_deref(), proposal.submitted_by.as_deref()),
+            (Some(actor), Some(submitted)) if !actor.is_empty() && !submitted.is_empty() && actor != submitted
+        )
+}
+
+fn mint_proposal_key(prefix: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("{prefix}{nonce}");
+    (8..=180).contains(&key.len()).then_some(key)
+}
+
+pub fn proposal_create_key() -> Option<String> {
+    mint_proposal_key("rec-proposal-")
+}
+
+pub fn proposal_review_key() -> Option<String> {
+    mint_proposal_key("rec-proposal-review-")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalCreateDraft {
+    pub application_id: String,
+    pub application_version: i64,
+    pub recommendation: Recommendation,
+    pub score_bps: i64,
+    pub evidence: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalReviewDraft {
+    pub proposal_id: String,
+    pub action: ProposalAction,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub struct ProposalHandlers {
+    pub recommendation: Callback<Recommendation>,
+    pub score: Callback<String>,
+    pub evidence: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+pub struct ReviewHandlers {
+    pub pick: Callback<ProposalAction>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +624,270 @@ fn application_change_view(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn proposal_view(
+    detail: &ApplicationDetail,
+    recommendation: Recommendation,
+    score: &str,
+    evidence: &str,
+    saving: bool,
+    saved: Option<&ProposalReceipt>,
+    error: Option<&RecruitError>,
+    h: ProposalHandlers,
+) -> Element {
+    if detail.can_write != Some(true) {
+        return rsx! {};
+    }
+    if let Some(proposal) = &detail.proposal {
+        return rsx! {
+            div { class: "rec-actions",
+                h3 { class: "rec-h3", "Interview feedback" }
+                dl { class: "rec-fields",
+                    div { class: "rec-field",
+                        dt { "Recommendation" }
+                        dd { "{recommendation_label(&proposal.recommendation)}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Score" }
+                        dd { "{score_label(proposal.score_bps)}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Proposal" }
+                        dd { "{proposal_status_label(&proposal.status)}" }
+                    }
+                    div { class: "rec-field",
+                        dt { "Evidence" }
+                        dd { "{proposal.evidence}" }
+                    }
+                }
+            }
+        };
+    }
+    if detail.application.state != "interview" {
+        return rsx! {};
+    }
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Interview feedback saved" }
+                p { class: "rec-muted", "{proposal_status_label(&receipt.status)} · Version {receipt.version}" }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh application"
+                }
+            }
+        };
+    }
+    if !can_submit_proposal(detail) {
+        let note = match (detail.actor_id.as_deref(), detail.owner_id.as_deref()) {
+            (Some(actor), Some(owner)) if !actor.is_empty() && actor != owner => {
+                "Only the application owner can record interview feedback for this candidate."
+            }
+            _ if detail.version.is_none() => {
+                "Refresh the application before recording interview feedback."
+            }
+            _ => "The application owner can record interview feedback here.",
+        };
+        return rsx! {
+            p { class: "rec-muted rec-actions", "{note}" }
+        };
+    }
+    let ready_ok = proposal_ok(score, evidence);
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Interview feedback" }
+            div { class: "rec-filters",
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-proposal-recommendation", "Recommendation" }
+                    select {
+                        id: "rec-proposal-recommendation",
+                        class: "rec-input",
+                        value: "{recommendation.wire()}",
+                        disabled: saving,
+                        onchange: move |event| {
+                            if let Some(value) = recommendation_of(&event.value()) {
+                                h.recommendation.call(value);
+                            }
+                        },
+                        option { value: "hire", "Hire" }
+                        option { value: "hold", "Hold" }
+                        option { value: "reject", "Reject" }
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-proposal-score", "Score (0 to 10000)" }
+                    input {
+                        id: "rec-proposal-score",
+                        class: "rec-input",
+                        r#type: "number",
+                        min: "0",
+                        max: "10000",
+                        step: "1",
+                        placeholder: "8750",
+                        value: "{score}",
+                        disabled: saving,
+                        oninput: move |event| h.score.call(event.value()),
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-proposal-evidence", "Interview evidence" }
+                textarea {
+                    id: "rec-proposal-evidence",
+                    class: "rec-input rec-area",
+                    rows: "3",
+                    placeholder: "What did the interview show?",
+                    value: "{evidence}",
+                    disabled: saving,
+                    oninput: move |event| h.evidence.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else {
+                        "Submit interview feedback"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh application"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn review_view(
+    detail: &ApplicationDetail,
+    action: Option<ProposalAction>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&ProposalReceipt>,
+    error: Option<&RecruitError>,
+    h: ReviewHandlers,
+) -> Element {
+    if detail.can_write != Some(true) {
+        return rsx! {};
+    }
+    let Some(proposal) = &detail.proposal else {
+        return rsx! {};
+    };
+    if let Some(receipt) = saved {
+        return rsx! {
+            div { class: "rec-done rec-actions", role: "status",
+                p { class: "rec-done-title", "Proposal review saved" }
+                p { class: "rec-muted", "{proposal_status_label(&receipt.status)} · Version {receipt.version}" }
+                button {
+                    class: "rec-btn rec-btn-ghost",
+                    onclick: move |_| h.refresh.call(()),
+                    "Refresh application"
+                }
+            }
+        };
+    }
+    if !can_review_proposal(detail) {
+        let note = match (detail.actor_id.as_deref(), proposal.submitted_by.as_deref()) {
+            (Some(actor), Some(submitted)) if !actor.is_empty() && actor == submitted => {
+                "An independent reviewer must review this proposal."
+            }
+            _ if detail.can_review != Some(true) => {
+                "Proposal review needs reviewer access in this workspace."
+            }
+            _ if proposal.status == "submitted" => {
+                "This proposal is waiting for an independent review."
+            }
+            _ => "",
+        };
+        if note.is_empty() {
+            return rsx! {};
+        }
+        return rsx! {
+            p { class: "rec-muted rec-actions", "{note}" }
+        };
+    }
+    let ready_ok = action.is_some() && review_ok(reason);
+    rsx! {
+        div { class: "rec-actions",
+            h3 { class: "rec-h3", "Review proposal" }
+            div { class: "rec-stages", role: "group", aria_label: "Proposal review",
+                for act in [ProposalAction::Accept, ProposalAction::Reject] {
+                    button {
+                        key: "{act.wire()}",
+                        class: if Some(act) == action { "rec-stage rec-stage-active" } else { "rec-stage" },
+                        aria_pressed: if Some(act) == action { "true" } else { "false" },
+                        disabled: saving,
+                        onclick: move |_| h.pick.call(act),
+                        span { class: "rec-stage-label", "{review_action_label(act)}" }
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-review-reason", "Reason" }
+                input {
+                    id: "rec-review-reason",
+                    class: "rec-input",
+                    r#type: "text",
+                    placeholder: "Why is this proposal being reviewed this way?",
+                    value: "{reason}",
+                    disabled: saving,
+                    oninput: move |event| h.reason.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else if let Some(act) = action {
+                        "{review_action_label(act)}"
+                    } else {
+                        "Review proposal"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh application"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "rec-empty",
@@ -691,6 +1085,13 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let mut reason_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut attempts = use_signal(|| 0_u64);
+    let mut recommendation_pick = use_signal(|| Recommendation::Hire);
+    let mut score_pick = use_signal(String::new);
+    let mut evidence_pick = use_signal(String::new);
+    let mut review_pick = use_signal(|| None::<ProposalAction>);
+    let mut review_reason_pick = use_signal(String::new);
+    let mut prop_draft = use_signal(|| None::<ProposalCreateDraft>);
+    let mut review_draft = use_signal(|| None::<ProposalReviewDraft>);
     let change_port = port.clone();
     let change = use_resource(move || {
         let p = change_port.clone();
@@ -704,6 +1105,47 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let prop_port = port.clone();
+    let prop_create = use_resource(move || {
+        let p = prop_port.clone();
+        async move {
+            let current = prop_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_proposal(
+                        &want.application_id,
+                        want.application_version,
+                        want.recommendation,
+                        want.score_bps,
+                        &want.evidence,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let review_port = port.clone();
+    let prop_review = use_resource(move || {
+        let p = review_port.clone();
+        async move {
+            let current = review_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_proposal(
+                        &want.proposal_id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
                         &want.key,
                     )
                     .await
@@ -776,6 +1218,144 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         .or_else(|| actions_now.first().copied());
     let reason_now = reason_pick.read().clone();
     let owner_now = owner_pick.read().clone();
+    let recommendation_now = recommendation_pick.read().clone();
+    let score_now = score_pick.read().clone();
+    let evidence_now = evidence_pick.read().clone();
+    let review_reason_now = review_reason_pick.read().clone();
+    let prop_draft_now = prop_draft.read().clone();
+    let review_draft_now = review_draft.read().clone();
+    let got_proposal = prop_create.read();
+    let proposal_saved = match view((*got_proposal).as_ref()) {
+        View::Ready(Some(receipt)) => prop_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let proposal_error = match view((*got_proposal).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let proposal_saving = prop_draft_now.is_some() && (*got_proposal).is_none();
+    let got_review = prop_review.read();
+    let review_saved = match view((*got_review).as_ref()) {
+        View::Ready(Some(receipt)) => review_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.proposal_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let review_error = match view((*got_review).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let review_saving = review_draft_now.is_some() && (*got_review).is_none();
+    let review_action_now = detail_now
+        .as_ref()
+        .is_some_and(can_review_proposal)
+        .then(|| review_pick.read().clone().unwrap_or(ProposalAction::Accept));
+    let retry_proposal = Callback::new(move |_: ()| {
+        let mut r = prop_create;
+        r.restart();
+    });
+    let retry_review = Callback::new(move |_: ()| {
+        let mut r = prop_review;
+        r.restart();
+    });
+    let refresh_proposal = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
+    });
+    let refresh_review = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
+    });
+    let submit_proposal = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let Some(detail) = &detail_for_submit else {
+                return;
+            };
+            if !can_submit_proposal(detail) {
+                return;
+            }
+            let Some(score_bps) = score_of(&score_pick.read()) else {
+                return;
+            };
+            let evidence = evidence_pick.read().trim().to_owned();
+            if !proposal_ok(&score_pick.read(), &evidence) {
+                return;
+            }
+            let Some(key) = proposal_create_key() else {
+                return;
+            };
+            prop_draft.set(Some(ProposalCreateDraft {
+                application_id: detail.application.id.clone(),
+                application_version: detail.version.unwrap_or(0),
+                recommendation: recommendation_now,
+                score_bps,
+                evidence,
+                key,
+            }));
+        })
+    };
+    let submit_review = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
+                return;
+            };
+            if !can_review_proposal(detail) {
+                return;
+            }
+            let reason = review_reason_pick.read().trim().to_owned();
+            if !review_ok(&reason) {
+                return;
+            }
+            let Some(proposal) = &detail.proposal else {
+                return;
+            };
+            let Some(key) = proposal_review_key() else {
+                return;
+            };
+            review_draft.set(Some(ProposalReviewDraft {
+                proposal_id: proposal.id.clone(),
+                action: act,
+                expected_version: proposal.version,
+                reason,
+                key,
+            }));
+        })
+    };
+    let proposal_handlers = ProposalHandlers {
+        recommendation: Callback::new(move |value: Recommendation| recommendation_pick.set(value)),
+        score: Callback::new(move |value: String| score_pick.set(value)),
+        evidence: Callback::new(move |value: String| evidence_pick.set(value)),
+        submit: submit_proposal,
+        retry: retry_proposal,
+        refresh: refresh_proposal,
+    };
+    let review_handlers = ReviewHandlers {
+        pick: Callback::new(move |act: ProposalAction| review_pick.set(Some(act))),
+        reason: Callback::new(move |value: String| review_reason_pick.set(value)),
+        submit: submit_review,
+        retry: retry_review,
+        refresh: refresh_review,
+    };
     let retry_change = Callback::new(move |_: ()| {
         let mut r = change;
         r.restart();
@@ -789,6 +1369,13 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
@@ -832,6 +1419,13 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
     });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -948,6 +1542,13 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                                                 action_pick.set(None);
                                                 owner_pick.set(String::new());
                                                 reason_pick.set(String::new());
+                                                prop_draft.set(None);
+                                                review_draft.set(None);
+                                                recommendation_pick.set(Recommendation::Hire);
+                                                score_pick.set(String::new());
+                                                evidence_pick.set(String::new());
+                                                review_pick.set(None);
+                                                review_reason_pick.set(String::new());
                                                 picked.set(Some(row.id.clone()))
                                             },
                                             span {
@@ -985,6 +1586,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                         View::Ready(Some(detail)) => rsx! {
                             {application_detail_full(detail)}
                             {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                        {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
+                        {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                         },
                         View::Ready(None) => not_found("Application not found"),
                     }
@@ -1021,6 +1624,13 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let mut reason_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut attempts = use_signal(|| 0_u64);
+    let mut recommendation_pick = use_signal(|| Recommendation::Hire);
+    let mut score_pick = use_signal(String::new);
+    let mut evidence_pick = use_signal(String::new);
+    let mut review_pick = use_signal(|| None::<ProposalAction>);
+    let mut review_reason_pick = use_signal(String::new);
+    let mut prop_draft = use_signal(|| None::<ProposalCreateDraft>);
+    let mut review_draft = use_signal(|| None::<ProposalReviewDraft>);
     let change_port = port.clone();
     let change = use_resource(move || {
         let p = change_port.clone();
@@ -1034,6 +1644,47 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let prop_port = port.clone();
+    let prop_create = use_resource(move || {
+        let p = prop_port.clone();
+        async move {
+            let current = prop_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_proposal(
+                        &want.application_id,
+                        want.application_version,
+                        want.recommendation,
+                        want.score_bps,
+                        &want.evidence,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let review_port = port.clone();
+    let prop_review = use_resource(move || {
+        let p = review_port.clone();
+        async move {
+            let current = review_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .change_proposal(
+                        &want.proposal_id,
+                        want.action,
+                        want.expected_version,
+                        &want.reason,
                         &want.key,
                     )
                     .await
@@ -1081,6 +1732,144 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         .or_else(|| actions_now.first().copied());
     let reason_now = reason_pick.read().clone();
     let owner_now = owner_pick.read().clone();
+    let recommendation_now = recommendation_pick.read().clone();
+    let score_now = score_pick.read().clone();
+    let evidence_now = evidence_pick.read().clone();
+    let review_reason_now = review_reason_pick.read().clone();
+    let prop_draft_now = prop_draft.read().clone();
+    let review_draft_now = review_draft.read().clone();
+    let got_proposal = prop_create.read();
+    let proposal_saved = match view((*got_proposal).as_ref()) {
+        View::Ready(Some(receipt)) => prop_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let proposal_error = match view((*got_proposal).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let proposal_saving = prop_draft_now.is_some() && (*got_proposal).is_none();
+    let got_review = prop_review.read();
+    let review_saved = match view((*got_review).as_ref()) {
+        View::Ready(Some(receipt)) => review_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == draft.proposal_id)
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let review_error = match view((*got_review).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let review_saving = review_draft_now.is_some() && (*got_review).is_none();
+    let review_action_now = detail_now
+        .as_ref()
+        .is_some_and(can_review_proposal)
+        .then(|| review_pick.read().clone().unwrap_or(ProposalAction::Accept));
+    let retry_proposal = Callback::new(move |_: ()| {
+        let mut r = prop_create;
+        r.restart();
+    });
+    let retry_review = Callback::new(move |_: ()| {
+        let mut r = prop_review;
+        r.restart();
+    });
+    let refresh_proposal = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
+    });
+    let refresh_review = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
+    });
+    let submit_proposal = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let Some(detail) = &detail_for_submit else {
+                return;
+            };
+            if !can_submit_proposal(detail) {
+                return;
+            }
+            let Some(score_bps) = score_of(&score_pick.read()) else {
+                return;
+            };
+            let evidence = evidence_pick.read().trim().to_owned();
+            if !proposal_ok(&score_pick.read(), &evidence) {
+                return;
+            }
+            let Some(key) = proposal_create_key() else {
+                return;
+            };
+            prop_draft.set(Some(ProposalCreateDraft {
+                application_id: detail.application.id.clone(),
+                application_version: detail.version.unwrap_or(0),
+                recommendation: recommendation_now,
+                score_bps,
+                evidence,
+                key,
+            }));
+        })
+    };
+    let submit_review = {
+        let detail_for_submit = detail_now.clone();
+        Callback::new(move |_: ()| {
+            let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
+                return;
+            };
+            if !can_review_proposal(detail) {
+                return;
+            }
+            let reason = review_reason_pick.read().trim().to_owned();
+            if !review_ok(&reason) {
+                return;
+            }
+            let Some(proposal) = &detail.proposal else {
+                return;
+            };
+            let Some(key) = proposal_review_key() else {
+                return;
+            };
+            review_draft.set(Some(ProposalReviewDraft {
+                proposal_id: proposal.id.clone(),
+                action: act,
+                expected_version: proposal.version,
+                reason,
+                key,
+            }));
+        })
+    };
+    let proposal_handlers = ProposalHandlers {
+        recommendation: Callback::new(move |value: Recommendation| recommendation_pick.set(value)),
+        score: Callback::new(move |value: String| score_pick.set(value)),
+        evidence: Callback::new(move |value: String| evidence_pick.set(value)),
+        submit: submit_proposal,
+        retry: retry_proposal,
+        refresh: refresh_proposal,
+    };
+    let review_handlers = ReviewHandlers {
+        pick: Callback::new(move |act: ProposalAction| review_pick.set(Some(act))),
+        reason: Callback::new(move |value: String| review_reason_pick.set(value)),
+        submit: submit_review,
+        retry: retry_review,
+        refresh: refresh_review,
+    };
     let retry_change = Callback::new(move |_: ()| {
         let mut r = change;
         r.restart();
@@ -1092,6 +1881,13 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        prop_draft.set(None);
+        review_draft.set(None);
+        recommendation_pick.set(Recommendation::Hire);
+        score_pick.set(String::new());
+        evidence_pick.set(String::new());
+        review_pick.set(None);
+        review_reason_pick.set(String::new());
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
@@ -1135,6 +1931,8 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     View::Ready(Some(detail)) => rsx! {
                         {application_detail_full(detail)}
                         {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                        {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
+                        {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                     },
                     View::Ready(None) => not_found("Application not found"),
                 }
@@ -1146,10 +1944,14 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
 #[cfg(test)]
 mod tests {
     use super::{
-        change_key, change_ok, filter_applications, legal_actions, next_step, pipeline_jobs,
-        stage_counts, stage_label,
+        can_review_proposal, can_submit_proposal, change_key, change_ok, filter_applications,
+        legal_actions, next_step, pipeline_jobs, proposal_ok, recommendation_label,
+        recommendation_of, review_ok, score_label, score_of, stage_counts, stage_label,
     };
-    use crate::port::{Application, ApplicationAction, ApplicationPage, Owner};
+    use crate::port::{
+        Application, ApplicationAction, ApplicationDetail, ApplicationPage, Owner, Proposal,
+        Recommendation,
+    };
 
     fn app(id: &str, title: &str, candidate: &str, state: &str) -> Application {
         Application {
@@ -1263,6 +2065,120 @@ mod tests {
             &owners
         ));
         assert_eq!(change_key("app1", 3, 2), "rec:app1:3:2");
+    }
+
+    fn detail(
+        state: &str,
+        proposal: Option<Proposal>,
+        can_review: Option<bool>,
+        actor: Option<&str>,
+        owner: Option<&str>,
+    ) -> ApplicationDetail {
+        ApplicationDetail {
+            application: app("a1", "Engineer", "Jane Doe", state),
+            requisition_id: None,
+            candidate_email: None,
+            retention_until: None,
+            owner_eligible: Some(true),
+            version: Some(4),
+            can_write: Some(true),
+            proposal_status: proposal.as_ref().map(|row| row.status.clone()),
+            owners: Vec::new(),
+            proposal,
+            can_review,
+            actor_id: actor.map(str::to_owned),
+            owner_id: owner.map(str::to_owned),
+        }
+    }
+
+    fn proposal(status: &str, submitted_by: &str) -> Proposal {
+        Proposal {
+            id: "talent-proposal-1".to_owned(),
+            recommendation: "hire".to_owned(),
+            score_bps: 8750,
+            evidence: "Strong interview evidence".to_owned(),
+            status: status.to_owned(),
+            submitted_by: Some(submitted_by.to_owned()),
+            application_id: Some("a1".to_owned()),
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn proposal_gates_fail_closed_without_proven_facts() {
+        let open = detail(
+            "interview",
+            None,
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        assert!(can_submit_proposal(&open));
+        assert!(!can_review_proposal(&open));
+        let not_owner = detail(
+            "interview",
+            None,
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        assert!(!can_submit_proposal(&not_owner));
+        let unknown_actor = detail("interview", None, Some(true), None, Some("user-1"));
+        assert!(!can_submit_proposal(&unknown_actor));
+        let applied = detail("applied", None, Some(true), Some("user-1"), Some("user-1"));
+        assert!(!can_submit_proposal(&applied));
+        let submitted = detail(
+            "interview",
+            Some(proposal("submitted", "user-1")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        assert!(!can_submit_proposal(&submitted));
+        assert!(can_review_proposal(&submitted));
+        let own = detail(
+            "interview",
+            Some(proposal("submitted", "user-2")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        assert!(!can_review_proposal(&own));
+        let no_review_right = detail(
+            "interview",
+            Some(proposal("submitted", "user-1")),
+            Some(false),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        assert!(!can_review_proposal(&no_review_right));
+        let accepted = detail(
+            "interview",
+            Some(proposal("accepted", "user-1")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        assert!(!can_review_proposal(&accepted));
+    }
+
+    #[test]
+    fn proposal_inputs_follow_owner_bounds() {
+        assert_eq!(score_of("8750"), Some(8750));
+        assert_eq!(score_of(" 0 "), Some(0));
+        assert_eq!(score_of("10001"), None);
+        assert_eq!(score_of("-1"), None);
+        assert_eq!(score_of("87.5"), None);
+        assert_eq!(score_label(8750), "87.50%");
+        assert_eq!(score_label(5), "0.05%");
+        assert!(proposal_ok("8750", "Strong interview evidence"));
+        assert!(!proposal_ok("8750", "no"));
+        assert!(!proposal_ok("10001", "Strong interview evidence"));
+        assert!(review_ok("Panel agrees"));
+        assert!(!review_ok("no"));
+        assert_eq!(recommendation_of("hold"), Some(Recommendation::Hold));
+        assert_eq!(recommendation_of("maybe"), None);
+        assert_eq!(recommendation_label("reject"), "Reject");
     }
 
     #[test]

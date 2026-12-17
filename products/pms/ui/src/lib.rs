@@ -3,6 +3,7 @@ pub mod screens;
 
 pub use port::{
     HttpPmsPort, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
-    StayFilter, StayPage, nights_between, page_no, parse_day, prev_cursor, valid_range,
+    StayAction, StayFilter, StayIntent, StayPage, build_stay_command, can_cancel, can_check_in,
+    can_checkout, nights_between, page_no, parse_day, parse_minor, prev_cursor, valid_range,
 };
 pub use screens::{PmsHome, RoomList, RoomRecord, StayList, StayRecord};

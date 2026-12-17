@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Asset, AssetDetailView, AssetPage, AssetsError, AssetsPort, PlaceRequest, Work, WorkPage,
+    Asset, AssetDetailView, AssetPage, AssetsError, AssetsPort, PlaceRequest, RetireRequest,
+    Work, WorkPage,
 };
 
 const CSS: &str = include_str!("assets.css");
@@ -244,6 +245,88 @@ pub fn place_key(
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("assets-place-{hash:016x}")
+}
+
+pub fn retire_renewable(view: &AssetDetailView) -> bool {
+    view.asset.state == "retirement_pending"
+        && !view.actor_id.trim().is_empty()
+        && view.retire_requester == view.actor_id
+}
+
+pub fn retire_blocker(view: &AssetDetailView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to request retirement in this workspace.".to_owned(),
+        );
+    }
+    if view.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if matches!(view.asset.state.as_str(), "registered" | "in_service") {
+        return None;
+    }
+    if view.asset.state == "retirement_pending" {
+        if retire_renewable(view) {
+            return None;
+        }
+        return Some(
+            "Only the original retirement requester can review and renew this pending request."
+                .to_owned(),
+        );
+    }
+    Some(format!(
+        "Retirement cannot be requested for this asset. This asset is {}.",
+        view.asset.state
+    ))
+}
+
+pub fn approve_blocker(view: &AssetDetailView) -> Option<String> {
+    if !view.can_create {
+        return Some(
+            "You don't have permission to approve retirement in this workspace.".to_owned(),
+        );
+    }
+    if !view.can_review {
+        return Some(
+            "You don't have permission to review retirements in this workspace.".to_owned(),
+        );
+    }
+    if view.version < 1 {
+        return Some(
+            "This record has no current version to act against. Refresh and try again."
+                .to_owned(),
+        );
+    }
+    if view.asset.state != "retirement_pending" {
+        return Some("Retirement is not awaiting review for this asset.".to_owned());
+    }
+    if !view.actor_id.trim().is_empty()
+        && !view.retire_requester.trim().is_empty()
+        && view.retire_requester == view.actor_id
+    {
+        return Some("A different reviewer must approve this retirement.".to_owned());
+    }
+    None
+}
+
+pub fn retire_input_error(reason: &str) -> Option<&'static str> {
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        Some("Enter a reason between 3 and 2000 characters.")
+    } else {
+        None
+    }
+}
+
+pub fn retire_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("assets-retire-{nonce}"))
+    } else {
+        None
+    }
 }
 
 pub fn custody_row(asset: &Asset) -> Row {
@@ -585,6 +668,211 @@ fn AssignCustody(
     }
 }
 
+#[component]
+fn RetireCustodyPanel(
+    port: AssignPort,
+    view: AssetDetailView,
+    approve: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    RetireCustody(port.0, view, approve, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn RetireCustody(
+    port: Arc<dyn AssetsPort>,
+    view: AssetDetailView,
+    approve: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<RetireRequest>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_id = view.asset.id.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    if approve {
+                        p.approve_retirement(&submit_id, &request).await.map(Some)
+                    } else {
+                        p.request_retirement(&submit_id, &request).await.map(Some)
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let pending = view.asset.state == "retirement_pending";
+    let title = if approve {
+        "Approve retirement"
+    } else if pending {
+        "Review updated retirement request"
+    } else {
+        "Request retirement"
+    };
+    let intro = if approve {
+        "Approving retirement retires this asset and clears its placement and custodian. For assets with cost, Finance disposal must already be posted. Your permission is checked again when it is recorded."
+    } else if pending {
+        "Review the current asset before renewing. Enter the current reason and evidence. A different authorized reviewer must approve the renewed request."
+    } else {
+        "Requesting retirement starts review of this asset. The custodian stays named until a reviewer approves. Your permission is checked again when it is recorded."
+    };
+    let view_for_submit = view.clone();
+    let reason_id = if approve {
+        "ast-approve-reason"
+    } else {
+        "ast-retire-reason"
+    };
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let reload_done = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        reason.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let blocker = if approve {
+        approve_blocker(&view)
+    } else {
+        retire_blocker(&view)
+    };
+    if let Some(blocker) = &blocker {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "{title}",
+                h3 { class: "ast-h3", "{title}" }
+                p { class: "ast-muted", role: "status", "{blocker}" }
+            }
+        };
+    }
+    rsx! {
+        div { class: "ast-assign", aria_label: "{title}",
+            h3 { class: "ast-h3", "{title}" }
+            if let Some(done) = &receipt {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", if approve { "Retirement approved" } else { "Retirement requested" } }
+                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}). Reload to review the updated record." }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else {
+                p { class: "ast-muted", "{intro}" }
+                if let Some(error) = &submit_error {
+                    div { class: "ast-load-error",
+                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        div { class: "ast-form-actions",
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_same.call(()),
+                                "Try again"
+                            }
+                            button {
+                                class: "ast-btn ast-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh.call(()),
+                                "Refresh record"
+                            }
+                        }
+                    }
+                }
+                label { class: "ast-form-label", r#for: "{reason_id}",
+                    "Reason and evidence"
+                    textarea {
+                        id: "{reason_id}",
+                        class: "ast-input",
+                        rows: 3,
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "ast-error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ast-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let reason_text = reason.read().clone();
+                        let trimmed = reason_text.trim().to_owned();
+                        match retire_input_error(&reason_text) {
+                            Some(message) => validation.set(Some(message.to_owned())),
+                            None => {
+                                if let Some(held) = intent.read().clone() {
+                                    if held.reason.trim() != trimmed
+                                        || held.expected_version != view_for_submit.version
+                                    {
+                                        validation.set(Some(
+                                            "Retry the submitted retirement change first, or refresh the record to start again.".to_owned(),
+                                        ));
+                                    } else {
+                                        validation.set(None);
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                } else {
+                                    match retire_key() {
+                                        Some(key) => {
+                                            validation.set(None);
+                                            intent.set(Some(RetireRequest {
+                                                expected_version: view_for_submit.version,
+                                                reason: trimmed,
+                                                idempotency_key: key,
+                                            }));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        None => validation.set(Some(
+                                            "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
+                                        )),
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    if submitting {
+                        "Recording…"
+                    } else if approve {
+                        "Approve retirement"
+                    } else if pending {
+                        "Send updated request"
+                    } else {
+                        "Send retirement request"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn work_detail(work: &Work) -> Element {
     let asset_label = join_bits(&[&work.asset_code, &work.asset_name]);
     rsx! {
@@ -888,6 +1176,22 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 view: detail.clone(),
                                 on_saved: refresh_record,
                             }
+                            RetireCustodyPanel {
+                                key: "retire-request-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                approve: false,
+                                on_saved: refresh_record,
+                            }
+                            if detail.asset.state == "retirement_pending" {
+                                RetireCustodyPanel {
+                                    key: "retire-approve-{detail.asset.id}",
+                                    port: AssignPort(assign_port.clone()),
+                                    view: detail.clone(),
+                                    approve: true,
+                                    on_saved: refresh_record,
+                                }
+                            }
                         },
                         View::Ready(None) => not_found("Asset not found"),
                     }
@@ -936,6 +1240,22 @@ pub fn AssetRecord(
                             port: AssignPort(assign_port.clone()),
                             view: detail.clone(),
                             on_saved: refresh_record,
+                        }
+                        RetireCustodyPanel {
+                            key: "retire-request-{detail.asset.id}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            approve: false,
+                            on_saved: refresh_record,
+                        }
+                        if detail.asset.state == "retirement_pending" {
+                            RetireCustodyPanel {
+                                key: "retire-approve-{detail.asset.id}",
+                                port: AssignPort(assign_port.clone()),
+                                view: detail.clone(),
+                                approve: true,
+                                on_saved: refresh_record,
+                            }
                         }
                     },
                     View::Ready(None) => not_found("Asset not found"),

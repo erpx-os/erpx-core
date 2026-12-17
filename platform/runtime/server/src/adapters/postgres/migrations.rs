@@ -5,6 +5,7 @@ use super::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Connection};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub(crate) const MIGRATION_LOCK_KEY: i64 = 714928001;
@@ -76,6 +77,14 @@ pub struct MigrationStatus {
 pub struct MigrationRun {
     pub applied: usize,
     pub skipped: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationPreflight {
+    pub track: MigrationTrack,
+    pub applied: usize,
+    pub pending: Vec<String>,
+    pub receipts: usize,
 }
 pub async fn load_migrations(
     root: impl AsRef<Path>,
@@ -242,6 +251,182 @@ pub async fn inspect_migrations(
     Ok(status_from_receipts(track, files, &receipts))
 }
 
+fn inventory_len(files: &[MigrationFile]) -> Result<usize, PersistenceError> {
+    if files.is_empty() || files.len() > 2048 {
+        return Err(PersistenceError::new("MIGRATION_INVENTORY_INVALID"));
+    }
+    Ok(files.len())
+}
+fn ordered_files(files: &[MigrationFile]) -> Result<Vec<&MigrationFile>, PersistenceError> {
+    inventory_len(files)?;
+    let mut ordered: Vec<&MigrationFile> = files.iter().collect();
+    ordered.sort_by(|a, b| a.name.cmp(&b.name));
+    if ordered.windows(2).any(|pair| pair[0].name == pair[1].name) {
+        return Err(PersistenceError::new("MIGRATION_INVENTORY_INVALID"));
+    }
+    Ok(ordered)
+}
+fn preflight_core(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    receipts: &[(String, String)],
+    exact_checksums: bool,
+    require_all: bool,
+) -> Result<MigrationPreflight, PersistenceError> {
+    let ordered = ordered_files(files)?;
+    let mut by_name: BTreeMap<String, &MigrationFile> = BTreeMap::new();
+    for file in &ordered {
+        by_name.insert(file.name.clone(), file);
+    }
+    let mut receipt_map: BTreeMap<String, String> = BTreeMap::new();
+    for (name, checksum) in receipts {
+        if receipt_map.insert(name.clone(), checksum.clone()).is_some() {
+            return Err(PersistenceError::new("DUPLICATE_MIGRATION_RECEIPT")
+                .with_context(format!("{}:{name}", track.as_str())));
+        }
+    }
+    for (name, checksum) in &receipt_map {
+        let Some(file) = by_name.get(name).copied() else {
+            return Err(PersistenceError::new("MIGRATION_UNKNOWN_FUTURE")
+                .with_context(format!("{}:{name}", track.as_str())));
+        };
+        if checksum != &file.checksum
+            && (exact_checksums || !allowed_predecessor(track, file, checksum))
+        {
+            return Err(PersistenceError::new("MIGRATION_CHANGED")
+                .with_context(format!("{}:{name}", track.as_str())));
+        }
+    }
+    let mut applied = 0usize;
+    let mut pending: Vec<String> = Vec::new();
+    let mut gap = false;
+    for file in &ordered {
+        if receipt_map.contains_key(&file.name) {
+            if gap {
+                return Err(PersistenceError::new("MIGRATION_GAP")
+                    .with_context(format!("{}:{}", track.as_str(), file.name)));
+            }
+            applied += 1;
+        } else {
+            gap = true;
+            pending.push(file.name.clone());
+        }
+    }
+    if require_all && !pending.is_empty() {
+        return Err(PersistenceError::new("MIGRATION_RESTORE_INCOMPLETE")
+            .with_context(format!("{}:{}", track.as_str(), pending[0])));
+    }
+    Ok(MigrationPreflight {
+        track,
+        applied,
+        pending,
+        receipts: receipt_map.len(),
+    })
+}
+pub fn preflight_from_receipts(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    receipts: &[(String, String)],
+) -> Result<MigrationPreflight, PersistenceError> {
+    preflight_core(track, files, receipts, false, false)
+}
+pub fn validate_restore_from_receipts(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    receipts: &[(String, String)],
+) -> Result<MigrationPreflight, PersistenceError> {
+    preflight_core(track, files, receipts, true, true)
+}
+fn predecessor_ordered<'a>(
+    track: MigrationTrack,
+    current: &[MigrationFile],
+    previous: &'a [MigrationFile],
+) -> Result<Vec<&'a MigrationFile>, PersistenceError> {
+    let ordered_current = ordered_files(current)?;
+    let ordered_previous = ordered_files(previous)?;
+    if ordered_previous.len() >= ordered_current.len() {
+        return Err(PersistenceError::new("MIGRATION_NOT_PREDECESSOR"));
+    }
+    for (prev, curr) in ordered_previous.iter().zip(ordered_current.iter()) {
+        if prev.name != curr.name
+            || (prev.checksum != curr.checksum
+                && !allowed_predecessor(track, curr, &prev.checksum))
+        {
+            return Err(PersistenceError::new("MIGRATION_NOT_PREDECESSOR")
+                .with_context(format!("{}:{}", track.as_str(), prev.name)));
+        }
+    }
+    Ok(ordered_previous)
+}
+pub fn validate_n_minus_1_from_receipts(
+    track: MigrationTrack,
+    current_files: &[MigrationFile],
+    previous_files: &[MigrationFile],
+    receipts: &[(String, String)],
+) -> Result<MigrationPreflight, PersistenceError> {
+    predecessor_ordered(track, current_files, previous_files)?;
+    preflight_core(track, previous_files, receipts, false, false)
+}
+async fn fetch_receipts(
+    pool: &DatabasePool,
+    limit: usize,
+) -> Result<Vec<(String, String)>, PersistenceError> {
+    let limit = i64::try_from(limit)
+        .map_err(|_| PersistenceError::new("MIGRATION_INVENTORY_INVALID"))?;
+    match sqlx::query_as::<sqlx::Postgres, (String, String)>(
+        "SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool.raw())
+    .await
+    {
+        Ok(receipts) => Ok(receipts),
+        Err(error) => {
+            let error = PersistenceError::from(error);
+            if !matches!(error.sql_state(), Some("42P01" | "42883")) {
+                return Err(error);
+            }
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('public.erpx_migrations') IS NOT NULL",
+            )
+            .fetch_one(pool.raw())
+            .await?
+            {
+                return Err(PersistenceError::new("MIGRATION_RECEIPTS_UNAVAILABLE"));
+            }
+            Ok(Vec::new())
+        }
+    }
+}
+pub async fn preflight_migrations(
+    pool: &DatabasePool,
+    track: MigrationTrack,
+    files: &[MigrationFile],
+) -> Result<MigrationPreflight, PersistenceError> {
+    let count = inventory_len(files)?;
+    let receipts = fetch_receipts(pool, count + 1).await?;
+    preflight_from_receipts(track, files, &receipts)
+}
+pub async fn validate_restore_migrations(
+    pool: &DatabasePool,
+    track: MigrationTrack,
+    files: &[MigrationFile],
+) -> Result<MigrationPreflight, PersistenceError> {
+    let count = inventory_len(files)?;
+    let receipts = fetch_receipts(pool, count + 1).await?;
+    validate_restore_from_receipts(track, files, &receipts)
+}
+pub async fn validate_n_minus_1_migrations(
+    pool: &DatabasePool,
+    track: MigrationTrack,
+    current_files: &[MigrationFile],
+    previous_files: &[MigrationFile],
+) -> Result<MigrationPreflight, PersistenceError> {
+    let previous = predecessor_ordered(track, current_files, previous_files)?;
+    let receipts = fetch_receipts(pool, previous.len() + 1).await?;
+    validate_n_minus_1_from_receipts(track, current_files, previous_files, &receipts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +508,167 @@ mod tests {
         assert_eq!(empty.applied, 0);
         assert_eq!(empty.pending, vec!["0001_baseline.sql".to_owned()]);
         assert_eq!(empty.latest_applied, None);
+    }
+
+    #[test]
+    fn preflight_accepts_exact_prefix() {
+        let files = [
+            file("0001_baseline.sql"),
+            file("0002_next.sql"),
+            file("0003_tail.sql"),
+        ];
+        let receipts = vec![receipt(&files[0]), receipt(&files[1])];
+        let preflight =
+            preflight_from_receipts(MigrationTrack::Control, &files, &receipts).unwrap();
+        assert_eq!(preflight.applied, 2);
+        assert_eq!(preflight.receipts, 2);
+        assert_eq!(preflight.pending, vec!["0003_tail.sql".to_owned()]);
+        let fresh =
+            preflight_from_receipts(MigrationTrack::Control, &files, &[]).unwrap();
+        assert_eq!(fresh.applied, 0);
+        assert_eq!(fresh.pending.len(), 3);
+    }
+
+    #[test]
+    fn preflight_rejects_unknown_future_receipt() {
+        let files = [file("0001_baseline.sql")];
+        let receipts = vec![
+            receipt(&files[0]),
+            ("9999_future.sql".to_owned(), "1".repeat(64)),
+        ];
+        let err = preflight_from_receipts(MigrationTrack::Control, &files, &receipts)
+            .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_UNKNOWN_FUTURE");
+    }
+
+    #[test]
+    fn preflight_rejects_altered_checksum_and_gap() {
+        let files = [
+            file("0001_baseline.sql"),
+            file("0002_next.sql"),
+            file("0003_tail.sql"),
+        ];
+        let altered = vec![(
+            "0001_baseline.sql".to_owned(),
+            "0".repeat(64),
+        )];
+        let err = preflight_from_receipts(MigrationTrack::Control, &files, &altered)
+            .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_CHANGED");
+        let gapped = vec![receipt(&files[2])];
+        let err = preflight_from_receipts(MigrationTrack::Control, &files, &gapped)
+            .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_GAP");
+        let duplicated = vec![receipt(&files[0]), receipt(&files[0])];
+        let err = preflight_from_receipts(MigrationTrack::Control, &files, &duplicated)
+            .unwrap_err();
+        assert_eq!(err.code, "DUPLICATE_MIGRATION_RECEIPT");
+        let dup_files = [file("0001_baseline.sql"), file("0001_baseline.sql")];
+        let err = preflight_from_receipts(MigrationTrack::Control, &dup_files, &[])
+            .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_INVENTORY_INVALID");
+    }
+
+    #[test]
+    fn preflight_accepts_allowed_predecessor_but_restore_rejects_it() {
+        let predecessor = MigrationFile {
+            name: "0041_leave_self_service.sql".to_owned(),
+            sql: String::new(),
+            checksum: "0b964e468801e0d410cbcce5e1b8f5d3c4cc85d095d51ec38feaa0d6844e007e"
+                .to_owned(),
+        };
+        let receipts = vec![(
+            "0041_leave_self_service.sql".to_owned(),
+            "fb926c55f087b296c11f0f3356a32c2473bd3c56ea13834f25f186564da9038a".to_owned(),
+        )];
+        let files = [predecessor.clone()];
+        let preflight =
+            preflight_from_receipts(MigrationTrack::HoldingWrite, &files, &receipts)
+                .unwrap();
+        assert_eq!(preflight.applied, 1);
+        let err = validate_restore_from_receipts(
+            MigrationTrack::HoldingWrite,
+            &files,
+            &receipts,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_CHANGED");
+    }
+
+    #[test]
+    fn restore_requires_exact_complete_inventory() {
+        let files = [file("0001_baseline.sql"), file("0002_next.sql")];
+        let complete: Vec<(String, String)> = files.iter().map(receipt).collect();
+        let validated = validate_restore_from_receipts(
+            MigrationTrack::ControlRead,
+            &files,
+            &complete,
+        )
+        .unwrap();
+        assert_eq!(validated.applied, 2);
+        assert!(validated.pending.is_empty());
+        let partial = vec![receipt(&files[0])];
+        let err = validate_restore_from_receipts(
+            MigrationTrack::ControlRead,
+            &files,
+            &partial,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_RESTORE_INCOMPLETE");
+        let mut future = complete.clone();
+        future.push(("0003_future.sql".to_owned(), "2".repeat(64)));
+        let err = validate_restore_from_receipts(
+            MigrationTrack::ControlRead,
+            &files,
+            &future,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_UNKNOWN_FUTURE");
+    }
+
+    #[test]
+    fn n_minus_1_requires_strict_prefix_and_previous_receipts_only() {
+        let current = [
+            file("0001_baseline.sql"),
+            file("0002_next.sql"),
+            file("0003_tail.sql"),
+        ];
+        let previous = [current[0].clone(), current[1].clone()];
+        let receipts = vec![receipt(&current[0]), receipt(&current[1])];
+        let preflight = validate_n_minus_1_from_receipts(
+            MigrationTrack::Control,
+            &current,
+            &previous,
+            &receipts,
+        )
+        .unwrap();
+        assert_eq!(preflight.applied, 2);
+        assert!(preflight.pending.is_empty());
+        let beyond = vec![receipt(&current[0]), receipt(&current[2])];
+        let err = validate_n_minus_1_from_receipts(
+            MigrationTrack::Control,
+            &current,
+            &previous,
+            &beyond,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_UNKNOWN_FUTURE");
+        let err = validate_n_minus_1_from_receipts(
+            MigrationTrack::Control,
+            &current,
+            &current,
+            &receipts,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_NOT_PREDECESSOR");
+        let diverged = [current[0].clone(), file("0002_other.sql")];
+        let err = validate_n_minus_1_from_receipts(
+            MigrationTrack::Control,
+            &current,
+            &diverged,
+            &receipts,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MIGRATION_NOT_PREDECESSOR");
     }
 }

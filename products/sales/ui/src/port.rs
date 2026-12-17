@@ -79,6 +79,27 @@ pub struct Receipt {
     pub sales_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReserveAction {
+    Reserve,
+    Release,
+}
+
+impl ReserveAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReserveAction::Reserve => "reserve",
+            ReserveAction::Release => "release",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
@@ -134,6 +155,23 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "order status workflow is not available from this source".into(),
+            ))
+        })
+    }
+    fn change_reservation<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: ReserveAction,
+        _expected_version: i64,
+        _line_id: &'a str,
+        _quantity_milli: i64,
+        _expires_at: Option<i64>,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ReserveReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "stock reservation is not available from this source".into(),
             ))
         })
     }
@@ -525,6 +563,55 @@ fn receipt_of(data: &Value, id: &str) -> Result<Receipt, SalesError> {
     })
 }
 
+fn key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+}
+
+fn qty_milli_text(milli: i64) -> String {
+    let whole = milli / 1000;
+    let frac = milli % 1000;
+    if frac == 0 {
+        format!("{whole}")
+    } else {
+        let text = format!("{frac:03}").trim_end_matches('0').to_owned();
+        format!("{whole}.{text}")
+    }
+}
+
+fn reserve_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<ReserveReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed reservation receipt".into());
+    let row = data.as_object().ok_or_else(bad)?;
+    if row.len() != 2 {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if rid != id || rid.len() > 200 {
+        return Err(SalesError::Unavailable(
+            "reservation receipt id mismatch".into(),
+        ));
+    }
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let want = expected_version
+        .checked_add(1)
+        .ok_or_else(bad)?;
+    if version != want {
+        return Err(SalesError::Unavailable(
+            "reservation receipt version mismatch".into(),
+        ));
+    }
+    Ok(ReserveReceipt {
+        id: rid,
+        version,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, SalesError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| SalesError::Unavailable(error.to_string()))?;
@@ -630,12 +717,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if expected_version < 1 {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
-            if key.len() < 8
-                || key.len() > 180
-                || !key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
-            {
+            if !key_ok(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let reason = reason.map(str::trim).filter(|value| !value.is_empty());
@@ -665,6 +747,79 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             receipt_of(&data_of(&reply.body)?, id)
+        })
+    }
+
+    fn change_reservation<'a>(
+        &'a self,
+        id: &'a str,
+        action: ReserveAction,
+        expected_version: i64,
+        line_id: &'a str,
+        quantity_milli: i64,
+        expires_at: Option<i64>,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReserveReceipt> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(SalesError::Invalid("expected version is required".into()));
+            }
+            if line_id.is_empty() {
+                return Err(SalesError::Invalid("order line is required".into()));
+            }
+            if quantity_milli <= 0 {
+                return Err(SalesError::Invalid("quantity is required".into()));
+            }
+            if !key_ok(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=500).contains(&reason.len()) {
+                return Err(SalesError::Invalid(
+                    "Add a reservation reason of 3 to 500 characters.".into(),
+                ));
+            }
+            let expiry = match action {
+                ReserveAction::Reserve => {
+                    let value = expires_at.filter(|held| *held >= 1).ok_or_else(|| {
+                        SalesError::Invalid("reservation expiry is required".into())
+                    })?;
+                    Some(value)
+                }
+                ReserveAction::Release => None,
+            };
+            let quantity = qty_milli_text(quantity_milli);
+            let body = match expiry {
+                Some(value) => serde_json::json!({
+                    "expectedVersion": expected_version,
+                    "action": action.as_str(),
+                    "lineId": line_id,
+                    "quantity": quantity,
+                    "expiresAt": value,
+                    "reason": reason,
+                }),
+                None => serde_json::json!({
+                    "expectedVersion": expected_version,
+                    "action": action.as_str(),
+                    "lineId": line_id,
+                    "quantity": quantity,
+                    "reason": reason,
+                }),
+            };
+            let suffix = format!("/commerce/orders/{}/reservations", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            reserve_receipt_of(&data_of(&reply.body)?, id, expected_version)
         })
     }
 }

@@ -3,9 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CreateIncident, CreateTicket, Incident, IncidentChangeInput, IncidentDetail, IncidentPage,
-    IncidentTicketSource, IncidentWorkspace, OrderSource, SupportError, SupportPort, Ticket,
-    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
+    CreateIncident, CreateSession, CreateTicket, Incident, IncidentChangeInput, IncidentDetail,
+    IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource, SessionChangeInput,
+    SessionDetail, SessionTicketSource, SessionWorkspace, SupportError, SupportPort,
+    SupportSession, Ticket, TicketChangeInput, TicketDetail, TicketPage, TicketResult,
+    TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -176,16 +178,14 @@ pub fn same_ticket_change(a: &TicketChangeInput, b: &TicketChangeInput) -> bool 
             TicketChangeInput::Confirm {
                 reason: x,
                 note_id: x_note,
-                note_version: x_ver,
                 ..
             },
             TicketChangeInput::Confirm {
                 reason: y,
                 note_id: y_note,
-                note_version: y_ver,
                 ..
             },
-        ) => x == y && x_note == y_note && x_ver == y_ver,
+        ) => x == y && x_note == y_note,
         (
             TicketChangeInput::EditReport {
                 title: x_title,
@@ -286,6 +286,55 @@ pub fn same_incident_change(a: &IncidentChangeInput, b: &IncidentChangeInput) ->
     }
 }
 
+pub fn same_session_create(a: &CreateSession, b: &CreateSession) -> bool {
+    a.ticket_id == b.ticket_id
+        && a.requested_for == b.requested_for
+        && a.expires_at == b.expires_at
+        && a.reason == b.reason
+}
+
+pub fn same_session_change(a: &SessionChangeInput, b: &SessionChangeInput) -> bool {
+    match (a, b) {
+        (
+            SessionChangeInput::Approve { reason: x, .. },
+            SessionChangeInput::Approve { reason: y, .. },
+        )
+        | (
+            SessionChangeInput::Reject { reason: x, .. },
+            SessionChangeInput::Reject { reason: y, .. },
+        )
+        | (
+            SessionChangeInput::Revoke { reason: x, .. },
+            SessionChangeInput::Revoke { reason: y, .. },
+        ) => x == y,
+        (
+            SessionChangeInput::IssueCapability {
+                reason: x,
+                code: x_code,
+                ..
+            },
+            SessionChangeInput::IssueCapability {
+                reason: y,
+                code: y_code,
+                ..
+            },
+        ) => x == y && x_code == y_code,
+        (
+            SessionChangeInput::RevokeCapability {
+                reason: x,
+                capability_id: x_cap,
+                ..
+            },
+            SessionChangeInput::RevokeCapability {
+                reason: y,
+                capability_id: y_cap,
+                ..
+            },
+        ) => x == y && x_cap == y_cap,
+        _ => false,
+    }
+}
+
 pub fn ticket_row(ticket: &Ticket) -> Row {
     let owner = if ticket.owner_name.trim().is_empty() {
         ticket.owner_id.clone()
@@ -306,6 +355,25 @@ pub fn incident_row(incident: &Incident) -> Row {
         title: incident.title.clone(),
         sub: join_bits(&[&incident.severity, &incident.status]),
         tag: incident.due_date.clone(),
+    }
+}
+
+pub fn session_row(session: &SupportSession) -> Row {
+    let title = if session.title.trim().is_empty() {
+        session.ticket_id.clone()
+    } else {
+        session.title.clone()
+    };
+    let who = if session.requested_for_name.trim().is_empty() {
+        session.requested_for.clone()
+    } else {
+        session.requested_for_name.clone()
+    };
+    Row {
+        id: session.id.clone(),
+        title,
+        sub: join_bits(&[&session.effective_status, &who]),
+        tag: session.order_number.clone(),
     }
 }
 
@@ -982,6 +1050,295 @@ pub fn build_create_incident(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionAction {
+    pub action: String,
+    pub label: String,
+    pub target: String,
+    pub ready: bool,
+    pub blocked: String,
+}
+
+pub fn session_actions(detail: &SessionDetail) -> Vec<SessionAction> {
+    let session = &detail.session;
+    let status = session.effective_status.as_str();
+    let manage_note = "Choose a role that can manage Support sessions.";
+    let review_note = "Another Support manager must review this temporary session.";
+    let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| SessionAction {
+        action: action.to_owned(),
+        label: label.to_owned(),
+        target: target.to_owned(),
+        ready: can,
+        blocked: if can {
+            String::new()
+        } else {
+            blocked.to_owned()
+        },
+    };
+    let mut out = Vec::new();
+    if status == "pending" {
+        out.push(act(
+            "approve",
+            "Approve temporary session",
+            "approved",
+            session.can_approve,
+            if session.can_review {
+                "Approval is not available in this workspace."
+            } else {
+                review_note
+            },
+        ));
+        out.push(act(
+            "reject",
+            "Reject temporary session",
+            "rejected",
+            session.can_review,
+            if session.can_approve {
+                "Rejection is not available in this workspace."
+            } else {
+                review_note
+            },
+        ));
+    }
+    if status == "approved" {
+        let has_active = detail
+            .capabilities
+            .iter()
+            .any(|item| item.status == "active");
+        out.push(act(
+            "issue-capability",
+            "Issue capability",
+            "approved",
+            session.can_issue_capability,
+            if session.can_manage {
+                "Issuing capability is not available in this workspace."
+            } else {
+                manage_note
+            },
+        ));
+        out.push(act(
+            "revoke",
+            "Revoke whole session",
+            "revoked",
+            session.can_manage,
+            manage_note,
+        ));
+        out.push(act(
+            "revoke-capability",
+            "Revoke capability",
+            "approved",
+            session.can_manage && has_active,
+            if session.can_manage {
+                "No active capability is available to revoke."
+            } else {
+                manage_note
+            },
+        ));
+    }
+    out
+}
+
+pub fn build_session_change(
+    detail: &SessionDetail,
+    action: &str,
+    reason: &str,
+    code: &str,
+    capability_id: &str,
+) -> Result<SessionChangeInput, String> {
+    let picked = session_actions(detail)
+        .into_iter()
+        .find(|item| item.action == action)
+        .ok_or_else(|| "Choose an available session action.".to_owned())?;
+    if !picked.ready {
+        return Err(if picked.blocked.is_empty() {
+            "This action is not available for the current session state.".to_owned()
+        } else {
+            picked.blocked.clone()
+        });
+    }
+    let reason_trimmed = reason.trim();
+    if !bounded_text(reason_trimmed, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let expected_version = detail.session.version;
+    let reason = reason_trimmed.to_owned();
+    match action {
+        "approve" => Ok(SessionChangeInput::Approve {
+            expected_version,
+            reason,
+        }),
+        "reject" => Ok(SessionChangeInput::Reject {
+            expected_version,
+            reason,
+        }),
+        "revoke" => Ok(SessionChangeInput::Revoke {
+            expected_version,
+            reason,
+        }),
+        "issue-capability" => {
+            let code_trimmed = code.trim();
+            if !matches!(
+                code_trimmed,
+                "customer_order_context" | "ticket_evidence_metadata"
+            ) {
+                return Err("Choose a capability to issue.".to_owned());
+            }
+            Ok(SessionChangeInput::IssueCapability {
+                expected_version,
+                reason,
+                code: code_trimmed.to_owned(),
+            })
+        }
+        "revoke-capability" => {
+            let capability = detail
+                .capabilities
+                .iter()
+                .find(|item| item.id == capability_id.trim() && item.status == "active")
+                .ok_or_else(|| "Choose an active capability to revoke.".to_owned())?;
+            Ok(SessionChangeInput::RevokeCapability {
+                expected_version,
+                reason,
+                capability_id: capability.id.clone(),
+                expected_capability_version: capability.version,
+            })
+        }
+        _ => Err("Choose an available session action.".to_owned()),
+    }
+}
+
+pub fn build_create_session(
+    source: &SessionTicketSource,
+    actor_id: &str,
+    expires_at: i64,
+    reason: &str,
+) -> Result<CreateSession, String> {
+    if !bounded_text(&source.id, 1, 200)
+        || !(1..=9_007_199_254_740_991).contains(&source.version)
+    {
+        return Err("Choose an active assigned case.".to_owned());
+    }
+    if !bounded_text(actor_id, 1, 200) {
+        return Err("Reload the workspace before requesting a session.".to_owned());
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expires_at) {
+        return Err("Choose an expiry within the next eight hours (UTC).".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err("Add a business reason of at least 3 characters.".to_owned());
+    }
+    Ok(CreateSession {
+        ticket_id: source.id.clone(),
+        ticket_version: source.version,
+        requested_for: actor_id.trim().to_owned(),
+        expires_at,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn expiry_ms(value: &str) -> Option<i64> {
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != 16 && bytes.len() != 19 {
+        return None;
+    }
+    let digit = |index: usize| -> Option<i64> {
+        let byte = *bytes.get(index)?;
+        byte.is_ascii_digit().then_some(i64::from(byte - b'0'))
+    };
+    let pair = |index: usize| -> Option<i64> { Some(digit(index)? * 10 + digit(index + 1)?) };
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' {
+        return None;
+    }
+    let year = digit(0)? * 1000 + digit(1)? * 100 + digit(2)? * 10 + digit(3)?;
+    let month = pair(5)?;
+    let day = pair(8)?;
+    let hour = pair(11)?;
+    let minute = pair(14)?;
+    let second = if bytes.len() == 19 {
+        if bytes[16] != b':' {
+            return None;
+        }
+        pair(17)?
+    } else {
+        0
+    };
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let ms = days
+        .checked_mul(86_400_000)?
+        .checked_add(hour.checked_mul(3_600_000)?)?
+        .checked_add(minute.checked_mul(60_000)?)?
+        .checked_add(second.checked_mul(1_000)?)?;
+    (ms >= 1).then_some(ms)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year_in: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year_in - 1 } else { year_in };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub fn expiry_label(ms: i64) -> String {
+    if ms < 0 {
+        return ms.to_string();
+    }
+    let days = ms.div_euclid(86_400_000);
+    let rest = ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3_600_000,
+        (rest % 3_600_000) / 60_000
+    )
+}
+
+fn civil_from_days(days_in: i64) -> (i64, i64, i64) {
+    let shifted = days_in + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month,
+        day,
+    )
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -1024,6 +1381,15 @@ fn fail_block(error: &SupportError, retry: Callback<()>) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+fn outcome_unknown_block() -> Element {
+    rsx! {
+        div { class: "sup-load-error", role: "alert",
+            p { class: "sup-empty-title", "Outcome unknown" }
+            p { class: "sup-muted", "This action may already have been recorded. Use Try again to resend the exact same request safely, or reload and check the record before sending changed details." }
         }
     }
 }
@@ -1281,6 +1647,9 @@ fn ticket_action_panel(
                 }
                 if let Some(message) = &validation_now {
                     p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
                 }
                 if let Some(error) = &submit_error {
                     {fail_block(error, retry_submit)}
@@ -1623,6 +1992,9 @@ fn incident_action_panel(
                 if let Some(message) = &validation_now {
                     p { class: "sup-error", role: "alert", "{message}" }
                 }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
                 if let Some(error) = &submit_error {
                     {fail_block(error, retry_submit)}
                 }
@@ -1673,6 +2045,326 @@ fn incident_action_panel(
                                             intent.set(Some(prev));
                                         }
                                         _ => intent.set(Some(change)),
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Record change"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn session_fields(session: &SupportSession) -> Element {
+    let case_title = if session.title.trim().is_empty() {
+        session.ticket_id.as_str()
+    } else {
+        session.title.as_str()
+    };
+    let who = if session.requested_for_name.trim().is_empty() {
+        session.requested_for.as_str()
+    } else {
+        session.requested_for_name.as_str()
+    };
+    let expires = expiry_label(session.expires_at);
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Case" } dd { "{case_title}" } }
+            div { class: "sup-field", dt { "Order" } dd { "{session.order_number}" } }
+            div { class: "sup-field", dt { "Customer" } dd { "{session.customer_name}" } }
+            div { class: "sup-field", dt { "Requested for" } dd { "{who}" } }
+            div { class: "sup-field", dt { "Status" } dd { "{session.effective_status}" } }
+            div { class: "sup-field", dt { "Business reason" } dd { "{session.reason}" } }
+            div { class: "sup-field", dt { "Expires" } dd { "{expires}" } }
+            div { class: "sup-field", dt { "Created by" } dd { "{session.created_by}" } }
+            div { class: "sup-field", dt { "Reviewed by" } dd { "{session.reviewed_by}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{session.version}" } }
+        }
+    }
+}
+
+fn session_extra(detail: &SessionDetail) -> Element {
+    rsx! {
+        p { class: "sup-empty-title", "Capabilities" }
+        if detail.capabilities.is_empty() {
+            p { class: "sup-muted", "No capabilities have been issued." }
+        } else {
+            div { class: "sup-rows",
+                for item in detail.capabilities.clone() {
+                    div {
+                        key: "{item.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{item.code}" }
+                            span { class: "sup-row-sub", "{join_bits(&[&item.status, &item.reason])}" }
+                        }
+                        span { class: "sup-row-tag", "v{item.version}" }
+                    }
+                }
+            }
+        }
+        p { class: "sup-empty-title", "Session history" }
+        if detail.history.is_empty() {
+            p { class: "sup-muted", "No recorded events yet." }
+        } else {
+            div { class: "sup-rows",
+                for event in detail.history.clone() {
+                    div {
+                        key: "{event.id}-v{event.version}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{event.action} · {event.status}" }
+                            span { class: "sup-row-sub", "{event.reason}" }
+                        }
+                        span { class: "sup-row-tag", "v{event.version}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SessionDetailBlock(
+    port: TicketPort,
+    detail: SessionDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    rsx! {
+        {session_fields(&detail.session)}
+        {session_extra(&detail)}
+        SessionActionPanel {
+            port: port,
+            detail: detail,
+            on_refresh: on_refresh,
+        }
+    }
+}
+
+#[component]
+fn SessionActionPanel(
+    port: TicketPort,
+    detail: SessionDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    session_action_panel(port.0, detail, on_refresh)
+}
+
+fn session_action_panel(
+    port: Arc<dyn SupportPort>,
+    detail: SessionDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut picked = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let mut code = use_signal(|| "customer_order_context".to_owned());
+    let mut capability = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SessionChangeInput>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let session_id = detail.session.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let session_id = session_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.change_session_with_key(&session_id, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let actions = session_actions(&detail);
+    let picked_now = picked.read().clone();
+    let code_now = code.read().clone();
+    let capability_now = capability.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let refresh_for_retry = on_refresh.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let detail_for_submit = detail.clone();
+    let active_options: Vec<(String, String)> = detail
+        .capabilities
+        .iter()
+        .filter(|item| item.status == "active")
+        .map(|item| {
+            (
+                item.id.clone(),
+                format!("{} · v{}", item.code, item.version),
+            )
+        })
+        .collect();
+    rsx! {
+        div { class: "sup-actions", aria_label: "Session actions",
+            p { class: "sup-empty-title", "Session actions" }
+            if actions.is_empty() {
+                p { class: "sup-muted", role: "status", "No further actions are available for this session." }
+            } else {
+                div { class: "sup-rows",
+                    for act in actions.clone() {
+                        button {
+                            key: "{act.action}",
+                            type: "button",
+                            class: if picked_now.as_ref() == Some(&act.action) {
+                                "sup-action sup-action-active"
+                            } else {
+                                "sup-action"
+                            },
+                            aria_pressed: if picked_now.as_ref() == Some(&act.action) { "true" } else { "false" },
+                            disabled: !act.ready,
+                            onclick: move |_| {
+                                picked.set(Some(act.action.clone()));
+                                validation.set(None);
+                            },
+                            span {
+                                span { class: "sup-row-title", "{act.label}" }
+                                span { class: "sup-row-sub", "Moves to {act.target}" }
+                            }
+                            if !act.ready && !act.blocked.is_empty() {
+                                span { class: "sup-action-note", "{act.blocked}" }
+                            }
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("issue-capability") {
+                    label { class: "sup-form-label", for: "sup-session-code",
+                        "Capability"
+                        select {
+                            id: "sup-session-code",
+                            class: "sup-input",
+                            value: "{code_now}",
+                            onchange: move |event| code.set(event.value()),
+                            option { value: "customer_order_context", "Customer order context" }
+                            option { value: "ticket_evidence_metadata", "Ticket evidence metadata" }
+                        }
+                    }
+                }
+                if picked_now.as_deref() == Some("revoke-capability") {
+                    label { class: "sup-form-label", for: "sup-session-capability",
+                        "Active capability"
+                        select {
+                            id: "sup-session-capability",
+                            class: "sup-input",
+                            value: "{capability_now}",
+                            onchange: move |event| capability.set(event.value()),
+                            option { value: "", "Choose active capability" }
+                            for (value, label) in active_options.clone() {
+                                option { key: "{value}", value: "{value}", "{label}" }
+                            }
+                        }
+                    }
+                }
+                label { class: "sup-form-label", for: "sup-session-reason",
+                    "Evidence and reason"
+                    input {
+                        id: "sup-session-reason",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Change recorded" }
+                        p { class: "sup-muted", "New status: {done.status} (session version {done.version})." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                picked.set(None);
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let action_now = picked.read().clone();
+                            match build_session_change(
+                                &detail_for_submit,
+                                action_now.as_deref().unwrap_or(""),
+                                &reason.read(),
+                                &code.read(),
+                                &capability.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_session_change(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("session-change", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                        }
                                     }
                                     let mut s = submit;
                                     s.restart();
@@ -1865,6 +2557,9 @@ fn incident_create_panel(
             if let Some(message) = &validation_now {
                 p { class: "sup-error", role: "alert", "{message}" }
             }
+            if held_uncertain {
+                {outcome_unknown_block()}
+            }
             if let Some(error) = &submit_error {
                 {fail_block(error, retry_submit)}
             }
@@ -1946,6 +2641,191 @@ fn incident_create_panel(
                         }
                     },
                     "Declare shared incident"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SessionRequestPanel(
+    port: TicketPort,
+    workspace: SessionWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    session_request_panel(port.0, workspace, on_created)
+}
+
+fn session_request_panel(
+    port: Arc<dyn SupportPort>,
+    workspace: SessionWorkspace,
+    on_created: Callback<TicketResult>,
+) -> Element {
+    let mut ticket_id = use_signal(String::new);
+    let mut expires = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateSession>);
+    let mut validation = use_signal(|| None::<String>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let first = port.clone();
+    let submit = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.create_session_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let ticket_now = ticket_id.read().clone();
+    let expires_now = expires.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let mut ticket_options: Vec<(String, String)> = Vec::new();
+    for source in &workspace.tickets {
+        ticket_options.push((
+            source.id.clone(),
+            format!("{} · v{}", source.title, source.version),
+        ));
+    }
+    let sources = workspace.tickets.clone();
+    let actor_id = workspace.actor_id.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+    });
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    rsx! {
+        section { class: "sup-card", aria_label: "Request temporary customer context",
+            h2 { class: "sup-h2", "Request temporary customer context" }
+            p { class: "sup-muted", "Request your own temporary access to an active assigned case. Another Support manager must approve it." }
+            label { class: "sup-form-label", for: "sup-session-ticket",
+                "Assigned case"
+                select {
+                    id: "sup-session-ticket",
+                    class: "sup-input",
+                    value: "{ticket_now}",
+                    onchange: move |event| ticket_id.set(event.value()),
+                    option { value: "", "Choose an active assigned case" }
+                    for (value, label) in ticket_options.clone() {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+            }
+            label { class: "sup-form-label", for: "sup-session-expires",
+                "Expires at (UTC, within 8 hours)"
+                input {
+                    id: "sup-session-expires",
+                    class: "sup-input",
+                    type: "datetime-local",
+                    value: "{expires_now}",
+                    oninput: move |event| expires.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-session-reason",
+                "Business reason"
+                input {
+                    id: "sup-session-reason",
+                    class: "sup-input",
+                    value: "{reason_now}",
+                    oninput: move |event| reason.set(event.value()),
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "sup-error", role: "alert", "{message}" }
+            }
+            if held_uncertain {
+                {outcome_unknown_block()}
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+            }
+            if let Some(done) = receipt_done.clone() {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Session requested" }
+                    p { class: "sup-muted", "New session {done.id} is {done.status} (version {done.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            expires.set(String::new());
+                            reason.set(String::new());
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            on_created.call(done.clone());
+                        },
+                        "Reload sessions"
+                    }
+                }
+            } else {
+                button {
+                    class: "sup-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let wanted = ticket_id.read().clone();
+                        let Some(source) = sources.iter().find(|src| src.id == wanted).cloned() else {
+                            validation.set(Some("Choose an active assigned case.".to_owned()));
+                            return;
+                        };
+                        let Some(expires_at) = expiry_ms(&expires.read()) else {
+                            validation.set(Some(
+                                "Choose an expiry within the next eight hours (UTC).".to_owned(),
+                            ));
+                            return;
+                        };
+                        match build_create_session(&source, &actor_id, expires_at, &reason.read()) {
+                            Ok(input) => {
+                                validation.set(None);
+                                let held = intent.read().clone();
+                                match held {
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && same_session_create(&input, &prev) =>
+                                    {
+                                        intent.set(Some(prev));
+                                    }
+                                    _ => {
+                                        let next = seq.read().saturating_add(1);
+                                        match mint("session", next) {
+                                            Some(fresh) => {
+                                                seq.set(next);
+                                                key.set(fresh);
+                                            }
+                                            None => {
+                                                validation.set(Some(
+                                                    ENTROPY_ERROR.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                        }
+                                        intent.set(Some(input));
+                                    }
+                                }
+                                let mut s = submit;
+                                s.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    "Request session"
                 }
             }
         }
@@ -2071,6 +2951,7 @@ fn ticket_create_panel(
         let mut r = recips;
         r.restart();
     });
+    let g_held_uncertain = matches!(&g_error, Some(SupportError::Unavailable(_)));
     let o_held_uncertain = matches!(&o_error, Some(SupportError::Unavailable(_)));
     rsx! {
         div {
@@ -2098,6 +2979,9 @@ fn ticket_create_panel(
                     }
                     if let Some(message) = &g_validation_now {
                         p { class: "sup-error", role: "alert", "{message}" }
+                    }
+                    if g_held_uncertain {
+                        {outcome_unknown_block()}
                     }
                     if let Some(error) = &g_error {
                         {fail_block(error, g_retry)}
@@ -2234,6 +3118,9 @@ fn ticket_create_panel(
                     if let Some(message) = &o_validation_now {
                         p { class: "sup-error", role: "alert", "{message}" }
                     }
+                    if o_held_uncertain {
+                        {outcome_unknown_block()}
+                    }
                     if let Some(error) = &o_error {
                         {fail_block(error, o_retry)}
                     }
@@ -2337,6 +3224,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         let p = second.clone();
         async move { p.list_incidents().await }
     });
+    let third = port.clone();
+    let sessions = use_resource(move || {
+        let p = third.clone();
+        async move { p.session_workspace().await }
+    });
     let got_tickets = tickets.read();
     let (tick_value, tick_caption) =
         tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
@@ -2345,6 +3237,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
     let got_incidents = incidents.read();
     let (inc_value, inc_caption) =
         tile(view((*got_incidents).as_ref()), |page: &IncidentPage| {
+            page.items.len()
+        });
+    let got_sessions = sessions.read();
+    let (sess_value, sess_caption) =
+        tile(view((*got_sessions).as_ref()), |page: &SessionWorkspace| {
             page.items.len()
         });
     rsx! {
@@ -2361,6 +3258,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-label", "Incidents" }
                     span { class: "sup-tile-value", "{inc_value}" }
                     span { class: "sup-tile-caption", "{inc_caption}" }
+                }
+                div { class: "sup-tile",
+                    span { class: "sup-tile-label", "Sessions" }
+                    span { class: "sup-tile-value", "{sess_value}" }
+                    span { class: "sup-tile-caption", "{sess_caption}" }
                 }
             }
         }
@@ -2710,6 +3612,176 @@ pub fn IncidentRecord(
                         }
                     },
                     View::Ready(None) => not_found("Incident not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.session_workspace().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_session_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            page.items.iter().map(session_row).collect(),
+            None,
+            Some(page.clone()),
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let created = Callback::new(move |done: TicketResult| {
+        picked.set(Some(done.id.clone()));
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Support sessions", &holding_slug)}
+            if let Some(ws) = &workspace {
+                if !ws.tickets.is_empty() {
+                    SessionRequestPanel {
+                        key: "create-session-{holding_slug}",
+                        port: TicketPort(port.clone()),
+                        workspace: ws.clone(),
+                        on_created: created.clone(),
+                    }
+                }
+            }
+            section { class: "sup-card", aria_label: "Support sessions",
+                h2 { class: "sup-h2", "Support sessions" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No support sessions yet" }
+                        p { class: "sup-muted", "Temporary access requests will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "sup-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "sup-row-title", "{row.title}" }
+                                span { class: "sup-row-sub", "{row.sub}" }
+                            }
+                            span { class: "sup-row-tag", "{row.tag}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "sup-card", aria_label: "Support session record",
+                    h2 { class: "sup-h2", "Session {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            SessionDetailBlock {
+                                key: "act-{detail.session.id}",
+                                port: TicketPort(port.clone()),
+                                detail: detail.clone(),
+                                on_refresh: refresh.clone(),
+                            }
+                        },
+                        View::Ready(None) => not_found("Support session not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SessionRecord(
+    port: Arc<dyn SupportPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_session_detail(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Support session", &holding_slug)}
+            section { class: "sup-card", aria_label: "Support session record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => rsx! {
+                        SessionDetailBlock {
+                            key: "act-{detail.session.id}",
+                            port: TicketPort(port.clone()),
+                            detail: detail.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    },
+                    View::Ready(None) => not_found("Support session not found"),
                 }
             }
         }

@@ -721,6 +721,19 @@ fn has_product_cookie(headers: &HeaderMap) -> bool {
     found
 }
 
+pub const CATALOG_VERIFY_PATH: &str = "/api/v1/catalog/verify";
+
+fn selector_unsafe(path: &str) -> bool {
+    let Some(decoded_path) = decoded(path) else {
+        return true;
+    };
+    decoded_path.contains('\\')
+        || decoded_path.chars().any(|character| character.is_control())
+        || decoded_path
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+}
+
 pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Route {
     let Some(host) = exact_host(host) else {
         return Route::Fallback;
@@ -732,6 +745,13 @@ pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Ro
     if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
         return Route::Fallback;
     }
+    if path == CATALOG_VERIFY_PATH {
+        return if has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
     let mut segments = path.split('/');
     if segments.next() != Some("")
         || segments.next() != Some("api")
@@ -741,6 +761,9 @@ pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Ro
     {
         return Route::Fallback;
     }
+    if selector_unsafe(path) {
+        return Route::Fallback;
+    }
     if has_product_cookie(headers) {
         Route::Native
     } else {
@@ -748,44 +771,271 @@ pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Ro
     }
 }
 
+pub const WEB_BUNDLES: [&str; 2] = ["/blitz", "/dom"];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WebRoute {
+    Bundle(&'static str),
+    Rejected,
+    Legacy,
+}
+
+fn decoded_fully(path: &str) -> Option<String> {
+    let mut current = path.to_owned();
+    for _ in 0..8 {
+        let next = decoded(&current)?;
+        if next == current {
+            return Some(next);
+        }
+        current = next;
+    }
+    let next = decoded(&current)?;
+    if next == current { Some(current) } else { None }
+}
+
+fn web_path_unsafe(decoded_path: &str) -> bool {
+    if decoded_path.contains('\\') || decoded_path.chars().any(|character| character.is_control()) {
+        return true;
+    }
+    let segments: Vec<&str> = decoded_path.split('/').collect();
+    segments.iter().enumerate().any(|(index, segment)| {
+        (segment.is_empty()
+            && *index != 0
+            && !(index + 1 == segments.len() && decoded_path.ends_with('/')))
+            || *segment == "."
+            || *segment == ".."
+    })
+}
+
+pub fn select_web_route(host: &str, path_and_query: &str) -> WebRoute {
+    let Some(host) = exact_host(host) else {
+        return WebRoute::Legacy;
+    };
+    if holding_for(&host).is_none() {
+        return WebRoute::Legacy;
+    }
+    let path = path_and_query.split('?').next().unwrap_or("");
+    if !path.starts_with('/') {
+        return WebRoute::Legacy;
+    }
+    let mut segments = path.split('/');
+    if segments.next() != Some("") {
+        return WebRoute::Legacy;
+    }
+    let bundle = segments.next().unwrap_or("");
+    let prefix = WEB_BUNDLES.iter().copied().find(|candidate| {
+        candidate
+            .strip_prefix('/')
+            .is_some_and(|name| name == bundle)
+    });
+    let Some(decoded_path) = decoded_fully(path) else {
+        return if prefix.is_some() {
+            WebRoute::Rejected
+        } else {
+            WebRoute::Legacy
+        };
+    };
+    match prefix {
+        Some(prefix) => {
+            let mut decoded_segments = decoded_path.split('/');
+            if decoded_segments.next() != Some("")
+                || decoded_segments.next() != Some(bundle)
+                || web_path_unsafe(&decoded_path)
+            {
+                WebRoute::Rejected
+            } else {
+                WebRoute::Bundle(prefix)
+            }
+        }
+        None => {
+            let decoded_bundle = decoded_path.split('/').nth(1).unwrap_or("");
+            let encoded_claim = WEB_BUNDLES.iter().any(|candidate| {
+                candidate
+                    .strip_prefix('/')
+                    .is_some_and(|name| name == decoded_bundle)
+            });
+            if encoded_claim && web_path_unsafe(&decoded_path) {
+                WebRoute::Rejected
+            } else {
+                WebRoute::Legacy
+            }
+        }
+    }
+}
+
+fn web_target(path_and_query: &str, prefix: &str) -> String {
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path_and_query, None),
+    };
+    let last = path.rsplit('/').next().unwrap_or("");
+    let asset = last
+        .rsplit_once('.')
+        .is_some_and(|(name, extension)| !name.is_empty() && !extension.is_empty());
+    if asset {
+        return path_and_query.to_owned();
+    }
+    match query {
+        Some(query) => format!("{prefix}/index.html?{query}"),
+        None => format!("{prefix}/index.html"),
+    }
+}
+
+fn web_content_type(path: &str) -> Option<&'static str> {
+    let path = path.split('?').next()?;
+    let last = path.rsplit('/').next()?;
+    let (_, extension) = last.rsplit_once('.')?;
+    if extension.is_empty() {
+        return None;
+    }
+    match extension.to_ascii_lowercase().as_str() {
+        "css" => Some("text/css; charset=utf-8"),
+        "gif" => Some("image/gif"),
+        "html" => Some("text/html; charset=utf-8"),
+        "ico" => Some("image/x-icon"),
+        "jpeg" | "jpg" => Some("image/jpeg"),
+        "js" | "mjs" => Some("text/javascript; charset=utf-8"),
+        "json" => Some("application/json"),
+        "png" => Some("image/png"),
+        "svg" => Some("image/svg+xml"),
+        "txt" => Some("text/plain; charset=utf-8"),
+        "wasm" => Some("application/wasm"),
+        "woff2" => Some("font/woff2"),
+        _ => None,
+    }
+}
+
+fn web_no_cache(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or("");
+    if path.ends_with("/index.html") {
+        return true;
+    }
+    let last = path.rsplit('/').next().unwrap_or("");
+    let extension = last
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    matches!(extension.as_deref(), Some("js" | "mjs" | "wasm"))
+}
+
+fn web_refused(method: &Method) -> UpstreamResponse {
+    let mut response = StatusCode::NOT_FOUND.into_response();
+    refusal_headers(&mut response);
+    UpstreamResponse {
+        status: StatusCode::NOT_FOUND,
+        headers: response.headers().clone(),
+        body: if *method == Method::HEAD {
+            Vec::new()
+        } else {
+            b"Not Found\n".to_vec()
+        },
+    }
+}
+
 pub struct Cutover {
     native: Arc<dyn Exchange>,
     fallback: Arc<dyn Exchange>,
+    web: Option<Arc<dyn Exchange>>,
 }
 
 impl Cutover {
     pub fn new(native: Arc<dyn Exchange>, fallback: Arc<dyn Exchange>) -> Self {
-        Self { native, fallback }
+        Self {
+            native,
+            fallback,
+            web: None,
+        }
+    }
+
+    pub fn new_with_web(
+        native: Arc<dyn Exchange>,
+        fallback: Arc<dyn Exchange>,
+        web: Arc<dyn Exchange>,
+    ) -> Self {
+        Self {
+            native,
+            fallback,
+            web: Some(web),
+        }
     }
 }
 
 impl Exchange for Cutover {
     fn call<'a>(
         &'a self,
-        request: UpstreamRequest,
+        mut request: UpstreamRequest,
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
-        let host_count = request.headers.get_all(header::HOST).iter().count();
-        let host = if host_count == 1 {
-            request
-                .headers
-                .get(header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("")
-                .to_owned()
-        } else {
-            String::new()
-        };
-        let route = select_route(&host, &request.path_and_query, &request.headers);
-        let exchange: &Arc<dyn Exchange> = match route {
-            Route::Native => &self.native,
-            Route::Fallback => &self.fallback,
-        };
-        exchange.call(request)
+        Box::pin(async move {
+            let host_count = request.headers.get_all(header::HOST).iter().count();
+            let host = if host_count == 1 {
+                request
+                    .headers
+                    .get(header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            match select_web_route(&host, &request.path_and_query) {
+                WebRoute::Rejected => Ok(web_refused(&request.method)),
+                WebRoute::Bundle(prefix) => match &self.web {
+                    None => self.fallback.call(request).await,
+                    Some(web) => {
+                        if !matches!(request.method, Method::GET | Method::HEAD) {
+                            Ok(web_refused(&request.method))
+                        } else {
+                            request.path_and_query = web_target(&request.path_and_query, prefix);
+                            request.headers.remove(header::COOKIE);
+                            request.headers.remove(header::AUTHORIZATION);
+                            request
+                                .headers
+                                .remove(HeaderName::from_static("x-erpx-context-proof"));
+                            let target = request.path_and_query.clone();
+                            let content_type = web_content_type(&target);
+                            let no_cache = web_no_cache(&target);
+                            let mut upstream = web.call(request).await?;
+                            upstream.headers.remove(header::SET_COOKIE);
+                            if upstream.status.is_success() {
+                                if let Some(content_type) = content_type {
+                                    upstream.headers.insert(
+                                        header::CONTENT_TYPE,
+                                        HeaderValue::from_static(content_type),
+                                    );
+                                }
+                                if no_cache {
+                                    upstream.headers.insert(
+                                        header::CACHE_CONTROL,
+                                        HeaderValue::from_static("no-cache"),
+                                    );
+                                }
+                            }
+                            Ok(upstream)
+                        }
+                    }
+                },
+                WebRoute::Legacy => {
+                    let route = select_route(&host, &request.path_and_query, &request.headers);
+                    let exchange: &Arc<dyn Exchange> = match route {
+                        Route::Native => &self.native,
+                        Route::Fallback => &self.fallback,
+                    };
+                    exchange.call(request).await
+                }
+            }
+        })
     }
 }
 
 pub fn proxy_cutover(native: Arc<dyn Exchange>, fallback: Arc<dyn Exchange>) -> Router {
     proxy(Arc::new(Cutover::new(native, fallback)))
+}
+
+pub fn proxy_cutover_web(
+    native: Arc<dyn Exchange>,
+    fallback: Arc<dyn Exchange>,
+    web: Arc<dyn Exchange>,
+) -> Router {
+    proxy(Arc::new(Cutover::new_with_web(native, fallback, web)))
 }
 
 pub fn router(upstream: Router) -> Router {
@@ -1560,6 +1810,11 @@ mod tests {
             (holding.host, "/api/v1/holdings/acme%2fiam"),
             (holding.host, "/api/v1/holdings/ACME/iam"),
             (holding.host, "/api//v1/holdings/acme/iam"),
+            (holding.host, "/api/v1/holdings/acme/../iam"),
+            (holding.host, "/api/v1/holdings/acme/./iam"),
+            (holding.host, "/api/v1/holdings/acme/%2e%2e/iam"),
+            (holding.host, "/api/v1/holdings/acme/%2e%2e%5ciam"),
+            (holding.host, "/api/v1/holdings/acme/%zz/iam"),
             (holding.host, "/api/v1/holdings/acme\\iam"),
             (holding.host, "/api/v1/holdings"),
             (ACCOUNT_HOST, "/api/v1/holdings/acme/iam"),
@@ -1593,6 +1848,47 @@ mod tests {
                 select_route(holding.host, path, &authed),
                 Route::Fallback,
                 "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn cutover_selects_native_for_catalog_verify_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        assert_eq!(
+            select_route(holding.host, CATALOG_VERIFY_PATH, &authed),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(holding.host, "/api/v1/catalog/verify?next=1", &authed),
+            Route::Native
+        );
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(
+                select_route(holding.host, CATALOG_VERIFY_PATH, &headers),
+                Route::Fallback
+            );
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, CATALOG_VERIFY_PATH),
+            (RETIRED_CONSOLE_HOST, CATALOG_VERIFY_PATH),
+            ("unknown.test", CATALOG_VERIFY_PATH),
+            (holding.host, "/api/v1/catalog/verify/"),
+            (holding.host, "/api/v1/catalog/verify/extra"),
+            (holding.host, "/api/v1/catalog/VERIFY"),
+            (holding.host, "/api/v1/catalog%2fverify"),
+            (holding.host, "/api//v1/catalog/verify"),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
             );
         }
     }
@@ -1721,5 +2017,424 @@ mod tests {
             (StatusCode::BAD_GATEWAY, "Bad Gateway\n")
         );
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn web_route_allowlist_and_rejection() {
+        let holding = HOLDINGS[0].host;
+        for (path, expected) in [
+            ("/blitz", WebRoute::Bundle("/blitz")),
+            ("/blitz/", WebRoute::Bundle("/blitz")),
+            ("/blitz/index.html", WebRoute::Bundle("/blitz")),
+            (
+                "/blitz/wasm/erpx-launcher_bg.wasm",
+                WebRoute::Bundle("/blitz"),
+            ),
+            ("/dom/wasm/erpx-launcher.js?v=1", WebRoute::Bundle("/dom")),
+            ("/dom/holdings/acme/home", WebRoute::Bundle("/dom")),
+        ] {
+            assert_eq!(select_web_route(holding, path), expected, "{path}");
+        }
+        for path in [
+            "/",
+            "/holdings/acme/home",
+            "/api/health",
+            "/blitzlike/wasm/x.js",
+            "/BLITZ/wasm/x.js",
+            "/%62litz/index.html",
+            "/domx",
+            "/favicon.ico",
+        ] {
+            assert_eq!(select_web_route(holding, path), WebRoute::Legacy, "{path}");
+        }
+        for host in [ACCOUNT_HOST, RETIRED_CONSOLE_HOST, "unknown.test"] {
+            assert_eq!(
+                select_web_route(host, "/blitz/index.html"),
+                WebRoute::Legacy,
+                "{host}"
+            );
+        }
+        for path in [
+            "/blitz/../secret",
+            "/blitz/./index.html",
+            "/blitz//index.html",
+            "/blitz/%2e%2e/secret",
+            "/blitz/wasm/%2e%2e%2fsecret",
+            "/blitz/wasm%2f..%2fsecret",
+            "/blitz/wasm\\..\\secret",
+            "/blitz/%5c..%5csecret",
+            "/blitz/%zz",
+            "/blitz/%252e%252e/secret",
+            "/blitz/wasm/%252e%252e%252fsecret",
+            "/blitz/%252e%252e%255csecret",
+            "/%62litz/%2e%2e/secret",
+            "/blitz%2f%2e%2e%2fsecret",
+            "/dom//wasm/x.js",
+        ] {
+            assert_eq!(
+                select_web_route(holding, path),
+                WebRoute::Rejected,
+                "{path}"
+            );
+        }
+    }
+
+    struct WebStub {
+        status: StatusCode,
+        content_type: &'static str,
+        calls: Arc<AtomicUsize>,
+        paths: Arc<std::sync::Mutex<Vec<String>>>,
+        seen: Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>, Option<String>)>>>,
+    }
+
+    impl Exchange for WebStub {
+        fn call<'a>(
+            &'a self,
+            request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.paths
+                    .lock()
+                    .unwrap()
+                    .push(request.path_and_query.clone());
+                self.seen.lock().unwrap().push((
+                    request
+                        .headers
+                        .get(header::COOKIE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                    request
+                        .headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                    request
+                        .headers
+                        .get(HeaderName::from_static("x-erpx-context-proof"))
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                ));
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(self.content_type),
+                );
+                headers.insert(
+                    header::SET_COOKIE,
+                    HeaderValue::from_static("web=1; Path=/"),
+                );
+                Ok(UpstreamResponse {
+                    status: self.status,
+                    headers,
+                    body: b"web".to_vec(),
+                })
+            })
+        }
+    }
+
+    async fn call_web(
+        router: Router,
+        method: Method,
+        host: &str,
+        uri: &str,
+        cookie: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        let request = builder.body(axum::body::Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn web_cutover_serves_bundle_without_hijacking_legacy() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let web_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(WebStub {
+                status: StatusCode::OK,
+                content_type: "application/octet-stream",
+                calls: web_calls.clone(),
+                paths: web_paths.clone(),
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, headers, body) = call_web(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/blitz/wasm/erpx-launcher_bg.wasm",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "web"));
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "application/wasm"
+        );
+        assert_eq!(headers[header::CACHE_CONTROL].to_str().unwrap(), "no-cache");
+        let (status, headers, _) = call_web(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/blitz/holdings/acme/home?tab=1",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(headers[header::CACHE_CONTROL].to_str().unwrap(), "no-cache");
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/home",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/api/v1/holdings/acme/iam",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        assert_eq!(
+            web_paths.lock().unwrap().clone(),
+            vec![
+                "/blitz/wasm/erpx-launcher_bg.wasm".to_owned(),
+                "/blitz/index.html?tab=1".to_owned()
+            ]
+        );
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/blitz/index.html",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/blitz/%2e%2e/secret",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        let (status, _, _) = call_web(
+            router,
+            Method::GET,
+            RETIRED_CONSOLE_HOST,
+            "/blitz/index.html",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn web_cutover_without_web_exchange_falls_back_unchanged() {
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(WebStub {
+                status: StatusCode::OK,
+                content_type: "application/octet-stream",
+                calls: fallback_calls.clone(),
+                paths: fallback_paths.clone(),
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        let (status, headers, _) = call_web(
+            router,
+            Method::GET,
+            HOLDINGS[0].host,
+            "/blitz/holdings/acme/home",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fallback_paths.lock().unwrap().clone(),
+            vec!["/blitz/holdings/acme/home".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn web_upstream_error_keeps_upstream_content_type() {
+        let router = proxy_cutover_web(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(WebStub {
+                status: StatusCode::NOT_FOUND,
+                content_type: "application/octet-stream",
+                calls: Arc::new(AtomicUsize::new(0)),
+                paths: Arc::new(std::sync::Mutex::new(Vec::new())),
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        let (status, headers, _) = call_web(
+            router,
+            Method::GET,
+            HOLDINGS[0].host,
+            "/blitz/wasm/missing.wasm",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            headers[header::CONTENT_TYPE].to_str().unwrap(),
+            "application/octet-stream"
+        );
+        assert!(!headers.contains_key(header::CACHE_CONTROL));
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_catalog_verify_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            CATALOG_VERIFY_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            CATALOG_VERIFY_PATH,
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            ACCOUNT_HOST,
+            CATALOG_VERIFY_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        let (status, _) = call_cutover(
+            router,
+            Method::POST,
+            RETIRED_CONSOLE_HOST,
+            CATALOG_VERIFY_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn web_cutover_strips_cookies_and_authorization_from_bundle_requests() {
+        let web_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = proxy_cutover_web(
+            Arc::new(Marked {
+                body: "native",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(WebStub {
+                status: StatusCode::OK,
+                content_type: "application/octet-stream",
+                calls: Arc::new(AtomicUsize::new(0)),
+                paths: Arc::new(std::sync::Mutex::new(Vec::new())),
+                seen: web_seen.clone(),
+            }),
+        );
+        let request = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/blitz/wasm/erpx-launcher_bg.wasm")
+            .header(header::HOST, HOLDINGS[0].host)
+            .header(header::COOKIE, "__Host-erpx-product=tok-1; session=abc")
+            .header(header::AUTHORIZATION, "Bearer secret-token")
+            .header("x-erpx-context-proof", "proof-abc")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = web_seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert!(seen[0].0.is_none() && seen[0].1.is_none() && seen[0].2.is_none());
     }
 }

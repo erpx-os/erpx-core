@@ -398,6 +398,24 @@ fn verify<T: Transport>(
         .and_then(|fields| text(field(fields, "verdict")))
         .map(str::to_owned);
     if response.status != 200 {
+        let code = value
+            .as_ref()
+            .and_then(obj)
+            .and_then(|fields| field(fields, "error"))
+            .and_then(obj)
+            .and_then(|fields| text(field(fields, "code")))
+            .map(str::to_owned);
+        if response.status == 409
+            && matches!(
+                code.as_deref(),
+                Some("WORK_CONTEXT_CHANGED" | "COMPANY_REQUIRED" | "COMPANY_CONTEXT_REQUIRED")
+            )
+        {
+            return Err(
+                "catalog verification needs an explicit company context: select your company context in ERPX, then retry the launch"
+                    .to_owned(),
+            );
+        }
         return Err(match verdict {
             Some(verdict) => format!("catalog verification denied ({verdict})"),
             None => format!("catalog verification denied: HTTP {}", response.status),
@@ -436,6 +454,7 @@ fn present(name: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
 fn present(_name: &str) -> bool {
     false
 }
@@ -528,7 +547,24 @@ fn verify_headers(stand: &crate::select::Stand, product: Product) -> Vec<(String
             headers.push(("x-erpx-context-proof".to_owned(), proof.to_owned()));
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    with_requested_company(&mut headers, crate::select::stored_company_selector());
     headers
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
+    let Some(selector) = selector.filter(|value| crate::select::valid_company_selector(value))
+    else {
+        return;
+    };
+    if headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+    {
+        return;
+    }
+    headers.push(("x-erpx-requested-company".to_owned(), selector));
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -575,6 +611,7 @@ fn parse_global_pin(input: &str) -> Result<GlobalPin, String> {
     Ok(pin)
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn parse_port(digits: &str) -> Option<u16> {
     if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -582,6 +619,7 @@ fn parse_port(digits: &str) -> Option<u16> {
     digits.parse::<u16>().ok()
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn split_authority(authority: &str) -> Option<(String, String, Option<u16>)> {
     let lower = authority.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix('[') {
@@ -615,6 +653,7 @@ fn split_authority(authority: &str) -> Option<(String, String, Option<u16>)> {
     }
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn origin_parts(value: &str) -> Option<(String, String, String)> {
     if value.is_empty()
         || value
@@ -641,6 +680,7 @@ fn origin_parts(value: &str) -> Option<(String, String, String)> {
     Some((scheme, host, normalized))
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn origin_of(value: &str) -> Option<String> {
     let (scheme, _, authority) = origin_parts(value)?;
     Some(format!("{scheme}://{authority}"))
@@ -1301,23 +1341,31 @@ pub fn open(selected: Option<Product>) -> Result<Option<Product>, String> {
         return Ok(None);
     };
     let prefix = product.prefix();
-    let manifest_key = format!("ERPX_{prefix}_CATALOG_MANIFEST");
-    let package_key = format!("ERPX_{prefix}_CATALOG_PACKAGE_B64");
-    let marker_key = format!("ERPX_{prefix}_CATALOG_EXTERNAL");
-    let manifest = crate::select::setting(&manifest_key);
-    let package = crate::select::setting(&package_key);
-    let marker =
-        present(&marker_key).then(|| crate::select::setting(&marker_key).unwrap_or_default());
-    let trust = present(&format!("ERPX_{prefix}_CATALOG_TRUST_ANCHOR"))
-        || present(&format!("ERPX_{prefix}_CATALOG_TRUST_FINGERPRINT"));
+    #[cfg(not(target_arch = "wasm32"))]
+    let (manifest, package, marker, has_manifest, has_package, trust) = {
+        let manifest_key = format!("ERPX_{prefix}_CATALOG_MANIFEST");
+        let package_key = format!("ERPX_{prefix}_CATALOG_PACKAGE_B64");
+        let marker_key = format!("ERPX_{prefix}_CATALOG_EXTERNAL");
+        (
+            crate::select::setting(&manifest_key),
+            crate::select::setting(&package_key),
+            present(&marker_key).then(|| crate::select::setting(&marker_key).unwrap_or_default()),
+            present(&manifest_key),
+            present(&package_key),
+            present(&format!("ERPX_{prefix}_CATALOG_TRUST_ANCHOR"))
+                || present(&format!("ERPX_{prefix}_CATALOG_TRUST_FINGERPRINT")),
+        )
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (manifest, package, marker, has_manifest, has_package, trust) = {
+        let (marker, manifest, package) = crate::select::catalog_params();
+        let has_manifest = manifest.is_some();
+        let has_package = package.is_some();
+        (manifest, package, marker, has_manifest, has_package, false)
+    };
     let deny = |reason: String| format!("{}: {reason}", product.slug());
-    let kind = launch_kind(
-        present(&manifest_key),
-        present(&package_key),
-        marker.as_deref(),
-        trust,
-    )
-    .map_err(|reason| deny(reason))?;
+    let kind = launch_kind(has_manifest, has_package, marker.as_deref(), trust)
+        .map_err(|reason| deny(reason))?;
     if kind == Kind::Builtin {
         return Ok(Some(product));
     }
@@ -1351,7 +1399,7 @@ mod tests {
 
     use super::{
         Bundle, Kind, bound_pin, bundle_from, launch_kind, origin_of, parse_global_pin, verify,
-        verify_headers,
+        verify_headers, with_requested_company,
     };
 
     struct Stub {
@@ -1529,6 +1577,34 @@ mod tests {
     }
 
     #[test]
+    fn wasm_external_claim_classifies_from_search_params() {
+        let kind = |search: &str| {
+            let (marker, manifest, package) = crate::select::catalog_from_search(search);
+            launch_kind(
+                manifest.is_some(),
+                package.is_some(),
+                marker.as_deref(),
+                false,
+            )
+        };
+        assert_eq!(kind("?product=finance"), Ok(Kind::Builtin));
+        assert_eq!(
+            kind("?product=finance&catalog_external=1"),
+            Ok(Kind::External)
+        );
+        assert_eq!(
+            kind("?product=finance&catalog_manifest=%7B%7D&catalog_package_b64=QUJD"),
+            Ok(Kind::External)
+        );
+        assert_eq!(
+            kind("?product=finance&company=evil&role=admin"),
+            Ok(Kind::Builtin)
+        );
+        assert!(kind("?product=finance&catalog_external=0").is_err());
+        assert!(kind("?product=finance&catalog_external").is_err());
+    }
+
+    #[test]
     fn bound_pin_requires_matching_https_anchor() {
         let pin = "ab".repeat(32);
         assert_eq!(bound_pin(None, None, "https://127.0.0.1:3443"), Ok(None));
@@ -1616,6 +1692,49 @@ mod tests {
         let headers = verify_headers(&stand, crate::select::Product::Finance);
         assert!(headers.contains(&("cookie".to_owned(), "session=abc".to_owned())));
         assert!(headers.contains(&("host".to_owned(), "acme.erpx.localhost:3443".to_owned())));
+    }
+
+    #[test]
+    fn context_required_denial_names_explicit_recovery() {
+        let stub = Stub {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before retrying."}}"#
+                .to_owned(),
+            seen: RefCell::new(Vec::new()),
+        };
+        let error = verify(&stub, "", &[], &bundle()).expect_err("context denial must fail");
+        assert!(error.contains("explicit company context"), "{error}");
+        assert!(error.contains("select your company"), "{error}");
+    }
+
+    #[test]
+    fn other_409_denials_keep_generic_reason() {
+        let stub = Stub {
+            status: 409,
+            body: r#"{"error":{"code":"OTHER_CONFLICT","message":"nope"}}"#.to_owned(),
+            seen: RefCell::new(Vec::new()),
+        };
+        let error = verify(&stub, "", &[], &bundle()).expect_err("conflict must deny");
+        assert!(!error.contains("explicit company context"), "{error}");
+        assert!(error.contains("409"), "{error}");
+    }
+
+    #[test]
+    fn requested_company_header_is_single_and_validated() {
+        let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        with_requested_company(&mut headers, Some("acme-co".to_owned()));
+        assert_eq!(headers.len(), 2);
+        assert_eq!(
+            headers[1],
+            ("x-erpx-requested-company".to_owned(), "acme-co".to_owned())
+        );
+        with_requested_company(&mut headers, Some("northstar".to_owned()));
+        assert_eq!(headers.len(), 2);
+        with_requested_company(&mut headers, Some("bad\nco".to_owned()));
+        assert_eq!(headers.len(), 2);
+        let mut empty: Vec<(String, String)> = Vec::new();
+        with_requested_company(&mut empty, None);
+        assert!(empty.is_empty());
     }
 
     #[test]

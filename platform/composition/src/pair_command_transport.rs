@@ -24,7 +24,7 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind,
 use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -56,6 +56,14 @@ fn destination_unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "PAIR_DESTINATION_UNAVAILABLE",
         "The destination installation is unavailable.",
+    )
+}
+
+fn poll_config_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PAIR_REPLAY_POLL_CONFIG_INVALID",
+        "The pair replay poll bounds are invalid.",
     )
 }
 
@@ -797,6 +805,205 @@ where
     Ok(QueuedReplayReport { trigger, outcomes })
 }
 
+pub const REPLAY_POLL_MAX_COMMANDS: usize = 64;
+pub const REPLAY_POLL_MAX_POLLS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairReplayPollConfig {
+    pub max_commands_per_poll: usize,
+    pub max_polls: usize,
+    pub interval: Duration,
+}
+
+impl Default for PairReplayPollConfig {
+    fn default() -> Self {
+        Self {
+            max_commands_per_poll: 16,
+            max_polls: 4,
+            interval: Duration::from_secs(30),
+        }
+    }
+}
+
+impl PairReplayPollConfig {
+    pub fn new(
+        max_commands_per_poll: usize,
+        max_polls: usize,
+        interval: Duration,
+    ) -> Result<Self, BusinessError> {
+        let config = Self {
+            max_commands_per_poll,
+            max_polls,
+            interval,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        let millis = self.interval.as_millis();
+        if self.max_commands_per_poll == 0
+            || self.max_commands_per_poll > REPLAY_POLL_MAX_COMMANDS
+            || self.max_polls == 0
+            || self.max_polls > REPLAY_POLL_MAX_POLLS
+            || millis == 0
+            || millis > 3_600_000
+        {
+            return Err(poll_config_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairReplayPollReport {
+    pub trigger: QueuedReplayTrigger,
+    pub outcomes: Vec<QueuedReplayOutcome>,
+    pub polls: usize,
+    pub remaining_queued: usize,
+    pub budget_exhausted: bool,
+}
+
+pub const REPLAY_POLL_MAX_PAIRS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairReplayPollAllReport {
+    pub trigger: QueuedReplayTrigger,
+    pub reports: BTreeMap<String, PairReplayPollReport>,
+    pub remaining_queued: usize,
+    pub budget_exhausted: bool,
+}
+
+impl PairReplayPollAllReport {
+    fn absorb(&mut self, pair_id: String, report: PairReplayPollReport) {
+        self.remaining_queued += report.remaining_queued;
+        self.budget_exhausted |= report.budget_exhausted;
+        self.reports.insert(pair_id, report);
+    }
+}
+
+pub async fn poll_pair_queues_on_recovery<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_ids: &[String],
+    config: &PairReplayPollConfig,
+    now: i64,
+) -> Result<PairReplayPollAllReport, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+    T: PairCommandTransport<Error = FieldSharingError>,
+{
+    config.validate().map_err(FieldSharingError::from)?;
+    if pair_ids.len() > REPLAY_POLL_MAX_PAIRS {
+        return Err(poll_config_invalid().into());
+    }
+    let mut configured = BTreeSet::new();
+    for pair_id in pair_ids {
+        RecordId::new(pair_id).map_err(|_| FieldSharingError::from(poll_config_invalid()))?;
+        if !configured.insert(pair_id.clone()) {
+            return Err(poll_config_invalid().into());
+        }
+    }
+    let mut all = PairReplayPollAllReport {
+        trigger: QueuedReplayTrigger::NetworkRecovered,
+        reports: BTreeMap::new(),
+        remaining_queued: 0,
+        budget_exhausted: false,
+    };
+    for pair_id in configured {
+        let report =
+            poll_pair_command_queue_on_recovery(repository, transport, &pair_id, config, now)
+                .await?;
+        all.absorb(pair_id, report);
+    }
+    Ok(all)
+}
+
+fn poll_made_progress(outcomes: &[QueuedReplayOutcome]) -> bool {
+    outcomes
+        .iter()
+        .any(|outcome| outcome.receipt.is_some() || outcome.resent)
+}
+
+pub async fn poll_pair_command_queue_on_recovery<R, T>(
+    repository: &mut R,
+    transport: &mut T,
+    pair_id: &str,
+    config: &PairReplayPollConfig,
+    now: i64,
+) -> Result<PairReplayPollReport, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+    T: PairCommandTransport<Error = FieldSharingError>,
+{
+    config.validate().map_err(FieldSharingError::from)?;
+    let trigger = QueuedReplayTrigger::NetworkRecovered;
+    let mut outcomes = Vec::new();
+    let mut polls = 0usize;
+    let mut budget_exhausted = false;
+    for _ in 0..config.max_polls {
+        let mut queued = repository.load_queued_command_intents(pair_id).await?;
+        queued.retain(|intent| intent.pair_id.as_str() == pair_id);
+        queued.sort_by(|left, right| {
+            left.prepared_at
+                .cmp(&right.prepared_at)
+                .then_with(|| left.command_id.cmp(&right.command_id))
+        });
+        if queued.is_empty() {
+            break;
+        }
+        polls += 1;
+        let capped = queued.len() > config.max_commands_per_poll;
+        let batch: Vec<CommandIntent> = queued
+            .into_iter()
+            .take(config.max_commands_per_poll)
+            .collect();
+        let mut poll_outcomes = Vec::with_capacity(batch.len());
+        for intent in &batch {
+            let command_ids = [intent.command_id.clone()];
+            match reconcile_queued_pair_commands(
+                repository,
+                transport,
+                pair_id,
+                &command_ids,
+                trigger,
+                now,
+            )
+            .await
+            {
+                Ok(mut report) => {
+                    for outcome in &mut report.outcomes {
+                        persist_conflicted_replay_receipt(repository, intent, outcome, now).await?;
+                    }
+                    poll_outcomes.extend(report.outcomes);
+                }
+                Err(error) => {
+                    poll_outcomes.push(replay_held_outcome(intent, &replay_error_code(&error)));
+                }
+            }
+        }
+        let progress = poll_made_progress(&poll_outcomes);
+        outcomes.extend(poll_outcomes);
+        if !progress || !capped {
+            break;
+        }
+        if polls >= config.max_polls {
+            budget_exhausted = true;
+            break;
+        }
+        tokio::time::sleep(config.interval).await;
+    }
+    let mut remaining = repository.load_queued_command_intents(pair_id).await?;
+    remaining.retain(|intent| intent.pair_id.as_str() == pair_id);
+    Ok(PairReplayPollReport {
+        trigger,
+        outcomes,
+        polls,
+        remaining_queued: remaining.len(),
+        budget_exhausted,
+    })
+}
+
 pub type PairDestinationFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -860,12 +1067,23 @@ impl PairCommandBackend {
         trigger: QueuedReplayTrigger,
         now: i64,
     ) -> Result<QueuedReplayReport, BusinessError> {
+        let (report, _) = self.replay_batch(pair_id, trigger, now, usize::MAX).await?;
+        Ok(report)
+    }
+
+    async fn replay_batch(
+        &self,
+        pair_id: &str,
+        trigger: QueuedReplayTrigger,
+        now: i64,
+        max_commands: usize,
+    ) -> Result<(QueuedReplayReport, usize), BusinessError> {
         validate_peer_map(&self.peers)?;
         let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
         destination.validate()?;
         let pool = self.pool_for_pair(pair_id).await?;
         let pair_owned = pair_id.to_owned();
-        let queued = PgUnitOfWork::new(pool.clone())
+        let mut queued = PgUnitOfWork::new(pool.clone())
             .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let pair_owned = pair_owned.clone();
                 Box::pin(async move {
@@ -882,6 +1100,8 @@ impl PairCommandBackend {
             })
             .await
             .map_err(business)?;
+        let total = queued.len();
+        queued.truncate(max_commands);
         let mut outcomes = Vec::with_capacity(queued.len());
         for intent in &queued {
             let transport =
@@ -937,7 +1157,94 @@ impl PairCommandBackend {
                 }
             }
         }
-        Ok(QueuedReplayReport { trigger, outcomes })
+        Ok((QueuedReplayReport { trigger, outcomes }, total))
+    }
+
+    pub async fn poll_pair_commands_on_recovery(
+        &self,
+        pair_id: &str,
+        config: &PairReplayPollConfig,
+        now: i64,
+    ) -> Result<PairReplayPollReport, BusinessError> {
+        validate_peer_map(&self.peers)?;
+        let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
+        destination.validate()?;
+        config.validate()?;
+        let trigger = QueuedReplayTrigger::NetworkRecovered;
+        let mut outcomes = Vec::new();
+        let mut polls = 0usize;
+        let mut budget_exhausted = false;
+        for _ in 0..config.max_polls {
+            let (report, total) = self
+                .replay_batch(pair_id, trigger, now, config.max_commands_per_poll)
+                .await?;
+            if total == 0 {
+                break;
+            }
+            polls += 1;
+            let progress = poll_made_progress(&report.outcomes);
+            outcomes.extend(report.outcomes);
+            if !progress || total <= config.max_commands_per_poll {
+                break;
+            }
+            if polls >= config.max_polls {
+                budget_exhausted = true;
+                break;
+            }
+            tokio::time::sleep(config.interval).await;
+        }
+        Ok(PairReplayPollReport {
+            trigger,
+            outcomes,
+            polls,
+            remaining_queued: self.remaining_queued(pair_id).await?,
+            budget_exhausted,
+        })
+    }
+
+    pub async fn poll_configured_pair_queues_on_recovery(
+        &self,
+        config: &PairReplayPollConfig,
+        now: i64,
+    ) -> Result<PairReplayPollAllReport, BusinessError> {
+        validate_peer_map(&self.peers)?;
+        if self.peers.len() > REPLAY_POLL_MAX_PAIRS {
+            return Err(poll_config_invalid());
+        }
+        config.validate()?;
+        let mut all = PairReplayPollAllReport {
+            trigger: QueuedReplayTrigger::NetworkRecovered,
+            reports: BTreeMap::new(),
+            remaining_queued: 0,
+            budget_exhausted: false,
+        };
+        let pair_ids: Vec<String> = self.peers.keys().cloned().collect();
+        for pair_id in pair_ids {
+            let report = self
+                .poll_pair_commands_on_recovery(&pair_id, config, now)
+                .await?;
+            all.absorb(pair_id, report);
+        }
+        Ok(all)
+    }
+
+    async fn remaining_queued(&self, pair_id: &str) -> Result<usize, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let pair_owned = pair_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let pair_owned = pair_owned.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    let queued = repo.load_queued_command_intents(&pair_owned).await?;
+                    Ok(queued
+                        .iter()
+                        .filter(|intent| intent.pair_id.as_str() == pair_owned.as_str())
+                        .count())
+                })
+            })
+            .await
+            .map_err(business)
     }
 
     async fn pool_for_pair(&self, pair_id: &str) -> Result<DatabasePool, BusinessError> {
@@ -2925,5 +3232,264 @@ mod tests {
                 .map(|row| row.payload_hash.as_str()),
             Some(original_hash.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_empty_queue_noop() {
+        let mut fake = repo();
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.trigger, QueuedReplayTrigger::NetworkRecovered);
+        assert_eq!(report.polls, 0);
+        assert!(report.outcomes.is_empty());
+        assert_eq!(report.remaining_queued, 0);
+        assert!(!report.budget_exhausted);
+        assert_eq!(transport.sent, 0);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_bounds_batch_and_reports_remaining() {
+        let (base, _requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+            queued_intent("cmd-0003", 220),
+        ];
+        let mut transport = transport_to(base);
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 1,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.trigger, QueuedReplayTrigger::NetworkRecovered);
+        assert_eq!(report.polls, 1);
+        assert_eq!(report.outcomes.len(), 2);
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.status == CommandStatus::Confirmed && outcome.resent)
+        );
+        assert_eq!(report.remaining_queued, 1);
+        assert!(report.budget_exhausted);
+        assert_eq!(fake.receipts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_continues_until_queue_drained() {
+        let (base, _requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+            queued_intent("cmd-0003", 220),
+        ];
+        let mut transport = transport_to(base);
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.polls, 2);
+        assert_eq!(report.outcomes.len(), 3);
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.status == CommandStatus::Confirmed)
+        );
+        assert_eq!(report.remaining_queued, 0);
+        assert!(!report.budget_exhausted);
+        assert_eq!(fake.receipts.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_stops_without_progress() {
+        let (base, requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![
+            queued_intent("cmd-0001", 200),
+            queued_intent("cmd-0002", 210),
+        ];
+        fake.tombstones = vec![revoked_tombstone()];
+        let mut transport = transport_to(base);
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 1,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap();
+        assert_eq!(report.polls, 1);
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_REVOKED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(report.remaining_queued, 2);
+        assert!(!report.budget_exhausted);
+        assert!(fake.receipts.is_empty());
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].starts_with("GET "));
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_rejects_unbounded_config() {
+        assert_eq!(
+            PairReplayPollConfig::new(0, 1, Duration::from_millis(1))
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        assert_eq!(
+            PairReplayPollConfig::new(REPLAY_POLL_MAX_COMMANDS + 1, 1, Duration::from_millis(1))
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        assert_eq!(
+            PairReplayPollConfig::new(1, 0, Duration::from_millis(1))
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        assert_eq!(
+            PairReplayPollConfig::new(1, REPLAY_POLL_MAX_POLLS + 1, Duration::from_millis(1))
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        assert_eq!(
+            PairReplayPollConfig::new(1, 1, Duration::ZERO)
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        assert_eq!(
+            PairReplayPollConfig::new(1, 1, Duration::from_secs(3601))
+                .unwrap_err()
+                .code,
+            "PAIR_REPLAY_POLL_CONFIG_INVALID"
+        );
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 0,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let error =
+            poll_pair_command_queue_on_recovery(&mut fake, &mut transport, "pair-1", &config, 300)
+                .await
+                .unwrap_err();
+        match &error {
+            FieldSharingError::Business(business) => {
+                assert_eq!(business.code, "PAIR_REPLAY_POLL_CONFIG_INVALID");
+            }
+            FieldSharingError::Persistence(_) => panic!("poll config must fail as business error"),
+        }
+        assert_eq!(transport.sent, 0);
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].sent_at, None);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_all_drains_configured_pair() {
+        let (base, _requests) = stub_server(StubMode::ConfirmAfterLookupMiss).await;
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let mut transport = transport_to(base);
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let report = poll_pair_queues_on_recovery(
+            &mut fake,
+            &mut transport,
+            &["pair-1".to_owned()],
+            &config,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.trigger, QueuedReplayTrigger::NetworkRecovered);
+        assert_eq!(report.reports.len(), 1);
+        let pair = &report.reports["pair-1"];
+        assert_eq!(pair.polls, 1);
+        assert_eq!(pair.outcomes.len(), 1);
+        assert_eq!(pair.outcomes[0].status, CommandStatus::Confirmed);
+        assert_eq!(report.remaining_queued, 0);
+        assert!(!report.budget_exhausted);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_replay_poll_all_empty_and_unbounded_rejected() {
+        let mut fake = repo();
+        fake.intents = vec![queued_intent("cmd-0001", 200)];
+        let mut transport = MismatchTransport {
+            receipt: mismatched_peer_receipt(),
+            lookup_hit: false,
+            sent: 0,
+        };
+        let config = PairReplayPollConfig {
+            max_commands_per_poll: 2,
+            max_polls: 4,
+            interval: Duration::from_millis(1),
+        };
+        let empty = poll_pair_queues_on_recovery(&mut fake, &mut transport, &[], &config, 300)
+            .await
+            .unwrap();
+        assert!(empty.reports.is_empty());
+        assert_eq!(empty.remaining_queued, 0);
+        assert!(!empty.budget_exhausted);
+        for pair_ids in [
+            vec!["pair-1".to_owned(), "pair-1".to_owned()],
+            vec!["".to_owned()],
+            (0..=REPLAY_POLL_MAX_PAIRS)
+                .map(|index| format!("pair-{index}"))
+                .collect(),
+        ] {
+            let error =
+                poll_pair_queues_on_recovery(&mut fake, &mut transport, &pair_ids, &config, 300)
+                    .await
+                    .unwrap_err();
+            assert_eq!(error_code(&error), "PAIR_REPLAY_POLL_CONFIG_INVALID");
+        }
+        assert_eq!(transport.sent, 0);
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents[0].sent_at, None);
     }
 }

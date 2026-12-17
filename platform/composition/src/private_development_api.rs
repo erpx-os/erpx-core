@@ -231,6 +231,13 @@ struct FinanceReadDocument {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SupplementaryExtensionFieldsDocument {
+    holding_id: String,
+    company_id: String,
+    extension_fields: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FieldAttachmentDocument {
     holding_id: String,
     mode: String,
@@ -1179,6 +1186,8 @@ struct ConfigurationDocument {
     /// Opt-in and only read when `directory_profiles` is also present.
     #[serde(default)]
     directory_provenance_keys: Option<Vec<DirectoryProvenanceKeyDocument>>,
+    #[serde(default)]
+    supplementary_menu_extension_fields: Vec<SupplementaryExtensionFieldsDocument>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
@@ -1275,6 +1284,7 @@ pub struct DevelopmentApiConfiguration {
     )]
     directory: Option<DirectoryConfiguration>,
     installation: Option<LocalInstallationIdentity>,
+    supplementary_menu_extension_fields: BTreeMap<(HoldingId, CompanyId), BTreeSet<String>>,
 }
 
 impl DevelopmentApiConfiguration {
@@ -1331,6 +1341,28 @@ impl DevelopmentApiConfiguration {
             .get(holding)
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub(crate) fn supplementary_menu_approved(
+        &self,
+    ) -> crate::agent_supplementary_menu::ApprovedByScope {
+        self.supplementary_menu_extension_fields
+            .iter()
+            .filter_map(|((holding, company), fields)| {
+                self.holdings
+                    .iter()
+                    .find(|configured| &configured.registration.holding_id == holding)
+                    .map(|configured| {
+                        (
+                            (
+                                configured.registration.slug.clone(),
+                                company.as_str().to_owned(),
+                            ),
+                            fields.clone(),
+                        )
+                    })
+            })
+            .collect()
     }
 }
 impl fmt::Debug for DevelopmentApiConfiguration {
@@ -2913,6 +2945,40 @@ impl DevelopmentApiConfiguration {
             }
             support_evidence_writes.push((holding, company));
         }
+        let mut supplementary_menu_extension_fields: BTreeMap<
+            (HoldingId, CompanyId),
+            BTreeSet<String>,
+        > = BTreeMap::new();
+        if doc.supplementary_menu_extension_fields.len() > 64 {
+            return Err("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
+        }
+        for entry in doc.supplementary_menu_extension_fields {
+            let holding = HoldingId::new(&entry.holding_id)
+                .map_err(|_| "PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&entry.company_id)
+                .map_err(|_| "PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?;
+            if !ids.contains(&entry.holding_id)
+                || entry.extension_fields.is_empty()
+                || entry.extension_fields.len()
+                    > crate::agent_supplementary_menu::MAX_APPROVED_FIELDS
+            {
+                return Err("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
+            }
+            let mut fields = BTreeSet::new();
+            for field in entry.extension_fields {
+                if !crate::agent_supplementary_menu::valid_extension_field(&field)
+                    || !fields.insert(field)
+                {
+                    return Err("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
+                }
+            }
+            if supplementary_menu_extension_fields
+                .insert((holding, company), fields)
+                .is_some()
+            {
+                return Err("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
+            }
+        }
         let products = policy.products.clone();
         Ok(Self {
             profile,
@@ -2984,6 +3050,7 @@ impl DevelopmentApiConfiguration {
             directory,
             local_health: false,
             installation: None,
+            supplementary_menu_extension_fields,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
@@ -3724,6 +3791,7 @@ impl LocalApiConfiguration {
             account_security_keys: None,
             directory: None,
             installation: self.installation,
+            supplementary_menu_extension_fields: BTreeMap::new(),
         })
     }
 }
@@ -5755,7 +5823,7 @@ struct SupplementaryMenuGate {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     holding: HoldingId,
-    company: CompanyId,
+    companies: BTreeSet<CompanyId>,
 }
 
 #[cfg(feature = "existing-business")]
@@ -5765,14 +5833,14 @@ impl SupplementaryMenuGate {
         policy: Arc<AccountPolicy>,
         scopes: Arc<dyn BusinessScopeSlugs>,
         holding: HoldingId,
-        company: CompanyId,
+        companies: BTreeSet<CompanyId>,
     ) -> Self {
         Self {
             authorizer,
             policy,
             scopes,
             holding,
-            company,
+            companies,
         }
     }
 
@@ -5786,15 +5854,16 @@ impl SupplementaryMenuGate {
             return Err(people_access_not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
+        let company = menu_gate_company(&self.companies, self.holding.as_str(), headers)
+            .ok_or_else(people_access_scope)?;
         let workspace = HoldingWorkspaceRequest {
-            company_id: self.company.clone(),
+            company_id: company.clone(),
             branch_slug: branch,
             department_slug: department,
             expected: None,
             mutation: false,
         };
         let holding = self.holding.clone();
-        let company = self.company.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -5835,6 +5904,43 @@ impl SupplementaryMenuGate {
                 PgTransactionError::Persistence(_) => menu_access_unavailable(),
             })
     }
+}
+
+#[cfg(feature = "existing-business")]
+fn menu_gate_company(
+    companies: &BTreeSet<CompanyId>,
+    holding_id: &str,
+    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+) -> Option<CompanyId> {
+    if companies.len() == 1 {
+        return companies.first().cloned();
+    }
+    if companies.is_empty() {
+        return None;
+    }
+    let cookie = format!("erpx_company_{holding_id}=");
+    let from_cookie = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .map(str::trim)
+        .find_map(|pair| pair.strip_prefix(cookie.as_str()))
+        .filter(|value| !value.is_empty());
+    let value = from_cookie.or_else(|| fa_header_str(headers, "x-erpx-requested-company"))?;
+    let company = CompanyId::new(value).ok()?;
+    companies.contains(&company).then_some(company)
+}
+
+fn menu_gate_bindings_valid(
+    targets: &[(String, String)],
+    gate_keys: &[(String, String)],
+) -> bool {
+    let target_set: BTreeSet<&(String, String)> = targets.iter().collect();
+    let gate_set: BTreeSet<&(String, String)> = gate_keys.iter().collect();
+    target_set.len() == targets.len()
+        && gate_set.len() == gate_keys.len()
+        && target_set == gate_set
 }
 
 #[cfg(feature = "existing-business")]
@@ -5947,7 +6053,7 @@ async fn supplementary_menu_gate(
     next: Next,
 ) -> Response {
     let Some(slug) = supplementary_menu_gate_slug(request.uri().path()) else {
-        return next.run(request).await;
+        return menu_access_error(people_access_not_found());
     };
     let Some(host) = fa_header_str(request.headers(), "host")
         .filter(|value| !value.is_empty() && value.len() <= 253)
@@ -10156,6 +10262,17 @@ async fn assemble_checked(
                     holding.registration.slug.clone(),
                     format!("https://{}", holding.host),
                 ));
+                supplementary_menu_gates.push((
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    Arc::new(SupplementaryMenuGate::new(
+                        authorizer.clone(),
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        holding.registration.holding_id.clone(),
+                        companies.clone(),
+                    )),
+                ));
                 agent_owner_targets.push((
                     holding.host.clone(),
                     holding.registration.slug.clone(),
@@ -13879,18 +13996,6 @@ async fn assemble_checked(
                         authorizer.clone(),
                         config.policy.clone(),
                         std::sync::Arc::new(FinanceJournalReadScopeHeaders),
-                        holding.registration.holding_id.clone(),
-                        company.clone(),
-                    )),
-                ));
-                #[cfg(feature = "existing-business")]
-                supplementary_menu_gates.push((
-                    holding.host.clone(),
-                    holding.registration.slug.clone(),
-                    Arc::new(SupplementaryMenuGate::new(
-                        authorizer.clone(),
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
                         holding.registration.holding_id.clone(),
                         company.clone(),
                     )),
@@ -17916,10 +18021,24 @@ if !finance_payment_export_stub_targets.is_empty() {
                 crate::agent_wave2::agent_owner_write_router(owner_backend, agent_owner_targets)
                     .map_err(|_| "PRIVATE_API_AGENT_OWNER_WRITE_CONFIGURATION_INVALID")?,
             );
+            #[cfg(feature = "existing-business")]
+            let gate_keys: Vec<(String, String)> = supplementary_menu_gates
+                .iter()
+                .map(|(host, holding_slug, _)| (host.clone(), holding_slug.clone()))
+                .collect();
+            #[cfg(not(feature = "existing-business"))]
+            let gate_keys: Vec<(String, String)> = Vec::new();
+            let target_keys: Vec<(String, String)> = menu_targets
+                .iter()
+                .map(|(host, holding_slug, _)| (host.clone(), holding_slug.clone()))
+                .collect();
+            if !menu_gate_bindings_valid(&target_keys, &gate_keys) {
+                return Err("PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
+            }
             let menu_backend = Arc::new(
                 crate::agent_supplementary_menu::SupplementaryMenuBackend::new(
                     agent_pools.clone(),
-                    std::collections::BTreeSet::new(),
+                    config.supplementary_menu_approved(),
                 ),
             );
             let menu_router =
@@ -17929,29 +18048,20 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")?;
             #[cfg(feature = "existing-business")]
-            let menu_gates: Option<
-                Arc<BTreeMap<(String, String), Arc<SupplementaryMenuGate>>>,
-            > = if supplementary_menu_gates.is_empty() {
-                None
-            } else {
+            let menu_gates: Arc<BTreeMap<(String, String), Arc<SupplementaryMenuGate>>> = {
                 let mut gates = BTreeMap::new();
                 for (host, holding_slug, gate) in supplementary_menu_gates {
                     if gates.insert((host, holding_slug), gate).is_some() {
-                        return Err(
-                            "PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID",
-                        );
+                        return Err("PRIVATE_API_AGENT_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
                     }
                 }
-                Some(Arc::new(gates))
+                Arc::new(gates)
             };
             #[cfg(feature = "existing-business")]
-            let menu_router = match &menu_gates {
-                Some(gates) => menu_router.layer(middleware::from_fn_with_state(
-                    gates.clone(),
-                    supplementary_menu_gate,
-                )),
-                None => menu_router,
-            };
+            let menu_router = menu_router.layer(middleware::from_fn_with_state(
+                menu_gates.clone(),
+                supplementary_menu_gate,
+            ));
             router = router.merge(menu_router);
             let pair_backend = Arc::new(crate::pair_command_transport::PairCommandBackend::new(
                 agent_pools.clone(),
@@ -17981,6 +18091,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                             && std::env::var("ERPX_BROWSER_SIMULATION").is_ok(),
                     },
                     crate::agent_ai_providers::credential_keys_from_environment(),
+                    config.supplementary_menu_approved(),
                 ),
             );
             let generation_router =
@@ -17990,13 +18101,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_AGENT_MENU_GENERATION_CONFIGURATION_INVALID")?;
             #[cfg(feature = "existing-business")]
-            let generation_router = match &menu_gates {
-                Some(gates) => generation_router.layer(middleware::from_fn_with_state(
-                    gates.clone(),
-                    supplementary_menu_gate,
-                )),
-                None => generation_router,
-            };
+            let generation_router = generation_router.layer(middleware::from_fn_with_state(
+                menu_gates.clone(),
+                supplementary_menu_gate,
+            ));
             router = router.merge(generation_router);
         }
         if !agent_pools.is_empty() {
@@ -19820,7 +19928,49 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         #[cfg(feature = "existing-business")]
         {
-            router = router.merge(crate::catalog_verify::router());
+            let catalog_targets = config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    let authorizer = Arc::new(
+                        erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_CATALOG_VERIFY_CONFIGURATION_INVALID")?,
+                    );
+                    let inspector = Arc::new(
+                        erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_CATALOG_VERIFY_CONFIGURATION_INVALID")?,
+                    );
+                    Ok::<_, &'static str>(crate::catalog_verify::CatalogVerifyTarget {
+                        host: holding.host.clone(),
+                        holding_id: holding.registration.holding_id.clone(),
+                        authorizer,
+                        inspector,
+                    })
+                })
+                .collect::<Result<Vec<_>, &'static str>>()?;
+            router = router.merge(
+                crate::catalog_verify::router_for_holdings(
+                    catalog_targets,
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                )
+                .map_err(|_| "PRIVATE_API_CATALOG_VERIFY_CONFIGURATION_INVALID")?,
+            );
         }
         #[cfg(feature = "existing-business")]
         #[cfg(feature = "existing-business")]
@@ -30958,5 +31108,170 @@ mod supplementary_menu_gate_tests {
             };
             assert!(supplementary_menu_stamp(&mut headers, &verified).is_err(), "{role}");
         }
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn gate_company_single_company_pins_without_selector() {
+        let companies = BTreeSet::from([CompanyId::new("co-1").unwrap()]);
+        let headers = axum::http::HeaderMap::new();
+        assert_eq!(
+            menu_gate_company(&companies, "h001", &headers),
+            Some(CompanyId::new("co-1").unwrap())
+        );
+        let mut foreign = axum::http::HeaderMap::new();
+        foreign.insert("x-erpx-requested-company", HeaderValue::from_static("co-9"));
+        assert_eq!(
+            menu_gate_company(&companies, "h001", &foreign),
+            Some(CompanyId::new("co-1").unwrap())
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn gate_company_multi_company_requires_bound_selector() {
+        let companies = BTreeSet::from([
+            CompanyId::new("co-1").unwrap(),
+            CompanyId::new("co-2").unwrap(),
+        ]);
+        let empty = axum::http::HeaderMap::new();
+        assert_eq!(menu_gate_company(&companies, "h001", &empty), None);
+        let mut header = axum::http::HeaderMap::new();
+        header.insert("x-erpx-requested-company", HeaderValue::from_static("co-2"));
+        assert_eq!(
+            menu_gate_company(&companies, "h001", &header),
+            Some(CompanyId::new("co-2").unwrap())
+        );
+        let mut foreign = axum::http::HeaderMap::new();
+        foreign.insert("x-erpx-requested-company", HeaderValue::from_static("co-9"));
+        assert_eq!(menu_gate_company(&companies, "h001", &foreign), None);
+        let mut cookie = axum::http::HeaderMap::new();
+        cookie.insert(
+            header::COOKIE,
+            HeaderValue::from_static("other=1; erpx_company_h001=co-1"),
+        );
+        cookie.insert("x-erpx-requested-company", HeaderValue::from_static("co-2"));
+        assert_eq!(
+            menu_gate_company(&companies, "h001", &cookie),
+            Some(CompanyId::new("co-1").unwrap())
+        );
+        let mut wrong_holding = axum::http::HeaderMap::new();
+        wrong_holding.insert(
+            header::COOKIE,
+            HeaderValue::from_static("erpx_company_h002=co-1"),
+        );
+        assert_eq!(menu_gate_company(&companies, "h001", &wrong_holding), None);
+    }
+
+    #[test]
+    fn gate_bindings_require_exact_target_match() {
+        let target = vec![("acme.example.test".to_owned(), "acme".to_owned())];
+        assert!(menu_gate_bindings_valid(&target, &target));
+        assert!(menu_gate_bindings_valid(&[], &[]));
+        assert!(!menu_gate_bindings_valid(&target, &[]));
+        assert!(!menu_gate_bindings_valid(&[], &target));
+        assert!(!menu_gate_bindings_valid(
+            &target,
+            &[
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+            ]
+        ));
+        assert!(!menu_gate_bindings_valid(
+            &[
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+            ],
+            &target
+        ));
+        assert!(!menu_gate_bindings_valid(
+            &target,
+            &[("northstar.example.test".to_owned(), "northstar".to_owned())]
+        ));
+    }
+}
+
+#[cfg(test)]
+mod supplementary_extension_fields_tests {
+    use super::DevelopmentApiConfiguration;
+
+    fn document() -> serde_json::Value {
+        let database = |token: &str| serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token});
+        serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("00000000000000000000000000000000"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}
+            ]
+        })
+    }
+
+    fn configured(fields: serde_json::Value) -> String {
+        let mut document = document();
+        document["supplementaryMenuExtensionFields"] = fields;
+        document.to_string()
+    }
+
+    #[test]
+    fn absent_allowlist_defaults_empty() {
+        let parsed = DevelopmentApiConfiguration::parse(&document().to_string()).unwrap();
+        assert!(parsed.supplementary_menu_extension_fields.is_empty());
+        assert!(parsed.supplementary_menu_approved().is_empty());
+    }
+
+    #[test]
+    fn exact_holding_and_company_scope_is_parsed() {
+        let parsed = DevelopmentApiConfiguration::parse(&configured(serde_json::json!([
+            {"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note","shift.extra"]}
+        ])))
+        .unwrap();
+        let scoped = parsed.supplementary_menu_approved();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(
+            scoped.get(&("acme".to_owned(), "co-1".to_owned())),
+            Some(&std::collections::BTreeSet::from([
+                "shift.extra".to_owned(),
+                "shift.note".to_owned()
+            ]))
+        );
+        assert!(!scoped.contains_key(&("acme".to_owned(), "co-2".to_owned())));
+        assert!(!scoped.contains_key(&("northstar".to_owned(), "co-1".to_owned())));
+    }
+
+    #[test]
+    fn core_malformed_duplicate_and_unknown_scope_are_rejected() {
+        for fields in [
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["core.shift.note"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["core_shift_note"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["core-shift.note"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["Shift.Note"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift..note"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note-"]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":[""]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":[]}]),
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note","shift.note"]}]),
+            serde_json::json!([{"holdingId":"h003","companyId":"co-1","extensionFields":["shift.note"]}]),
+            serde_json::json!([
+                {"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]},
+                {"holdingId":"h001","companyId":"co-1","extensionFields":["shift.extra"]}
+            ]),
+        ] {
+            assert_eq!(
+                DevelopmentApiConfiguration::parse(&configured(fields)).err(),
+                Some("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")
+            );
+        }
+        let long = format!("shift.{}", "n".repeat(76));
+        assert_eq!(
+            DevelopmentApiConfiguration::parse(&configured(serde_json::json!([
+                {"holdingId":"h001","companyId":"co-1","extensionFields":[long]}
+            ])))
+            .err(),
+            Some("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")
+        );
     }
 }

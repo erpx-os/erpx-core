@@ -37,5 +37,7 @@
 .sal-hint{font-size:13px;color:#62748a;margin:8px 0 0}
 .sal-notice{color:#146c2e;font-size:14px;margin:16px 0 0}
 .sal-more{margin-top:12px}
+.sal-res-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sal-res-qty{max-width:10rem}
 @media (max-width:640px){.sal-field{flex-direction:column;gap:2px}.sal-line{flex-direction:column;align-items:flex-start;gap:4px}.sal-row{flex-direction:column;align-items:flex-start;gap:4px}.sal-title{font-size:24px}}
 @media (prefers-reduced-motion: reduce){.sal-root *{transition:none;animation:none}}

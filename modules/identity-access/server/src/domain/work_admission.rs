@@ -117,7 +117,12 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
     }
     if matches!(
         destination,
-        "work/summary" | "work/card-preferences" | "assignments/active" | "companies/active"
+        "work/summary"
+            | "work/card-preferences"
+            | "assignments/active"
+            | "companies/active"
+            | "catalog/verify"
+            | "agent/supplementary-menus"
     ) {
         return true;
     }
@@ -143,5 +148,39 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
             !id.is_empty()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beta_destination_allowed;
+
+    #[test]
+    fn beta_infrastructure_api_destinations_are_exact_only() {
+        for destination in ["catalog/verify", "agent/supplementary-menus"] {
+            assert!(beta_destination_allowed(destination, true), "{destination}");
+            assert!(!beta_destination_allowed(destination, false), "{destination}");
+        }
+        for destination in [
+            "catalog/verify/",
+            "catalog/verify/x",
+            "catalog/verifyx",
+            "catalog",
+            "x/catalog/verify",
+            "Catalog/verify",
+            "catalog/verify ",
+            "catalog/verify\n",
+            "agent/supplementary-menus/",
+            "agent/supplementary-menus/x",
+            "agent/supplementary-menusx",
+            "agent/supplementary-menu",
+            "agent",
+            "x/agent/supplementary-menus",
+            "Agent/supplementary-menus",
+            "",
+        ] {
+            assert!(!beta_destination_allowed(destination, true), "{destination:?}");
+            assert!(!beta_destination_allowed(destination, false), "{destination:?}");
+        }
     }
 }

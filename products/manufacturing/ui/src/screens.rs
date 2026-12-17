@@ -1,11 +1,11 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 
 use crate::port::{
-    CalculateScenario, CreateSpec, ManufacturingError, ManufacturingPort, Scenario, ScenarioPage,
-    Spec, SpecLine, SpecOp, SpecPage,
+    CalculateScenario, CreateSpec, ManufacturingError, ManufacturingPort, Recommendation,
+    RecommendationCommand, RecommendationPage, Scenario, ScenarioPage, Spec, SpecLine, SpecOp,
+    SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -65,15 +65,11 @@ pub fn error_line(error: &ManufacturingError) -> String {
     }
 }
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
+const NONCE_TEXT: &str =
+    "A secure submission key could not be created. Reload the page, then try again.";
 
-fn mint(tag: &str) -> String {
-    let next = SEQ.fetch_add(1, Ordering::Relaxed);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("mfg-{tag}-{stamp}-{next}")
+fn mint() -> Option<String> {
+    erpx_client::new_intent_nonce()
 }
 
 pub fn action_label(action: &str) -> &'static str {
@@ -339,6 +335,36 @@ pub fn can_cancel(state: &str) -> bool {
     state == "calculated"
 }
 
+pub fn rec_action_label(action: &str) -> &'static str {
+    match action {
+        "approve" => "Approve recommendation",
+        "reject" => "Reject recommendation",
+        _ => "Review recommendation",
+    }
+}
+
+pub fn rec_review_actions(state: &str) -> Vec<&'static str> {
+    match state {
+        "proposed" => vec!["approve", "reject"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn recommendations_for(page: &RecommendationPage, scenario_id: &str) -> Vec<Recommendation> {
+    page.items
+        .iter()
+        .filter(|rec| rec.scenario_id == scenario_id)
+        .cloned()
+        .collect()
+}
+
+pub fn proposed_count(page: &RecommendationPage) -> usize {
+    page.items
+        .iter()
+        .filter(|rec| rec.state == "proposed")
+        .count()
+}
+
 pub fn retryable(error: &ManufacturingError) -> bool {
     matches!(
         error,
@@ -368,6 +394,15 @@ pub fn scenario_row(scenario: &Scenario) -> Row {
     }
 }
 
+pub fn recommendation_row(rec: &Recommendation) -> Row {
+    Row {
+        id: rec.id.clone(),
+        title: rec.id.clone(),
+        sub: join_bits(&[&rec.state, &rec.feasible_date]),
+        amount: qty(rec.recommended_quantity_milli),
+    }
+}
+
 fn join_bits(parts: &[&str]) -> String {
     parts
         .iter()
@@ -385,12 +420,23 @@ pub fn scenario_rows(page: &ScenarioPage) -> Vec<Row> {
     page.items.iter().map(scenario_row).collect()
 }
 
+pub fn recommendation_rows(page: &RecommendationPage) -> Vec<Row> {
+    page.items.iter().map(recommendation_row).collect()
+}
+
 pub fn find_spec<'a>(page: &'a SpecPage, id: &str) -> Option<&'a Spec> {
     page.items.iter().find(|spec| spec.id == id)
 }
 
 pub fn find_scenario<'a>(page: &'a ScenarioPage, id: &str) -> Option<&'a Scenario> {
     page.items.iter().find(|scenario| scenario.id == id)
+}
+
+pub fn find_recommendation<'a>(
+    page: &'a RecommendationPage,
+    id: &str,
+) -> Option<&'a Recommendation> {
+    page.items.iter().find(|rec| rec.id == id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,6 +455,13 @@ pub fn pick_spec(page: &SpecPage, id: &str) -> Pick {
 pub fn pick_scenario(page: &ScenarioPage, id: &str) -> Pick {
     match find_scenario(page, id) {
         Some(scenario) => Pick::Show(scenario.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn pick_recommendation(page: &RecommendationPage, id: &str) -> Pick {
+    match find_recommendation(page, id) {
+        Some(rec) => Pick::Show(rec.id.clone()),
         None => Pick::Missing(id.to_owned()),
     }
 }
@@ -491,6 +544,21 @@ fn scenario_detail(scenario: &Scenario) -> Element {
     }
 }
 
+fn recommendation_detail(rec: &Recommendation) -> Element {
+    let scenario_text = format!("{} · v{}", rec.scenario_id, rec.scenario_version);
+    rsx! {
+        dl { class: "mfg-fields",
+            div { class: "mfg-field", dt { "Recommendation" } dd { "{rec.id}" } }
+            div { class: "mfg-field", dt { "Scenario" } dd { "{scenario_text}" } }
+            div { class: "mfg-field", dt { "Recommended quantity" } dd { "{qty(rec.recommended_quantity_milli)}" } }
+            div { class: "mfg-field", dt { "Required minutes" } dd { "{rec.required_minutes}" } }
+            div { class: "mfg-field", dt { "Feasible date" } dd { "{rec.feasible_date}" } }
+            div { class: "mfg-field", dt { "State" } dd { "{rec.state}" } }
+            div { class: "mfg-field", dt { "Version" } dd { "{rec.version}" } }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "mfg-empty",
@@ -512,6 +580,11 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
         let p = second.clone();
         async move { p.list_scenarios().await }
     });
+    let third = port.clone();
+    let recs = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_recommendations().await }
+    });
     let got_specs = specs.read();
     let (spec_value, spec_caption) = tile(view((*got_specs).as_ref()), |page: &SpecPage| {
         page.items.len()
@@ -521,6 +594,10 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
         tile(view((*got_scenarios).as_ref()), |page: &ScenarioPage| {
             page.items.len()
         });
+    let got_recs = recs.read();
+    let (rec_value, rec_caption) = tile(view((*got_recs).as_ref()), |page: &RecommendationPage| {
+        proposed_count(page)
+    });
     let (demand_value, demand_caption, shortage_value, shortage_caption) =
         match view((*got_scenarios).as_ref()) {
             View::Wait => (
@@ -570,6 +647,11 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
                     span { class: "mfg-tile-value", "{shortage_value}" }
                     span { class: "mfg-tile-caption", "{shortage_caption}" }
                 }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Proposed recommendations" }
+                    span { class: "mfg-tile-value", "{rec_value}" }
+                    span { class: "mfg-tile-caption", "{rec_caption}" }
+                }
             }
         }
     }
@@ -588,6 +670,177 @@ struct CancelIntent {
     id: String,
     version: i64,
     reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecIntent {
+    id: String,
+    action: String,
+    version: i64,
+    reason: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recommendation_panel(
+    rec: Recommendation,
+    reason_signal: Signal<String>,
+    intent_signal: Signal<Option<RecIntent>>,
+    key_signal: Signal<String>,
+    problem_signal: Signal<Option<String>>,
+    receipt: Option<RecommendationCommand>,
+    error: Option<ManufacturingError>,
+    busy: bool,
+    reload: Callback<()>,
+    retry: Callback<()>,
+    restart: Callback<()>,
+) -> Element {
+    let mine = intent_signal
+        .read()
+        .clone()
+        .is_some_and(|intent| intent.id == rec.id);
+    let receipt = if mine { receipt } else { None };
+    let error = if mine { error } else { None };
+    let busy = busy && mine;
+    let reason_now = reason_signal.read().clone();
+    let problem_now = problem_signal.read().clone();
+    let input_id = format!("mfg-rec-{}", rec.id);
+    let approve_id = rec.id.clone();
+    let approve_version = rec.version;
+    let reject_id = rec.id.clone();
+    let reject_version = rec.version;
+    rsx! {
+        {recommendation_detail(&rec)}
+        if !rec_review_actions(&rec.state).is_empty() {
+            div { class: "mfg-review",
+                label { class: "mfg-label", for: "{input_id}",
+                    "Review reason"
+                    input {
+                        id: "{input_id}",
+                        class: "mfg-input",
+                        value: "{reason_now}",
+                        oninput: move |event| {
+                            let mut reason_signal = reason_signal;
+                            reason_signal.set(event.value());
+                        },
+                    }
+                }
+                p { class: "mfg-muted",
+                    "Reviewing version {rec.version}. Approval creates a manufacturing order. Review must come from someone other than the planner who calculated the scenario."
+                }
+                if let Some(message) = &problem_now {
+                    p { class: "mfg-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &error {
+                    {fail_block(error, retry)}
+                }
+                if let Some(done) = &receipt {
+                    div { class: "mfg-done", role: "status",
+                        p { class: "mfg-empty-title", "Recommendation reviewed" }
+                        if let Some(order) = &done.order_id {
+                            p { class: "mfg-muted",
+                                "Recommendation is now {done.status} at version {done.version}. Manufacturing order {order} was created."
+                            }
+                        } else {
+                            p { class: "mfg-muted",
+                                "Recommendation is now {done.status} at version {done.version}. No manufacturing order was created."
+                            }
+                        }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    div { class: "mfg-actions", role: "group", aria_label: "Recommendation review",
+                        button {
+                            class: "mfg-btn",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| {
+                                let mut problem_signal = problem_signal;
+                                let mut key_signal = key_signal;
+                                let mut intent_signal = intent_signal;
+                                if !reason_ok(&reason_signal.read()) {
+                                    problem_signal.set(Some(
+                                        "Give a review reason of at least 3 characters.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                                problem_signal.set(None);
+                                let prior = intent_signal.read().clone();
+                                let reason = reason_signal.read().trim().to_owned();
+                                let wanted = RecIntent {
+                                    id: approve_id.clone(),
+                                    action: "approve".to_owned(),
+                                    version: approve_version,
+                                    reason,
+                                };
+                                let held = prior.as_ref() == Some(&wanted)
+                                    && !key_signal.read().is_empty();
+                                if !held {
+                                    match mint() {
+                                        Some(fresh) => key_signal.set(fresh),
+                                        None => {
+                                            problem_signal.set(Some(NONCE_TEXT.to_owned()));
+                                            return;
+                                        }
+                                    }
+                                }
+                                intent_signal.set(Some(wanted));
+                                if held {
+                                    restart.call(());
+                                }
+                            },
+                            "{rec_action_label(\"approve\")}"
+                        }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| {
+                                let mut problem_signal = problem_signal;
+                                let mut key_signal = key_signal;
+                                let mut intent_signal = intent_signal;
+                                if !reason_ok(&reason_signal.read()) {
+                                    problem_signal.set(Some(
+                                        "Give a review reason of at least 3 characters.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                                problem_signal.set(None);
+                                let prior = intent_signal.read().clone();
+                                let reason = reason_signal.read().trim().to_owned();
+                                let wanted = RecIntent {
+                                    id: reject_id.clone(),
+                                    action: "reject".to_owned(),
+                                    version: reject_version,
+                                    reason,
+                                };
+                                let held = prior.as_ref() == Some(&wanted)
+                                    && !key_signal.read().is_empty();
+                                if !held {
+                                    match mint() {
+                                        Some(fresh) => key_signal.set(fresh),
+                                        None => {
+                                            problem_signal.set(Some(NONCE_TEXT.to_owned()));
+                                            return;
+                                        }
+                                    }
+                                }
+                                intent_signal.set(Some(wanted));
+                                if held {
+                                    restart.call(());
+                                }
+                            },
+                            "{rec_action_label(\"reject\")}"
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -723,7 +976,6 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let op_setup_now = f_op_setup.read().clone();
     let op_run_now = f_op_run.read().clone();
     let retry_review = Callback::new(move |_: ()| {
-        review_intent.set(None);
         review_problem.set(None);
         let mut r = review_done;
         r.restart();
@@ -733,7 +985,6 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
         l.restart();
     });
     let retry_create = Callback::new(move |_: ()| {
-        create_intent.set(None);
         create_problem.set(None);
         let mut r = create_done;
         r.restart();
@@ -752,8 +1003,16 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         type: "button",
                         onclick: move |_| {
                             create_intent.set(None);
-                            create_problem.set(None);
-                            create_key.set(mint("create"));
+                            match mint() {
+                                Some(fresh) => {
+                                    create_key.set(fresh);
+                                    create_problem.set(None);
+                                }
+                                None => {
+                                    create_key.set(String::new());
+                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                }
+                            }
                             form_open.set(true);
                         },
                         "New specification"
@@ -860,15 +1119,27 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                                         review_problem.set(None);
                                                         let prior = review_intent.read().clone();
                                                         let reason = review_reason.read().trim().to_owned();
-                                                        if review_key.read().is_empty() || prior.as_ref().is_some_and(|intent| intent.id != current.id || intent.action != act || intent.version != current.version || intent.reason != reason) {
-                                                            review_key.set(mint("review"));
-                                                        }
-                                                        review_intent.set(Some(ReviewIntent {
+                                                        let wanted = ReviewIntent {
                                                             id: current.id.clone(),
                                                             action: act.to_owned(),
                                                             version: current.version,
-                                                            reason: review_reason.read().trim().to_owned(),
-                                                        }));
+                                                            reason,
+                                                        };
+                                                        let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
+                                                        if !held {
+                                                            match mint() {
+                                                                Some(fresh) => review_key.set(fresh),
+                                                                None => {
+                                                                    review_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                    return;
+                                                                }
+                                                            }
+                                                        }
+                                                        review_intent.set(Some(wanted.clone()));
+                                                        if held {
+                                                            let mut r = review_done;
+                                                            r.restart();
+                                                        }
                                                     },
                                                     "{action_label(act)}"
                                                 }
@@ -1056,8 +1327,16 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                     type: "button",
                                     onclick: move |_| {
                                         create_intent.set(None);
-                                        create_key.set(mint("create"));
-                                        create_problem.set(None);
+                                        match mint() {
+                                            Some(fresh) => {
+                                                create_key.set(fresh);
+                                                create_problem.set(None);
+                                            }
+                                            None => {
+                                                create_key.set(String::new());
+                                                create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                            }
+                                        }
                                         let mut r = create_done;
                                         r.restart();
                                     },
@@ -1098,12 +1377,24 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                     &v_op_run,
                                 ) {
                                     Ok(draft) => {
-                                        create_problem.set(None);
                                         let prior = create_intent.read().clone();
-                                        if create_key.read().is_empty() || prior.as_ref() != Some(&draft) {
-                                            create_key.set(mint("create"));
+                                        let held = prior.as_ref() == Some(&draft)
+                                            && !create_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => create_key.set(fresh),
+                                                None => {
+                                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
                                         }
+                                        create_problem.set(None);
                                         create_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = create_done;
+                                            r.restart();
+                                        }
                                     }
                                     Err(message) => create_problem.set(Some(message)),
                                 }
@@ -1186,7 +1477,6 @@ pub fn SpecRecord(
     let reason_now = review_reason.read().clone();
     let review_problem_now = review_problem.read().clone();
     let retry_review = Callback::new(move |_: ()| {
-        review_intent.set(None);
         review_problem.set(None);
         let mut r = review_done;
         r.restart();
@@ -1266,15 +1556,27 @@ pub fn SpecRecord(
                                                     review_problem.set(None);
                                                     let prior = review_intent.read().clone();
                                                     let reason = review_reason.read().trim().to_owned();
-                                                    if review_key.read().is_empty() || prior.as_ref().is_some_and(|intent| intent.id != current.id || intent.action != act || intent.version != current.version || intent.reason != reason) {
-                                                        review_key.set(mint("review"));
-                                                    }
-                                                    review_intent.set(Some(ReviewIntent {
+                                                    let wanted = ReviewIntent {
                                                         id: current.id.clone(),
                                                         action: act.to_owned(),
                                                         version: current.version,
-                                                        reason: review_reason.read().trim().to_owned(),
-                                                    }));
+                                                        reason,
+                                                    };
+                                                    let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
+                                                    if !held {
+                                                        match mint() {
+                                                            Some(fresh) => review_key.set(fresh),
+                                                            None => {
+                                                                review_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                    review_intent.set(Some(wanted.clone()));
+                                                    if held {
+                                                        let mut r = review_done;
+                                                        r.restart();
+                                                    }
                                                 },
                                                 "{action_label(act)}"
                                             }
@@ -1314,6 +1616,37 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let specs = use_resource(move || {
         let p = spec_port.clone();
         async move { p.list_specs().await }
+    });
+    let rec_port = port.clone();
+    let recs = use_resource(move || {
+        let p = rec_port.clone();
+        async move { p.list_recommendations().await }
+    });
+    let mut rec_reason = use_signal(|| String::new());
+    let mut rec_intent = use_signal(|| None::<RecIntent>);
+    let mut rec_key = use_signal(|| String::new());
+    let mut rec_problem = use_signal(|| None::<String>);
+    let rec_review_port = port.clone();
+    let rec_done = use_resource(move || {
+        let p = rec_review_port.clone();
+        async move {
+            match rec_intent.read().clone() {
+                Some(intent) => {
+                    let key = rec_key.read().clone();
+                    Some(
+                        p.review_recommendation(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
     });
     let mut cancel_reason = use_signal(|| String::new());
     let mut cancel_intent = use_signal(|| None::<CancelIntent>);
@@ -1416,7 +1749,6 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         r.restart();
     });
     let retry_cancel = Callback::new(move |_: ()| {
-        cancel_intent.set(None);
         cancel_problem.set(None);
         let mut r = cancel_done;
         r.restart();
@@ -1426,10 +1758,50 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         l.restart();
     });
     let retry_calc = Callback::new(move |_: ()| {
-        calc_intent.set(None);
         calc_problem.set(None);
         let mut r = calc_done;
         r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let got_recs = recs.read();
+    let got_rec_done = rec_done.read();
+    let (rec_receipt, rec_error) = match ((*got_rec_done).as_ref(), rec_intent.read().clone()) {
+        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
+    let retry_recs = Callback::new(move |_: ()| {
+        let mut r = recs;
+        r.restart();
+    });
+    let retry_rec_review = Callback::new(move |_: ()| {
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let rec_restart = Callback::new(move |_: ()| {
+        let mut r = rec_done;
+        r.restart();
+    });
+    let reload_rec = Callback::new(move |_: ()| {
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_reason.set(String::new());
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
         let mut l = list;
         l.restart();
     });
@@ -1445,8 +1817,16 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         type: "button",
                         onclick: move |_| {
                             calc_intent.set(None);
-                            calc_problem.set(None);
-                            calc_key.set(mint("calculate"));
+                            match mint() {
+                                Some(fresh) => {
+                                    calc_key.set(fresh);
+                                    calc_problem.set(None);
+                                }
+                                None => {
+                                    calc_key.set(String::new());
+                                    calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                }
+                            }
                             form_open.set(true);
                         },
                         "New planning scenario"
@@ -1488,6 +1868,18 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(scenario)) => rsx! {
                             {scenario_detail(scenario)}
+                            match view((*got_recs).as_ref()) {
+                                View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
+                                View::Fail(error) => fail_block(error, retry_recs),
+                                View::Ready(page) => rsx! {
+                                    for rec in recommendations_for(page, &scenario.id) {
+                                        {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                    }
+                                    if recommendations_for(page, &scenario.id).is_empty() {
+                                        p { class: "mfg-muted", "No recommendation for this scenario yet." }
+                                    }
+                                },
+                            }
                             if can_cancel(&scenario.state) {
                                 div { class: "mfg-review",
                                     label { class: "mfg-label", for: "mfg-cancel-reason",
@@ -1551,14 +1943,26 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     cancel_problem.set(None);
                                                     let prior = cancel_intent.read().clone();
                                                     let reason = cancel_reason.read().trim().to_owned();
-                                                    if cancel_key.read().is_empty() || prior.as_ref().is_some_and(|intent| intent.id != current.id || intent.version != current.version || intent.reason != reason) {
-                                                        cancel_key.set(mint("cancel"));
-                                                    }
-                                                    cancel_intent.set(Some(CancelIntent {
+                                                    let wanted = CancelIntent {
                                                         id: current.id.clone(),
                                                         version: current.version,
-                                                        reason: cancel_reason.read().trim().to_owned(),
-                                                    }));
+                                                        reason,
+                                                    };
+                                                    let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
+                                                    if !held {
+                                                        match mint() {
+                                                            Some(fresh) => cancel_key.set(fresh),
+                                                            None => {
+                                                                cancel_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                    cancel_intent.set(Some(wanted.clone()));
+                                                    if held {
+                                                        let mut r = cancel_done;
+                                                        r.restart();
+                                                    }
                                                 },
                                                 "Cancel scenario"
                                             }
@@ -1708,8 +2112,16 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     type: "button",
                                     onclick: move |_| {
                                         calc_intent.set(None);
-                                        calc_key.set(mint("calculate"));
-                                        calc_problem.set(None);
+                                        match mint() {
+                                            Some(fresh) => {
+                                                calc_key.set(fresh);
+                                                calc_problem.set(None);
+                                            }
+                                            None => {
+                                                calc_key.set(String::new());
+                                                calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                            }
+                                        }
                                         let mut r = calc_done;
                                         r.restart();
                                     },
@@ -1748,12 +2160,24 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     &v_capacity,
                                 ) {
                                     Ok(draft) => {
-                                        calc_problem.set(None);
                                         let prior = calc_intent.read().clone();
-                                        if calc_key.read().is_empty() || prior.as_ref() != Some(&draft) {
-                                            calc_key.set(mint("calculate"));
+                                        let held = prior.as_ref() == Some(&draft)
+                                            && !calc_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => calc_key.set(fresh),
+                                                None => {
+                                                    calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
                                         }
+                                        calc_problem.set(None);
                                         calc_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = calc_done;
+                                            r.restart();
+                                        }
                                     }
                                     Err(message) => calc_problem.set(Some(message)),
                                 }
@@ -1783,6 +2207,37 @@ pub fn ScenarioRecord(
                 Ok(None)
             } else {
                 p.get_scenario(&want).await
+            }
+        }
+    });
+    let rec_port = port.clone();
+    let recs = use_resource(move || {
+        let p = rec_port.clone();
+        async move { p.list_recommendations().await }
+    });
+    let mut rec_reason = use_signal(|| String::new());
+    let mut rec_intent = use_signal(|| None::<RecIntent>);
+    let mut rec_key = use_signal(|| String::new());
+    let mut rec_problem = use_signal(|| None::<String>);
+    let rec_review_port = port.clone();
+    let rec_done = use_resource(move || {
+        let p = rec_review_port.clone();
+        async move {
+            match rec_intent.read().clone() {
+                Some(intent) => {
+                    let key = rec_key.read().clone();
+                    Some(
+                        p.review_recommendation(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
             }
         }
     });
@@ -1830,12 +2285,48 @@ pub fn ScenarioRecord(
     let cancel_reason_now = cancel_reason.read().clone();
     let cancel_problem_now = cancel_problem.read().clone();
     let retry_cancel = Callback::new(move |_: ()| {
-        cancel_intent.set(None);
         cancel_problem.set(None);
         let mut r = cancel_done;
         r.restart();
         let mut d = record;
         d.restart();
+    });
+    let got_recs = recs.read();
+    let got_rec_done = rec_done.read();
+    let (rec_receipt, rec_error) = match ((*got_rec_done).as_ref(), rec_intent.read().clone()) {
+        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
+    let retry_recs = Callback::new(move |_: ()| {
+        let mut r = recs;
+        r.restart();
+    });
+    let retry_rec_review = Callback::new(move |_: ()| {
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+    });
+    let rec_restart = Callback::new(move |_: ()| {
+        let mut r = rec_done;
+        r.restart();
+    });
+    let reload_rec = Callback::new(move |_: ()| {
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_reason.set(String::new());
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
     });
     rsx! {
         div { class: "mfg-root",
@@ -1847,6 +2338,18 @@ pub fn ScenarioRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(scenario)) => rsx! {
                         {scenario_detail(scenario)}
+                        match view((*got_recs).as_ref()) {
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
+                            View::Fail(error) => fail_block(error, retry_recs),
+                            View::Ready(page) => rsx! {
+                                for rec in recommendations_for(page, &scenario.id) {
+                                    {recommendation_panel(rec, rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                }
+                                if recommendations_for(page, &scenario.id).is_empty() {
+                                    p { class: "mfg-muted", "No recommendation for this scenario yet." }
+                                }
+                            },
+                        }
                         if can_cancel(&scenario.state) {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-record-cancel-reason",
@@ -1908,14 +2411,26 @@ pub fn ScenarioRecord(
                                                 cancel_problem.set(None);
                                                 let prior = cancel_intent.read().clone();
                                                 let reason = cancel_reason.read().trim().to_owned();
-                                                if cancel_key.read().is_empty() || prior.as_ref().is_some_and(|intent| intent.id != current.id || intent.version != current.version || intent.reason != reason) {
-                                                    cancel_key.set(mint("cancel"));
-                                                }
-                                                cancel_intent.set(Some(CancelIntent {
+                                                let wanted = CancelIntent {
                                                     id: current.id.clone(),
                                                     version: current.version,
-                                                    reason: cancel_reason.read().trim().to_owned(),
-                                                }));
+                                                    reason,
+                                                };
+                                                let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => cancel_key.set(fresh),
+                                                        None => {
+                                                            cancel_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                cancel_intent.set(Some(wanted.clone()));
+                                                if held {
+                                                    let mut r = cancel_done;
+                                                    r.restart();
+                                                }
                                             },
                                             "Cancel scenario"
                                         }

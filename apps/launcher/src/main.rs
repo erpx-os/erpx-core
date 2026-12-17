@@ -46,7 +46,10 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
     match catalog::open(select::selected()) {
         Ok(product) => product.map(root),
         Err(reason) => {
+            #[cfg(not(target_arch = "wasm32"))]
             eprintln!("erpx launcher: {reason}");
+            #[cfg(target_arch = "wasm32")]
+            let _ = reason;
             None
         }
     }

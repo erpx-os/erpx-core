@@ -1,7 +1,7 @@
 use super::schema_projection::{DATE_LENGTH, MAX_MENU_FIELDS, field_name, field_type};
 use super::supplementary_menu::{MenuField, MenuFieldKind, core_reference};
 use erpx_platform_shared_server::public::BusinessError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,12 +19,49 @@ fn core_binding() -> BusinessError {
     )
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyntheticRow {
     pub id: String,
     pub synthetic: bool,
     pub values: BTreeMap<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for SyntheticRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            id: String,
+            synthetic: bool,
+            values: BTreeMap<String, Value>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let valid_id = raw
+            .id
+            .strip_prefix(SYNTHETIC_ROW_ID_PREFIX)
+            .and_then(|numeric| numeric.parse::<usize>().ok())
+            .is_some_and(|row| {
+                (1..=MAX_SYNTHETIC_ROWS).contains(&row)
+                    && format!("{SYNTHETIC_ROW_ID_PREFIX}{row:04}") == raw.id
+            });
+        let valid_values = !raw.values.is_empty()
+            && raw.values.len() <= MAX_MENU_FIELDS
+            && raw.values.iter().all(|(name, value)| {
+                field_name(name) && (value.is_string() || value.is_i64() || value.is_boolean())
+            });
+        if !raw.synthetic || !valid_id || !valid_values {
+            return Err(D::Error::custom("Invalid synthetic row."));
+        }
+        Ok(SyntheticRow {
+            id: raw.id,
+            synthetic: raw.synthetic,
+            values: raw.values,
+        })
+    }
 }
 
 fn fit_text(value: String, field: &MenuField) -> String {
@@ -105,6 +142,11 @@ pub fn synthetic_rows(
     }
     let mut names: BTreeSet<&str> = BTreeSet::new();
     for field in fields {
+        if field.default.is_some() || !field.audience.is_empty() {
+            return Err(invalid(
+                "Provide schema-only fields without user data for synthetic rows.",
+            ));
+        }
         if !field_name(&field.name) || !names.insert(field.name.as_str()) {
             return Err(invalid(
                 "Provide unique snake_case fields for synthetic rows.",
@@ -227,16 +269,29 @@ mod tests {
     }
 
     #[test]
-    fn never_copies_labels_defaults_or_planted_record_ids() {
+    fn never_copies_labels_or_planted_record_ids() {
         let mut planted = fields();
         planted[0].label = "PRODUCTION-SECRET-918273".to_owned();
-        planted[0].default = Some(json!("PRODUCTION-SECRET-918273"));
-        planted[1].default = Some(json!(918273));
         let rows = synthetic_rows(&planted, 3).unwrap();
         let payload = serde_json::to_string(&rows).unwrap();
         assert!(!payload.contains("PRODUCTION-SECRET-918273"), "{payload}");
-        assert!(!payload.contains("918273"), "{payload}");
         assert!(!payload.contains("shift.note"), "{payload}");
+    }
+
+    #[test]
+    fn rejects_mixed_user_data_immediately() {
+        let mut with_default = fields();
+        with_default[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        assert_eq!(
+            synthetic_rows(&with_default, 1).unwrap_err().code,
+            "MENU_SYNTHETIC_ROWS_INVALID"
+        );
+        let mut numeric_default = fields();
+        numeric_default[1].default = Some(json!(918273));
+        assert!(synthetic_rows(&numeric_default, 1).is_err());
+        let mut with_audience = fields();
+        with_audience[0].audience = vec!["managers".to_owned()];
+        assert!(synthetic_rows(&with_audience, 1).is_err());
     }
 
     #[test]
@@ -448,5 +503,39 @@ mod tests {
             assert!(row.synthetic);
             assert!(row.id.starts_with(SYNTHETIC_ROW_ID_PREFIX));
         }
+    }
+
+    #[test]
+    fn wire_round_trips_generated_rows() {
+        let rows = synthetic_rows(&fields(), 5).unwrap();
+        let wire = serde_json::to_string(&rows).unwrap();
+        let parsed: Vec<SyntheticRow> = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed, rows);
+    }
+
+    #[test]
+    fn wire_rejects_real_unknown_and_untyped_rows() {
+        let rejected = [
+            r#"{"id":"real-0001","synthetic":false,"values":{"note":"x"}}"#,
+            r#"{"id":"shift-0001","synthetic":true,"values":{"note":"x"}}"#,
+            r#"{"id":"synthetic-1","synthetic":true,"values":{"note":"x"}}"#,
+            r#"{"id":"synthetic-0000","synthetic":true,"values":{"note":"x"}}"#,
+            r#"{"id":"synthetic-0101","synthetic":true,"values":{"note":"x"}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"Bad Key":"x"}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":null}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":1.5}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":[1]}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":{"a":1}}}"#,
+            r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":"x"},"extra":1}"#,
+        ];
+        for wire in rejected {
+            assert!(
+                serde_json::from_str::<SyntheticRow>(wire).is_err(),
+                "{wire}"
+            );
+        }
+        let accepted = r#"{"id":"synthetic-0001","synthetic":true,"values":{"note":"x","hours":10,"reviewed":true}}"#;
+        assert!(serde_json::from_str::<SyntheticRow>(accepted).is_ok());
     }
 }

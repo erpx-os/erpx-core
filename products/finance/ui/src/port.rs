@@ -81,6 +81,62 @@ pub struct Voided {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartRef {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeriodRef {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountRef {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub status: String,
+    pub currency: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalLineDraft {
+    pub account_id: String,
+    pub description: String,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalDraftInput {
+    pub chart_id: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub currency: String,
+    pub fx_rate: Option<String>,
+    pub memo: String,
+    pub lines: Vec<JournalLineDraft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedJournal {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub version: i64,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
     NotFound,
@@ -127,11 +183,51 @@ pub trait FinancePort: Send + Sync {
             }))
         })
     }
-    fn void_invoice<'a>(&'a self, id: &'a str, expected_version: i64, key: &'a str) -> Fut<'a, Voided> {
+    fn void_invoice<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, Voided> {
         let _ = (id, expected_version, key);
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "invoice void is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_charts<'a>(&'a self) -> Fut<'a, Vec<ChartRef>> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "chart list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_periods<'a>(&'a self) -> Fut<'a, Vec<PeriodRef>> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "period list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_accounts<'a>(&'a self, chart_id: &'a str) -> Fut<'a, Vec<AccountRef>> {
+        let _ = chart_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "chart accounts are not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_journal<'a>(
+        &'a self,
+        input: &'a JournalDraftInput,
+        base_currency: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedJournal> {
+        let _ = (input, base_currency, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "journal create is not available on this connection".into(),
             ))
         })
     }
@@ -189,10 +285,7 @@ impl<T: Transport> HttpFinancePort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -237,8 +330,7 @@ impl<T: Transport> HttpFinancePort<T> {
         Err(FetchError::Http {
             status,
             code: error_code(&reply.body),
-            message: error_message(&reply.body)
-                .unwrap_or_else(|| format!("http {status}")),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
         })
     }
 
@@ -265,15 +357,12 @@ impl<T: Transport> HttpFinancePort<T> {
             return Ok(reply);
         }
         let status = reply.status;
-        Err(
-            FetchError::Http {
-                status,
-                code: error_code(&reply.body),
-                message: error_message(&reply.body)
-                    .unwrap_or_else(|| format!("http {status}")),
-            }
-            .into_error(),
-        )
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
     }
 
     fn get_opt(
@@ -376,10 +465,7 @@ fn error_message(body: &str) -> Option<String> {
 
 fn error_code(body: &str) -> Option<String> {
     let root: Value = serde_json::from_str(body).ok()?;
-    root.get("error")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -443,7 +529,9 @@ fn cursor_of(data: &Value, label: &str) -> Result<Option<String>, FinanceError> 
     match data.get("nextCursor") {
         Some(Value::Null) => Ok(None),
         Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
-        _ => Err(FinanceError::Unavailable(format!("malformed {label} cursor"))),
+        _ => Err(FinanceError::Unavailable(format!(
+            "malformed {label} cursor"
+        ))),
     }
 }
 
@@ -553,6 +641,329 @@ fn voided_of(data: &Value, id: &str) -> Result<Voided, FinanceError> {
     Ok(voided)
 }
 
+const MAX_MINOR: i64 = 9_007_199_254_740_991;
+
+pub fn parse_minor(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => {
+            if fraction.is_empty()
+                || fraction.len() > 2
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            (whole, fraction)
+        }
+        None => (text, ""),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let whole_minor = whole.parse::<i64>().ok()?.checked_mul(100)?;
+    let fraction_minor: i64 = if fraction.is_empty() {
+        0
+    } else if fraction.len() == 1 {
+        i64::from(fraction.as_bytes()[0] - b'0') * 10
+    } else {
+        fraction.parse().ok()?
+    };
+    let minor = whole_minor.checked_add(fraction_minor)?;
+    if minor > MAX_MINOR {
+        return None;
+    }
+    Some(minor)
+}
+
+pub fn minor_text(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
+pub fn parse_fx_micros(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => {
+            if fraction.is_empty()
+                || fraction.len() > 6
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            (whole, fraction)
+        }
+        None => (text, ""),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let whole_micros = whole.parse::<i64>().ok()?.checked_mul(1_000_000)?;
+    let mut padded = fraction.to_owned();
+    while padded.len() < 6 {
+        padded.push('0');
+    }
+    let fraction_micros: i64 = if padded.is_empty() {
+        0
+    } else {
+        padded.parse().ok()?
+    };
+    let micros = whole_micros.checked_add(fraction_micros)?;
+    if !(1..=1_000_000_000_000).contains(&micros) {
+        return None;
+    }
+    Some(micros)
+}
+
+fn fx_text(micros: i64) -> String {
+    let whole = micros / 1_000_000;
+    let fraction = micros % 1_000_000;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let frac = format!("{fraction:06}").trim_end_matches('0').to_owned();
+    format!("{whole}.{frac}")
+}
+
+pub fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i64 = match text[0..4].parse() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let month: u32 = match text[5..7].parse() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let day: u32 = match text[8..10].parse() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if year < 1 || !(1..=12).contains(&month) || day < 1 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if leap => 29,
+        _ => 28,
+    };
+    day <= days
+}
+
+pub fn draft_totals(lines: &[JournalLineDraft]) -> Option<(i64, i64)> {
+    let mut debit = 0i64;
+    let mut credit = 0i64;
+    for line in lines {
+        debit = debit.checked_add(line.debit_minor)?;
+        credit = credit.checked_add(line.credit_minor)?;
+    }
+    Some((debit, credit))
+}
+
+pub fn validate_journal(input: &JournalDraftInput, base_currency: &str) -> Result<(), String> {
+    if input.chart_id.trim().is_empty() || input.chart_id.chars().count() > 128 {
+        return Err("Choose a chart.".into());
+    }
+    if input.period_id.trim().is_empty() || input.period_id.chars().count() > 128 {
+        return Err("Choose a period.".into());
+    }
+    if !valid_date(input.entry_date.trim()) {
+        return Err("Use a valid entry date (YYYY-MM-DD).".into());
+    }
+    let currency = input.currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err("Use a three-letter currency code.".into());
+    }
+    let base = base_currency.trim().to_uppercase();
+    let same_book = currency.eq_ignore_ascii_case(&base);
+    match &input.fx_rate {
+        Some(rate) if !rate.trim().is_empty() => {
+            if parse_fx_micros(rate).is_none() {
+                return Err(
+                    "Exchange rate must be a positive number with at most six decimal places."
+                        .into(),
+                );
+            }
+        }
+        _ => {
+            if !same_book {
+                return Err(format!(
+                    "Enter the exchange rate to {base} for {}.",
+                    currency.to_uppercase()
+                ));
+            }
+        }
+    }
+    if input.memo.chars().count() > 2000 {
+        return Err("Memo must be at most 2,000 characters.".into());
+    }
+    if !(2..=500).contains(&input.lines.len()) {
+        return Err("A journal needs at least two lines.".into());
+    }
+    for (index, line) in input.lines.iter().enumerate() {
+        if line.account_id.trim().is_empty() || line.account_id.chars().count() > 128 {
+            return Err(format!("Line {}: choose an account.", index + 1));
+        }
+        if line.description.chars().count() > 500 {
+            return Err(format!("Line {}: description is too long.", index + 1));
+        }
+        if line.debit_minor < 0
+            || line.credit_minor < 0
+            || (line.debit_minor > 0) == (line.credit_minor > 0)
+        {
+            return Err(format!(
+                "Line {}: enter exactly one of debit or credit.",
+                index + 1
+            ));
+        }
+        if line.debit_minor > MAX_MINOR || line.credit_minor > MAX_MINOR {
+            return Err("A journal amount is too large.".into());
+        }
+    }
+    let (debit, credit) =
+        draft_totals(&input.lines).ok_or_else(|| "A journal total is too large.".to_owned())?;
+    if debit > MAX_MINOR || credit > MAX_MINOR {
+        return Err("A journal total is too large.".into());
+    }
+    if debit == 0 || debit != credit {
+        return Err("Debits and credits must balance.".into());
+    }
+    Ok(())
+}
+
+pub fn journal_body(input: &JournalDraftInput, base_currency: &str) -> Result<String, String> {
+    validate_journal(input, base_currency)?;
+    let currency = input.currency.trim().to_uppercase();
+    let base = base_currency.trim().to_uppercase();
+    let mut body = serde_json::json!({
+        "chartId": input.chart_id.trim(),
+        "periodId": input.period_id.trim(),
+        "entryDate": input.entry_date.trim(),
+        "currency": currency,
+        "memo": input.memo.trim(),
+        "lines": input.lines.iter().map(|line| {
+            let mut row = serde_json::json!({
+                "accountId": line.account_id.trim(),
+                "debit": minor_text(line.debit_minor),
+                "credit": minor_text(line.credit_minor),
+            });
+            let description = line.description.trim();
+            if !description.is_empty() {
+                row["description"] = Value::String(description.to_owned());
+            }
+            row
+        }).collect::<Vec<Value>>(),
+    });
+    if currency != base {
+        if let Some(rate) = &input.fx_rate {
+            if let Some(micros) = parse_fx_micros(rate) {
+                body["fxRate"] = Value::String(fx_text(micros));
+            }
+        }
+    }
+    Ok(body.to_string())
+}
+
+pub fn create_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("finance-journal-create-{nonce}"))
+}
+
+fn chart_of(row: &Value) -> Option<ChartRef> {
+    let id = req_text(row, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(ChartRef {
+        id,
+        name: req_text(row, "name")?,
+        base_currency: req_text(row, "base_currency")?,
+        status: req_text(row, "status")?,
+    })
+}
+
+fn period_of(row: &Value) -> Option<PeriodRef> {
+    let id = req_text(row, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(PeriodRef {
+        id,
+        name: req_text(row, "name")?,
+        start_date: req_text(row, "start_date")?,
+        end_date: req_text(row, "end_date")?,
+        state: req_text(row, "state")?,
+    })
+}
+
+fn account_of(row: &Value) -> Option<AccountRef> {
+    let id = req_text(row, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    let currency = match row.get("currency") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) | None => None,
+        Some(_) => return None,
+    };
+    Some(AccountRef {
+        id,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        status: req_text(row, "status")?,
+        currency,
+    })
+}
+
+fn created_of(data: &Value) -> Result<CreatedJournal, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created journal".into());
+    let text = |key: &str| -> Result<String, FinanceError> {
+        req_text(data, key)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)
+    };
+    let debit_minor = parse_minor(&text("debit")?).ok_or_else(malformed)?;
+    let credit_minor = parse_minor(&text("credit")?).ok_or_else(malformed)?;
+    let base_currency = text("baseCurrency")?;
+    if debit_minor == 0 || debit_minor != credit_minor {
+        return Err(malformed());
+    }
+    if base_currency.len() != 3 || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(malformed());
+    }
+    Ok(CreatedJournal {
+        id: text("id")?,
+        number: text("number")?,
+        status: text("status")?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        debit_minor,
+        credit_minor,
+        base_currency,
+    })
+}
+
 pub fn command_key(id: &str, expected_version: i64) -> String {
     let raw = format!("finance-invoice-void-{id}-{expected_version}");
     let clean: String = raw
@@ -627,7 +1038,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             let mut cursor: Option<String> = None;
             loop {
                 let (rows, next) = self.invoice_rows(cursor.as_deref())?;
-                if let Some(found) = rows.iter().find(|row| req_text(row, "id").as_deref() == Some(id)) {
+                if let Some(found) = rows
+                    .iter()
+                    .find(|row| req_text(row, "id").as_deref() == Some(id))
+                {
                     return Ok(Some(invoice_detail_of(found)?));
                 }
                 let Some(next_cursor) = next else {
@@ -644,7 +1058,12 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         })
     }
 
-    fn void_invoice<'a>(&'a self, id: &'a str, expected_version: i64, key: &'a str) -> Fut<'a, Voided> {
+    fn void_invoice<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, Voided> {
         Box::pin(async move {
             if id.is_empty() {
                 return Err(FinanceError::Invalid("invoice id is required".into()));
@@ -714,6 +1133,91 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             };
             let data = data_of(&reply.body)?;
             Ok(Some(journal_detail_of(&data, id)?))
+        })
+    }
+    fn list_charts<'a>(&'a self) -> Fut<'a, Vec<ChartRef>> {
+        Box::pin(async move {
+            let reply = self.get("/charts")?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| FinanceError::Unavailable("missing chart list".into()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let chart = chart_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed chart row".into()))?;
+                if chart.status == "active" {
+                    out.push(chart);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn list_periods<'a>(&'a self) -> Fut<'a, Vec<PeriodRef>> {
+        Box::pin(async move {
+            let reply = self.get("/periods")?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| FinanceError::Unavailable("missing period list".into()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let period = period_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed period row".into()))?;
+                if period.state == "open" {
+                    out.push(period);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn list_accounts<'a>(&'a self, chart_id: &'a str) -> Fut<'a, Vec<AccountRef>> {
+        Box::pin(async move {
+            if chart_id.trim().is_empty() {
+                return Err(FinanceError::Invalid("chart is required".into()));
+            }
+            let suffix = format!("/charts/{}/accounts", escape(chart_id.trim()));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .get("accounts")
+                .and_then(Value::as_array)
+                .ok_or_else(|| FinanceError::Unavailable("missing account list".into()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let account = account_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed account row".into()))?;
+                if account.status == "active" {
+                    out.push(account);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn create_journal<'a>(
+        &'a self,
+        input: &'a JournalDraftInput,
+        base_currency: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedJournal> {
+        Box::pin(async move {
+            if !(8..=180).contains(&key.len())
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+            {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = journal_body(input, base_currency).map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post("/journals", &body, &extra)?;
+            created_of(&data_of(&reply.body)?)
         })
     }
 }
@@ -793,9 +1297,10 @@ mod detail_tests {
         let key = command_key("inv/1 x", 3);
         assert_eq!(key, "finance-invoice-void-inv-1-x-3");
         assert!((8..=180).contains(&key.len()));
-        assert!(key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte)));
+        assert!(
+            key.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+        );
     }
 
     struct Fake {
@@ -805,7 +1310,11 @@ mod detail_tests {
     }
 
     impl Transport for Fake {
-        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
             Err("get is not used here".into())
         }
 
@@ -883,8 +1392,7 @@ mod detail_tests {
                 seen,
             },
         );
-        let error = run(port.void_invoice("inv1", 3, &command_key("inv1", 3)))
-            .expect_err("denied");
+        let error = run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect_err("denied");
         assert_eq!(error, FinanceError::Unauthorized);
     }
 
@@ -901,9 +1409,269 @@ mod detail_tests {
                 seen: seen.clone(),
             },
         );
-        let error = run(port.void_invoice("inv1", 0, &command_key("inv1", 0)))
-            .expect_err("rejected");
+        let error =
+            run(port.void_invoice("inv1", 0, &command_key("inv1", 0))).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    fn draft_input() -> JournalDraftInput {
+        JournalDraftInput {
+            chart_id: "chart-1".to_owned(),
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-01-15".to_owned(),
+            currency: "thb".to_owned(),
+            fx_rate: None,
+            memo: "Opening correction".to_owned(),
+            lines: vec![
+                JournalLineDraft {
+                    account_id: "acct-cash".to_owned(),
+                    description: "In".to_owned(),
+                    debit_minor: 10_000,
+                    credit_minor: 0,
+                },
+                JournalLineDraft {
+                    account_id: "acct-sales".to_owned(),
+                    description: String::new(),
+                    debit_minor: 0,
+                    credit_minor: 10_000,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn parse_minor_is_exact() {
+        assert_eq!(parse_minor("0"), Some(0));
+        assert_eq!(parse_minor("7"), Some(700));
+        assert_eq!(parse_minor("7.5"), Some(750));
+        assert_eq!(parse_minor(" 7.50 "), Some(750));
+        assert_eq!(parse_minor("12.05"), Some(1205));
+        assert_eq!(parse_minor("90071992547409.91"), Some(MAX_MINOR));
+        assert_eq!(parse_minor("90071992547409.92"), None);
+        assert_eq!(parse_minor("1.234"), None);
+        assert_eq!(parse_minor("1."), None);
+        assert_eq!(parse_minor(".5"), None);
+        assert_eq!(parse_minor("-1"), None);
+        assert_eq!(parse_minor("1,000"), None);
+        assert_eq!(parse_minor(""), None);
+        assert_eq!(parse_minor("99999999999999999999"), None);
+    }
+
+    #[test]
+    fn minor_text_is_canonical() {
+        assert_eq!(minor_text(0), "0.00");
+        assert_eq!(minor_text(5), "0.05");
+        assert_eq!(minor_text(750), "7.50");
+        assert_eq!(minor_text(1205), "12.05");
+    }
+
+    #[test]
+    fn fx_micros_are_exact() {
+        assert_eq!(parse_fx_micros("1"), Some(1_000_000));
+        assert_eq!(parse_fx_micros("0.5"), Some(500_000));
+        assert_eq!(parse_fx_micros("31.25"), Some(31_250_000));
+        assert_eq!(parse_fx_micros("0.000001"), Some(1));
+        assert_eq!(parse_fx_micros("0"), None);
+        assert_eq!(parse_fx_micros("0.0000001"), None);
+        assert_eq!(parse_fx_micros("1000001"), None);
+    }
+
+    #[test]
+    fn valid_date_uses_real_calendar() {
+        assert!(valid_date("2024-02-29"));
+        assert!(valid_date("2026-01-15"));
+        assert!(!valid_date("2023-02-29"));
+        assert!(!valid_date("2026-13-01"));
+        assert!(!valid_date("2026-1-5"));
+        assert!(!valid_date("15/01/2026"));
+    }
+
+    #[test]
+    fn journal_body_is_balanced_wire_shape() {
+        let body = journal_body(&draft_input(), "THB").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["chartId"], "chart-1");
+        assert_eq!(value["periodId"], "period-1");
+        assert_eq!(value["entryDate"], "2026-01-15");
+        assert_eq!(value["currency"], "THB");
+        assert_eq!(value["memo"], "Opening correction");
+        assert_eq!(value["lines"][0]["debit"], "100.00");
+        assert_eq!(value["lines"][0]["credit"], "0.00");
+        assert_eq!(value["lines"][0]["description"], "In");
+        assert_eq!(value["lines"][1]["credit"], "100.00");
+        assert!(value.get("description").is_none());
+        assert!(value.get("fxRate").is_none());
+        assert!(value.get("sourceType").is_none());
+    }
+
+    #[test]
+    fn journal_body_rejects_unbalanced_and_both_sides() {
+        let mut open = draft_input();
+        open.lines[1].credit_minor = 9_999;
+        assert!(journal_body(&open, "THB").is_err());
+        let mut both = draft_input();
+        both.lines[0].credit_minor = 100;
+        both.lines[1].credit_minor = 9_900;
+        assert!(journal_body(&both, "THB").is_err());
+        let mut single = draft_input();
+        single.lines.truncate(1);
+        assert!(journal_body(&single, "THB").is_err());
+    }
+
+    #[test]
+    fn journal_body_requires_fx_for_foreign_currency() {
+        let mut foreign = draft_input();
+        foreign.currency = "USD".to_owned();
+        assert!(journal_body(&foreign, "THB").is_err());
+        foreign.fx_rate = Some("31.2500".to_owned());
+        let body = journal_body(&foreign, "THB").expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["fxRate"], "31.25");
+    }
+
+    #[test]
+    fn created_parses_and_rejects_split_totals() {
+        let body = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#;
+        let created = created_of(&data(body)).expect("created");
+        assert_eq!(created.number, "J-1");
+        assert_eq!(created.debit_minor, 10_000);
+        let split = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"99.99","baseCurrency":"THB"},"context":{}}"#;
+        assert!(created_of(&data(split)).is_err());
+        let stale = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":0,"debit":"100.00","credit":"100.00","baseCurrency":"THB"},"context":{}}"#;
+        assert!(created_of(&data(stale)).is_err());
+    }
+
+    #[test]
+    fn create_key_uses_nonce_shape() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            create_key(nonce).as_deref(),
+            Some("finance-journal-create-0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(create_key("short"), None);
+        assert_eq!(create_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
+    }
+
+    struct GetFake {
+        status: u16,
+        body: String,
+    }
+
+    impl Transport for GetFake {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+    }
+
+    #[test]
+    fn create_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_journal(&draft_input(), "THB", &key)).expect("created");
+        assert_eq!(created.status, "draft");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/journals"));
+        assert_eq!(calls[0].2, key);
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["lines"][0]["debit"], "100.00");
+        assert_eq!(sent["lines"][1]["credit"], "100.00");
+    }
+
+    #[test]
+    fn create_rejects_unbalanced_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let mut open = draft_input();
+        open.lines[1].credit_minor = 1;
+        let key = create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.create_journal(&open, "THB", &key)).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn chart_and_period_lists_keep_only_usable_rows() {
+        let charts = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":[{"id":"c1","name":"Main","base_currency":"THB","status":"active"},{"id":"c2","name":"Old","base_currency":"THB","status":"archived"}],"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        let list = run(charts.list_charts()).expect("charts");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "c1");
+        let periods = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":[{"id":"p1","name":"Jan","start_date":"2026-01-01","end_date":"2026-01-31","state":"open"},{"id":"p2","name":"Dec","start_date":"2025-12-01","end_date":"2025-12-31","state":"closed"}],"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        let list = run(periods.list_periods()).expect("periods");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "p1");
+    }
+
+    #[test]
+    fn account_list_reads_envelope_and_keeps_active() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":{"chart":{"id":"c1"},"accounts":[{"id":"a1","code":"1000","name":"Cash","status":"active","currency":null},{"id":"a2","code":"2000","name":"Old","status":"inactive","currency":"THB"}],"periods":[]},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        let list = run(port.list_accounts("c1")).expect("accounts");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].code, "1000");
+        assert_eq!(list[0].currency, None);
     }
 }

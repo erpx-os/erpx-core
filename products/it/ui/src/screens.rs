@@ -2,9 +2,12 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use serde_json::Value;
+
 use crate::port::{
-    Assignment, AssignmentPage, Entry, EntryDetail, EntryPage, ItError, ItPort, revoke_key,
-    revoke_reason_ok,
+    access_apply_key, format_millis, new_grant_change, new_role_change, parse_local_millis,
+    role_delegable, Assignment, AssignmentPage, AccessPreview, AccessSnapshot,
+    Entry, EntryDetail, EntryPage, ItError, ItPort, SCOPE_KINDS, revoke_key, revoke_reason_ok,
 };
 
 const CSS: &str = include_str!("it.css");
@@ -39,14 +42,24 @@ pub fn error_line(error: &ItError) -> String {
         ItError::NotFound => "That record was not found.".to_owned(),
         ItError::Unavailable(message) => message.clone(),
         ItError::Invalid(message) => message.clone(),
+        ItError::Conflict(message) => message.clone(),
+        ItError::Uncertain(message) => message.clone(),
     }
 }
 
 pub fn retryable(error: &ItError) -> bool {
     matches!(
         error,
-        ItError::Unauthorized | ItError::Unavailable(_)
+        ItError::Unauthorized | ItError::Unavailable(_) | ItError::Uncertain(_)
     )
+}
+
+pub fn write_uncertain(error: &ItError) -> bool {
+    matches!(error, ItError::Uncertain(_) | ItError::Unavailable(_))
+}
+
+pub fn write_locked(error: &ItError) -> bool {
+    write_uncertain(error) || matches!(error, ItError::Conflict(_))
 }
 
 pub fn state_line(active: bool) -> &'static str {
@@ -125,11 +138,17 @@ pub enum Section {
     Home,
     Entries,
     Assignments,
+    AccessSetup,
 }
 
 impl Section {
-    pub fn all() -> [Section; 3] {
-        [Section::Home, Section::Entries, Section::Assignments]
+    pub fn all() -> [Section; 4] {
+        [
+            Section::Home,
+            Section::Entries,
+            Section::Assignments,
+            Section::AccessSetup,
+        ]
     }
 
     pub fn label(self) -> &'static str {
@@ -137,6 +156,7 @@ impl Section {
             Section::Home => "Home",
             Section::Entries => "People & access",
             Section::Assignments => "Assignments",
+            Section::AccessSetup => "Access setup",
         }
     }
 }
@@ -159,6 +179,7 @@ pub fn tab_id(section: Section) -> String {
         Section::Home => "it-tab-home".to_owned(),
         Section::Entries => "it-tab-entries".to_owned(),
         Section::Assignments => "it-tab-assignments".to_owned(),
+        Section::AccessSetup => "it-tab-access-setup".to_owned(),
     }
 }
 
@@ -245,6 +266,74 @@ fn fail_block(error: &ItError, retry: Callback<()>) -> Element {
                 }
             }
         }
+    }
+}
+
+fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
+    match error {
+        ItError::Unauthorized => rsx! {
+            div { class: "it-signin", role: "alert",
+                p { class: "it-signin-title", "Sign-in required" }
+                p { class: "it-muted", "{SIGN_IN_TEXT}" }
+                p { class: "it-muted", "Nothing was submitted again. Reload to check the current state." }
+                button {
+                    class: "it-btn it-btn-ghost",
+                    onclick: move |_| check.call(()),
+                    "Reload and check"
+                }
+            }
+        },
+        ItError::Conflict(message) => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "This changed since it was loaded. Reload the current state, then review again." }
+                if !message.is_empty() {
+                    p { class: "it-muted", "{message}" }
+                }
+                button {
+                    class: "it-btn it-btn-ghost",
+                    onclick: move |_| check.call(()),
+                    "Reload current state"
+                }
+            }
+        },
+        ItError::Uncertain(message) | ItError::Unavailable(message) => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "Result unknown. Do not submit again yet." }
+                p { class: "it-muted", "The change may have been saved before the connection failed. Reload and check the current state first. Submit again only if the change is still missing." }
+                if !message.is_empty() {
+                    p { class: "it-muted", "{message}" }
+                }
+                button {
+                    class: "it-btn it-btn-ghost",
+                    onclick: move |_| check.call(()),
+                    "Check current state"
+                }
+            }
+        },
+        ItError::Invalid(message) => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "{message}" }
+                p { class: "it-muted", "This attempt was rejected and not saved. Correct the details, then submit again." }
+            }
+        },
+        ItError::NotFound => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "That record was not found. It may have changed or been removed." }
+                button {
+                    class: "it-btn it-btn-ghost",
+                    onclick: move |_| check.call(()),
+                    "Reload current state"
+                }
+            }
+        },
+    }
+}
+
+fn preview_fail_block(error: &ItError, retry: Callback<()>, check: Callback<()>) -> Element {
+    if matches!(error, ItError::Conflict(_)) {
+        write_fail_block(error, check)
+    } else {
+        fail_block(error, retry)
     }
 }
 
@@ -456,7 +545,7 @@ fn assignment_panel(
     notice: Signal<Option<String>>,
     failed: Signal<Option<ItError>>,
     busy: bool,
-    retry: Callback<()>,
+    check: Callback<()>,
 ) -> Element {
     let target = assignment.clone();
     let reason_text = reason.read().clone();
@@ -464,6 +553,7 @@ fn assignment_panel(
     let show_reason_error = !reason_text.trim().is_empty() && !reason_ok;
     let got_notice = notice.read().clone();
     let got_failed = failed.read().clone();
+    let locked = got_failed.as_ref().is_some_and(write_locked);
     rsx! {
         { assignment_detail(assignment) }
         div { class: "it-revoke",
@@ -476,10 +566,14 @@ fn assignment_panel(
                         value: "{reason_text}",
                         placeholder: "Why is this access being removed?",
                         aria_label: "Revoke reason",
-                        disabled: busy,
+                        disabled: busy || locked,
                         oninput: move |evt| {
                             let mut r = reason;
                             r.set(evt.value());
+                            if matches!(failed.read().clone(), Some(ItError::Invalid(_))) {
+                                let mut f = failed;
+                                f.set(None);
+                            }
                         },
                     }
                 }
@@ -490,7 +584,7 @@ fn assignment_panel(
                 div { class: "it-action-row",
                     button {
                         class: "it-btn",
-                        disabled: busy || !reason_ok,
+                        disabled: busy || locked || !reason_ok,
                         onclick: move |_| {
                             let text = reason.read().trim().to_owned();
                             let key = revoke_key(&target, &text);
@@ -509,7 +603,7 @@ fn assignment_panel(
                     }
                     button {
                         class: "it-btn it-btn-ghost",
-                        disabled: busy,
+                        disabled: busy || locked,
                         onclick: move |_| {
                             let mut r = reason;
                             r.set(String::new());
@@ -530,7 +624,7 @@ fn assignment_panel(
                 p { class: "it-done", role: "status", "{text}" }
             }
             if let Some(error) = &got_failed {
-                { fail_block(error, retry) }
+                { write_fail_block(error, check) }
             }
         }
     }
@@ -894,9 +988,15 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         r.restart();
     });
     let busy = (*attempt.read()).is_some();
-    let retry_revoke = Callback::new(move |_: ()| {
+    let check_revoke = Callback::new(move |_: ()| {
         let mut f = failed;
         f.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut rec = record;
+        rec.restart();
+        let mut lst = list;
+        lst.restart();
     });
     rsx! {
         div { class: "it-root",
@@ -923,14 +1023,17 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             class: if want.as_ref() == Some(&row.id) { "it-row it-row-active" } else { "it-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
+                                let same = picked.read().as_ref() == Some(&row.id);
                                 let mut p = picked;
                                 p.set(Some(row.id.clone()));
-                                let mut a = attempt;
-                                a.set(None);
-                                let mut f = failed;
-                                f.set(None);
-                                let mut m = notice;
-                                m.set(None);
+                                if !same {
+                                    let mut a = attempt;
+                                    a.set(None);
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut m = notice;
+                                    m.set(None);
+                                }
                             },
                             span {
                                 span { class: "it-row-title", "{row.title}" }
@@ -947,7 +1050,7 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, retry_revoke),
+                        View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, check_revoke),
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -1028,9 +1131,13 @@ pub fn AssignmentRecord(
         let mut r = record;
         r.restart();
     });
-    let retry_revoke = Callback::new(move |_: ()| {
+    let check_revoke = Callback::new(move |_: ()| {
         let mut f = failed;
         f.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut rec = record;
+        rec.restart();
     });
     rsx! {
         div { class: "it-root",
@@ -1040,8 +1147,919 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, retry_revoke),
+                    View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, check_revoke),
                     View::Ready(None) => not_found("Assignment not found"),
+                }
+            }
+        }
+    }
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldApply {
+    pub token: String,
+    pub key: String,
+}
+
+fn toggle_in(list: &mut Vec<String>, id: &str) {
+    if list.iter().any(|item| item == id) {
+        list.retain(|item| item != id);
+    } else {
+        list.push(id.to_owned());
+    }
+}
+
+fn review_box(
+    stage: Signal<Option<AccessPreview>>,
+    preview_failed: Signal<Option<ItError>>,
+    held: Signal<Option<HeldApply>>,
+    attempt: Signal<Option<HeldApply>>,
+    apply_failed: Signal<Option<ItError>>,
+    notice: Signal<Option<String>>,
+    key_error: Signal<Option<String>>,
+    preview_busy: bool,
+    apply_busy: bool,
+    retry_preview: Callback<()>,
+    check_apply: Callback<()>,
+    cancel_preview: Callback<()>,
+) -> Element {
+    let staged = stage.read().clone();
+    let got_preview_failed = preview_failed.read().clone();
+    let got_apply_failed = apply_failed.read().clone();
+    let got_notice = notice.read().clone();
+    let got_key_error = key_error.read().clone();
+    rsx! {
+        if preview_busy {
+            p { class: "it-muted", role: "status", "Reviewing…" }
+        }
+        if let Some(review) = &staged {
+            div { class: "it-review",
+                p { class: "it-muted", "{review.summary}" }
+                if review.summary.is_empty() {
+                    p { class: "it-muted", "Reviewed change is ready to apply." }
+                }
+                if review.expires_at > 0 {
+                    p { class: "it-muted", "Review expires {format_millis(review.expires_at)}. Applying confirms this exact change." }
+                }
+                div { class: "it-action-row",
+                    button {
+                        class: "it-btn",
+                        disabled: apply_busy || got_apply_failed.is_some(),
+                        onclick: move |_| {
+                            let Some(current) = stage.read().clone() else {
+                                return;
+                            };
+                            match access_apply_key() {
+                                Some(key) => {
+                                    let held_now = HeldApply {
+                                        token: current.token.clone(),
+                                        key,
+                                    };
+                                    let mut h = held;
+                                    h.set(Some(held_now.clone()));
+                                    let mut a = attempt;
+                                    a.set(Some(held_now));
+                                    let mut f = apply_failed;
+                                    f.set(None);
+                                    let mut k = key_error;
+                                    k.set(None);
+                                }
+                                None => {
+                                    let mut k = key_error;
+                                    k.set(Some(
+                                        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                    ));
+                                }
+                            }
+                        },
+                        "Apply this change"
+                    }
+                    button {
+                        class: "it-btn it-btn-ghost",
+                        disabled: apply_busy
+                            || got_apply_failed.as_ref().is_some_and(write_locked),
+                        onclick: move |_| cancel_preview.call(()),
+                        "Cancel review"
+                    }
+                }
+            }
+        }
+        if apply_busy {
+            p { class: "it-muted", role: "status", "Applying…" }
+        }
+        if let Some(text) = &got_notice {
+            p { class: "it-done", role: "status", "{text}" }
+        }
+        if let Some(error) = &got_key_error {
+            p { class: "it-error", role: "alert", "{error}" }
+        }
+        if let Some(error) = &got_preview_failed {
+            { preview_fail_block(error, retry_preview, check_apply.clone()) }
+        }
+        if let Some(error) = &got_apply_failed {
+            { write_fail_block(error, check_apply) }
+        }
+    }
+}
+
+fn role_setup_panel(
+    snapshot: &AccessSnapshot,
+    name: Signal<String>,
+    perms: Signal<Vec<String>>,
+    scopes: Signal<Vec<String>>,
+    reason: Signal<String>,
+    change: Signal<Option<Value>>,
+    marker: Signal<Option<String>>,
+    stage: Signal<Option<AccessPreview>>,
+    preview_failed: Signal<Option<ItError>>,
+    held: Signal<Option<HeldApply>>,
+    attempt: Signal<Option<HeldApply>>,
+    apply_failed: Signal<Option<ItError>>,
+    notice: Signal<Option<String>>,
+    key_error: Signal<Option<String>>,
+    reload: Callback<()>,
+) -> Element {
+    let snap_click = snapshot.clone();
+    let touch = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut k = key_error;
+        k.set(None);
+    });
+    let retry_preview = Callback::new(move |_: ()| {
+        let Some(held_change) = change.read().clone() else {
+            return;
+        };
+        let mut f = preview_failed;
+        f.set(None);
+        let mut m = marker;
+        m.set(Some(held_change.to_string()));
+    });
+    let check_apply = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        reload.call(());
+    });
+    let cancel_preview = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+    });
+    let preview_busy = marker.read().is_some();
+    let apply_busy = attempt.read().is_some();
+    let apply_error = apply_failed.read().clone();
+    let locked = apply_error.as_ref().is_some_and(write_locked);
+    let busy = preview_busy || apply_busy || locked;
+    let name_text = name.read().clone();
+    let perms_now = perms.read().clone();
+    let scopes_now = scopes.read().clone();
+    let reason_text = reason.read().clone();
+    let can_review = new_role_change(snapshot, &name_text, &perms_now, &scopes_now, &reason_text).is_some();
+    let permission_rows: Vec<(String, String)> = snapshot
+        .permissions
+        .iter()
+        .map(|permission| (permission.id.clone(), permission.label.clone()))
+        .collect();
+    rsx! {
+        div {
+            label { class: "it-form-label",
+                "Role name"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{name_text}",
+                    placeholder: "For example Support reader",
+                    aria_label: "Role name",
+                    disabled: busy,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut n = name;
+                        n.set(evt.value());
+                    },
+                }
+            }
+            p { class: "it-form-label", "Permissions you can grant" }
+            if permission_rows.is_empty() {
+                p { class: "it-muted", "No permissions are available to grant on a role. Nothing can be prepared here." }
+            }
+            div {
+                for (perm_id, perm_label) in permission_rows.clone() {
+                    label { class: "it-check",
+                        input {
+                            r#type: "checkbox",
+                            checked: perms_now.contains(&perm_id),
+                            disabled: busy,
+                            onclick: move |_| {
+                                touch.call(());
+                                let mut cur = perms.read().clone();
+                                toggle_in(&mut cur, &perm_id);
+                                let mut s = perms;
+                                s.set(cur);
+                            },
+                        }
+                        span { "{perm_label}" }
+                    }
+                }
+            }
+            p { class: "it-form-label", "Access scopes" }
+            div {
+                for kind in SCOPE_KINDS {
+                    label { class: "it-check",
+                        input {
+                            r#type: "checkbox",
+                            checked: scopes_now.iter().any(|scope| scope == kind),
+                            disabled: busy,
+                            onclick: move |_| {
+                                touch.call(());
+                                let mut cur = scopes.read().clone();
+                                toggle_in(&mut cur, kind);
+                                let mut s = scopes;
+                                s.set(cur);
+                            },
+                        }
+                        span { "{kind}" }
+                    }
+                }
+            }
+            label { class: "it-form-label",
+                "Reason"
+                textarea {
+                    class: "it-search-input",
+                    rows: "3",
+                    value: "{reason_text}",
+                    placeholder: "Why is this role being created?",
+                    aria_label: "Role reason",
+                    disabled: busy,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut r = reason;
+                        r.set(evt.value());
+                    },
+                }
+            }
+            p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Creating roles needs iam.roles.manage access." }
+            div { class: "it-action-row",
+                button {
+                    class: "it-btn",
+                    disabled: busy || !can_review,
+                    onclick: move |_| {
+                        let Some(built) = new_role_change(
+                            &snap_click,
+                            &name.read(),
+                            &perms.read(),
+                            &scopes.read(),
+                            &reason.read(),
+                        ) else {
+                            return;
+                        };
+                        let marker_text = built.to_string();
+                        let mut c = change;
+                        c.set(Some(built));
+                        let mut s = stage;
+                        s.set(None);
+                        let mut pf = preview_failed;
+                        pf.set(None);
+                        let mut af = apply_failed;
+                        af.set(None);
+                        let mut n = notice;
+                        n.set(None);
+                        let mut k = key_error;
+                        k.set(None);
+                        let mut h = held;
+                        h.set(None);
+                        let mut m = marker;
+                        m.set(Some(marker_text));
+                    },
+                    "Review role"
+                }
+            }
+            { review_box(stage, preview_failed, held, attempt, apply_failed, notice, key_error, preview_busy, apply_busy, retry_preview, check_apply, cancel_preview) }
+        }
+    }
+}
+
+fn grant_setup_panel(
+    snapshot: &AccessSnapshot,
+    subject: Signal<String>,
+    role: Signal<String>,
+    scope: Signal<String>,
+    node: Signal<String>,
+    until: Signal<String>,
+    reason: Signal<String>,
+    change: Signal<Option<Value>>,
+    marker: Signal<Option<String>>,
+    stage: Signal<Option<AccessPreview>>,
+    preview_failed: Signal<Option<ItError>>,
+    held: Signal<Option<HeldApply>>,
+    attempt: Signal<Option<HeldApply>>,
+    apply_failed: Signal<Option<ItError>>,
+    notice: Signal<Option<String>>,
+    key_error: Signal<Option<String>>,
+    reload: Callback<()>,
+) -> Element {
+    let snap_click = snapshot.clone();
+    let touch = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut k = key_error;
+        k.set(None);
+    });
+    let retry_preview = Callback::new(move |_: ()| {
+        let Some(held_change) = change.read().clone() else {
+            return;
+        };
+        let mut f = preview_failed;
+        f.set(None);
+        let mut m = marker;
+        m.set(Some(held_change.to_string()));
+    });
+    let check_apply = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        reload.call(());
+    });
+    let cancel_preview = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+    });
+    let preview_busy = marker.read().is_some();
+    let apply_busy = attempt.read().is_some();
+    let apply_error = apply_failed.read().clone();
+    let locked = apply_error.as_ref().is_some_and(write_locked);
+    let busy = preview_busy || apply_busy || locked;
+    let subject_text = subject.read().clone();
+    let role_text = role.read().clone();
+    let scope_text = scope.read().clone();
+    let node_text = node.read().clone();
+    let until_text = until.read().clone();
+    let reason_text = reason.read().clone();
+    let until_ms = parse_local_millis(&until_text).unwrap_or(0);
+    let node_arg: Option<&str> = if node_text.is_empty() {
+        None
+    } else {
+        Some(node_text.as_str())
+    };
+    let can_review = new_grant_change(
+        snapshot,
+        &subject_text,
+        &role_text,
+        &scope_text,
+        node_arg,
+        until_ms,
+        &reason_text,
+    )
+    .is_some();
+    let subject_rows: Vec<(String, String, bool)> = snapshot
+        .subjects
+        .iter()
+        .map(|row| (row.id.clone(), row.name.clone(), row.has_user))
+        .collect();
+    let role_rows: Vec<(String, String)> = snapshot
+        .roles
+        .iter()
+        .filter(|row| role_delegable(snapshot, row))
+        .map(|row| (row.id.clone(), row.name.clone()))
+        .collect();
+    let unit_rows: Vec<(String, String)> = snapshot
+        .units
+        .iter()
+        .filter(|unit| unit.kind == scope_text)
+        .map(|unit| (unit.id.clone(), unit.name.clone()))
+        .collect();
+    let picked_subject = snapshot
+        .subjects
+        .iter()
+        .find(|row| row.id == subject_text)
+        .cloned();
+    rsx! {
+        label { class: "it-form-label",
+            "Person"
+            select {
+                class: "it-select",
+                value: "{subject_text}",
+                aria_label: "Person for access",
+                disabled: busy,
+                onchange: move |evt| {
+                    touch.call(());
+                    let mut s = subject;
+                    s.set(evt.value());
+                },
+                option { value: "", "Choose person" }
+                for (subject_id, subject_name, _) in subject_rows.clone() {
+                    option { key: "{subject_id}", value: "{subject_id}", "{subject_name}" }
+                }
+            }
+        }
+        if picked_subject.as_ref().is_some_and(|row| !row.has_user) {
+            p { class: "it-muted", "This person has no account yet, so access cannot be granted here." }
+        }
+        label { class: "it-form-label",
+            "Role"
+            select {
+                class: "it-select",
+                value: "{role_text}",
+                aria_label: "Role to grant",
+                disabled: busy,
+                onchange: move |evt| {
+                    touch.call(());
+                    let mut r = role;
+                    r.set(evt.value());
+                },
+                option { value: "", "Choose role" }
+                for (role_id, role_name) in role_rows.clone() {
+                    option { key: "{role_id}", value: "{role_id}", "{role_name}" }
+                }
+            }
+        }
+        if role_rows.is_empty() {
+            p { class: "it-muted", "No role can be granted with your current access. Nothing can be prepared here." }
+        }
+        label { class: "it-form-label",
+            "Scope"
+            select {
+                class: "it-select",
+                value: "{scope_text}",
+                aria_label: "Access scope",
+                disabled: busy,
+                onchange: move |evt| {
+                    touch.call(());
+                    let mut s = scope;
+                    s.set(evt.value());
+                    let mut n = node;
+                    n.set(String::new());
+                },
+                for kind in SCOPE_KINDS {
+                    option { key: "{kind}", value: "{kind}", "{kind}" }
+                }
+            }
+        }
+        if scope_text != "holding" {
+            label { class: "it-form-label",
+                "Scope place"
+                select {
+                    class: "it-select",
+                    value: "{node_text}",
+                    aria_label: "Scope place",
+                    disabled: busy,
+                    onchange: move |evt| {
+                        touch.call(());
+                        let mut n = node;
+                        n.set(evt.value());
+                    },
+                    option { value: "", "Choose place" }
+                    for (unit_id, unit_name) in unit_rows.clone() {
+                        option { key: "{unit_id}", value: "{unit_id}", "{unit_name}" }
+                    }
+                }
+            }
+            if unit_rows.is_empty() {
+                p { class: "it-muted", "No place is available for this scope. Nothing can be prepared here." }
+            }
+        }
+        label { class: "it-form-label",
+            "Access until"
+            input {
+                class: "it-search-input",
+                r#type: "datetime-local",
+                value: "{until_text}",
+                aria_label: "Access until",
+                disabled: busy,
+                oninput: move |evt| {
+                    touch.call(());
+                    let mut u = until;
+                    u.set(evt.value());
+                },
+            }
+        }
+        if snapshot.authorizing_until > 0 {
+            p { class: "it-muted", "Access can run no later than {format_millis(snapshot.authorizing_until)}." }
+        }
+        label { class: "it-form-label",
+            "Reason"
+            textarea {
+                class: "it-search-input",
+                rows: "3",
+                value: "{reason_text}",
+                placeholder: "Why is this access being requested?",
+                aria_label: "Access reason",
+                disabled: busy,
+                oninput: move |evt| {
+                    touch.call(());
+                    let mut r = reason;
+                    r.set(evt.value());
+                },
+            }
+        }
+        p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Granting access needs iam.access.apply access." }
+        div { class: "it-action-row",
+            button {
+                class: "it-btn",
+                disabled: busy || !can_review,
+                onclick: move |_| {
+                    let node_now = node.read().clone();
+                    let node_ref: Option<&str> = if node_now.is_empty() {
+                        None
+                    } else {
+                        Some(node_now.as_str())
+                    };
+                    let until_now = parse_local_millis(&until.read()).unwrap_or(0);
+                    let Some(built) = new_grant_change(
+                        &snap_click,
+                        &subject.read(),
+                        &role.read(),
+                        &scope.read(),
+                        node_ref,
+                        until_now,
+                        &reason.read(),
+                    ) else {
+                        return;
+                    };
+                    let marker_text = built.to_string();
+                    let mut c = change;
+                    c.set(Some(built));
+                    let mut s = stage;
+                    s.set(None);
+                    let mut pf = preview_failed;
+                    pf.set(None);
+                    let mut af = apply_failed;
+                    af.set(None);
+                    let mut n = notice;
+                    n.set(None);
+                    let mut k = key_error;
+                    k.set(None);
+                    let mut h = held;
+                    h.set(None);
+                    let mut m = marker;
+                    m.set(Some(marker_text));
+                },
+                "Review access request"
+            }
+        }
+        { review_box(stage, preview_failed, held, attempt, apply_failed, notice, key_error, preview_busy, apply_busy, retry_preview, check_apply, cancel_preview) }
+    }
+}
+
+
+#[allow(non_snake_case)]
+pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let snapshot_r = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_access_snapshot().await }
+    });
+    let r_name = use_signal(String::new);
+    let r_perms = use_signal(Vec::<String>::new);
+    let r_scopes = use_signal(|| vec!["holding".to_owned()]);
+    let r_reason = use_signal(String::new);
+    let r_change = use_signal(|| None::<Value>);
+    let r_marker = use_signal(|| None::<String>);
+    let r_stage = use_signal(|| None::<AccessPreview>);
+    let r_preview_failed = use_signal(|| None::<ItError>);
+    let r_held = use_signal(|| None::<HeldApply>);
+    let r_attempt = use_signal(|| None::<HeldApply>);
+    let r_apply_failed = use_signal(|| None::<ItError>);
+    let r_notice = use_signal(|| None::<String>);
+    let r_key_error = use_signal(|| None::<String>);
+    let r_preview_port = port.clone();
+    let r_preview_r = use_resource(move || {
+        let p = r_preview_port.clone();
+        async move {
+            let marker = r_marker.read().clone();
+            match marker {
+                Some(marker) => match r_change.read().clone() {
+                    Some(change) => Some((marker, p.preview_access_change(&change).await)),
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let r_apply_port = port.clone();
+    let r_apply_r = use_resource(move || {
+        let p = r_apply_port.clone();
+        async move {
+            let held_now = r_attempt.read().clone();
+            match held_now {
+                Some(held_now) => Some((
+                    held_now.key.clone(),
+                    p.apply_access_change(&held_now.token, &held_now.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(marker) = r_marker.read().clone() else {
+            return;
+        };
+        let outcome = (*r_preview_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != marker {
+            return;
+        }
+        let mut m = r_marker;
+        m.set(None);
+        match result {
+            Ok(preview) => {
+                let mut s = r_stage;
+                s.set(Some(preview));
+            }
+            Err(error) => {
+                let mut f = r_preview_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let spent = r_attempt.read().clone();
+        let Some(spent) = spent else {
+            return;
+        };
+        let outcome = (*r_apply_r.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != spent.key {
+            return;
+        }
+        let mut a = r_attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let mut n = r_notice;
+                n.set(Some(format!(
+                    "Role created ({}). It is ready to grant access.",
+                    receipt.id
+                )));
+                let mut s = r_stage;
+                s.set(None);
+                let mut c = r_change;
+                c.set(None);
+                let mut h = r_held;
+                h.set(None);
+                let mut nm = r_name;
+                nm.set(String::new());
+                let mut ps = r_perms;
+                ps.set(Vec::new());
+                let mut sc = r_scopes;
+                sc.set(vec!["holding".to_owned()]);
+                let mut rs = r_reason;
+                rs.set(String::new());
+                let mut snap = snapshot_r;
+                snap.restart();
+            }
+            Err(error) => {
+                let mut f = r_apply_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let g_subject = use_signal(String::new);
+    let g_role = use_signal(String::new);
+    let g_scope = use_signal(|| "holding".to_owned());
+    let g_node = use_signal(String::new);
+    let g_until = use_signal(String::new);
+    let g_reason = use_signal(String::new);
+    let g_change = use_signal(|| None::<Value>);
+    let g_marker = use_signal(|| None::<String>);
+    let g_stage = use_signal(|| None::<AccessPreview>);
+    let g_preview_failed = use_signal(|| None::<ItError>);
+    let g_held = use_signal(|| None::<HeldApply>);
+    let g_attempt = use_signal(|| None::<HeldApply>);
+    let g_apply_failed = use_signal(|| None::<ItError>);
+    let g_notice = use_signal(|| None::<String>);
+    let g_key_error = use_signal(|| None::<String>);
+    let g_preview_port = port.clone();
+    let g_preview_r = use_resource(move || {
+        let p = g_preview_port.clone();
+        async move {
+            let marker = g_marker.read().clone();
+            match marker {
+                Some(marker) => match g_change.read().clone() {
+                    Some(change) => Some((marker, p.preview_access_change(&change).await)),
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let g_apply_port = port.clone();
+    let g_apply_r = use_resource(move || {
+        let p = g_apply_port.clone();
+        async move {
+            let held_now = g_attempt.read().clone();
+            match held_now {
+                Some(held_now) => Some((
+                    held_now.key.clone(),
+                    p.apply_access_change(&held_now.token, &held_now.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(marker) = g_marker.read().clone() else {
+            return;
+        };
+        let outcome = (*g_preview_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != marker {
+            return;
+        }
+        let mut m = g_marker;
+        m.set(None);
+        match result {
+            Ok(preview) => {
+                let mut s = g_stage;
+                s.set(Some(preview));
+            }
+            Err(error) => {
+                let mut f = g_preview_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let spent = g_attempt.read().clone();
+        let Some(spent) = spent else {
+            return;
+        };
+        let outcome = (*g_apply_r.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != spent.key {
+            return;
+        }
+        let mut a = g_attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let text = match &receipt.assignment_id {
+                    Some(assignment_id) => {
+                        format!("Access granted. Assignment {assignment_id} is now active.")
+                    }
+                    None => "Access granted.".to_owned(),
+                };
+                let mut n = g_notice;
+                n.set(Some(text));
+                let mut s = g_stage;
+                s.set(None);
+                let mut c = g_change;
+                c.set(None);
+                let mut h = g_held;
+                h.set(None);
+                let mut su = g_subject;
+                su.set(String::new());
+                let mut ro = g_role;
+                ro.set(String::new());
+                let mut sc = g_scope;
+                sc.set("holding".to_owned());
+                let mut nd = g_node;
+                nd.set(String::new());
+                let mut un = g_until;
+                un.set(String::new());
+                let mut rs = g_reason;
+                rs.set(String::new());
+                let mut snap = snapshot_r;
+                snap.restart();
+            }
+            Err(error) => {
+                let mut f = g_apply_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let reload_setup = Callback::new(move |_: ()| {
+        let mut r = snapshot_r;
+        r.restart();
+    });
+    let got = snapshot_r.read();
+    let retry_snapshot = Callback::new(move |_: ()| {
+        let mut r = snapshot_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "it-root",
+            style { "{CSS}" }
+            { head("Access setup", &holding_slug) }
+            match view((*got).as_ref()) {
+                View::Wait => rsx! {
+                    section { class: "it-card", aria_label: "Access setup",
+                        p { class: "it-muted", role: "status", "Loading…" }
+                    }
+                },
+                View::Fail(error) => rsx! {
+                    section { class: "it-card", aria_label: "Access setup",
+                        { fail_block(error, retry_snapshot) }
+                    }
+                },
+                View::Ready(snapshot) => {
+                    if snapshot.can_apply {
+                        rsx! {
+                            div {
+                                section { class: "it-card", aria_label: "Role settings",
+                                    h2 { class: "it-h2", "Role settings" }
+                                    p { class: "it-muted", "Create a role from permissions you can grant. The role is reviewed before it is created." }
+                                    { role_setup_panel(snapshot, r_name, r_perms, r_scopes, r_reason, r_change, r_marker, r_stage, r_preview_failed, r_held, r_attempt, r_apply_failed, r_notice, r_key_error, reload_setup.clone()) }
+                                }
+                                section { class: "it-card", aria_label: "Access request",
+                                    h2 { class: "it-h2", "Access request" }
+                                    p { class: "it-muted", "Request access for a person with a delegable role. The request is reviewed before it is granted." }
+                                    { grant_setup_panel(snapshot, g_subject, g_role, g_scope, g_node, g_until, g_reason, g_change, g_marker, g_stage, g_preview_failed, g_held, g_attempt, g_apply_failed, g_notice, g_key_error, reload_setup) }
+                                }
+                            }
+                        }
+                    } else {
+                        rsx! {
+                            section { class: "it-card", aria_label: "Access setup",
+                                div { class: "it-empty",
+                                    p { class: "it-empty-title", "Access setup is not open to your access" }
+                                    p { class: "it-muted", "Preparing roles or access requests needs iam.access.apply. Ask a holding administrator if this access is required." }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1070,7 +2088,7 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                                 Key::Named(NamedKey::ArrowRight) => Some(section_step(sec, true)),
                                 Key::Named(NamedKey::ArrowLeft) => Some(section_step(sec, false)),
                                 Key::Named(NamedKey::Home) => Some(Section::Home),
-                                Key::Named(NamedKey::End) => Some(Section::Assignments),
+                                Key::Named(NamedKey::End) => Some(Section::AccessSetup),
                                 _ => None,
                             };
                             if let Some(next) = next {
@@ -1100,6 +2118,12 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 aria_labelledby: "{tab_id(Section::Assignments)}",
                 class: if cur == Section::Assignments { "it-panel" } else { "it-panel it-panel-off" },
                 { AssignmentList(port.clone(), holding_slug.clone()) }
+            }
+            div {
+                role: "tabpanel",
+                aria_labelledby: "{tab_id(Section::AccessSetup)}",
+                class: if cur == Section::AccessSetup { "it-panel" } else { "it-panel it-panel-off" },
+                { AccessSetup(port.clone(), holding_slug.clone()) }
             }
         }
     }
@@ -1131,15 +2155,25 @@ mod suite_tests {
     fn section_step_wraps_both_ways() {
         assert_eq!(section_step(Section::Home, true), Section::Entries);
         assert_eq!(section_step(Section::Entries, true), Section::Assignments);
-        assert_eq!(section_step(Section::Assignments, true), Section::Home);
-        assert_eq!(section_step(Section::Home, false), Section::Assignments);
+        assert_eq!(section_step(Section::Assignments, true), Section::AccessSetup);
+        assert_eq!(section_step(Section::AccessSetup, true), Section::Home);
+        assert_eq!(section_step(Section::Home, false), Section::AccessSetup);
+        assert_eq!(section_step(Section::AccessSetup, false), Section::Assignments);
         assert_eq!(section_step(Section::Entries, false), Section::Home);
     }
 
     #[test]
     fn tab_ids_are_stable_and_unique() {
         let ids: Vec<String> = Section::all().iter().map(|sec| tab_id(*sec)).collect();
-        assert_eq!(ids, vec!["it-tab-home", "it-tab-entries", "it-tab-assignments"]);
+        assert_eq!(
+            ids,
+            vec![
+                "it-tab-home",
+                "it-tab-entries",
+                "it-tab-assignments",
+                "it-tab-access-setup"
+            ]
+        );
     }
 
     #[test]
@@ -1174,11 +2208,35 @@ mod suite_tests {
     }
 
     #[test]
+    fn toggle_in_adds_and_removes() {
+        let mut list: Vec<String> = Vec::new();
+        toggle_in(&mut list, "holding");
+        assert_eq!(list, vec!["holding".to_owned()]);
+        toggle_in(&mut list, "branch");
+        assert_eq!(list, vec!["holding".to_owned(), "branch".to_owned()]);
+        toggle_in(&mut list, "holding");
+        assert_eq!(list, vec!["branch".to_owned()]);
+    }
+
+    #[test]
     fn can_revoke_only_for_active_in_range_assignments() {
         assert!(can_revoke(&sample_assignment(true, 3)));
         assert!(can_revoke(&sample_assignment(true, 1)));
         assert!(!can_revoke(&sample_assignment(false, 3)));
         assert!(!can_revoke(&sample_assignment(true, 0)));
         assert!(!can_revoke(&sample_assignment(true, 1_000_000_001)));
+    }
+
+    #[test]
+    fn write_failures_lock_and_conflicts_are_not_retryable() {
+        assert!(write_uncertain(&ItError::Uncertain("lost".to_owned())));
+        assert!(write_uncertain(&ItError::Unavailable("down".to_owned())));
+        assert!(!write_uncertain(&ItError::Conflict("stale".to_owned())));
+        assert!(write_locked(&ItError::Conflict("stale".to_owned())));
+        assert!(write_locked(&ItError::Uncertain("lost".to_owned())));
+        assert!(!write_locked(&ItError::Invalid("bad".to_owned())));
+        assert!(!write_locked(&ItError::Unauthorized));
+        assert!(!retryable(&ItError::Conflict("stale".to_owned())));
+        assert!(retryable(&ItError::Uncertain("lost".to_owned())));
     }
 }

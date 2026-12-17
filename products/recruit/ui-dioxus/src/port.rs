@@ -30,6 +30,64 @@ pub struct Owner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub id: String,
+    pub recommendation: String,
+    pub score_bps: i64,
+    pub evidence: String,
+    pub status: String,
+    pub submitted_by: Option<String>,
+    pub application_id: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recommendation {
+    Hire,
+    Hold,
+    Reject,
+}
+
+impl Recommendation {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Recommendation::Hire => "hire",
+            Recommendation::Hold => "hold",
+            Recommendation::Reject => "reject",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalAction {
+    Accept,
+    Reject,
+}
+
+impl ProposalAction {
+    pub fn wire(self) -> &'static str {
+        match self {
+            ProposalAction::Accept => "accept-proposal",
+            ProposalAction::Reject => "reject-proposal",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            ProposalAction::Accept => "accepted",
+            ProposalAction::Reject => "rejected",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationDetail {
     pub application: Application,
     pub requisition_id: Option<String>,
@@ -40,6 +98,10 @@ pub struct ApplicationDetail {
     pub can_write: Option<bool>,
     pub proposal_status: Option<String>,
     pub owners: Vec<Owner>,
+    pub proposal: Option<Proposal>,
+    pub can_review: Option<bool>,
+    pub actor_id: Option<String>,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +187,10 @@ pub trait RecruitPort: Send + Sync {
                     can_write: None,
                     proposal_status: None,
                     owners: Vec::new(),
+                    proposal: None,
+                    can_review: None,
+                    actor_id: None,
+                    owner_id: None,
                 }))
         })
     }
@@ -141,6 +207,36 @@ pub trait RecruitPort: Send + Sync {
         Box::pin(async move {
             Err(RecruitError::Unavailable(
                 "Application changes are unavailable here.".into(),
+            ))
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_proposal<'a>(
+        &'a self,
+        _application_id: &'a str,
+        _application_version: i64,
+        _recommendation: Recommendation,
+        _score_bps: i64,
+        _evidence: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ProposalReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Interview feedback is unavailable here.".into(),
+            ))
+        })
+    }
+    fn change_proposal<'a>(
+        &'a self,
+        _proposal_id: &'a str,
+        _action: ProposalAction,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ProposalReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Proposal review is unavailable here.".into(),
             ))
         })
     }
@@ -461,10 +557,42 @@ fn owners_of(data: &Value) -> Result<Vec<Owner>, RecruitError> {
     }
 }
 
-fn proposal_status_of(data: &Value) -> Result<Option<String>, RecruitError> {
+fn proposal_of(data: &Value, application_id: &str) -> Result<Option<Proposal>, RecruitError> {
     match data.get("proposal") {
         None | Some(Value::Null) => Ok(None),
-        Some(row @ Value::Object(_)) => opt_text(row, "status"),
+        Some(row @ Value::Object(_)) => {
+            let application_id_of = opt_text(row, "application_id")?;
+            if application_id_of
+                .as_deref()
+                .is_some_and(|seen| seen != application_id)
+            {
+                return Err(RecruitError::Unavailable("malformed proposal".into()));
+            }
+            let recommendation = req_text(row, "recommendation")
+                .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?;
+            if !matches!(recommendation.as_str(), "hire" | "hold" | "reject") {
+                return Err(RecruitError::Unavailable("malformed proposal".into()));
+            }
+            let score_bps = req_int(row, "score_bps")
+                .filter(|score| (0..=10_000).contains(score))
+                .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?;
+            let version = req_int(row, "version")
+                .filter(|version| *version >= 1)
+                .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?;
+            Ok(Some(Proposal {
+                id: req_text(row, "id")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?,
+                recommendation,
+                score_bps,
+                evidence: req_text(row, "evidence")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?,
+                status: req_text(row, "status")
+                    .ok_or_else(|| RecruitError::Unavailable("malformed proposal".into()))?,
+                submitted_by: opt_text(row, "submitted_by")?,
+                application_id: application_id_of,
+                version,
+            }))
+        }
         Some(_) => Err(RecruitError::Unavailable(
             "malformed application detail".into(),
         )),
@@ -474,6 +602,11 @@ fn proposal_status_of(data: &Value) -> Result<Option<String>, RecruitError> {
 fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, RecruitError> {
     let application = application_of(row)
         .ok_or_else(|| RecruitError::Unavailable("malformed application".into()))?;
+    let proposal = match data {
+        Some(parent) => proposal_of(parent, &application.id)?,
+        None => None,
+    };
+    let proposal_status = proposal.as_ref().map(|seen| seen.status.clone());
     Ok(ApplicationDetail {
         application,
         requisition_id: opt_text(row, "requisition_id")?,
@@ -485,14 +618,21 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
             Some(parent) => opt_flag(parent, "canWrite")?,
             None => None,
         },
-        proposal_status: match data {
-            Some(parent) => proposal_status_of(parent)?,
-            None => None,
-        },
+        proposal_status,
         owners: match data {
             Some(parent) => owners_of(parent)?,
             None => Vec::new(),
         },
+        proposal,
+        can_review: match data {
+            Some(parent) => opt_flag(parent, "canReview")?,
+            None => None,
+        },
+        actor_id: match data {
+            Some(parent) => opt_text(parent, "actorId")?,
+            None => None,
+        },
+        owner_id: opt_text(row, "owner_id")?,
     })
 }
 
@@ -565,6 +705,110 @@ fn receipt_of(data: &Value, id: &str) -> Result<ApplicationReceipt, RecruitError
     };
     if receipt.id != id {
         return Err(RecruitError::Unavailable("application id mismatch".into()));
+    }
+    Ok(receipt)
+}
+
+fn proposal_body(
+    application_id: &str,
+    application_version: i64,
+    recommendation: Recommendation,
+    score_bps: i64,
+    evidence: &str,
+) -> Result<String, RecruitError> {
+    if application_id.is_empty() || application_id.chars().count() > 200 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    if application_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    if !(0..=10_000).contains(&score_bps) {
+        return Err(RecruitError::Invalid(
+            "Give a score between 0 and 10000.".into(),
+        ));
+    }
+    let evidence = evidence.trim();
+    if !(3..=3000).contains(&evidence.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give interview evidence of at least 3 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "applicationId": application_id,
+        "applicationVersion": application_version,
+        "recommendation": recommendation.wire(),
+        "scoreBps": score_bps,
+        "evidence": evidence,
+    })
+    .to_string())
+}
+
+fn proposal_change_body(
+    action: ProposalAction,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, RecruitError> {
+    if expected_version < 1 {
+        return Err(RecruitError::Invalid(
+            "Refresh the application before continuing.".into(),
+        ));
+    }
+    let reason = reason.trim();
+    if !(3..=3000).contains(&reason.chars().count()) {
+        return Err(RecruitError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": action.wire(),
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+fn proposal_receipt_of(data: &Value, id: &str) -> Result<ProposalReceipt, RecruitError> {
+    let receipt = ProposalReceipt {
+        id: req_text(data, "id")
+            .ok_or_else(|| RecruitError::Unavailable("malformed proposal receipt".into()))?,
+        status: req_text(data, "status")
+            .ok_or_else(|| RecruitError::Unavailable("malformed proposal receipt".into()))?,
+        version: req_int(data, "version")
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| RecruitError::Unavailable("malformed proposal receipt".into()))?,
+    };
+    if receipt.id != id {
+        return Err(RecruitError::Unavailable("proposal id mismatch".into()));
+    }
+    Ok(receipt)
+}
+
+fn proposal_create_receipt_of(data: &Value, key: &str) -> Result<ProposalReceipt, RecruitError> {
+    let want = format!("talent-proposal-{key}");
+    let receipt = proposal_receipt_of(data, &want)?;
+    if receipt.status != "submitted" || receipt.version != 1 {
+        return Err(RecruitError::Unavailable(
+            "malformed proposal receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+fn proposal_review_receipt_of(
+    data: &Value,
+    proposal_id: &str,
+    action: ProposalAction,
+    expected_version: i64,
+) -> Result<ProposalReceipt, RecruitError> {
+    let receipt = proposal_receipt_of(data, proposal_id)?;
+    if receipt.status != action.status() || receipt.version != expected_version.saturating_add(1) {
+        return Err(RecruitError::Unavailable(
+            "malformed proposal receipt".into(),
+        ));
     }
     Ok(receipt)
 }
@@ -695,13 +939,69 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             receipt_of(&data, id)
         })
     }
+
+    fn create_proposal<'a>(
+        &'a self,
+        application_id: &'a str,
+        application_version: i64,
+        recommendation: Recommendation,
+        score_bps: i64,
+        evidence: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ProposalReceipt> {
+        Box::pin(async move {
+            check_id(application_id, "application id is required")?;
+            if !key_ok(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = proposal_body(
+                application_id,
+                application_version,
+                recommendation,
+                score_bps,
+                evidence,
+            )?;
+            let reply = self.post("/proposals", &body, key)?;
+            let data = data_of(&reply.body)?;
+            proposal_create_receipt_of(&data, key)
+        })
+    }
+
+    fn change_proposal<'a>(
+        &'a self,
+        proposal_id: &'a str,
+        action: ProposalAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ProposalReceipt> {
+        Box::pin(async move {
+            check_id(proposal_id, "proposal id is required")?;
+            if !key_ok(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = proposal_change_body(action, expected_version, reason)?;
+            let suffix = format!("/proposals/{}", escape(proposal_id));
+            let reply = self.post(&suffix, &body, key)?;
+            let data = data_of(&reply.body)?;
+            proposal_review_receipt_of(&data, proposal_id, action, expected_version)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ApplicationAction, change_body, detail_full, detail_of, key_ok, receipt_of};
+    use super::{
+        ApplicationAction, ProposalAction, Recommendation, change_body, detail_full, detail_of,
+        key_ok, proposal_body, proposal_change_body, proposal_create_receipt_of,
+        proposal_review_receipt_of, receipt_of,
+    };
 
     #[test]
     fn detail_parses_proven_aliases() {
@@ -758,7 +1058,16 @@ mod tests {
                 "version": 4,
                 "owner_eligible": 0
             },
-            "proposal": {"status": "accepted"},
+            "proposal": {
+                "id": "talent-proposal-1",
+                "application_id": "app1",
+                "recommendation": "hire",
+                "score_bps": 8750,
+                "evidence": "Strong interview evidence",
+                "status": "accepted",
+                "submitted_by": "user-1",
+                "version": 2
+            },
             "owners": [{"id": "user-2", "name": "Recruiter"}],
             "canWrite": true
         });
@@ -769,6 +1078,12 @@ mod tests {
         assert_eq!(detail.owners.len(), 1);
         assert_eq!(detail.owners[0].id, "user-2");
         assert_eq!(detail.owner_eligible, Some(false));
+        let proposal = detail.proposal.expect("proposal");
+        assert_eq!(proposal.id, "talent-proposal-1");
+        assert_eq!(proposal.recommendation, "hire");
+        assert_eq!(proposal.score_bps, 8750);
+        assert_eq!(proposal.submitted_by.as_deref(), Some("user-1"));
+        assert_eq!(proposal.version, 2);
     }
 
     #[test]
@@ -778,6 +1093,9 @@ mod tests {
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"applied"}, "canWrite": "yes"}),
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"applied"}, "owners": [{"name": "No Id"}]}),
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"applied"}, "proposal": "accepted"}),
+            json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","recommendation":"maybe","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}}),
+            json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","application_id":"other","recommendation":"hire","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}}),
+            json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","recommendation":"hire","score_bps":10001,"evidence":"Evidence","status":"submitted","version":1}}),
         ] {
             assert!(detail_full(&data).is_err(), "data: {data}");
         }
@@ -834,6 +1152,88 @@ mod tests {
             receipt_of(
                 &json!({"id": "app1", "status": "interview", "version": 0}),
                 "app1"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn proposal_bodies_match_owner_contract() {
+        let body: Value = serde_json::from_str(
+            &proposal_body(
+                "app1",
+                4,
+                Recommendation::Hire,
+                8750,
+                "  Strong interview evidence  ",
+            )
+            .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["applicationId"], "app1");
+        assert_eq!(body["applicationVersion"], 4);
+        assert_eq!(body["recommendation"], "hire");
+        assert_eq!(body["scoreBps"], 8750);
+        assert_eq!(body["evidence"], "Strong interview evidence");
+        assert!(proposal_body("app1", 0, Recommendation::Hire, 1, "Valid evidence").is_err());
+        assert!(proposal_body("app1", 1, Recommendation::Hire, 10001, "Valid evidence").is_err());
+        assert!(proposal_body("app1", 1, Recommendation::Hold, 10, "no").is_err());
+        let body: Value = serde_json::from_str(
+            &proposal_change_body(ProposalAction::Accept, 2, "  Panel agrees  ").expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["action"], "accept-proposal");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["reason"], "Panel agrees");
+        assert!(proposal_change_body(ProposalAction::Reject, 0, "Valid reason").is_err());
+        assert!(proposal_change_body(ProposalAction::Reject, 1, "no").is_err());
+    }
+
+    #[test]
+    fn proposal_receipts_are_id_checked() {
+        let created = proposal_create_receipt_of(
+            &json!({"id":"talent-proposal-k1","status":"submitted","version":1}),
+            "k1",
+        )
+        .expect("create receipt");
+        assert_eq!(created.version, 1);
+        assert!(
+            proposal_create_receipt_of(
+                &json!({"id":"talent-proposal-other","status":"submitted","version":1}),
+                "k1"
+            )
+            .is_err()
+        );
+        assert!(
+            proposal_create_receipt_of(
+                &json!({"id":"talent-proposal-k1","status":"accepted","version":1}),
+                "k1"
+            )
+            .is_err()
+        );
+        let reviewed = proposal_review_receipt_of(
+            &json!({"id":"p1","status":"accepted","version":3}),
+            "p1",
+            ProposalAction::Accept,
+            2,
+        )
+        .expect("review receipt");
+        assert_eq!(reviewed.status, "accepted");
+        assert!(
+            proposal_review_receipt_of(
+                &json!({"id":"p1","status":"accepted","version":2}),
+                "p1",
+                ProposalAction::Accept,
+                2,
+            )
+            .is_err()
+        );
+        assert!(
+            proposal_review_receipt_of(
+                &json!({"id":"p2","status":"accepted","version":3}),
+                "p1",
+                ProposalAction::Accept,
+                2,
             )
             .is_err()
         );

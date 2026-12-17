@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage, Course,
-    CoursePage, LearnError, LearnPort, command_key,
+    CoursePage, LearnError, LearnPort,
 };
 
 const CSS: &str = include_str!("learn.css");
@@ -237,6 +237,30 @@ pub fn course_progress(items: &[Assignment], course_id: &str) -> Progress {
     progress_of(&course_assignments(items, course_id))
 }
 
+pub fn next_up(items: &[Assignment]) -> Vec<Assignment> {
+    fn rank(state: &str) -> Option<u8> {
+        match state {
+            "in_progress" => Some(0),
+            "assigned" => Some(1),
+            _ => None,
+        }
+    }
+    let mut out: Vec<Assignment> = items
+        .iter()
+        .filter(|item| rank(&item.state).is_some())
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then_with(|| a.due_date.is_empty().cmp(&b.due_date.is_empty()))
+            .then_with(|| a.due_date.cmp(&b.due_date))
+            .then_with(|| a.course_title.cmp(&b.course_title))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
 pub fn actions_for(detail: &AssignmentDetail) -> Vec<AssignmentAction> {
     if !detail.can_write || detail.version < 1 {
         return Vec::new();
@@ -313,6 +337,85 @@ pub struct ChangeDraft {
     pub id: String,
     pub change: AssignmentChange,
     pub key: String,
+}
+
+fn mint_key(id: &str, version: i64, action: AssignmentAction) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let suffix = format!(":v{version}:{}:{nonce}", action.wire());
+    let budget = 180usize.checked_sub("learn:".len() + suffix.len())?;
+    let mut clean = String::new();
+    for byte in id.bytes() {
+        if clean.len() >= budget {
+            break;
+        }
+        if byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-') {
+            clean.push(byte as char);
+        } else {
+            clean.push('-');
+        }
+    }
+    if clean.is_empty() {
+        return None;
+    }
+    let key = format!("learn:{clean}{suffix}");
+    if !(8..=180).contains(&key.len())
+        || !key.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
+        })
+    {
+        return None;
+    }
+    Some(key)
+}
+
+pub fn plan_draft(
+    current: &Option<ChangeDraft>,
+    detail: &AssignmentDetail,
+    action: AssignmentAction,
+    attendance: &str,
+    score: &str,
+    evidence: &str,
+    reason: &str,
+) -> Option<ChangeDraft> {
+    if !change_ok(action, attendance, score, evidence, reason)
+        || !actions_for(detail).contains(&action)
+    {
+        return None;
+    }
+    let change = AssignmentChange {
+        action,
+        expected_version: detail.version,
+        reason: reason.trim().to_owned(),
+        attendance: if action == AssignmentAction::Complete {
+            Some(attendance.trim().to_owned())
+        } else {
+            None
+        },
+        score_bps: if action == AssignmentAction::Complete {
+            score_bps_of(score)
+        } else {
+            None
+        },
+        evidence: if action == AssignmentAction::Complete {
+            Some(evidence.trim().to_owned())
+        } else {
+            None
+        },
+    };
+    if let Some(held) = current {
+        if held.id == detail.assignment.id && held.change == change && !held.key.is_empty() {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key(&detail.assignment.id, detail.version, action)?;
+    Some(ChangeDraft {
+        id: detail.assignment.id.clone(),
+        change,
+        key,
+    })
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
@@ -699,6 +802,34 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         Some(value) => (value.finished.to_string(), progress_text(value)),
         None => ("!".to_owned(), assign_caption.clone()),
     };
+    let upcoming = match view((*got_assignments).as_ref()) {
+        View::Ready(page) => next_up(&page.items),
+        _ => Vec::new(),
+    };
+    let next_title = upcoming
+        .first()
+        .map(|item| item.course_title.clone())
+        .unwrap_or_default();
+    let next_sub = upcoming
+        .first()
+        .map(|item| {
+            let state = state_label(&item.state);
+            let due = if item.due_date.is_empty() {
+                String::new()
+            } else {
+                format!("Due {}", item.due_date)
+            };
+            join_bits(&[&state, &item.learner_name, &due])
+        })
+        .unwrap_or_default();
+    let next_score = upcoming
+        .first()
+        .map(|item| score_text(item.score_bps))
+        .unwrap_or_default();
+    let queued_text = format!(
+        "+{} more waiting after this one.",
+        upcoming.len().saturating_sub(1)
+    );
     let is_mine = mine.read().clone();
     let scope_text = if is_mine { "My learning" } else { "All enrollments" };
     let toggle = Callback::new(move |_: ()| {
@@ -751,6 +882,36 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     section { class: "lrn-card", aria_label: "Course progress",
                         h2 { class: "lrn-h2", "Course progress" }
                         {progress_bar(value)}
+                    }
+                }
+            }
+            if let Some(value) = &progress {
+                if value.total > 0 {
+                    section { class: "lrn-card", aria_label: "Next up",
+                        h2 { class: "lrn-h2", "Next up" }
+                        if upcoming.is_empty() {
+                            if value.finished == value.total {
+                                p { class: "lrn-muted", "All caught up — every enrollment shown here is finished." }
+                            }
+                            if value.finished != value.total {
+                                p { class: "lrn-muted", "Nothing is waiting to start or finish right now." }
+                            }
+                        }
+                        if !upcoming.is_empty() {
+                            div { class: "lrn-rows",
+                                div { class: "lrn-row lrn-row-static",
+                                    span {
+                                        span { class: "lrn-row-title", "{next_title}" }
+                                        span { class: "lrn-row-sub", "{next_sub}" }
+                                    }
+                                    span { class: "lrn-row-amount", "{next_score}" }
+                                }
+                            }
+                            if upcoming.len() > 1 {
+                                p { class: "lrn-muted", "{queued_text}" }
+                            }
+                            p { class: "lrn-muted", "Viewing progress does not record anything. Record progress in Assignments when you start or finish a lesson." }
+                        }
                     }
                 }
             }
@@ -944,7 +1105,6 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
-    let mut attempts = use_signal(|| 0_u64);
     let fourth = port.clone();
     let write = use_resource(move || {
         let p = fourth.clone();
@@ -1013,6 +1173,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        let mut w = write;
+        w.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -1031,53 +1193,37 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
             let write_for_submit = write;
+            let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
-                if !change_ok(
+                let Some(planned) = plan_draft(
+                    &draft_for_submit.read().clone(),
+                    &detail,
                     act_now,
                     &att_for_submit,
                     &score_for_submit,
                     &evidence_for_submit,
                     &reason_for_submit,
-                ) || !actions_for(&detail).contains(&act_now)
-                {
+                ) else {
                     return;
-                }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
-                draft.set(Some(ChangeDraft {
-                    id: detail.assignment.id.clone(),
-                    change: AssignmentChange {
-                        action: act_now,
-                        expected_version: detail.version,
-                        reason: reason_for_submit.trim().to_owned(),
-                        attendance: if act_now == AssignmentAction::Complete {
-                            Some(att_for_submit.trim().to_owned())
-                        } else {
-                            None
-                        },
-                        score_bps: if act_now == AssignmentAction::Complete {
-                            score_bps_of(&score_for_submit)
-                        } else {
-                            None
-                        },
-                        evidence: if act_now == AssignmentAction::Complete {
-                            Some(evidence_for_submit.trim().to_owned())
-                        } else {
-                            None
-                        },
-                    },
-                    key: command_key(&detail.assignment.id, detail.version, act_now, next),
-                }));
+                };
+                draft_for_submit.set(Some(planned));
                 let mut r = write_for_submit;
                 r.restart();
             })
         },
         refresh: refresh_both,
         retry: retry_write,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: {
+            let write_for_dismiss = write;
+            Callback::new(move |_: ()| {
+                draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
     };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -1140,7 +1286,15 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "lrn-row lrn-row-active" } else { "lrn-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                draft.set(None);
+                                reason.set(String::new());
+                                score_text_in.set(String::new());
+                                evidence_text.set(String::new());
+                                let mut w = write;
+                                w.restart();
+                            },
                             span {
                                 span { class: "lrn-row-title", "{row.title}" }
                                 span { class: "lrn-row-sub", "{row.sub}" }
@@ -1184,7 +1338,6 @@ pub fn AssignmentRecord(
     let mut evidence_text = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
-    let mut attempts = use_signal(|| 0_u64);
     let second = port.clone();
     let write = use_resource(move || {
         let p = second.clone();
@@ -1230,6 +1383,8 @@ pub fn AssignmentRecord(
         reason.set(String::new());
         score_text_in.set(String::new());
         evidence_text.set(String::new());
+        let mut w = write;
+        w.restart();
     });
     let retry_write = Callback::new(move |_: ()| {
         let mut r = write;
@@ -1248,53 +1403,37 @@ pub fn AssignmentRecord(
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
             let write_for_submit = write;
+            let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
-                if !change_ok(
+                let Some(planned) = plan_draft(
+                    &draft_for_submit.read().clone(),
+                    &detail,
                     act_now,
                     &att_for_submit,
                     &score_for_submit,
                     &evidence_for_submit,
                     &reason_for_submit,
-                ) || !actions_for(&detail).contains(&act_now)
-                {
+                ) else {
                     return;
-                }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
-                draft.set(Some(ChangeDraft {
-                    id: detail.assignment.id.clone(),
-                    change: AssignmentChange {
-                        action: act_now,
-                        expected_version: detail.version,
-                        reason: reason_for_submit.trim().to_owned(),
-                        attendance: if act_now == AssignmentAction::Complete {
-                            Some(att_for_submit.trim().to_owned())
-                        } else {
-                            None
-                        },
-                        score_bps: if act_now == AssignmentAction::Complete {
-                            score_bps_of(&score_for_submit)
-                        } else {
-                            None
-                        },
-                        evidence: if act_now == AssignmentAction::Complete {
-                            Some(evidence_for_submit.trim().to_owned())
-                        } else {
-                            None
-                        },
-                    },
-                    key: command_key(&detail.assignment.id, detail.version, act_now, next),
-                }));
+                };
+                draft_for_submit.set(Some(planned));
                 let mut r = write_for_submit;
                 r.restart();
             })
         },
         refresh: refresh_record,
         retry: retry_write,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: {
+            let write_for_dismiss = write;
+            Callback::new(move |_: ()| {
+                draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
     };
     rsx! {
         div { class: "lrn-root",

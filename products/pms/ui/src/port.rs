@@ -232,11 +232,172 @@ impl RoomFilter {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StayAction {
+    CheckIn,
+    PreviewCheckout,
+    CheckOut { late_fee_minor: i64, reason: String },
+    Cancel { reason: String },
+}
+
+impl StayAction {
+    pub fn operation(&self) -> &'static str {
+        match self {
+            StayAction::CheckIn => "stay.check_in",
+            StayAction::PreviewCheckout => "stay.preview_checkout",
+            StayAction::CheckOut { .. } => "stay.check_out",
+            StayAction::Cancel { .. } => "stay.cancel",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StayIntent {
+    pub stay_id: String,
+    pub action: StayAction,
+    pub key: String,
+}
+
+pub const MAX_LATE_FEE_MINOR: i64 = 99_999_999_999;
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+pub fn can_check_in(state: &str) -> bool {
+    state == "reserved"
+}
+
+pub fn can_checkout(state: &str) -> bool {
+    state == "in_house"
+}
+
+pub fn can_cancel(state: &str) -> bool {
+    state == "reserved"
+}
+
+pub fn parse_minor(value: &str) -> Option<i64> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let (whole, frac) = match text.split_once('.') {
+        Some((whole, frac)) => (whole, frac),
+        None => (text, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || frac.len() > 2
+        || !frac.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let frac: i64 = if frac.is_empty() {
+        0
+    } else if frac.len() == 1 {
+        frac.parse::<i64>().ok()? * 10
+    } else {
+        frac.parse().ok()?
+    };
+    let minor = whole.checked_mul(100)?.checked_add(frac)?;
+    if minor > MAX_LATE_FEE_MINOR {
+        return None;
+    }
+    Some(minor)
+}
+
+pub fn build_stay_command(
+    property_id: &str,
+    property_version: i64,
+    stay_version: Option<i64>,
+    intent: &StayIntent,
+) -> Result<Value, PmsError> {
+    if !valid_id(property_id) || property_version < 1 {
+        return Err(bad("missing hotel version in PMS response"));
+    }
+    if stay_version.is_some_and(|version| version < 1) {
+        return Err(bad("missing stay version in PMS response"));
+    }
+    if !valid_id(&intent.stay_id) {
+        return Err(PmsError::Invalid("stay id is required".into()));
+    }
+    if !valid_key(&intent.key) {
+        return Err(PmsError::Invalid(
+            "this action could not start safely".into(),
+        ));
+    }
+    let input = match &intent.action {
+        StayAction::CheckIn | StayAction::PreviewCheckout => {
+            serde_json::json!({ "id": intent.stay_id })
+        }
+        StayAction::CheckOut {
+            late_fee_minor,
+            reason,
+        } => {
+            if !(0..=MAX_LATE_FEE_MINOR).contains(late_fee_minor) {
+                return Err(PmsError::Invalid(
+                    "late fee is outside the allowed range".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if reason.chars().count() > 2000 {
+                return Err(PmsError::Invalid(
+                    "reason is too long (up to 2000 characters)".into(),
+                ));
+            }
+            serde_json::json!({
+                "id": intent.stay_id,
+                "lateFee": late_fee_minor,
+                "reason": reason,
+            })
+        }
+        StayAction::Cancel { reason } => {
+            let reason = reason.trim();
+            if reason.is_empty() || reason.chars().count() > 2000 {
+                return Err(PmsError::Invalid(
+                    "give a cancellation reason (up to 2000 characters)".into(),
+                ));
+            }
+            let mut input = serde_json::json!({
+                "id": intent.stay_id,
+                "reason": reason,
+            });
+            if let Some(version) = stay_version {
+                input["expectedVersion"] = Value::from(version);
+            }
+            input
+        }
+    };
+    Ok(serde_json::json!({
+        "operation": intent.action.operation(),
+        "propertyId": property_id,
+        "expectedVersion": property_version,
+        "input": input,
+    }))
+}
+
 pub trait PmsPort: Send + Sync {
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage>;
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>>;
     fn list_stays<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, StayPage>;
     fn get_stay<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Stay>>;
+    fn stay_action<'a>(&'a self, intent: &'a StayIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let _ = intent;
+            Err(PmsError::Invalid(
+                "stay actions are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_stays_in<'a>(
         &'a self,
         filter: &'a StayFilter,
@@ -391,6 +552,78 @@ impl<T: Transport> HttpPmsPort<T> {
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
             Err(error) => Err(error.into_error()),
         }
+    }
+
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, PmsError> {
+        if self.slug.is_empty() {
+            return Err(PmsError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(PmsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let message =
+            error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
+        Err(match reply.status {
+            401 | 403 => PmsError::Unauthorized,
+            404 => PmsError::NotFound,
+            400 | 409 | 422 => PmsError::Invalid(message),
+            _ => PmsError::Unavailable(message),
+        })
+    }
+
+    fn stay_facts(&self, id: &str) -> Result<(String, i64, i64), PmsError> {
+        let suffix = format!("/front-desk?selectedId={}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &[])? else {
+            return Err(PmsError::NotFound);
+        };
+        let data = data_of(&reply.body)?;
+        let Some(snapshot) = snapshot_of(&data)? else {
+            return Err(bad("missing snapshot in PMS response"));
+        };
+        let property = snapshot
+            .get("property")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| bad("missing property in PMS response"))?;
+        let property_id = property
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| valid_id(value))
+            .ok_or_else(|| bad("missing property id in PMS response"))?
+            .to_owned();
+        let property_version = property
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| bad("missing property version in PMS response"))?;
+        let row = records_of(snapshot)?
+            .iter()
+            .find(|row| {
+                row.get("kind").and_then(Value::as_str) == Some("stay")
+                    && row.get("id").and_then(Value::as_str) == Some(id)
+            })
+            .ok_or_else(|| bad("selected stay missing from PMS response"))?;
+        let stay_version = row
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| bad("missing stay version in PMS response"))?;
+        Ok((property_id, property_version, stay_version))
     }
 }
 
@@ -932,6 +1165,17 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     }
                 }
             }
+        })
+    }
+
+    fn stay_action<'a>(&'a self, intent: &'a StayIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let (property_id, property_version, stay_version) =
+                self.stay_facts(&intent.stay_id)?;
+            let command =
+                build_stay_command(&property_id, property_version, Some(stay_version), intent)?;
+            let reply = self.post("", &command.to_string(), &intent.key)?;
+            data_of(&reply.body)
         })
     }
 }

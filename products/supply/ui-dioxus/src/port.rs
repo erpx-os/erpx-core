@@ -26,6 +26,37 @@ pub struct Bill {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillDetail {
+    pub bill: Bill,
+    pub version: i64,
+    pub can_review: bool,
+    pub can_prepare: bool,
+    pub accounts: Vec<BillAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillDecisionInput {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub variance_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillDecisionReceipt {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RfqPage {
     pub items: Vec<Rfq>,
 }
@@ -149,6 +180,30 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "creating quotation requests is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_bill_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillDetail>> {
+        Box::pin(async move {
+            let bill = self.get_bill(id).await?;
+            Ok(bill.map(|bill| BillDetail {
+                bill,
+                version: 0,
+                can_review: false,
+                can_prepare: false,
+                accounts: Vec::new(),
+            }))
+        })
+    }
+    fn decide_bill<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a BillDecisionInput,
+        _key: &'a str,
+    ) -> Fut<'a, BillDecisionReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "deciding supplier bills is not supported by this port".to_owned(),
             ))
         })
     }
@@ -327,7 +382,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => SupplyError::Unauthorized,
                 404 => SupplyError::NotFound,
-                400 | 422 => SupplyError::Invalid(message),
+                400 | 409 | 422 => SupplyError::Invalid(message),
                 _ => SupplyError::Unavailable(message),
             },
         }
@@ -583,6 +638,85 @@ fn receipt_of(data: &Value) -> Result<RfqReceipt, SupplyError> {
     }
 }
 
+fn account_of(row: &Value) -> Option<BillAccount> {
+    let id = req_text(row, "id")?;
+    if id.is_empty() || id.len() > 200 {
+        return None;
+    }
+    Some(BillAccount {
+        id,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+    })
+}
+
+fn valid_match_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_key(value: &str) -> bool {
+    (8..=180).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
+}
+
+fn decide_body(input: &BillDecisionInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if input.action != "approve" && input.action != "return" {
+        return Err(invalid("Choose approve or return."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid("Refresh the bill before deciding."));
+    }
+    let reason =
+        text_ok(&input.reason).ok_or_else(|| invalid("Reason needs at least 3 characters."))?;
+    let mut body = serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": reason,
+    });
+    if let Some(account) = &input.variance_account_id {
+        if account.is_empty() || account.len() > 200 {
+            return Err(invalid("Choose a valid variance account."));
+        }
+        body["varianceAccountId"] = Value::String(account.clone());
+    }
+    Ok(body.to_string())
+}
+
+fn decide_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &BillDecisionInput,
+) -> Result<BillDecisionReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier bill decision receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let status = req_text(data, "status").ok_or_else(bad)?;
+    let want_status = if input.action == "approve" {
+        "approved"
+    } else {
+        "returned"
+    };
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    if rid != id || version != want_version || status != want_status {
+        return Err(bad());
+    }
+    Ok(BillDecisionReceipt {
+        id: rid,
+        version,
+        status,
+    })
+}
+
 fn array_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<(), SupplyError> {
     match data.get(key) {
         Some(Value::Array(_)) => Ok(()),
@@ -687,6 +821,85 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 return Err(SupplyError::Unavailable("bill id mismatch".into()));
             }
             Ok(Some(bill))
+        })
+    }
+
+    fn get_bill_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillDetail>> {
+        Box::pin(async move {
+            self.check_id(id, "bill id is required")?;
+            let suffix = format!("/supplier-bills/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["SUPPLIER_BILL_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("bill")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing bill".into()))?;
+            for key in ["lines", "receipts", "events", "accounts"] {
+                array_of(&data, key, key)?;
+            }
+            let can_review = match data.get("canReview") {
+                Some(Value::Bool(value)) => *value,
+                _ => {
+                    return Err(SupplyError::Unavailable("missing canReview".into()));
+                }
+            };
+            let can_prepare = match data.get("canPrepare") {
+                Some(Value::Bool(value)) => *value,
+                _ => {
+                    return Err(SupplyError::Unavailable("missing canPrepare".into()));
+                }
+            };
+            let bill = bill_of(raw)
+                .ok_or_else(|| SupplyError::Unavailable("malformed bill row".into()))?;
+            if bill.id != id {
+                return Err(SupplyError::Unavailable("bill id mismatch".into()));
+            }
+            let version = req_minor(raw, "version")
+                .filter(|value| (1..=MAX_SAFE).contains(value))
+                .ok_or_else(|| SupplyError::Unavailable("missing bill version".into()))?;
+            let rows = data
+                .get("accounts")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing accounts".into()))?;
+            let accounts = rows
+                .iter()
+                .map(|row| {
+                    account_of(row)
+                        .ok_or_else(|| SupplyError::Unavailable("malformed account row".into()))
+                })
+                .collect::<Result<Vec<BillAccount>, SupplyError>>()?;
+            Ok(Some(BillDetail {
+                bill,
+                version,
+                can_review,
+                can_prepare,
+                accounts,
+            }))
+        })
+    }
+
+    fn decide_bill<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a BillDecisionInput,
+        key: &'a str,
+    ) -> Fut<'a, BillDecisionReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_match_id(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the bill before deciding.".to_owned(),
+                ));
+            }
+            let body = decide_body(&input, &key)?;
+            let suffix = format!("/supplier-bills/{}", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            decide_receipt_of(&data, &id, &input)
         })
     }
 

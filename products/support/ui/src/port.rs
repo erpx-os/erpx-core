@@ -287,6 +287,137 @@ impl IncidentChangeInput {
     }
 }
 
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportSession {
+    pub id: String,
+    pub ticket_id: String,
+    pub ticket_version: i64,
+    pub title: String,
+    pub order_number: String,
+    pub customer_name: String,
+    pub requested_for: String,
+    pub requested_for_name: String,
+    pub reason: String,
+    pub status: String,
+    pub effective_status: String,
+    pub created_by: String,
+    pub reviewed_by: String,
+    pub expires_at: i64,
+    pub version: i64,
+    pub can_review: bool,
+    pub can_manage: bool,
+    pub can_approve: bool,
+    pub can_issue_capability: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTicketSource {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionWorkspace {
+    pub actor_id: String,
+    pub items: Vec<SupportSession>,
+    pub tickets: Vec<SessionTicketSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionCapability {
+    pub id: String,
+    pub code: String,
+    pub status: String,
+    pub reason: String,
+    pub issued_by: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionHistoryEvent {
+    pub id: String,
+    pub version: i64,
+    pub action: String,
+    pub reason: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionDetail {
+    pub session: SupportSession,
+    pub capabilities: Vec<SessionCapability>,
+    pub history: Vec<SessionHistoryEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateSession {
+    pub ticket_id: String,
+    pub ticket_version: i64,
+    pub requested_for: String,
+    pub expires_at: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionChangeInput {
+    Approve {
+        expected_version: i64,
+        reason: String,
+    },
+    Reject {
+        expected_version: i64,
+        reason: String,
+    },
+    Revoke {
+        expected_version: i64,
+        reason: String,
+    },
+    IssueCapability {
+        expected_version: i64,
+        reason: String,
+        code: String,
+    },
+    RevokeCapability {
+        expected_version: i64,
+        reason: String,
+        capability_id: String,
+        expected_capability_version: i64,
+    },
+}
+
+impl SessionChangeInput {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Approve { .. } => "approve",
+            Self::Reject { .. } => "reject",
+            Self::Revoke { .. } => "revoke",
+            Self::IssueCapability { .. } => "issue-capability",
+            Self::RevokeCapability { .. } => "revoke-capability",
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Approve { expected_version, .. }
+            | Self::Reject { expected_version, .. }
+            | Self::Revoke { expected_version, .. }
+            | Self::IssueCapability { expected_version, .. }
+            | Self::RevokeCapability { expected_version, .. } => *expected_version,
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Approve { reason, .. }
+            | Self::Reject { reason, .. }
+            | Self::Revoke { reason, .. }
+            | Self::IssueCapability { reason, .. }
+            | Self::RevokeCapability { reason, .. } => reason,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreateTicket {
     General {
@@ -618,6 +749,49 @@ pub trait SupportPort: Send + Sync {
         Box::pin(async move {
             Err(SupportError::Unavailable(
                 "incident changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn session_workspace<'a>(&'a self) -> Fut<'a, SessionWorkspace> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "support sessions are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_session_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "support session detail is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_session_with_key<'a>(
+        &'a self,
+        _input: &'a CreateSession,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !key_ok(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "session requests with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_session_with_key<'a>(
+        &'a self,
+        _id: &'a str,
+        _change: &'a SessionChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !key_ok(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "session changes with a held key are unavailable in this port".into(),
             ))
         })
     }
@@ -1509,6 +1683,215 @@ fn incident_detail_of(data: &Value) -> Result<IncidentDetail, SupportError> {
     })
 }
 
+fn session_of(row: &Value) -> Result<SupportSession, SupportError> {
+    let id = req_text(row, "id", "support session")?;
+    if id.is_empty() {
+        return Err(malformed("support session"));
+    }
+    let status = req_text(row, "status", "support session")?;
+    let effective = opt_text(row, "effective_status", "support session")?;
+    Ok(SupportSession {
+        id,
+        ticket_id: req_text(row, "ticket_id", "support session")?,
+        ticket_version: req_num(row, "ticket_version", "support session")?,
+        title: opt_text(row, "title", "support session")?,
+        order_number: opt_text(row, "order_number", "support session")?,
+        customer_name: opt_text(row, "customer_name", "support session")?,
+        requested_for: req_text(row, "requested_for", "support session")?,
+        requested_for_name: opt_text(row, "requested_for_name", "support session")?,
+        reason: opt_text(row, "reason", "support session")?,
+        effective_status: if effective.trim().is_empty() {
+            status.clone()
+        } else {
+            effective
+        },
+        status,
+        created_by: opt_text(row, "created_by", "support session")?,
+        reviewed_by: opt_text(row, "reviewed_by", "support session")?,
+        expires_at: req_num(row, "expires_at", "support session")?,
+        version: req_num(row, "version", "support session")?,
+        can_review: bool_of(row, "canReview", "support session")?,
+        can_manage: bool_of(row, "canManage", "support session")?,
+        can_approve: bool_of(row, "canApprove", "support session")?,
+        can_issue_capability: bool_of(row, "canIssueCapability", "support session")?,
+    })
+}
+
+fn session_ticket_of(row: &Value) -> Result<SessionTicketSource, SupportError> {
+    let id = req_text(row, "id", "session ticket")?;
+    if id.is_empty() {
+        return Err(malformed("session ticket"));
+    }
+    Ok(SessionTicketSource {
+        id,
+        title: req_text(row, "title", "session ticket")?,
+        version: req_num(row, "version", "session ticket")?,
+    })
+}
+
+fn capability_of(row: &Value) -> Result<SessionCapability, SupportError> {
+    let id = req_text(row, "id", "session capability")?;
+    if id.is_empty() {
+        return Err(malformed("session capability"));
+    }
+    Ok(SessionCapability {
+        id,
+        code: req_text(row, "code", "session capability")?,
+        status: req_text(row, "status", "session capability")?,
+        reason: opt_text(row, "reason", "session capability")?,
+        issued_by: opt_text(row, "issued_by", "session capability")?,
+        version: req_num(row, "version", "session capability")?,
+    })
+}
+
+fn session_history_of(row: &Value) -> Result<SessionHistoryEvent, SupportError> {
+    Ok(SessionHistoryEvent {
+        id: opt_text(row, "id", "session history")?,
+        version: row
+            .get("version")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        action: opt_text(row, "action", "session history")?,
+        reason: opt_text(row, "reason", "session history")?,
+        status: opt_text(row, "status", "session history")?,
+    })
+}
+
+fn validate_create_session(input: &CreateSession) -> Result<(), SupportError> {
+    if !bounded(&input.ticket_id, 1, 200) || !version_ok(input.ticket_version) {
+        return Err(invalid("Choose an active assigned case."));
+    }
+    if !bounded(&input.requested_for, 1, 200) {
+        return Err(invalid("Reload the workspace before requesting a session."));
+    }
+    if !version_ok(input.expires_at) {
+        return Err(invalid("Choose an expiry within the next eight hours (UTC)."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid("Add a business reason of at least 3 characters."));
+    }
+    Ok(())
+}
+
+fn validate_session_change(change: &SessionChangeInput) -> Result<(), SupportError> {
+    if !version_ok(change.expected_version()) {
+        return Err(invalid("Reload the session before recording the change."));
+    }
+    if !bounded(change.reason(), 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    match change {
+        SessionChangeInput::IssueCapability { code, .. } => {
+            if !matches!(
+                code.trim(),
+                "customer_order_context" | "ticket_evidence_metadata"
+            ) {
+                return Err(invalid("Choose a capability to issue."));
+            }
+        }
+        SessionChangeInput::RevokeCapability {
+            capability_id,
+            expected_capability_version,
+            ..
+        } => {
+            if !bounded(capability_id, 1, 200) || !version_ok(*expected_capability_version) {
+                return Err(invalid("Choose an active capability to revoke."));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn create_session_body(input: &CreateSession) -> Result<String, SupportError> {
+    validate_create_session(input)?;
+    Ok(serde_json::json!({
+        "ticketId": input.ticket_id.trim(),
+        "ticketVersion": input.ticket_version,
+        "requestedFor": input.requested_for.trim(),
+        "expiresAt": input.expires_at,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+fn session_change_body(id: &str, change: &SessionChangeInput) -> Result<String, SupportError> {
+    validate_session_change(change)?;
+    let mut value = serde_json::json!({
+        "id": id,
+        "action": change.action(),
+        "expectedVersion": change.expected_version(),
+        "reason": change.reason().trim(),
+    });
+    match change {
+        SessionChangeInput::IssueCapability { code, .. } => {
+            value["code"] = serde_json::json!(code.trim());
+        }
+        SessionChangeInput::RevokeCapability {
+            capability_id,
+            expected_capability_version,
+            ..
+        } => {
+            value["capabilityId"] = serde_json::json!(capability_id.trim());
+            value["expectedCapabilityVersion"] = serde_json::json!(expected_capability_version);
+        }
+        _ => {}
+    }
+    Ok(value.to_string())
+}
+
+fn session_workspace_of(data: &Value) -> Result<SessionWorkspace, SupportError> {
+    let actor_id = req_text(data, "actorId", "session workspace")?;
+    if actor_id.is_empty() {
+        return Err(malformed("session workspace"));
+    }
+    let rows = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SupportError::Unavailable("missing rows in Support response".into()))?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(session_of(row)?);
+    }
+    let mut tickets = Vec::new();
+    if let Some(rows) = data.get("tickets").and_then(Value::as_array) {
+        for row in rows {
+            tickets.push(session_ticket_of(row)?);
+        }
+    }
+    Ok(SessionWorkspace {
+        actor_id,
+        items,
+        tickets,
+    })
+}
+
+fn session_detail_of(data: &Value) -> Result<SessionDetail, SupportError> {
+    let session = session_of(row_of(data, "support session")?)?;
+    let mut capabilities = Vec::new();
+    if let Some(rows) = data.get("capabilities").and_then(Value::as_array) {
+        for row in rows {
+            capabilities.push(capability_of(row)?);
+        }
+    }
+    let history = data
+        .get("history")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| session_history_of(row).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SessionDetail {
+        session,
+        capabilities,
+        history,
+    })
+}
+
 impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
         Box::pin(async move {
@@ -1717,6 +2100,63 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = incident_change_body(id, change)?;
             let key = command_key(&body);
             let reply = self.post("/incidents", &body, &key)?;
+            let data = data_of(&reply.body)?;
+            result_of(&data)
+        })
+    }
+    fn session_workspace<'a>(&'a self) -> Fut<'a, SessionWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/sessions")?;
+            let data = data_of(&reply.body)?;
+            session_workspace_of(&data)
+        })
+    }
+
+    fn get_session_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SupportError::Invalid("session id is required".into()));
+            }
+            let suffix = format!("/sessions{}", by_id(id));
+            let Some(reply) = self.get_opt(&suffix, &["SUPPORT_SESSION_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(session_detail_of(&data)?))
+        })
+    }
+
+    fn create_session_with_key<'a>(
+        &'a self,
+        input: &'a CreateSession,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if !key_ok(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = create_session_body(input)?;
+            let reply = self.post("/sessions", &body, key)?;
+            let data = data_of(&reply.body)?;
+            result_of(&data)
+        })
+    }
+
+    fn change_session_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        change: &'a SessionChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, TicketResult> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SupportError::Invalid("session id is required".into()));
+            }
+            if !key_ok(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = session_change_body(id, change)?;
+            let reply = self.post("/sessions", &body, key)?;
             let data = data_of(&reply.body)?;
             result_of(&data)
         })

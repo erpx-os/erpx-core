@@ -92,6 +92,23 @@ pub fn valid_kind(kind: &str) -> bool {
     KINDS.contains(&kind)
 }
 
+pub const CONTRACT_FILTERS: [(&str, &str); 4] = [
+    ("", "All contracts"),
+    ("active", "Active — renewal watch"),
+    ("expired", "Expired"),
+    ("terminated", "Terminated"),
+];
+
+pub fn filter_state(filter: &str) -> Option<&'static str> {
+    match filter {
+        "" => Some(""),
+        "active" => Some("active"),
+        "expired" => Some("expired"),
+        "terminated" => Some("terminated"),
+        _ => None,
+    }
+}
+
 const TRANSITIONS: [(&str, &[&str]); 11] = [
     ("draft", &["review", "cancelled"]),
     ("review", &["draft", "approval", "rejected"]),
@@ -163,6 +180,23 @@ pub trait LegalPort: Send + Sync {
                 )))
             }),
         }
+    }
+
+    fn list_filtered<'a>(
+        &'a self,
+        kind: &'a str,
+        page: i64,
+        state: &'a str,
+    ) -> Fut<'a, RecordPage> {
+        if state.is_empty() {
+            return self.list_kind(kind, page);
+        }
+        let _ = (kind, page);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "filtered contract lists are unavailable".into(),
+            ))
+        })
     }
 
     fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
@@ -345,6 +379,15 @@ impl<T: Transport> HttpLegalPort<T> {
     }
 
     fn fetch_list(&self, kind: &str, page: i64) -> Result<RecordPage, LegalError> {
+        self.fetch_list_state(kind, page, "")
+    }
+
+    fn fetch_list_state(
+        &self,
+        kind: &str,
+        page: i64,
+        state: &str,
+    ) -> Result<RecordPage, LegalError> {
         if !valid_kind(kind) {
             return Err(LegalError::Invalid(format!(
                 "unsupported legal kind: {kind}"
@@ -353,7 +396,20 @@ impl<T: Transport> HttpLegalPort<T> {
         if page < 1 {
             return Err(LegalError::Invalid("page must be at least 1".into()));
         }
-        let suffix = format!("/records?kind={}&page={page}", escape(kind));
+        if state.chars().count() > 40 || state.chars().any(char::is_control) {
+            return Err(LegalError::Invalid(
+                "choose a current contract filter".into(),
+            ));
+        }
+        let suffix = if state.is_empty() {
+            format!("/records?kind={}&page={page}", escape(kind))
+        } else {
+            format!(
+                "/records?kind={}&page={page}&state={}",
+                escape(kind),
+                escape(state)
+            )
+        };
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
         let rows = data
@@ -365,7 +421,7 @@ impl<T: Transport> HttpLegalPort<T> {
             let record = record_of(row).ok_or_else(|| {
                 LegalError::Unavailable("malformed record row in Legal response".into())
             })?;
-            if record.kind != kind {
+            if record.kind != kind || (!state.is_empty() && record.state != state) {
                 return Err(LegalError::Unavailable(
                     "malformed record row in Legal response".into(),
                 ));
@@ -672,6 +728,15 @@ fn data_of(body: &str) -> Result<Value, LegalError> {
 impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
         Box::pin(async move { self.fetch_list(kind, page) })
+    }
+
+    fn list_filtered<'a>(
+        &'a self,
+        kind: &'a str,
+        page: i64,
+        state: &'a str,
+    ) -> Fut<'a, RecordPage> {
+        Box::pin(async move { self.fetch_list_state(kind, page, state) })
     }
 
     fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {

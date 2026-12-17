@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     MemberPage, Milestone, MilestonePage, Project, ProjectMember, ProjectPage, ProjectsError,
-    ProjectsPort, SaveProject, Wbs, js_trim,
+    ProjectsPort, SaveProject, TransitionMilestone, Wbs, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -219,6 +219,74 @@ pub fn save_draft(
     })
 }
 
+pub fn milestone_actions(state: &str) -> Vec<&'static str> {
+    match state {
+        "planned" => vec!["start", "complete", "cancel"],
+        "in_progress" => vec!["complete", "cancel"],
+        "completed" => vec!["reopen"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn action_label(action: &str) -> &'static str {
+    match action {
+        "start" => "Start",
+        "complete" => "Complete",
+        "reopen" => "Reopen",
+        "cancel" => "Cancel",
+        _ => "Transition",
+    }
+}
+
+pub fn transition_key(nonce: &str, expected_version: i64) -> String {
+    format!("mile-trans-{nonce}-v{expected_version}")
+}
+
+fn transition_nonce() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(nonce)
+    } else {
+        None
+    }
+}
+
+pub fn transition_draft(
+    project_id: &str,
+    milestone: &Milestone,
+    action: &str,
+    reason: &str,
+    key: &str,
+) -> Result<TransitionMilestone, String> {
+    if project_id.is_empty() || milestone.version < 1 {
+        return Err("Reload the milestone and try again.".to_owned());
+    }
+    if !milestone_actions(&milestone.state)
+        .iter()
+        .any(|seen| *seen == action)
+    {
+        return Err("Choose an action available for this milestone state.".to_owned());
+    }
+    let reason_len = js_trim(reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err("Enter a reason of 3 to 2000 characters.".to_owned());
+    }
+    let key_len = key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err("Reload the milestone and try again.".to_owned());
+    }
+    Ok(TransitionMilestone {
+        project_id: project_id.to_owned(),
+        milestone_id: milestone.id.clone(),
+        action: action.to_owned(),
+        expected_version: milestone.version,
+        reason: reason.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, String)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -298,6 +366,7 @@ fn milestone_detail(milestone: &Milestone) -> Element {
             div { class: "proj-field", dt { "Title" } dd { "{milestone.title}" } }
             div { class: "proj-field", dt { "Description" } dd { "{milestone.description}" } }
             div { class: "proj-field", dt { "State" } dd { "{milestone.state}" } }
+            div { class: "proj-field", dt { "Version" } dd { "{milestone.version}" } }
             div { class: "proj-field", dt { "Due" } dd { "{day_text(milestone.due_at)}" } }
             div { class: "proj-field", dt { "Owner" } dd { "{milestone.owner}" } }
             div { class: "proj-field", dt { "Depends on" } dd { "{depends}" } }
@@ -486,6 +555,161 @@ fn ProjectEditor(
     }
 }
 
+#[component]
+fn MilestoneTransitionPanel(
+    port: EditorPort,
+    project_id: String,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    MilestoneTransition(port.0, project_id, milestone, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn MilestoneTransition(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    milestone: Milestone,
+    on_saved: Callback<()>,
+) -> Element {
+    let actions = milestone_actions(&milestone.state);
+    let seed_action = actions
+        .first()
+        .map(|seen| seen.to_string())
+        .unwrap_or_default();
+    let mut action = use_signal(|| seed_action.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<TransitionMilestone>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.transition_milestone(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let fields_blocked = submitting || held || receipt.is_some();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let milestone_id = milestone.id.clone();
+    let milestone_state = milestone.state.clone();
+    let milestone_version = milestone.version;
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Transition milestone",
+            h3 { class: "proj-h3", "Milestone transition" }
+            p { class: "proj-muted", "State {milestone_state} · Version {milestone_version} · Only the project owner may transition this milestone. The server re-checks owner, version and prerequisites." }
+            if actions.is_empty() {
+                p { class: "proj-muted", role: "status", "No transition is available from this state." }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Milestone transitioned" }
+                    p { class: "proj-muted", "Milestone {done.id} is now {done.state} (version {done.version}). Reload to review the updated milestone." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload milestones"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            if !actions.is_empty() {
+                div { class: "proj-form",
+                    span { class: "proj-label", "Transition" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Milestone transitions",
+                        for act in actions.clone() {
+                            button {
+                                key: "{act}",
+                                class: if action_now == act { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if action_now == act { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| action.set(act.to_owned()),
+                                "{action_label(act)}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "mile-reason-{milestone_id}", "Reason" }
+                    textarea {
+                        id: "mile-reason-{milestone_id}",
+                        class: "proj-input",
+                        value: "{reason_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                    button {
+                        class: "proj-btn",
+                        type: "button",
+                        disabled: fields_blocked,
+                        onclick: move |_| {
+                            if intent.read().is_some() {
+                                let mut s = submit;
+                                s.restart();
+                                return;
+                            }
+                            match transition_nonce() {
+                                Some(nonce) => {
+                                    let key = transition_key(&nonce, milestone_version);
+                                    match transition_draft(
+                                        &draft_project,
+                                        &draft_milestone,
+                                        &action.read().clone(),
+                                        &reason.read().clone(),
+                                        &key,
+                                    ) {
+                                        Ok(draft) => {
+                                            validation.set(None);
+                                            intent.set(Some(draft));
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                        Err(message) => {
+                                            validation.set(Some(message));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    validation.set(Some("Refresh the page and try again.".to_owned()));
+                                }
+                            }
+                        },
+                        if submitting { "Transitioning…" } else { "Transition milestone" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -578,6 +802,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         let mut mb = members;
         mb.restart();
     });
+    let reload_home_milestones = Callback::new(move |_: ()| {
+        let mut p = projects;
+        p.restart();
+        let mut m = milestones;
+        m.restart();
+        let mut mb = members;
+        mb.restart();
+    });
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -645,7 +877,17 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                             }
                             if let Some(id) = &want_milestone {
                                 match find_milestone(page, id) {
-                                    Some(milestone) => milestone_detail(milestone),
+                                    Some(milestone) => rsx! {
+                                        div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
+                                            {milestone_detail(milestone)}
+                                            MilestoneTransitionPanel {
+                                                port: EditorPort(port.clone()),
+                                                project_id: milestone.project_id.clone(),
+                                                milestone: milestone.clone(),
+                                                on_saved: reload_home_milestones,
+                                            }
+                                        }
+                                    },
                                     None => not_found("Milestone not found"),
                                 }
                             }
@@ -792,6 +1034,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         let mut m = members;
         m.restart();
     });
+    let reload_milestones = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut ms = milestones;
+        ms.restart();
+    });
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -901,7 +1151,17 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 }
                                 if let Some(milestone_id) = &want_milestone {
                                     match find_milestone(page, milestone_id) {
-                                        Some(milestone) => milestone_detail(milestone),
+                                        Some(milestone) => rsx! {
+                                            div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
+                                                {milestone_detail(milestone)}
+                                                MilestoneTransitionPanel {
+                                                    port: EditorPort(port.clone()),
+                                                    project_id: milestone.project_id.clone(),
+                                                    milestone: milestone.clone(),
+                                                    on_saved: reload_milestones,
+                                                }
+                                            }
+                                        },
                                         None => not_found("Milestone not found"),
                                     }
                                 }
@@ -1065,6 +1325,10 @@ pub fn MilestoneList(
         .as_ref()
         .zip(want.as_ref())
         .and_then(|(page, id)| find_milestone(page, id).cloned());
+    let reload_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -1102,7 +1366,17 @@ pub fn MilestoneList(
                 section { class: "proj-card", aria_label: "Milestone record",
                     h2 { class: "proj-h2", "Milestone {id}" }
                     match &picked_milestone {
-                        Some(milestone) => milestone_detail(milestone),
+                        Some(milestone) => rsx! {
+                            div { key: "mile-{milestone.id}-v{milestone.version}-{milestone.state}",
+                                {milestone_detail(milestone)}
+                                MilestoneTransitionPanel {
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    milestone: milestone.clone(),
+                                    on_saved: reload_list,
+                                }
+                            }
+                        },
                         None => not_found("Milestone not found"),
                     }
                 }
@@ -1321,5 +1595,63 @@ mod tests {
         assert_eq!(member_role(&owner, Some("user-1")), Some("Project owner"));
         assert_eq!(member_role(&other, Some("user-1")), Some("Member"));
         assert_eq!(member_role(&owner, None), None);
+    }
+
+    fn mile(state: &str, version: i64) -> Milestone {
+        Milestone {
+            id: "milestone-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            title: "Foundation".to_owned(),
+            description: String::new(),
+            state: state.to_owned(),
+            version,
+            due_at: 0,
+            owner: "user-1".to_owned(),
+            overdue: false,
+            depends_on: Vec::new(),
+            blocked_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn milestone_actions_follow_state() {
+        assert_eq!(milestone_actions("planned"), vec!["start", "complete", "cancel"]);
+        assert_eq!(milestone_actions("in_progress"), vec!["complete", "cancel"]);
+        assert_eq!(milestone_actions("completed"), vec!["reopen"]);
+        assert!(milestone_actions("cancelled").is_empty());
+        assert!(milestone_actions("unknown").is_empty());
+        assert_eq!(action_label("reopen"), "Reopen");
+    }
+
+    #[test]
+    fn transition_draft_builds_or_rejects_locally() {
+        let key = transition_key("0123456789abcdef0123456789abcdef", 2);
+        assert_eq!(key, "mile-trans-0123456789abcdef0123456789abcdef-v2");
+        assert!((8..=180).contains(&key.len()));
+        let draft = transition_draft("project-1", &mile("planned", 2), "start", " Kick off ", &key)
+            .expect("draft");
+        assert_eq!(draft.milestone_id, "milestone-1");
+        assert_eq!(draft.expected_version, 2);
+        assert_eq!(draft.key, key);
+        assert_eq!(
+            transition_draft("project-1", &mile("completed", 2), "start", "Kick off", &key)
+                .expect_err("start from completed"),
+            "Choose an action available for this milestone state."
+        );
+        assert_eq!(
+            transition_draft("project-1", &mile("planned", 2), "start", " x ", &key)
+                .expect_err("short reason"),
+            "Enter a reason of 3 to 2000 characters."
+        );
+        assert_eq!(
+            transition_draft("project-1", &mile("planned", 0), "start", "Kick off", &key)
+                .expect_err("bad version"),
+            "Reload the milestone and try again."
+        );
+        assert_eq!(
+            transition_draft("", &mile("planned", 2), "start", "Kick off", &key)
+                .expect_err("missing project"),
+            "Reload the milestone and try again."
+        );
     }
 }

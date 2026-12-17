@@ -298,6 +298,24 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn complete_visit<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _labor_minutes: i64,
+        _evidence: &'a str,
+        _customer_confirmation: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Visit completion is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn get_exception_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ExceptionDetail>> {
         let base = self.get_exception(id);
         Box::pin(async move {
@@ -662,6 +680,55 @@ fn visit_body(
     Ok(body.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn complete_body(
+    id: &str,
+    expected_version: i64,
+    labor_minutes: i64,
+    evidence: &str,
+    customer_confirmation: &str,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    if !(0..=9_007_199_254_740_991).contains(&labor_minutes) {
+        return Err(ServiceError::Invalid(
+            "Enter labor minutes as a whole number of 0 or more.".into(),
+        ));
+    }
+    let Some(evidence) = text4000(evidence) else {
+        return Err(ServiceError::Invalid(
+            "Describe the evidence captured in at least 3 characters.".into(),
+        ));
+    };
+    let Some(customer_confirmation) = text4000(customer_confirmation) else {
+        return Err(ServiceError::Invalid(
+            "Record who confirmed the visit in at least 3 characters.".into(),
+        ));
+    };
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "complete",
+        "expectedVersion": expected_version,
+        "laborMinutes": labor_minutes,
+        "evidence": evidence,
+        "customerConfirmation": customer_confirmation,
+        "reason": reason,
+    })
+    .to_string())
+}
+
 fn rows_of(parent: &Value, key: &str) -> Result<Vec<Value>, ServiceError> {
     parent
         .get(key)
@@ -935,6 +1002,41 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 expected_version,
                 technician_id,
                 scheduled_at,
+                reason,
+            )?;
+            self.post("", &body, key.trim())?;
+            match self.job_detail_now(id)? {
+                Some(detail) => Ok(detail.job),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_visit<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        labor_minutes: i64,
+        evidence: &'a str,
+        customer_confirmation: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = complete_body(
+                id,
+                expected_version,
+                labor_minutes,
+                evidence,
+                customer_confirmation,
                 reason,
             )?;
             self.post("", &body, key.trim())?;
@@ -1523,5 +1625,177 @@ mod tests {
         ))
         .expect_err("conflict");
         assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn complete_body_field_shapes() {
+        let body = complete_body(
+            "job1",
+            4,
+            90,
+            "  Photo of repaired compressor  ",
+            "  Site manager confirmed by phone  ",
+            "  Work finished and tested  ",
+        )
+        .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "complete");
+        assert_eq!(value["expectedVersion"], 4);
+        assert_eq!(value["laborMinutes"], 90);
+        assert_eq!(value["evidence"], "Photo of repaired compressor");
+        assert_eq!(
+            value["customerConfirmation"],
+            "Site manager confirmed by phone"
+        );
+        assert_eq!(value["reason"], "Work finished and tested");
+        assert!(value.get("technicianId").is_none());
+        let body = complete_body(
+            "job1",
+            1,
+            0,
+            "Evidence noted",
+            "Confirmed on site",
+            "No labor booked",
+        )
+        .expect("zero labor body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["laborMinutes"], 0);
+    }
+
+    #[test]
+    fn complete_body_rejects_local_gaps() {
+        assert!(matches!(
+            complete_body(
+                "",
+                1,
+                10,
+                "Evidence noted",
+                "Confirmed on site",
+                "Work done now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body(
+                "job1",
+                0,
+                10,
+                "Evidence noted",
+                "Confirmed on site",
+                "Work done now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body(
+                "job1",
+                1,
+                -1,
+                "Evidence noted",
+                "Confirmed on site",
+                "Work done now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body(
+                "job1",
+                1,
+                9_007_199_254_740_992,
+                "Evidence noted",
+                "Confirmed on site",
+                "Work done now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body("job1", 1, 10, "no", "Confirmed on site", "Work done now"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body("job1", 1, 10, "Evidence noted", "no", "Work done now"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            complete_body("job1", 1, 10, "Evidence noted", "Confirmed on site", "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn complete_visit_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":5,"status":"completed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let job = run(port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-complete-1",
+        ))
+        .expect("job");
+        assert_eq!(job.status, "completed");
+        assert_eq!(job.version, 5);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-complete-1"));
+        assert!(!calls[0]
+            .2
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("origin")));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "complete");
+        assert_eq!(sent["laborMinutes"], 90);
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn complete_visit_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-complete-2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn complete_visit_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "no",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-complete-3",
+        ))
+        .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
     }
 }

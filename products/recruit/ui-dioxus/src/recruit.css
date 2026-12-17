@@ -48,3 +48,4 @@
 .rec-input[disabled]{opacity:.7}
 .rec-root button:focus-visible,.rec-root input:focus-visible,.rec-root select:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
 @media (max-width:640px){.rec-filters{flex-direction:column;align-items:stretch}.rec-board{grid-template-columns:1fr}.rec-field{flex-direction:column;gap:2px}.rec-field dd{text-align:left}.rec-row{flex-wrap:wrap}}
+.rec-area{resize:vertical;min-height:88px}

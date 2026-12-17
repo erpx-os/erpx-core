@@ -1,8 +1,12 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{Action, Detail, Doc, DocPage, Line, Receipt, SalesError, SalesPort};
+use crate::port::{
+    Action, Detail, Doc, DocPage, Line, Receipt, ReserveAction, ReserveReceipt, SalesError,
+    SalesPort,
+};
 
 const CSS: &str = include_str!("sales.css");
 const SIGN_IN_TEXT: &str =
@@ -205,9 +209,8 @@ pub fn counterparty_of(detail: &Detail, fallback: &str) -> String {
     }
 }
 
-pub fn transition_key(id: &str, action: Action, version: i64, nonce: u64) -> String {
-    let clean: String = id
-        .bytes()
+fn clean_key_id(id: &str) -> String {
+    id.bytes()
         .map(|byte| {
             if byte.is_ascii_alphanumeric() || b":_.-".contains(&byte) {
                 byte as char
@@ -215,16 +218,103 @@ pub fn transition_key(id: &str, action: Action, version: i64, nonce: u64) -> Str
                 '-'
             }
         })
-        .collect();
-    let tail = format!("{}-v{}-n{}", action.as_str(), version, nonce);
-    let room = 180usize.saturating_sub(6 + tail.len() + 1);
+        .collect()
+}
+
+fn bounded_key(prefix: &str, id: &str, tail: String) -> String {
+    let clean = clean_key_id(id);
+    let room = 180usize.saturating_sub(prefix.len() + tail.len() + 1);
     let head: String = clean.chars().take(room.max(1)).collect();
-    let key = format!("sales-{head}-{tail}");
+    let key = format!("{prefix}{head}-{tail}");
     if key.len() < 8 {
-        format!("sales-{key}")
+        format!("{prefix}{key}")
     } else {
         key
     }
+}
+
+pub fn transition_key(id: &str, action: Action, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-",
+        id,
+        format!("{}-v{}-{}", action.as_str(), version, nonce),
+    )
+}
+
+pub fn stock_key(id: &str, action: ReserveAction, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-stock-",
+        id,
+        format!("{}-v{}-{}", action.as_str(), version, nonce),
+    )
+}
+
+pub fn mint_nonce() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(nonce)
+    } else {
+        None
+    }
+}
+
+pub fn held_retry(error: &SalesError) -> bool {
+    matches!(
+        error,
+        SalesError::Unauthorized | SalesError::Unavailable(_)
+    )
+}
+
+pub fn same_selection(id: &str, picked: &Option<String>) -> bool {
+    picked.as_deref() == Some(id)
+}
+
+pub fn remaining_milli(line: &Line) -> i64 {
+    line.quantity_milli
+        .saturating_sub(line.fulfilled_milli)
+        .max(0)
+}
+
+pub fn parse_qty_milli(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (whole, frac) = match text.split_once('.') {
+        Some((whole, frac)) => (whole, frac),
+        None => (text, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || frac.len() > 3
+        || !frac.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let frac: i64 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<3}").parse().ok()?
+    };
+    let value = whole.checked_mul(1000)?.checked_add(frac)?;
+    if value <= 0 {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+pub fn approve_reason_ok(required: bool, reason: &str) -> bool {
+    !required || reason.trim().encode_utf16().count() >= 5
+}
+
+pub fn now_ms() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|span| i64::try_from(span.as_millis()).ok())
+}
+
+pub fn reserve_expiry(from_ms: i64) -> Option<i64> {
+    from_ms.checked_add(30 * 86_400_000)
 }
 
 fn receipt_text(receipt: &Receipt) -> String {
@@ -235,6 +325,10 @@ fn receipt_text(receipt: &Receipt) -> String {
     text
 }
 
+const SECURE_KEY_TEXT: &str =
+    "Secure request key is unavailable. Reload the page, then try again.";
+const HELD_TEXT: &str = "The server outcome is unknown. Try again resends the same request with the same key, so it cannot create a duplicate.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Attempt {
     id: String,
@@ -242,6 +336,104 @@ struct Attempt {
     version: i64,
     reason: Option<String>,
     key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResAttempt {
+    id: String,
+    action: ReserveAction,
+    version: i64,
+    line_id: String,
+    qty_milli: i64,
+    expires_at: Option<i64>,
+    reason: String,
+    key: String,
+}
+
+fn reserve_text(action: ReserveAction, receipt: &ReserveReceipt) -> String {
+    let verb = match action {
+        ReserveAction::Reserve => "Stock reserved",
+        ReserveAction::Release => "Reservation released",
+    };
+    format!("{verb} — order version {}.", receipt.version)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_reservation(
+    qty_map: Signal<HashMap<String, String>>,
+    res_reason: Signal<String>,
+    res_attempt: Signal<Option<ResAttempt>>,
+    res_failed: Signal<Option<SalesError>>,
+    notice: Signal<Option<String>>,
+    order_id: &str,
+    version: i64,
+    line_id: &str,
+    unit: &str,
+    remaining: i64,
+    action: ReserveAction,
+) {
+    if res_attempt.read().is_some() {
+        return;
+    }
+    let fail = |message: String| {
+        let mut f = res_failed;
+        f.set(Some(SalesError::Invalid(message)));
+    };
+    if version < 1 {
+        fail("Reload the record before reserving stock.".to_owned());
+        return;
+    }
+    let text = qty_map.read().get(line_id).cloned().unwrap_or_default();
+    let Some(qty_milli) = parse_qty_milli(&text) else {
+        fail("Enter a quantity above zero, with up to three decimal places.".to_owned());
+        return;
+    };
+    if action == ReserveAction::Reserve && qty_milli > remaining {
+        fail(format!(
+            "Only {} {} is unfulfilled on this line.",
+            qty_text(remaining),
+            unit
+        ));
+        return;
+    }
+    let reason_text = res_reason.read().trim().to_owned();
+    if !(3..=500).contains(&reason_text.len()) {
+        fail("Add a reservation reason of 3 to 500 characters.".to_owned());
+        return;
+    }
+    let expires_at = match action {
+        ReserveAction::Reserve => {
+            let Some(value) = now_ms().and_then(reserve_expiry) else {
+                let mut f = res_failed;
+                f.set(Some(SalesError::Unavailable(
+                    "Clock is unavailable. Reload the page, then try again.".to_owned(),
+                )));
+                return;
+            };
+            Some(value)
+        }
+        ReserveAction::Release => None,
+    };
+    let Some(nonce) = mint_nonce() else {
+        let mut f = res_failed;
+        f.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+        return;
+    };
+    let mut a = res_attempt;
+    a.set(Some(ResAttempt {
+        id: order_id.to_owned(),
+        action,
+        version,
+        line_id: line_id.to_owned(),
+        qty_milli,
+        expires_at,
+        key: stock_key(order_id, action, version, &nonce),
+        reason: reason_text,
+    }));
+    let mut f = res_failed;
+    f.set(None);
+    let mut m = notice;
+    m.set(None);
 }
 
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
@@ -305,11 +497,16 @@ fn detail_elements(
     fallback: &str,
     reason: Signal<String>,
     attempt: Signal<Option<Attempt>>,
-    nonce: Signal<u64>,
     notice: Signal<Option<String>>,
     failed: Signal<Option<SalesError>>,
     busy: bool,
-    retry: Callback<()>,
+    retry_send: Callback<()>,
+    res_qty: Signal<HashMap<String, String>>,
+    res_reason: Signal<String>,
+    res_attempt: Signal<Option<ResAttempt>>,
+    res_failed: Signal<Option<SalesError>>,
+    res_busy: bool,
+    retry_res: Callback<()>,
 ) -> Element {
     let doc = &detail.doc;
     let actions = next_actions(kind, &doc.state);
@@ -329,6 +526,76 @@ fn detail_elements(
     let got_notice = notice.read().clone();
     let got_failed = failed.read().clone();
     let reason_text = reason.read().clone();
+    let approve_ok = approve_reason_ok(needs_reason, &reason_text);
+    let discount_required = detail.discount_approval_required;
+    let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let show_stock = kind == "sales"
+        && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
+    let qty_values = res_qty.read().clone();
+    let res_reason_text = res_reason.read().clone();
+    let got_res_failed = res_failed.read().clone();
+    let res_held = res_busy && got_res_failed.as_ref().is_some_and(held_retry);
+    let order_id = doc.id.clone();
+    let stock_rows: Vec<(String, String, String, String, Callback<()>, Callback<()>)> = detail
+        .lines
+        .iter()
+        .filter(|line| line.item_type == "stock")
+        .map(|line| {
+            let row = line_row(line, &doc.currency);
+            let sub = format!(
+                "{} · unfulfilled {} {}",
+                row.sub,
+                qty_text(remaining_milli(line)),
+                line.unit
+            );
+            let qty_value = qty_values.get(&line.id).cloned().unwrap_or_default();
+            let left = remaining_milli(line);
+            let on_order = order_id.clone();
+            let on_line = line.id.clone();
+            let on_unit = line.unit.clone();
+            let on_reserve = Callback::new(move |_: ()| {
+                begin_reservation(
+                    res_qty,
+                    res_reason,
+                    res_attempt,
+                    res_failed,
+                    notice,
+                    &on_order,
+                    version,
+                    &on_line,
+                    &on_unit,
+                    left,
+                    ReserveAction::Reserve,
+                );
+            });
+            let rel_order = order_id.clone();
+            let rel_line = line.id.clone();
+            let rel_unit = line.unit.clone();
+            let on_release = Callback::new(move |_: ()| {
+                begin_reservation(
+                    res_qty,
+                    res_reason,
+                    res_attempt,
+                    res_failed,
+                    notice,
+                    &rel_order,
+                    version,
+                    &rel_line,
+                    &rel_unit,
+                    left,
+                    ReserveAction::Release,
+                );
+            });
+            (
+                line.id.clone(),
+                row.title,
+                sub,
+                qty_value,
+                on_reserve,
+                on_release,
+            )
+        })
+        .collect();
     rsx! {
         dl { class: "sal-fields",
             div { class: "sal-field", dt { "Number" } dd { "{doc.number}" } }
@@ -389,20 +656,37 @@ fn detail_elements(
                         button {
                             key: "{act.as_str()}",
                             class: "sal-btn",
-                            disabled: busy,
+                            disabled: busy || (act == Action::Approve && !approve_ok),
                             aria_label: "{action_text(kind, act)}",
                             onclick: move |_| {
-                                let mut n = nonce;
-                                let next = (*n.read()).saturating_add(1);
-                                n.set(next);
+                                if attempt.read().is_some() {
+                                    return;
+                                }
                                 let text = reason.read().trim().to_owned();
+                                if act == Action::Approve
+                                    && discount_required
+                                    && text.encode_utf16().count() < 5
+                                {
+                                    let mut f = failed;
+                                    f.set(Some(SalesError::Invalid(
+                                        "Approval requires a discount reason of at least 5 characters.".to_owned(),
+                                    )));
+                                    return;
+                                }
+                                let Some(nonce) = mint_nonce() else {
+                                    let mut f = failed;
+                                    f.set(Some(SalesError::Unavailable(
+                                        SECURE_KEY_TEXT.to_owned(),
+                                    )));
+                                    return;
+                                };
                                 let mut a = attempt;
                                 a.set(Some(Attempt {
                                     id: aid.clone(),
                                     action: act,
                                     version,
                                     reason: if text.is_empty() { None } else { Some(text) },
-                                    key: transition_key(&aid, act, version, next),
+                                    key: transition_key(&aid, act, version, &nonce),
                                 }));
                                 let mut m = notice;
                                 m.set(None);
@@ -413,8 +697,83 @@ fn detail_elements(
                         }
                     }
                 }
-                if busy {
+                if busy && got_failed.is_none() {
                     p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+            }
+        }
+        if show_stock {
+            section { class: "sal-actions", aria_label: "Stock reservation",
+                h3 { class: "sal-h3", "Stock reservation" }
+                p { class: "sal-hint", "Reserve or release uses the current order version (v{version}). Each change increases the version and the record reloads. Reservations are held for 30 days." }
+                label { class: "sal-label",
+                    "Reservation reason"
+                    textarea {
+                        class: "sal-input",
+                        value: "{res_reason_text}",
+                        rows: "2",
+                        placeholder: "Add a reason of 3 to 500 characters",
+                        aria_label: "Reservation reason",
+                        oninput: move |e| {
+                            let mut r = res_reason;
+                            r.set(e.value());
+                        },
+                    }
+                }
+                if stock_rows.is_empty() {
+                    p { class: "sal-muted", "Service lines do not reserve inventory." }
+                }
+                div { class: "sal-rows",
+                    for (row_id, title, sub, qty_value, on_reserve, on_release) in stock_rows {
+                        div {
+                            key: "{row_id}",
+                            class: "sal-line",
+                            span {
+                                span { class: "sal-row-title", "{title}" }
+                                span { class: "sal-row-sub", "{sub}" }
+                            }
+                            div { class: "sal-res-row",
+                                input {
+                                    class: "sal-input sal-res-qty",
+                                    value: "{qty_value}",
+                                    inputmode: "decimal",
+                                    aria_label: "Quantity for {title}",
+                                    oninput: move |e| {
+                                        let mut m = res_qty;
+                                        let mut next = (*m.read()).clone();
+                                        next.insert(row_id.clone(), e.value());
+                                        m.set(next);
+                                    },
+                                }
+                                button {
+                                    class: "sal-btn",
+                                    disabled: res_busy,
+                                    aria_label: "Reserve stock for {title}",
+                                    onclick: move |_| on_reserve.call(()),
+                                    "Reserve"
+                                }
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    disabled: res_busy,
+                                    aria_label: "Release stock for {title}",
+                                    onclick: move |_| on_release.call(()),
+                                    "Release"
+                                }
+                            }
+                        }
+                    }
+                }
+                if res_busy && got_res_failed.is_none() {
+                    p { class: "sal-muted", role: "status", "Working…" }
+                }
+                if res_held {
+                    p { class: "sal-hint", "{HELD_TEXT}" }
+                }
+                if let Some(error) = &got_res_failed {
+                    { fail_block(error, retry_res) }
                 }
             }
         }
@@ -422,7 +781,7 @@ fn detail_elements(
             p { class: "sal-notice", role: "status", "{text}" }
         }
         if let Some(error) = &got_failed {
-            { fail_block(error, retry) }
+            { fail_block(error, retry_send) }
         }
     }
 }
@@ -583,10 +942,39 @@ fn list_screen(
         }
     });
     let attempt = use_signal(|| None::<Attempt>);
-    let nonce = use_signal(|| 0u64);
     let reason = use_signal(String::new);
     let notice = use_signal(|| None::<String>);
     let failed = use_signal(|| None::<SalesError>);
+    let res_qty = use_signal(HashMap::<String, String>::new);
+    let res_reason = use_signal(String::new);
+    let res_attempt = use_signal(|| None::<ResAttempt>);
+    let res_failed = use_signal(|| None::<SalesError>);
+    let pick_seen = use_signal(|| None::<String>);
+    use_effect(move || {
+        let now = picked.read().clone();
+        let seen_now = pick_seen.read().clone();
+        if now == seen_now {
+            return;
+        }
+        let mut seen = pick_seen;
+        seen.set(now);
+        let mut a = attempt;
+        a.set(None);
+        let mut ra = res_attempt;
+        ra.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut rf = res_failed;
+        rf.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut r = reason;
+        r.set(String::new());
+        let mut q = res_qty;
+        q.set(HashMap::new());
+        let mut rr = res_reason;
+        rr.set(String::new());
+    });
     let third = port.clone();
     let trans = use_resource(move || {
         let p = third.clone();
@@ -614,10 +1002,19 @@ fn list_screen(
         if came_key != current.key {
             return;
         }
-        let mut a = attempt;
-        a.set(None);
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = attempt;
+            a.set(None);
+            let mut f = failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
         match result {
             Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
                 let mut m = notice;
                 m.set(Some(receipt_text(&receipt)));
                 let mut r = reason;
@@ -636,7 +1033,92 @@ fn list_screen(
                 lst.restart();
             }
             Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
                 let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let fourth_res = port.clone();
+    let restrans = use_resource(move || {
+        let p = fourth_res.clone();
+        async move {
+            let a = res_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.change_reservation(
+                        &a.id,
+                        a.action,
+                        a.version,
+                        &a.line_id,
+                        a.qty_milli,
+                        a.expires_at,
+                        &a.reason,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = res_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*restrans.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        if !same_selection(&current.id, &picked.read()) {
+            let mut a = res_attempt;
+            a.set(None);
+            let mut f = res_failed;
+            f.set(None);
+            let mut m = notice;
+            m.set(None);
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = res_attempt;
+                a.set(None);
+                let mut f = res_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(reserve_text(current.action, &receipt)));
+                let mut q = res_qty;
+                let mut next = (*q.read()).clone();
+                next.remove(&current.line_id);
+                q.set(next);
+                let mut r = res_reason;
+                r.set(String::new());
+                let mut e = extra;
+                e.set(Vec::new());
+                let mut t = tail;
+                t.set(None);
+                let mut mf = more_for;
+                mf.set(None);
+                let mut ff = more_failed;
+                ff.set(None);
+                let mut rec = record;
+                rec.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = res_attempt;
+                    a.set(None);
+                }
+                let mut f = res_failed;
                 f.set(Some(error));
             }
         }
@@ -662,6 +1144,7 @@ fn list_screen(
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let busy = (*attempt.read()).is_some();
+    let res_busy = (*res_attempt.read()).is_some();
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let fallback_text = match view((*got).as_ref()) {
@@ -701,12 +1184,32 @@ fn list_screen(
         && !more_busy;
     let more_label = format!("Load more {}", title.to_lowercase());
     let retry_record = Callback::new(move |_: ()| {
-        let mut a = attempt;
-        a.set(None);
         let mut f = failed;
         f.set(None);
         let mut r = record;
         r.restart();
+    });
+    let retry_send = Callback::new(move |_: ()| {
+        let mut f = failed;
+        f.set(None);
+        if attempt.read().is_some() {
+            let mut t = trans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_res = Callback::new(move |_: ()| {
+        let mut f = res_failed;
+        f.set(None);
+        if res_attempt.read().is_some() {
+            let mut t = restrans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
     });
     let empty = format!("No {} yet", title.to_lowercase());
     let missing = format!("{singular} not found");
@@ -783,11 +1286,16 @@ fn list_screen(
                             &fallback_text,
                             reason,
                             attempt,
-                            nonce,
                             notice,
                             failed,
                             busy,
-                            retry_record,
+                            retry_send,
+                            res_qty,
+                            res_reason,
+                            res_attempt,
+                            res_failed,
+                            res_busy,
+                            retry_res,
                         ),
                         View::Ready(None) => not_found(&missing),
                     }
@@ -821,10 +1329,13 @@ fn record_screen(
         }
     });
     let attempt = use_signal(|| None::<Attempt>);
-    let nonce = use_signal(|| 0u64);
     let reason = use_signal(String::new);
     let notice = use_signal(|| None::<String>);
     let failed = use_signal(|| None::<SalesError>);
+    let res_qty = use_signal(HashMap::<String, String>::new);
+    let res_reason = use_signal(String::new);
+    let res_attempt = use_signal(|| None::<ResAttempt>);
+    let res_failed = use_signal(|| None::<SalesError>);
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -852,10 +1363,10 @@ fn record_screen(
         if came_key != current.key {
             return;
         }
-        let mut a = attempt;
-        a.set(None);
         match result {
             Ok(receipt) => {
+                let mut a = attempt;
+                a.set(None);
                 let mut m = notice;
                 m.set(Some(receipt_text(&receipt)));
                 let mut r = reason;
@@ -864,20 +1375,107 @@ fn record_screen(
                 rec.restart();
             }
             Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
                 let mut f = failed;
                 f.set(Some(error));
             }
         }
     });
+    let third_res = port.clone();
+    let restrans = use_resource(move || {
+        let p = third_res.clone();
+        async move {
+            let a = res_attempt.read().clone();
+            match a {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.change_reservation(
+                        &a.id,
+                        a.action,
+                        a.version,
+                        &a.line_id,
+                        a.qty_milli,
+                        a.expires_at,
+                        &a.reason,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = res_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*restrans.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = res_attempt;
+                a.set(None);
+                let mut f = res_failed;
+                f.set(None);
+                let mut m = notice;
+                m.set(Some(reserve_text(current.action, &receipt)));
+                let mut q = res_qty;
+                let mut next = (*q.read()).clone();
+                next.remove(&current.line_id);
+                q.set(next);
+                let mut r = res_reason;
+                r.set(String::new());
+                let mut rec = record;
+                rec.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = res_attempt;
+                    a.set(None);
+                }
+                let mut f = res_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let busy = (*attempt.read()).is_some();
+    let res_busy = (*res_attempt.read()).is_some();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
-        let mut a = attempt;
-        a.set(None);
         let mut f = failed;
         f.set(None);
         let mut r = record;
         r.restart();
+    });
+    let retry_send = Callback::new(move |_: ()| {
+        let mut f = failed;
+        f.set(None);
+        if attempt.read().is_some() {
+            let mut t = trans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
+    });
+    let retry_res = Callback::new(move |_: ()| {
+        let mut f = res_failed;
+        f.set(None);
+        if res_attempt.read().is_some() {
+            let mut t = restrans;
+            t.restart();
+        } else {
+            let mut r = record;
+            r.restart();
+        }
     });
     let missing = format!("{singular} not found");
     rsx! {
@@ -894,11 +1492,16 @@ fn record_screen(
                         "",
                         reason,
                         attempt,
-                        nonce,
                         notice,
                         failed,
                         busy,
-                        retry,
+                        retry_send,
+                        res_qty,
+                        res_reason,
+                        res_attempt,
+                        res_failed,
+                        res_busy,
+                        retry_res,
                     ),
                     View::Ready(None) => not_found(&missing),
                 }

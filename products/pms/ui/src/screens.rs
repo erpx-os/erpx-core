@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
-    StayFilter, StayPage, nights_between, page_no, prev_cursor,
+    StayAction, StayFilter, StayIntent, StayPage, can_cancel, can_check_in, can_checkout,
+    nights_between, page_no, parse_minor, prev_cursor,
 };
 
 const CSS: &str = include_str!("pms.css");
@@ -280,6 +281,75 @@ fn opt_text(value: &str) -> Option<String> {
     }
 }
 
+fn mint() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(nonce)
+    } else {
+        None
+    }
+}
+
+pub fn next_intent(
+    prev: Option<StayIntent>,
+    stay_id: &str,
+    action: StayAction,
+    uncertain: bool,
+) -> Option<StayIntent> {
+    if let Some(prev) = prev {
+        if prev.stay_id == stay_id && prev.action.operation() == action.operation() {
+            if prev.action == action {
+                return Some(prev);
+            }
+            if uncertain {
+                return None;
+            }
+        }
+    }
+    let key = mint()?;
+    Some(StayIntent {
+        stay_id: stay_id.to_owned(),
+        action,
+        key,
+    })
+}
+
+pub fn terms_changed(
+    prev: Option<&StayIntent>,
+    stay_id: &str,
+    action: &StayAction,
+    uncertain: bool,
+) -> bool {
+    uncertain
+        && prev.is_some_and(|prev| {
+            prev.stay_id == stay_id
+                && prev.action.operation() == action.operation()
+                && prev.action != *action
+        })
+}
+
+fn held_line(action: &StayAction, currency: &str) -> String {
+    match action {
+        StayAction::CheckOut {
+            late_fee_minor,
+            reason,
+        } => {
+            let fee = money(*late_fee_minor, currency);
+            let reason = reason.trim();
+            if reason.is_empty() {
+                format!("the original check-out with late fee {fee} and no note")
+            } else {
+                format!("the original check-out with late fee {fee} and note '{reason}'")
+            }
+        }
+        StayAction::Cancel { reason } => {
+            format!("the original cancellation with reason '{}'", reason.trim())
+        }
+        StayAction::CheckIn => "the original check-in".to_owned(),
+        StayAction::PreviewCheckout => "the original checkout preview".to_owned(),
+    }
+}
+
 pub fn stay_status_label(status: &str) -> &str {
     match status {
         "" => "All stays",
@@ -348,6 +418,229 @@ fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
                         View::Ready(None) => not_found("Room not found"),
                     }
                 }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Element {
+    let mut d_cancel = use_signal(String::new);
+    let mut d_late = use_signal(String::new);
+    let mut d_out_reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StayIntent>);
+    let mut validation = use_signal(|| None::<String>);
+    let mut refreshed = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match intent.read().clone() {
+                Some(want) => p.stay_action(&want).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let held = intent
+        .read()
+        .clone()
+        .filter(|want| want.stay_id == stay.id);
+    let got_submit = submit.read();
+    let (done_ok, submit_error) = match ((*got_submit).as_ref(), &held) {
+        (Some(Ok(Some(_))), Some(_)) => (true, None),
+        (Some(Err(error)), Some(_)) => (false, Some(error.clone())),
+        _ => (false, None),
+    };
+    let submitting = held.is_some() && (*got_submit).is_none();
+    let uncertain = matches!(&submit_error, Some(PmsError::Unavailable(_)));
+    let locked = submitting || uncertain;
+    let uncertain_line = if uncertain {
+        held.as_ref().map(|want| {
+            format!(
+                "Result unknown: retry resends only {} under the same key, so it cannot charge twice. Terms are locked until this resolves — reload the stay to check whether it landed before changing them.",
+                held_line(&want.action, &stay.currency)
+            )
+        })
+    } else {
+        None
+    };
+    let checkin_ok = can_check_in(&stay.state);
+    let cancel_ok = can_cancel(&stay.state);
+    let checkout_ok = can_checkout(&stay.state);
+    let cancel_now = d_cancel.read().clone();
+    let late_now = d_late.read().clone();
+    let out_reason_now = d_out_reason.read().clone();
+    let validation_now = validation.read().clone();
+    let held_currency = stay.currency.clone();
+    let queue = Callback::new(move |action: StayAction| {
+        let prev = intent.read().clone();
+        let got_now = submit.read();
+        let uncertain_now = prev.is_some()
+            && matches!((*got_now).as_ref(), Some(Err(PmsError::Unavailable(_))));
+        if terms_changed(prev.as_ref(), &stay.id, &action, uncertain_now) {
+            let held_text = prev
+                .as_ref()
+                .map(|prev| held_line(&prev.action, &held_currency))
+                .unwrap_or_default();
+            validation.set(Some(format!(
+                "Those changes were not sent. The earlier result is still unknown, so retry can only resend {held_text}. Reload the stay to check whether it landed, then make any change there."
+            )));
+            return;
+        }
+        match next_intent(prev, &stay.id, action, uncertain_now) {
+            Some(want) => {
+                validation.set(None);
+                intent.set(Some(want));
+                let mut s = submit;
+                s.restart();
+            }
+            None => validation.set(Some(
+                "This action could not start safely on this device. Reload the page, then try again."
+                    .to_owned(),
+            )),
+        }
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    use_effect(move || {
+        let got = submit.read();
+        let key = match ((*got).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(_))), Some(want)) => Some(want.key),
+            _ => None,
+        };
+        if let Some(key) = key {
+            if refreshed.read().as_deref() != Some(key.as_str()) {
+                refreshed.set(Some(key));
+                done.call(());
+            }
+        }
+    });
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Front-desk actions" }
+            if checkin_ok {
+                p { class: "pms-muted", "Check-in runs on the arrival business date once payment is confirmed and the room is inspected." }
+                button {
+                    class: "pms-btn",
+                    disabled: submitting,
+                    onclick: move |_| queue.call(StayAction::CheckIn),
+                    if submitting { "Working…" } else { "Check in" }
+                }
+            }
+            if cancel_ok {
+                div { class: "pms-action-form",
+                    label { class: "pms-form-field", for: "pms-cancel-reason",
+                        "Cancellation reason"
+                        textarea {
+                            id: "pms-cancel-reason",
+                            class: "pms-input",
+                            value: "{cancel_now}",
+                            disabled: locked,
+                            oninput: move |event| d_cancel.set(event.value()),
+                        }
+                    }
+                    p { class: "pms-muted", "No cancellation fee is charged here. If a fee applies, finance must handle it separately." }
+                    button {
+                        class: "pms-btn pms-btn-ghost",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            let reason = d_cancel.read().trim().to_owned();
+                            if reason.is_empty() || reason.chars().count() > 2000 {
+                                validation.set(Some(
+                                    "Give a cancellation reason (up to 2000 characters).".to_owned(),
+                                ));
+                            } else {
+                                queue.call(StayAction::Cancel { reason });
+                            }
+                        },
+                        if submitting { "Working…" } else { "Cancel stay" }
+                    }
+                }
+            }
+            if checkout_ok {
+                p { class: "pms-muted", "Preview posts the night charges due so far. Check-out posts any remaining nights, adds any late fee, and needs a settled balance." }
+                div { class: "pms-form-actions",
+                    button {
+                        class: "pms-btn pms-btn-ghost",
+                        disabled: submitting,
+                        onclick: move |_| queue.call(StayAction::PreviewCheckout),
+                        if submitting { "Working…" } else { "Preview checkout" }
+                    }
+                }
+                div { class: "pms-action-form",
+                    label { class: "pms-form-field", for: "pms-late-fee",
+                        "Late fee ({stay.currency}) — leave at 0 for none"
+                        input {
+                            id: "pms-late-fee",
+                            class: "pms-input",
+                            r#type: "text",
+                            inputmode: "decimal",
+                            placeholder: "0.00",
+                            value: "{late_now}",
+                            disabled: locked,
+                            oninput: move |event| d_late.set(event.value()),
+                        }
+                    }
+                    label { class: "pms-form-field", for: "pms-checkout-reason",
+                        "Check-out note (optional)"
+                        textarea {
+                            id: "pms-checkout-reason",
+                            class: "pms-input",
+                            value: "{out_reason_now}",
+                            disabled: locked,
+                            oninput: move |event| d_out_reason.set(event.value()),
+                        }
+                    }
+                    button {
+                        class: "pms-btn",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            match parse_minor(&d_late.read()) {
+                                Some(late_fee_minor) => {
+                                    let reason = d_out_reason.read().trim().to_owned();
+                                    if reason.chars().count() > 2000 {
+                                        validation.set(Some(
+                                            "That note is too long (up to 2000 characters).".to_owned(),
+                                        ));
+                                    } else {
+                                        queue.call(StayAction::CheckOut {
+                                            late_fee_minor,
+                                            reason,
+                                        });
+                                    }
+                                }
+                                None => validation.set(Some(
+                                    "Enter the late fee as an amount like 250 or 250.50, within the allowed range."
+                                        .to_owned(),
+                                )),
+                            }
+                        },
+                        if submitting { "Working…" } else { "Check out" }
+                    }
+                }
+            }
+            if !checkin_ok && !cancel_ok && !checkout_ok {
+                p { class: "pms-muted", "No front-desk actions are available while this stay is {stay.state}." }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "pms-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+            }
+            if let Some(line) = &uncertain_line {
+                p { class: "pms-error", role: "alert", "{line}" }
+            }
+            if uncertain && uncertain_line.is_none() {
+                p { class: "pms-muted", "The connection broke before an answer arrived. Try again sends this same request once — it will not charge twice." }
+            }
+            if submitting {
+                p { class: "pms-muted", "Working…" }
+            }
+            if done_ok {
+                p { class: "pms-ok", "Done — the stay record has been refreshed." }
             }
         }
     }
@@ -714,6 +1007,12 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let page_now = page_no(cursor_now.as_deref());
     let has_next = next_cursor.is_some();
     let next_now = next_cursor.clone();
+    let refresh_stay = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -876,6 +1175,7 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                         View::Ready(Some(stay)) => rsx! {
                             {stay_detail(stay)}
                             {StayWithRoom(port.clone(), stay.clone())}
+                            {StayActions(port.clone(), stay.clone(), refresh_stay)}
                         },
                         View::Ready(None) => not_found("Stay not found"),
                     }
@@ -909,6 +1209,10 @@ pub fn StayRecord(
         let mut r = record;
         r.restart();
     });
+    let refresh_stay = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -920,6 +1224,7 @@ pub fn StayRecord(
                     View::Ready(Some(stay)) => rsx! {
                         {stay_detail(stay)}
                         {StayWithRoom(port.clone(), stay.clone())}
+                        {StayActions(port.clone(), stay.clone(), refresh_stay)}
                     },
                     View::Ready(None) => not_found("Stay not found"),
                 }

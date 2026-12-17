@@ -211,8 +211,6 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     }
     let quote_ready = opp.quote_id.is_some()
         && opp.quote_version.is_some_and(|version| version >= 1);
-    let sales_ready = opp.sales_id.is_some()
-        && opp.sales_version.is_some_and(|version| version >= 1);
     vec![
         act(
             "link-quote",
@@ -236,8 +234,8 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
             "win",
             "Record win — close opportunity",
             "won",
-            sales_ready,
-            "Winning needs a linked sales order with its current version.",
+            true,
+            "",
         ),
         act(
             "lose",
@@ -262,11 +260,109 @@ pub fn closing_readiness(opp: &Opportunity) -> Vec<(String, bool)> {
                 && opp.quote_version.is_some_and(|version| version >= 1),
         ),
         (
-            "Sales order attached with current version".to_owned(),
+            "Sales order attached with current version — or enter its reference below".to_owned(),
             opp.sales_id.is_some()
                 && opp.sales_version.is_some_and(|version| version >= 1),
         ),
     ]
+}
+
+pub fn valid_close_reference(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 200
+        && !trimmed.chars().any(char::is_control)
+}
+
+pub fn build_close_change(
+    opp: &Opportunity,
+    outcome: &str,
+    sales_reference: &str,
+    sales_version: Option<i64>,
+    external_reference: &str,
+    confirmed: bool,
+    reason: &str,
+    loss_reason: Option<&str>,
+) -> Result<OpportunityChange, String> {
+    if opp.opportunity_id.is_none() {
+        return Err("This lead has no opportunity to close yet.".to_owned());
+    }
+    if !matches!(outcome, "win" | "lose") {
+        return Err("Choose won or lost to close this opportunity.".to_owned());
+    }
+    if !is_open_stage(&opp.stage) {
+        return Err("This opportunity is already closed.".to_owned());
+    }
+    if !versions_ready(opp) {
+        return Err(VERSIONS_BLOCKED.to_owned());
+    }
+    if !confirmed {
+        return Err(
+            "Confirm that you verified this outcome with the customer.".to_owned(),
+        );
+    }
+    let trimmed = reason.trim();
+    let mut loss = None;
+    let mut sales_id = None;
+    let mut version = None;
+    let final_reason = if outcome == "win" {
+        let entered = sales_reference.trim();
+        let reference = if entered.is_empty() {
+            opp.sales_id.as_deref().unwrap_or("")
+        } else {
+            entered
+        };
+        if !valid_close_reference(reference) {
+            return Err("Enter the sales order reference for this win.".to_owned());
+        }
+        let resolved = match sales_version {
+            Some(value) => Some(value),
+            None if reference == opp.sales_id.as_deref().unwrap_or("") => opp.sales_version,
+            None => None,
+        };
+        let value = resolved.unwrap_or_default();
+        if value < 1 {
+            return Err("Enter the current version of that sales order.".to_owned());
+        }
+        sales_id = Some(reference.to_owned());
+        version = Some(value);
+        trimmed.to_owned()
+    } else {
+        let value = loss_reason.unwrap_or("").trim();
+        if !LOSS_REASONS.contains(&value) {
+            return Err("Choose a loss reason.".to_owned());
+        }
+        loss = Some(value.to_owned());
+        let note = external_reference.trim();
+        if note.is_empty() {
+            trimmed.to_owned()
+        } else if !valid_close_reference(note) {
+            return Err("Use a bounded external reference.".to_owned());
+        } else {
+            format!("{trimmed} Reference: {note}")
+        }
+    };
+    let reason_len = final_reason.encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(
+            "Add a reason of at least 3 characters before recording the change.".to_owned(),
+        );
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_OPPORTUNITY.to_owned())?;
+    Ok(OpportunityChange {
+        action: outcome.to_owned(),
+        expected_version: opp.opportunity_version.unwrap_or_default(),
+        lead_version: opp.lead_version.unwrap_or_default(),
+        quote_id: None,
+        quote_version: None,
+        loss_reason: loss,
+        sales_id,
+        sales_version: version,
+        reservation_id: None,
+        property_id: None,
+        reason: final_reason,
+        intent,
+    })
 }
 
 pub fn build_change(
@@ -275,6 +371,12 @@ pub fn build_change(
     reason: &str,
     loss_reason: Option<&str>,
 ) -> Result<OpportunityChange, String> {
+    if matches!(action, "win" | "lose") {
+        return Err(
+            "Won or lost needs the verified close panel with its sales reference and confirmation."
+                .to_owned(),
+        );
+    }
     if opp.opportunity_id.is_none() {
         return Err("This lead has no opportunity to change yet.".to_owned());
     }
@@ -570,6 +672,10 @@ pub fn OpportunityPanel(
     let mut picked = use_signal(|| None::<String>);
     let mut reason = use_signal(String::new);
     let mut loss = use_signal(String::new);
+    let mut close_ref = use_signal(String::new);
+    let mut close_version = use_signal(String::new);
+    let mut close_note = use_signal(String::new);
+    let mut close_ok = use_signal(|| false);
     let mut intent = use_signal(|| None::<OpportunityChange>);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
@@ -609,6 +715,10 @@ pub fn OpportunityPanel(
         .unwrap_or_default();
     let picked_now = picked.read().clone();
     let loss_now = loss.read().clone();
+    let close_ref_now = close_ref.read().clone();
+    let close_version_now = close_version.read().clone();
+    let close_note_now = close_note.read().clone();
+    let close_ok_now = *close_ok.read();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let retry_opp = Callback::new(move |_: ()| {
@@ -707,6 +817,7 @@ pub fn OpportunityPanel(
                                     onclick: move |_| {
                                         picked.set(Some(act.action.clone()));
                                         validation.set(None);
+                                        close_ok.set(false);
                                     },
                                     span { class: "crm-row-title", "{act.label}" }
                                     span { class: "crm-row-sub",
@@ -731,6 +842,61 @@ pub fn OpportunityPanel(
                                         option { key: "{item}", value: "{item}", "{item}" }
                                     }
                                 }
+                            }
+                        }
+                        if picked_now.as_deref() == Some("win") {
+                            label { class: "crm-form-label", r#for: "crm-close-ref",
+                                "Sales order reference"
+                                input {
+                                    id: "crm-close-ref",
+                                    class: "crm-input",
+                                    value: "{close_ref_now}",
+                                    placeholder: if opp.sales_id.is_some() {
+                                        "Attached sales order, or enter another reference"
+                                    } else {
+                                        "Enter the sales order reference"
+                                    },
+                                    oninput: move |event| close_ref.set(event.value()),
+                                }
+                            }
+                            label { class: "crm-form-label", r#for: "crm-close-ver",
+                                "Sales order version"
+                                input {
+                                    id: "crm-close-ver",
+                                    class: "crm-input",
+                                    inputmode: "numeric",
+                                    value: "{close_version_now}",
+                                    placeholder: "Current version of that sales order",
+                                    oninput: move |event| close_version.set(event.value()),
+                                }
+                            }
+                            p { class: "crm-muted",
+                                "The win is verified against this sales order before the opportunity closes as won."
+                            }
+                        }
+                        if picked_now.as_deref() == Some("lose") {
+                            label { class: "crm-form-label", r#for: "crm-close-note",
+                                "External reference (optional)"
+                                input {
+                                    id: "crm-close-note",
+                                    class: "crm-input",
+                                    value: "{close_note_now}",
+                                    placeholder: "For example a message or letter reference",
+                                    oninput: move |event| close_note.set(event.value()),
+                                }
+                            }
+                        }
+                        if picked_now.as_deref() == Some("win")
+                            || picked_now.as_deref() == Some("lose")
+                        {
+                            label { class: "crm-form-label", r#for: "crm-close-ok",
+                                input {
+                                    id: "crm-close-ok",
+                                    r#type: "checkbox",
+                                    checked: close_ok_now,
+                                    onclick: move |_| { let now = *close_ok.read(); close_ok.set(!now); },
+                                }
+                                " I verified this outcome with the customer"
                             }
                         }
                         label { class: "crm-form-label", r#for: "crm-reason",
@@ -762,6 +928,10 @@ pub fn OpportunityPanel(
                                         picked.set(None);
                                         reason.set(String::new());
                                         loss.set(String::new());
+                                        close_ref.set(String::new());
+                                        close_version.set(String::new());
+                                        close_note.set(String::new());
+                                        close_ok.set(false);
                                         let mut s = submit;
                                         s.restart();
                                         let mut o = opp_res;
@@ -785,12 +955,32 @@ pub fn OpportunityPanel(
                                         ));
                                         return;
                                     };
-                                    match build_change(
-                                        &opp,
-                                        &action,
-                                        &reason.read(),
-                                        Some(&loss.read()),
-                                    ) {
+                                    let built =
+                                        if matches!(action.as_str(), "win" | "lose") {
+                                            let version = close_version
+                                                .read()
+                                                .trim()
+                                                .parse::<i64>()
+                                                .ok();
+                                            build_close_change(
+                                                &opp,
+                                                &action,
+                                                &close_ref.read(),
+                                                version,
+                                                &close_note.read(),
+                                                *close_ok.read(),
+                                                &reason.read(),
+                                                Some(&loss.read()),
+                                            )
+                                        } else {
+                                            build_change(
+                                                &opp,
+                                                &action,
+                                                &reason.read(),
+                                                Some(&loss.read()),
+                                            )
+                                        };
+                                    match built {
                                         Ok(mut change) => {
                                             validation.set(None);
                                             if let Some(prev) = intent.read().clone() {

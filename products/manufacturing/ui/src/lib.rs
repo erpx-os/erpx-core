@@ -3,7 +3,7 @@ pub mod screens;
 
 pub use port::{
     CalculateCommand, CalculateScenario, CreateSpec, HttpManufacturingPort, ManufacturingError,
-    ManufacturingPort, Scenario, ScenarioCommand, ScenarioPage, Spec, SpecCommand, SpecLine,
-    SpecOp, SpecPage,
+    ManufacturingPort, Recommendation, RecommendationCommand, RecommendationPage, Scenario,
+    ScenarioCommand, ScenarioPage, Spec, SpecCommand, SpecLine, SpecOp, SpecPage,
 };
 pub use screens::{ManufacturingHome, ScenarioList, ScenarioRecord, SpecList, SpecRecord};

@@ -3261,6 +3261,50 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .transpose()
         })
     }
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> Fut<'a, Vec<PosRefundDetail>> {
+        Box::pin(async move {
+            self.ready().await?;
+            let branch_id: String = sqlx::query_scalar(
+                "SELECT branch_id FROM pos_sales WHERE id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(sale_id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .ok_or_else(crate::domain::commands::not_found)?;
+            let rows = sqlx::query(
+                "SELECT id,sale_id,company_id,branch_id,kind,state,lines_json,amount_minor,tax_minor,accounting_date,requested_by,payout_shift_id,version FROM pos_refunds WHERE sale_id=$1 AND company_id=$2 AND branch_id=$3 AND state IN ('requested','approved','processing','exception') ORDER BY created_at,id",
+            )
+            .bind(sale_id)
+            .bind(company.as_str())
+            .bind(&branch_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok::<_, Error>(PosRefundDetail {
+                        id: row.try_get("id")?,
+                        sale_id: row.try_get("sale_id")?,
+                        company_id: row.try_get("company_id")?,
+                        branch_id: row.try_get("branch_id")?,
+                        kind: row.try_get("kind")?,
+                        state: row.try_get("state")?,
+                        lines_json: row.try_get("lines_json")?,
+                        amount_minor: row.try_get("amount_minor")?,
+                        tax_minor: row.try_get("tax_minor")?,
+                        accounting_date: row.try_get("accounting_date")?,
+                        requested_by: row.try_get("requested_by")?,
+                        payout_shift_id: row.try_get("payout_shift_id")?,
+                        version: row.try_get("version")?,
+                    })
+                })
+                .collect()
+        })
+    }
     fn sale_succeeded_payments<'a>(
         &'a mut self,
         sale_id: &'a str,

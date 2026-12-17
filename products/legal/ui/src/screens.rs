@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage, checked_reason, next_states,
+    CONTRACT_FILTERS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage, checked_reason,
+    filter_state, next_states,
 };
 
 const CSS: &str = include_str!("legal.css");
@@ -653,11 +654,18 @@ fn record_list(
     let missing = format!("{name} not found");
     let first = port.clone();
     let mut page_no = use_signal(|| 1i64);
+    let mut contract_filter = use_signal(String::new);
     let list = use_resource(move || {
         let p = first.clone();
         async move {
             let page = page_no.read().clone();
-            p.list_kind(kind, page).await
+            let filter = contract_filter.read().clone();
+            match filter_state(&filter) {
+                Some(state) => p.list_filtered(kind, page, state).await,
+                None => Err(LegalError::Invalid(
+                    "choose a current contract filter".to_owned(),
+                )),
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -676,6 +684,8 @@ fn record_list(
     let mut soonest = use_signal(|| false);
     let due_now = due_only.read().clone();
     let soon_now = soonest.read().clone();
+    let is_contract = kind == "contract";
+    let contract_now = contract_filter.read().clone();
     let got = list.read();
     let (rows, list_error, total, shown, more, unfiltered) = match view((*got).as_ref()) {
         View::Ready(page) => (
@@ -720,6 +730,26 @@ fn record_list(
             {head(title, &holding_slug)}
             section { class: "leg-card", aria_label: "Legal {title}",
                 h2 { class: "leg-h2", "{title}" }
+                if is_contract && !waiting {
+                    div { class: "leg-tools", role: "group", aria_label: "Contract renewal and expiry filters",
+                        for (value, label) in CONTRACT_FILTERS {
+                            button {
+                                key: "{value}",
+                                class: "leg-toggle",
+                                aria_pressed: if contract_now == value { "true" } else { "false" },
+                                onclick: move |_| {
+                                    if contract_filter.read().clone() != value {
+                                        contract_filter.set(value.to_owned());
+                                        page_no.set(1);
+                                        picked.set(None);
+                                    }
+                                },
+                                "{label}"
+                            }
+                        }
+                        span { class: "leg-muted leg-tools-hint", "Totals and pages follow this filter" }
+                    }
+                }
                 if ready {
                     div { class: "leg-tools", role: "group", aria_label: "Deadline tools",
                         button {
@@ -749,10 +779,16 @@ fn record_list(
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if ready && unfiltered == 0 {
+                if ready && unfiltered == 0 && contract_now.is_empty() {
                     div { class: "leg-empty",
                         p { class: "leg-empty-title", "No {lower} yet" }
                         p { class: "leg-muted", "New {lower} will appear here as soon as they arrive." }
+                    }
+                }
+                if ready && unfiltered == 0 && !contract_now.is_empty() {
+                    div { class: "leg-empty",
+                        p { class: "leg-empty-title", "No {contract_now} contracts" }
+                        p { class: "leg-muted", "When a contract reaches this state, it will appear here. Choose All contracts to see every contract." }
                     }
                 }
                 if ready && unfiltered > 0 && rows.is_empty() {

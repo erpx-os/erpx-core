@@ -30,6 +30,29 @@ fn upstream() -> Result<Arc<dyn erpx_edge::Exchange>, String> {
     erpx_edge::TcpUpstream::parse(&value).map(|upstream| Arc::new(upstream) as _)
 }
 
+fn opt_upstream(name: &str) -> Result<Option<Arc<dyn erpx_edge::Exchange>>, String> {
+    let Some(value) = std::env::var(name).ok().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    erpx_edge::TcpUpstream::parse(&value)
+        .map(|upstream| Some(Arc::new(upstream) as _))
+        .map_err(|_| format!("invalid {name}"))
+}
+
+fn router(fallback: Arc<dyn erpx_edge::Exchange>) -> Result<axum::Router, String> {
+    let native = opt_upstream("ERPX_EDGE_NATIVE_UPSTREAM")?;
+    let web = opt_upstream("ERPX_EDGE_WEB_UPSTREAM")?;
+    Ok(match (native, web) {
+        (None, None) => erpx_edge::proxy(fallback),
+        (Some(native), None) => erpx_edge::proxy_cutover(native, fallback),
+        (native, Some(web)) => erpx_edge::proxy_cutover_web(
+            native.unwrap_or_else(|| Arc::clone(&fallback)),
+            fallback,
+            web,
+        ),
+    })
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let address = match address() {
@@ -46,6 +69,13 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let router = match router(upstream) {
+        Ok(router) => router,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match tokio::net::TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -53,7 +83,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match axum::serve(listener, erpx_edge::proxy(upstream)).await {
+    match axum::serve(listener, router).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("serve {address}: {error}");

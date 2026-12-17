@@ -1254,6 +1254,49 @@ pub fn NoticeRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuEntry {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub collection: String,
+}
+
+pub fn menu_entry(menu: &PublishedMenu) -> MenuEntry {
+    MenuEntry {
+        id: menu.id.clone(),
+        title: menu.title.clone(),
+        version: menu.version,
+        collection: menu.collection.clone(),
+    }
+}
+
+pub fn menu_row(entry: &MenuEntry) -> Row {
+    Row {
+        id: entry.id.clone(),
+        title: entry.title.clone(),
+        sub: format!("version {} · {}", entry.version, entry.collection),
+        meta: entry.id.clone(),
+    }
+}
+
+pub fn seen_menus(list: Vec<MenuEntry>, entry: MenuEntry) -> Vec<MenuEntry> {
+    let mut next: Vec<MenuEntry> = list
+        .into_iter()
+        .filter(|seen| seen.id != entry.id)
+        .collect();
+    next.insert(0, entry);
+    next.truncate(50);
+    next
+}
+
+pub fn menu_hits(list: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
+    list.iter()
+        .filter(|entry| finds(&menu_row(entry), query))
+        .cloned()
+        .collect()
+}
+
 fn menu_field_row(
     field: MenuFieldDef,
     texts_now: BTreeMap<String, String>,
@@ -1372,6 +1415,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut intent = use_signal(|| None::<MenuIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(|| None::<Vec<String>>);
+    let mut seen = use_signal(Vec::<MenuEntry>::new);
+    let mut menu_query = use_signal(String::new);
     let first = port.clone();
     let schema = use_resource(move || {
         let p = first.clone();
@@ -1400,6 +1445,11 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     use_effect(move || {
         let got = schema.read();
         if let Some(Ok(Some(menu))) = (*got).as_ref() {
+            let current = seen.read().clone();
+            let next_seen = seen_menus(current.clone(), menu_entry(menu));
+            if next_seen != current {
+                seen.set(next_seen);
+            }
             let stamp = (menu.id.clone(), menu.version);
             if seeded.read().as_ref() != Some(&stamp) {
                 seeded.set(Some(stamp));
@@ -1442,12 +1492,18 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let flags_now = flags.read().clone();
     let validation_now = validation.read().clone();
     let ref_now = menu_ref.read().clone();
-    let load_menu = Callback::new(move |_: ()| {
-        let id = menu_ref.read().trim().to_owned();
-        if id.is_empty() {
-            validation.set(Some(vec!["Enter a published form reference.".to_owned()]));
-            return;
-        }
+    let seen_now = seen.read().clone();
+    let menu_query_now = menu_query.read().clone();
+    let wanted_now = wanted.read().clone();
+    let hits_now = menu_hits(&seen_now, &menu_query_now);
+    let catalog_now: Vec<(MenuEntry, String, String)> = hits_now
+        .iter()
+        .map(|entry| (entry.clone(), entry.id.clone(), entry.id.clone()))
+        .collect();
+    let menu_no_match = !seen_now.is_empty()
+        && !menu_query_now.trim().is_empty()
+        && hits_now.is_empty();
+    let open_menu = Callback::new(move |id: String| {
         validation.set(None);
         intent.set(None);
         held_key.set(String::new());
@@ -1455,6 +1511,33 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         wanted.set(Some(id));
         let mut next = schema;
         next.restart();
+    });
+    let load_menu = {
+        let open_menu = open_menu.clone();
+        Callback::new(move |_: ()| {
+            let id = menu_ref.read().trim().to_owned();
+            if id.is_empty() {
+                validation.set(Some(vec!["Enter a published form reference.".to_owned()]));
+                return;
+            }
+            open_menu.call(id);
+        })
+    };
+    let open_entry = {
+        let open_menu = open_menu.clone();
+        Callback::new(move |id: String| {
+            menu_ref.set(id.clone());
+            open_menu.call(id);
+        })
+    };
+    let forget_menu = Callback::new(move |id: String| {
+        let next_seen: Vec<MenuEntry> = seen
+            .read()
+            .iter()
+            .filter(|entry| entry.id != id)
+            .cloned()
+            .collect();
+        seen.set(next_seen);
     });
     let reload_schema = Callback::new(move |_: ()| {
         validation.set(None);
@@ -1519,6 +1602,11 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let is_conflict = matches!(&submit_error, Some(AppsError::Conflict(_)));
     rsx! {
         section { class: "app-card", aria_label: "Published form",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape) && !menu_query.read().is_empty() {
+                    menu_query.set(String::new());
+                }
+            },
             style { "{CSS}" }
             {head("Published form", &holding_slug)}
             div { class: "app-search",
@@ -1541,6 +1629,66 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     }
                 }
                 p { class: "app-muted", "Only the currently published version of a form can be loaded and submitted." }
+            }
+            if seen_now.is_empty() {
+                p { class: "app-muted", "There is no published-form list to browse. Open a form by reference and it will stay here for this session." }
+            }
+            if !seen_now.is_empty() {
+                div { class: "app-search",
+                    label { r#for: "app-menu-query", "Forms you opened" }
+                    div { class: "app-search-row",
+                        input {
+                            id: "app-menu-query",
+                            class: "app-input",
+                            r#type: "search",
+                            placeholder: "Title, collection or reference",
+                            value: "{menu_query_now}",
+                            oninput: move |evt| menu_query.set(evt.value()),
+                        }
+                        if !menu_query_now.trim().is_empty() {
+                            button {
+                                class: "app-btn app-btn-ghost",
+                                onclick: move |_| menu_query.set(String::new()),
+                                "Clear search"
+                            }
+                        }
+                    }
+                }
+                p { class: "app-muted", role: "status", "{showing_line(hits_now.len(), Some(seen_now.len()), \"form\", \"forms\")}" }
+                if menu_no_match {
+                    div { class: "app-empty",
+                        p { class: "app-empty-title", "No matching forms" }
+                        p { class: "app-muted", "Try a different search." }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            onclick: move |_| menu_query.set(String::new()),
+                            "View all forms"
+                        }
+                    }
+                }
+                div { class: "app-rows",
+                    for (entry, open_id, forget_id) in catalog_now {
+                        div { class: "app-menu-item", key: "{entry.id}",
+                            button {
+                                class: if wanted_now.as_ref() == Some(&entry.id) { "app-row app-row-active" } else { "app-row" },
+                                aria_pressed: if wanted_now.as_ref() == Some(&entry.id) { "true" } else { "false" },
+                                onclick: move |_| open_entry.call(open_id.clone()),
+                                span {
+                                    span { class: "app-tag", "Form" }
+                                    span { class: "app-row-title", "{entry.title}" }
+                                    span { class: "app-row-sub", "version {entry.version} · {entry.collection}" }
+                                }
+                                span { class: "app-row-amount", "{entry.id}" }
+                            }
+                            button {
+                                class: "app-btn app-btn-ghost",
+                                aria_label: "Remove {entry.title}",
+                                onclick: move |_| forget_menu.call(forget_id.clone()),
+                                "Remove"
+                            }
+                        }
+                    }
+                }
             }
             if schema_waiting {
                 p { class: "app-muted", role: "status", "Loading…" }
@@ -1730,5 +1878,29 @@ mod menu_form_tests {
         let form = menu();
         assert_eq!(form.visible_fields().len(), form.fields.len());
         assert!(!form.submit_blocked());
+    }
+
+    #[test]
+    fn seen_menus_dedupes_by_id_and_searches_loaded_forms() {
+        let form = menu();
+        let first = seen_menus(Vec::new(), menu_entry(&form));
+        assert_eq!(first.len(), 1);
+        assert_eq!(menu_row(&first[0]).sub, "version 2 · ext_shift_records");
+        assert_eq!(menu_row(&first[0]).meta, "shift-record");
+        let mut newer = form.clone();
+        newer.version = 3;
+        let second = seen_menus(first, menu_entry(&newer));
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].version, 3);
+        let mut other = form.clone();
+        other.id = "leave-record".to_owned();
+        other.title = "Leave record".to_owned();
+        let third = seen_menus(second, menu_entry(&other));
+        assert_eq!(third.len(), 2);
+        assert_eq!(third[0].id, "leave-record");
+        assert_eq!(menu_hits(&third, "SHIFT").len(), 1);
+        assert_eq!(menu_hits(&third, "leave-record").len(), 1);
+        assert_eq!(menu_hits(&third, "").len(), 2);
+        assert!(menu_hits(&third, "missing").is_empty());
     }
 }

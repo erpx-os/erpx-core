@@ -51,3 +51,9 @@
 @media (prefers-reduced-motion:reduce){
 .it-row,.it-tab,.it-btn{transition:none}
 }
+.it-form-label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:#62748a;margin:0 0 12px}
+.it-select{font:inherit;font-size:14px;min-height:44px;width:min(100%,420px);padding:10px 12px;border:1px solid #b9cbdf;border-radius:8px;background:#fff;color:#17202b}
+.it-check{display:flex;gap:10px;align-items:flex-start;font-size:14px;font-weight:400;color:#17202b;padding:8px 0;border-top:1px solid #e6ecf2;cursor:pointer}
+.it-check input{min-width:20px;min-height:20px;margin-top:2px}
+.it-review{margin-top:16px;border-top:1px solid #e6ecf2;padding-top:16px}
+.it-select:focus-visible,.it-check input:focus-visible{outline:3px solid #1d5fb8;outline-offset:2px}

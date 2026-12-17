@@ -55,6 +55,8 @@ pub struct AssetDetailView {
     pub can_create: bool,
     pub can_review: bool,
     pub people: Vec<PersonOption>,
+    pub actor_id: String,
+    pub retire_requester: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +70,20 @@ pub struct PlaceRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaceOutcome {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetireRequest {
+    pub expected_version: i64,
+    pub reason: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetireOutcome {
     pub id: String,
     pub version: i64,
     pub status: String,
@@ -111,6 +127,8 @@ pub trait AssetsPort: Send + Sync {
                 can_create: false,
                 can_review: false,
                 people: Vec::new(),
+                actor_id: String::new(),
+                retire_requester: String::new(),
                 asset,
             }))
         })
@@ -124,6 +142,30 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Custody assignment is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn request_retirement<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a RetireRequest,
+    ) -> Fut<'a, RetireOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Retirement requests are unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn approve_retirement<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a RetireRequest,
+    ) -> Fut<'a, RetireOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Retirement approval is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -258,6 +300,52 @@ impl<T: Transport> HttpAssetsPort<T> {
             return Ok(reply);
         }
         Err(command_error(reply.status, &reply.body))
+    }
+
+    fn retire_post(
+        &self,
+        id: &str,
+        action: &str,
+        request: &RetireRequest,
+    ) -> Result<RetireOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid("asset id is required".into()));
+        }
+        if request.expected_version < 1 {
+            return Err(AssetsError::Invalid(
+                "Refresh to load the current asset version.".into(),
+            ));
+        }
+        if request.reason.trim().chars().count() < 3
+            || request.reason.trim().chars().count() > 2000
+        {
+            return Err(AssetsError::Invalid(
+                "Enter a reason between 3 and 2000 characters.".into(),
+            ));
+        }
+        if request.idempotency_key.trim().is_empty() || request.idempotency_key.len() > 180 {
+            return Err(AssetsError::Invalid(
+                "Use a valid command key for this action.".into(),
+            ));
+        }
+        let body = format!(
+            "{{\"id\":{},\"action\":{},\"expectedVersion\":{},\"reason\":{}}}",
+            quoted(id),
+            quoted(action),
+            request.expected_version,
+            quoted(request.reason.trim()),
+        );
+        let reply = self.post("/assets", &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let outcome = RetireOutcome {
+            id: req_text(&data, "id", "asset command")?,
+            version: req_minor(&data, "version", "asset command")?,
+            status: req_text(&data, "status", "asset command")?,
+        };
+        if outcome.id != id || request.expected_version.checked_add(1) != Some(outcome.version) {
+            return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+        }
+        Ok(outcome)
     }
 
     fn get_opt(
@@ -408,6 +496,26 @@ fn person_of(row: &Value) -> Result<PersonOption, AssetsError> {
     })
 }
 
+fn retire_requester_of(data: &Value) -> Result<String, AssetsError> {
+    match data.get("history") {
+        None => Ok(String::new()),
+        Some(Value::Array(events)) => {
+            let mut requester = String::new();
+            for event in events {
+                if event.get("action").and_then(Value::as_str) == Some("retire-request") {
+                    requester = event
+                        .get("actor_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| malformed("asset"))?
+                        .to_owned();
+                }
+            }
+            Ok(requester)
+        }
+        Some(_) => Err(malformed("asset")),
+    }
+}
+
 fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
@@ -514,12 +622,19 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(person_of)
                 .collect::<Result<Vec<PersonOption>, AssetsError>>()?;
+            let actor_id = match data.get("actorId") {
+                Some(Value::String(value)) => value.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(_) => return Err(malformed("asset")),
+            };
             Ok(Some(AssetDetailView {
                 custodian_id: opt_text(asset_row, "custodian_id", "asset")?,
                 people,
                 can_create,
                 can_review,
                 version,
+                actor_id,
+                retire_requester: retire_requester_of(&data)?,
                 asset,
             }))
         })
@@ -585,6 +700,22 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             }
             Ok(outcome)
         })
+    }
+
+    fn request_retirement<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a RetireRequest,
+    ) -> Fut<'a, RetireOutcome> {
+        Box::pin(async move { self.retire_post(id, "retire-request", request) })
+    }
+
+    fn approve_retirement<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a RetireRequest,
+    ) -> Fut<'a, RetireOutcome> {
+        Box::pin(async move { self.retire_post(id, "retire-approve", request) })
     }
 
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {

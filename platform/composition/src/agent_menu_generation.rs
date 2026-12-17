@@ -1,6 +1,7 @@
 use crate::agent_ai_transport::AiTransport;
 use crate::agent_supplementary_menu::{
-    CONTEXT_COMPANY, CONTEXT_PERMISSIONS, CONTEXT_USER, MENU_PUBLISH_PERMISSION, single_header,
+    ApprovedByScope, CONTEXT_COMPANY, CONTEXT_PERMISSIONS, CONTEXT_USER, MENU_PUBLISH_PERMISSION,
+    approved_for, sanitize, single_header,
 };
 use erpx_agent_server::public::supplementary_menu::MenuGenerationRecord;
 use erpx_agent_server::public::credential::CredentialKeys;
@@ -285,6 +286,7 @@ pub struct MenuGenerationHttpBackendImpl {
     holdings: BTreeMap<String, DatabasePool>,
     env: AiProviderEnv,
     credential_keys: Option<CredentialKeys>,
+    approved_extension_fields: ApprovedByScope,
 }
 
 impl MenuGenerationHttpBackendImpl {
@@ -292,11 +294,13 @@ impl MenuGenerationHttpBackendImpl {
         holdings: impl IntoIterator<Item = (String, DatabasePool)>,
         env: AiProviderEnv,
         credential_keys: Option<CredentialKeys>,
+        approved_extension_fields: ApprovedByScope,
     ) -> Self {
         Self {
             holdings: holdings.into_iter().collect(),
             env,
             credential_keys,
+            approved_extension_fields: sanitize(approved_extension_fields),
         }
     }
 }
@@ -312,9 +316,15 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
+            let company_id = single_header(request.headers, CONTEXT_COMPANY)?.unwrap_or_default();
             let context = MenuGenerationContext {
                 actor_id: single_header(request.headers, CONTEXT_USER)?,
-                company_id: single_header(request.headers, CONTEXT_COMPANY)?.unwrap_or_default(),
+                approved_extension_fields: approved_for(
+                    &self.approved_extension_fields,
+                    request.holding_slug,
+                    &company_id,
+                ),
+                company_id,
                 holding_id: holding_id(&pool).await?,
                 request_id: request.key.to_owned(),
                 branch_id: None,
@@ -327,7 +337,6 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                     .unwrap_or(false),
                 field_access: BTreeMap::new(),
                 money_read: false,
-                approved_extension_fields: std::collections::BTreeSet::new(),
             };
             let mut generation = MenuGenerationBackend::new(
                 pool.clone(),

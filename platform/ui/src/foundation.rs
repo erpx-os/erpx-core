@@ -16,6 +16,8 @@ const STALE_CHOICE_TEXT: &str = "Your start page changed elsewhere. Showing the 
 const SAVED_CHOICE_TEXT: &str = "Start page saved.";
 const TASKS_ID: &str = "fx-tasks";
 const TASK_GONE_TEXT: &str = "That task isn't in your inbox. It may belong to another role or workspace, or it may no longer exist. Showing your tasks instead.";
+const LINK_PAGE_LIMIT: usize = 20;
+const LINK_DEEP_TEXT: &str = "That task is deeper in your inbox than we loaded while following your link. Use Load more, then open it, or view all tasks.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -722,6 +724,7 @@ fn pick(rows: &[Row], want: &str) -> Option<u64> {
 enum Link {
     Wait,
     Pick(u64),
+    Continue,
     Gone(String),
 }
 
@@ -729,11 +732,12 @@ fn link(rows: &[Row], want: Option<&str>, expired: bool, failed: bool, more: boo
     let Some(want) = want else {
         return Link::Wait;
     };
-    if expired || failed || more {
+    if expired || failed {
         return Link::Wait;
     }
     match pick(rows, want) {
         Some(id) => Link::Pick(id),
+        None if more => Link::Continue,
         None => Link::Gone(want.to_owned()),
     }
 }
@@ -743,6 +747,33 @@ fn task_param(rows: &[Row], selected: Option<u64>, want: Option<&str>) -> Option
         .and_then(|id| rows.iter().find(|row| row.id == id))
         .map(|row| row.wire.clone())
         .or_else(|| want.map(str::to_owned))
+}
+
+type LinkStamp = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn stamp_of(work: Option<&erpx_client::WorkContext>) -> Option<LinkStamp> {
+    let work = work.filter(|work| work.valid())?;
+    Some((
+        work.company_id().map(str::to_owned),
+        work.company_slug().map(str::to_owned),
+        work.role().map(str::to_owned),
+        work.branch_slug().map(str::to_owned),
+        work.department_slug().map(str::to_owned),
+    ))
+}
+
+fn link_stale(bound: Option<&LinkStamp>, now: Option<&LinkStamp>) -> bool {
+    matches!((bound, now), (Some(bound), Some(now)) if bound != now)
+}
+
+fn link_exhausted(pages: usize) -> bool {
+    pages >= LINK_PAGE_LIMIT
 }
 
 fn commit_input(query: &str, composing: bool, value: &str) -> String {
@@ -857,6 +888,16 @@ fn close_drawer(mut drawer: Signal<bool>) {
         drawer.set(false);
         focus_id(REVIEW_ID);
     }
+}
+
+fn cancel_link(
+    mut want: Signal<Option<String>>,
+    mut pages: Signal<usize>,
+    mut stamp: Signal<Option<LinkStamp>>,
+) {
+    want.set(None);
+    pages.set(0);
+    stamp.set(None);
 }
 
 fn refresh_task<P: erpx_client::InboxPort + 'static>(
@@ -3449,8 +3490,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         tiles: tiles_on,
     } = parse_query(&url_search());
     let mut selected = use_signal(|| None::<u64>);
-    let mut want = use_signal(|| initial_task.clone());
+    let want = use_signal(|| initial_task.clone());
     let mut gone = use_signal(|| None::<String>);
+    let mut link_pages = use_signal(|| 0usize);
+    let mut link_stamp = use_signal(|| None::<LinkStamp>);
     let mut filter = use_signal(|| initial_filter);
     let mut query = use_signal(|| initial_q);
     let mut composing = use_signal(|| false);
@@ -3458,7 +3501,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut drawer_open = use_signal(|| false);
     let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
-    let notice = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
     let land = landing(state.read().0.work_context(), state.read().0.preference());
     let land_rev = state
         .read()
@@ -3523,7 +3566,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let Some(wanted) = wanted else {
             return;
         };
-        let verdict = {
+        let (verdict, stamp_now) = {
             let guard = state.read();
             let load_failed = guard.1.is_some();
             let expired_now = guard.0.session_expired()
@@ -3543,8 +3586,24 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             let more_now = guard.0.has_more();
             let pending_now = guard.0.pending_completions();
             let rows_now = wire_rows(&guard.0, &pending_now);
-            link(&rows_now, Some(&wanted), expired_now, failed_now, more_now)
+            (
+                link(&rows_now, Some(&wanted), expired_now, failed_now, more_now),
+                stamp_of(guard.0.work_context()),
+            )
         };
+        let bound = link_stamp.read().clone();
+        if link_stale(bound.as_ref(), stamp_now.as_ref()) {
+            cancel_link(want, link_pages, link_stamp);
+            return;
+        }
+        if bound.is_none() {
+            if let Some(stamp) = stamp_now.clone() {
+                link_stamp.set(Some(stamp));
+            }
+        }
+        if bound.is_some() && stamp_now.is_none() {
+            return;
+        }
         match verdict {
             Link::Pick(id) => {
                 selected.set(Some(id));
@@ -3553,7 +3612,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 pending.set(None);
                 area.set(None);
                 gone.set(None);
-                want.set(None);
+                cancel_link(want, link_pages, link_stamp);
             }
             Link::Gone(task) => {
                 filter.set(Filter::All);
@@ -3561,7 +3620,80 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 pending.set(None);
                 area.set(None);
                 gone.set(Some(task));
-                want.set(None);
+                cancel_link(want, link_pages, link_stamp);
+            }
+            Link::Continue => {
+                let mut state = state;
+                let mut pages = *link_pages.read();
+                loop {
+                    if link_exhausted(pages) {
+                        notice.set(Some(LINK_DEEP_TEXT.to_owned()));
+                        cancel_link(want, link_pages, link_stamp);
+                        break;
+                    }
+                    if let Err(message) = state.write().0.load_more() {
+                        error.set(Some(message));
+                        break;
+                    }
+                    pages += 1;
+                    link_pages.set(pages);
+                    let (next, stamp_next) = {
+                        let guard = state.read();
+                        let load_failed = guard.1.is_some();
+                        let expired_now = guard.0.session_expired()
+                            || guard.1.as_deref().is_some_and(is_expiry_message)
+                            || guard.0.work_error().is_some_and(is_expiry_message)
+                            || error
+                                .read()
+                                .clone()
+                                .as_deref()
+                                .is_some_and(is_expiry_message);
+                        let failed_now = load_failed
+                            || error
+                                .read()
+                                .clone()
+                                .as_deref()
+                                .is_some_and(|message| !is_expiry_message(message));
+                        let more_now = guard.0.has_more();
+                        let pending_now = guard.0.pending_completions();
+                        let rows_now = wire_rows(&guard.0, &pending_now);
+                        (
+                            link(&rows_now, Some(&wanted), expired_now, failed_now, more_now),
+                            stamp_of(guard.0.work_context()),
+                        )
+                    };
+                    let effective = bound.as_ref().or(stamp_now.as_ref());
+                    if link_stale(effective, stamp_next.as_ref()) {
+                        cancel_link(want, link_pages, link_stamp);
+                        break;
+                    }
+                    if effective.is_some() && stamp_next.is_none() {
+                        break;
+                    }
+                    match next {
+                        Link::Pick(id) => {
+                            selected.set(Some(id));
+                            filter.set(Filter::All);
+                            query.set(String::new());
+                            pending.set(None);
+                            area.set(None);
+                            gone.set(None);
+                            cancel_link(want, link_pages, link_stamp);
+                            break;
+                        }
+                        Link::Gone(task) => {
+                            filter.set(Filter::All);
+                            query.set(String::new());
+                            pending.set(None);
+                            area.set(None);
+                            gone.set(Some(task));
+                            cancel_link(want, link_pages, link_stamp);
+                            break;
+                        }
+                        Link::Continue => {}
+                        Link::Wait => break,
+                    }
+                }
             }
             Link::Wait => {}
         }
@@ -3761,6 +3893,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let view_label: Option<String> = (total > 0).then(|| "View all tasks".to_owned());
     let view_all: Option<EventHandler<MouseEvent>> = (total > 0).then(move || {
         EventHandler::new(move |_| {
+            cancel_link(want, link_pages, link_stamp);
             filter.set(Filter::All);
             query.set(String::new());
             pending.set(None);
@@ -3799,6 +3932,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         aria_pressed: if area_now.is_none() { "true" } else { "false" },
                         aria_label: "Open area: All tasks",
                         onclick: move |_| {
+                            cancel_link(want, link_pages, link_stamp);
                             area.set(None);
                             focus_id(TASKS_ID);
                         },
@@ -3815,6 +3949,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(item.term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {item.label}",
                             onclick: move |_| {
+                                cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(item.term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -3828,7 +3963,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 button {
                     class: if *filter.read() == Filter::Open { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Open { "true" } else { "false" },
-                    onclick: move |_| filter.set(Filter::Open),
+                    onclick: move |_| {
+                        cancel_link(want, link_pages, link_stamp);
+                        filter.set(Filter::Open);
+                    },
                     span { class: "fx-tile-label", "Open tasks" }
                     span { class: "fx-tile-value", "{open_count}" }
                     span { class: "fx-tile-caption", "Waiting for you" }
@@ -3838,7 +3976,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 button {
                     class: if *filter.read() == Filter::Done { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Done { "true" } else { "false" },
-                    onclick: move |_| filter.set(Filter::Done),
+                    onclick: move |_| {
+                        cancel_link(want, link_pages, link_stamp);
+                        filter.set(Filter::Done);
+                    },
                     span { class: "fx-tile-label", "Read" }
                     span { class: "fx-tile-value", "{done_count}" }
                     span { class: "fx-tile-caption", "Read so far" }
@@ -3849,6 +3990,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::All { "true" } else { "false" },
                     onclick: move |_| {
+                        cancel_link(want, link_pages, link_stamp);
                         filter.set(Filter::All);
                         area.set(None);
                     },
@@ -3910,6 +4052,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
                             onclick: move |_| {
+                                cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -3931,6 +4074,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
                             onclick: move |_| {
+                                cancel_link(want, link_pages, link_stamp);
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -4120,6 +4264,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             placeholder: "Title, team or reference",
                             value: "{query_text}",
                             oninput: move |evt| {
+                                cancel_link(want, link_pages, link_stamp);
                                 let value = evt.value();
                                 pending.set(Some(value.clone()));
                                 let current = query.read().clone();
@@ -4154,6 +4299,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     let next = step(&vis_now, active_id, true);
                                     selected.set(next);
                                     gone.set(None);
+                                    cancel_link(want, link_pages, link_stamp);
                                     if let Some(id) = next {
                                         focus_id(&row_id(id));
                                     }
@@ -4165,6 +4311,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     let next = step(&vis_now, active_id, false);
                                     selected.set(next);
                                     gone.set(None);
+                                    cancel_link(want, link_pages, link_stamp);
                                     if let Some(id) = next {
                                         focus_id(&row_id(id));
                                     }
@@ -4175,6 +4322,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         let id = *row;
                                         selected.set(Some(id));
                                         gone.set(None);
+                                        cancel_link(want, link_pages, link_stamp);
                                         focus_id(&row_id(id));
                                     }
                                 }
@@ -4184,6 +4332,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         let id = *row;
                                         selected.set(Some(id));
                                         gone.set(None);
+                                        cancel_link(want, link_pages, link_stamp);
                                         focus_id(&row_id(id));
                                     }
                                 }
@@ -4198,6 +4347,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     aria_current: if Some(row.id) == active_id { "true" } else { "false" },
                                     aria_label: "{row.title}",
                                     onclick: move |_| {
+                                        cancel_link(want, link_pages, link_stamp);
                                         selected.set(Some(row.id));
                                         gone.set(None);
                                     },
@@ -6424,16 +6574,98 @@ mod tests {
     }
 
     #[test]
-    fn link_waits_while_expired_failed_or_more_pages_remain() {
+    fn link_picks_a_loaded_row_while_more_pages_remain() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = wire_rows(&inbox, &[]);
+
+        assert_eq!(link(&rows, Some("n-2"), false, false, true), Link::Pick(2));
+        assert_eq!(link(&rows, Some("n-99"), false, false, true), Link::Continue);
+        assert_eq!(
+            link(&rows, Some("n-99"), false, false, false),
+            Link::Gone("n-99".to_owned())
+        );
+    }
+
+    #[test]
+    fn link_waits_while_expired_or_failed_even_when_found_or_more_remain() {
         let inbox = http_inbox(vec![ok(PAGE)], vec![]);
         let rows = wire_rows(&inbox, &[]);
 
         assert_eq!(link(&rows, Some("n-2"), true, false, false), Link::Wait);
         assert_eq!(link(&rows, Some("n-2"), false, true, false), Link::Wait);
-        assert_eq!(link(&rows, Some("n-2"), false, false, true), Link::Wait);
-        assert_eq!(link(&rows, Some("n-99"), false, false, true), Link::Wait);
-        assert_eq!(link(&rows, Some("n-2"), true, false, false), Link::Wait);
+        assert_eq!(link(&rows, Some("n-2"), true, false, true), Link::Wait);
+        assert_eq!(link(&rows, Some("n-99"), false, true, true), Link::Wait);
         assert_eq!(link(&rows, Some("n-2"), false, false, false), Link::Pick(2));
+    }
+
+    #[test]
+    fn link_continuation_loads_pages_until_the_linked_row_appears() {
+        let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+        let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+        let mut inbox = http_inbox(vec![ok(first), ok(second)], vec![]);
+
+        assert!(inbox.has_more());
+        let rows = wire_rows(&inbox, &[]);
+        assert_eq!(
+            link(&rows, Some("n-3"), false, false, inbox.has_more()),
+            Link::Continue
+        );
+        assert_eq!(inbox.load_more(), Ok(1));
+
+        let rows = wire_rows(&inbox, &[]);
+        assert_eq!(
+            link(&rows, Some("n-3"), false, false, inbox.has_more()),
+            Link::Pick(3)
+        );
+    }
+
+    #[test]
+    fn link_load_failure_waits_for_recovery_without_substituting() {
+        let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+        let mut inbox = http_inbox(vec![ok(first), Err("connection refused".into())], vec![]);
+
+        assert!(inbox.has_more());
+        assert!(inbox.load_more().is_err());
+
+        let rows = wire_rows(&inbox, &[]);
+        assert_eq!(ids(&rows), vec![1, 2]);
+        assert_eq!(
+            link(&rows, Some("n-3"), false, true, inbox.has_more()),
+            Link::Wait
+        );
+        assert_eq!(
+            link(&rows, Some("n-1"), false, true, inbox.has_more()),
+            Link::Wait
+        );
+    }
+
+    #[test]
+    fn link_stamp_binds_a_valid_context_and_rejects_a_foreign_one() {
+        let work = work_context(true, &[]);
+        let foreign = work_context(true, &[]).with_company(
+            Some("co-other".to_owned()),
+            Some("other".to_owned()),
+            None,
+        );
+        let bound = stamp_of(Some(&work));
+
+        assert!(bound.is_some());
+        assert_eq!(stamp_of(Some(&work_context(false, &[]))), None);
+        assert!(!link_stale(bound.as_ref(), stamp_of(Some(&work)).as_ref()));
+        assert!(link_stale(
+            bound.as_ref(),
+            stamp_of(Some(&foreign)).as_ref()
+        ));
+        assert!(!link_stale(bound.as_ref(), None));
+        assert!(!link_stale(None, bound.as_ref()));
+    }
+
+    #[test]
+    fn link_continuation_budget_is_bounded() {
+        assert!(!link_exhausted(LINK_PAGE_LIMIT - 1));
+        assert!(link_exhausted(LINK_PAGE_LIMIT));
+        assert!(link_exhausted(LINK_PAGE_LIMIT + 5));
+        assert!(!LINK_DEEP_TEXT.contains("n-"));
     }
 
     #[test]

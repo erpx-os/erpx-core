@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{PeopleError, PeoplePort, Person, PersonPage, Run, RunPage};
+use crate::port::{
+    LeaveCreate, LeaveItem, LeavePreview, LeavePreviewRequest, LeaveSummary, PeopleError,
+    PeoplePort, Person, PersonPage, Run, RunPage, date_span, key_ok, segment_ok, valid_date,
+};
 
 const CSS: &str = include_str!("people.css");
 const SIGN_IN_TEXT: &str =
@@ -175,6 +178,10 @@ pub fn is_restricted(person: &Person) -> bool {
         && person.job_title.trim().is_empty()
         && person.branch.trim().is_empty()
         && person.state.trim().is_empty()
+}
+
+pub fn selected_person(person: &Person, id: &str) -> bool {
+    person.id == id
 }
 
 fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
@@ -539,6 +546,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let list_denied = matches!(list_error, Some(PeopleError::Unauthorized));
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -666,17 +674,34 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                     match view((*got_record).as_ref()) {
+                        View::Wait if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
                         View::Wait => match &listed {
                             Some(person) => directory_detail(person, "Loading full record…", retry_record, false),
                             None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                        },
+                        View::Fail(error) if list_denied => match &list_error {
+                            Some(denied) => fail_block(denied, retry_list),
+                            None => fail_block(error, retry_record),
                         },
                         View::Fail(error) => match (&listed, error) {
                             (Some(_), &PeopleError::Unauthorized) => fail_block(error, retry_record),
                             (Some(person), _) => directory_detail(person, "Full record unavailable. Showing directory details.", retry_record, true),
                             (None, _) => fail_block(error, retry_record),
                         },
+                        View::Ready(Some(person)) if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => person_detail(person),
+                        },
                         View::Ready(Some(person)) => {
-                            if is_restricted(person) {
+                            if !selected_person(person, id) {
+                                match &listed {
+                                    Some(listed_person) => directory_detail(listed_person, "Loading full record…", retry_record, false),
+                                    None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                                }
+                            } else if is_restricted(person) {
                                 rsx! {
                                     {restricted_notice()}
                                     dl { class: "ppl-fields",
@@ -687,6 +712,10 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                 person_detail(person)
                             }
                         }
+                        View::Ready(None) if list_denied => match &list_error {
+                            Some(error) => fail_block(error, retry_list),
+                            None => not_found("Person not found"),
+                        },
                         View::Ready(None) => match &listed {
                             Some(person) => directory_detail(person, "Full record not found. Showing directory details.", retry_record, true),
                             None => not_found("Person not found"),
@@ -727,7 +756,9 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(person)) => {
-                        if is_restricted(person) {
+                        if !selected_person(person, &id) {
+                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                        } else if is_restricted(person) {
                             rsx! {
                                 {restricted_notice()}
                                 dl { class: "ppl-fields",
@@ -980,6 +1011,728 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(run)) => run_detail(run),
                     View::Ready(None) => not_found("Payroll run not found"),
+                }
+            }
+        }
+    }
+}
+
+pub const SEGMENTS: [&str; 3] = ["full", "first_half", "second_half"];
+
+pub fn segment_label(segment: &str) -> String {
+    match segment {
+        "full" => "Full day".to_owned(),
+        "first_half" => "First half".to_owned(),
+        "second_half" => "Second half".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn units_text(units: f64) -> String {
+    if units.fract() == 0.0 {
+        format!("{}", units as i64)
+    } else {
+        format!("{units}")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaveForm {
+    pub leave_type_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub start_segment: String,
+    pub end_segment: String,
+    pub handover_note: String,
+}
+
+impl LeaveForm {
+    pub fn new() -> Self {
+        Self {
+            leave_type_id: String::new(),
+            start_date: String::new(),
+            end_date: String::new(),
+            start_segment: "full".to_owned(),
+            end_segment: "full".to_owned(),
+            handover_note: String::new(),
+        }
+    }
+
+    pub fn request(&self) -> LeavePreviewRequest {
+        LeavePreviewRequest {
+            leave_type_id: self.leave_type_id.trim().to_owned(),
+            start_date: self.start_date.trim().to_owned(),
+            end_date: self.end_date.trim().to_owned(),
+            start_segment: self.start_segment.trim().to_owned(),
+            end_segment: self.end_segment.trim().to_owned(),
+        }
+    }
+
+    pub fn error(&self, summary: &LeaveSummary) -> Option<String> {
+        if summary.setup_required {
+            return Some(
+                summary
+                    .setup_message
+                    .clone()
+                    .unwrap_or_else(|| "Leave setup is required before you can request leave.".to_owned()),
+            );
+        }
+        if self.leave_type_id.trim().is_empty() {
+            return Some("Choose a leave type.".to_owned());
+        }
+        if !summary
+            .balances
+            .iter()
+            .any(|balance| balance.id == self.leave_type_id.trim())
+        {
+            return Some("Choose a leave type that is available to you.".to_owned());
+        }
+        if !valid_date(self.start_date.trim()) || !valid_date(self.end_date.trim()) {
+            return Some("Use valid first and last days.".to_owned());
+        }
+        if self.end_date.trim() < self.start_date.trim() {
+            return Some("Last day must be on or after the first day.".to_owned());
+        }
+        match date_span(self.start_date.trim(), self.end_date.trim()) {
+            Some(span) if span <= 365 => {}
+            _ => {
+                return Some("A request can cover at most 366 calendar dates.".to_owned());
+            }
+        }
+        if !segment_ok(self.start_segment.trim()) || !segment_ok(self.end_segment.trim()) {
+            return Some("Choose a valid day portion.".to_owned());
+        }
+        if self.handover_note.trim().chars().count() > 2048 {
+            return Some("Handover note is too long.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self, summary: &LeaveSummary) -> bool {
+        self.error(summary).is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveDraft {
+    pub create: LeaveCreate,
+    pub key: String,
+}
+
+fn mint_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("people-leave:{nonce}");
+    if key_ok(&key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+pub fn evidence_before_submit(preview: &LeavePreview) -> bool {
+    preview.evidence_required && preview.evidence_due_stage == "before_submit"
+}
+
+pub fn plan_leave(
+    current: &Option<LeaveDraft>,
+    form: &LeaveForm,
+    preview: &LeavePreview,
+    submit: bool,
+) -> Option<LeaveDraft> {
+    if !preview.can_submit {
+        return None;
+    }
+    if submit && evidence_before_submit(preview) {
+        return None;
+    }
+    if preview.leave_type_id != form.leave_type_id.trim() {
+        return None;
+    }
+    let days = preview.days.len() as i64;
+    if !(1..=365).contains(&days) {
+        return None;
+    }
+    if !preview.units.is_finite() || preview.units <= 0.0 || preview.units > 365.0 {
+        return None;
+    }
+    if preview.policy_id.trim().is_empty() || !preview.evidence.is_object() {
+        return None;
+    }
+    let create = LeaveCreate {
+        leave_type_id: form.leave_type_id.trim().to_owned(),
+        start_date: form.start_date.trim().to_owned(),
+        end_date: form.end_date.trim().to_owned(),
+        start_segment: form.start_segment.trim().to_owned(),
+        end_segment: form.end_segment.trim().to_owned(),
+        handover_note: form.handover_note.trim().to_owned(),
+        days,
+        calculated_units: preview.units,
+        policy_version_id: preview.policy_id.clone(),
+        evidence: preview.evidence.clone(),
+        submit,
+    };
+    if let Some(held) = current {
+        if held.create == create && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key()?;
+    Some(LeaveDraft { create, key })
+}
+
+fn leave_item_row(item: &LeaveItem) -> Row {
+    let title = item
+        .leave_type_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| item.number.clone());
+    let end = item.end_date.as_deref().unwrap_or(&item.start_date);
+    let range = if end == item.start_date {
+        item.start_date.clone()
+    } else {
+        format!("{} – {end}", item.start_date)
+    };
+    Row {
+        id: item.id.clone(),
+        title,
+        sub: join_bits(&[&item.state, &range]),
+        amount: units_text(item.units.unwrap_or(item.days as f64)),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_leave_summary().await }
+    });
+    let mut type_pick = use_signal(String::new);
+    let mut first_day = use_signal(String::new);
+    let mut last_day = use_signal(String::new);
+    let mut first_part = use_signal(|| "full".to_owned());
+    let mut last_part = use_signal(|| "full".to_owned());
+    let mut note_text = use_signal(String::new);
+    let mut preview_req = use_signal(|| None::<LeavePreviewRequest>);
+    let mut held = use_signal(|| None::<LeaveDraft>);
+    let mut action_error = use_signal(String::new);
+    let second = port.clone();
+    let preview = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match preview_req.read().clone() {
+                Some(req) => Some((req.clone(), p.preview_leave(&req).await)),
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let create = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_leave(&draft.create, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let (summary_val, summary_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let summary_waiting = (*got).is_none();
+    let form = LeaveForm {
+        leave_type_id: type_pick.read().clone(),
+        start_date: first_day.read().clone(),
+        end_date: last_day.read().clone(),
+        start_segment: first_part.read().clone(),
+        end_segment: last_part.read().clone(),
+        handover_note: note_text.read().clone(),
+    };
+    let want_req = form.request();
+    let got_preview = preview.read();
+    let preview_value = (*got_preview).clone().flatten();
+    let preview_match = match preview_value.as_ref() {
+        Some((snap, result)) if *snap == want_req => Some(result.clone()),
+        _ => None,
+    };
+    let preview_ready = match &preview_match {
+        Some(Ok(preview_val)) if summary_val.is_some() => Some(preview_val.clone()),
+        _ => None,
+    };
+    let preview_error = match &preview_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let preview_waiting = preview_req.read().is_some() && (*got_preview).is_none();
+    let held_now = held.read().clone();
+    let got_create = create.read();
+    let create_paired = (*got_create).clone().flatten();
+    let create_result = match (&create_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let created = match &create_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let create_error = match &create_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let creating = held_now.is_some() && create_result.is_none();
+    let busy = preview_waiting || creating;
+    let form_ok = summary_val
+        .as_ref()
+        .map(|summary| form.ok(summary))
+        .unwrap_or(false);
+    let form_hint = match &summary_val {
+        Some(summary)
+            if !form.leave_type_id.trim().is_empty()
+                || !form.start_date.trim().is_empty()
+                || !form.end_date.trim().is_empty() =>
+        {
+            form.error(summary)
+        }
+        _ => None,
+    };
+    let action_text = action_error.read().clone();
+    let retry_summary = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = preview;
+        r.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut r = create;
+        r.restart();
+    });
+    let review_now = {
+        let form_now = form.clone();
+        let summary_now = summary_val.clone();
+        let preview_res = preview;
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            action_error.set(String::new());
+            let ready = summary_now
+                .as_ref()
+                .map(|summary| form_now.ok(summary))
+                .unwrap_or(false);
+            if !ready {
+                return;
+            }
+            preview_req.set(Some(form_now.request()));
+            held.set(None);
+            let mut c = create_res;
+            c.restart();
+            let mut r = preview_res;
+            r.restart();
+        })
+    };
+    let edit_details = {
+        let preview_res = preview;
+        Callback::new(move |_: ()| {
+            preview_req.set(None);
+            let mut r = preview_res;
+            r.restart();
+        })
+    };
+    let submit_now = {
+        let form_now = form.clone();
+        let preview_now = preview_ready.clone();
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*create_res.read()).is_none() {
+                return;
+            }
+            action_error.set(String::new());
+            let Some(preview_val) = preview_now.clone() else {
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_leave(&held_now, &form_now, &preview_val, true) {
+                Some(draft) => {
+                    held.set(Some(draft));
+                    let mut r = create_res;
+                    r.restart();
+                }
+                None => {
+                    action_error.set(
+                        "This request cannot be sent yet. Review the calculation and try again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let save_now = {
+        let form_now = form.clone();
+        let preview_now = preview_ready.clone();
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*create_res.read()).is_none() {
+                return;
+            }
+            action_error.set(String::new());
+            let Some(preview_val) = preview_now.clone() else {
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_leave(&held_now, &form_now, &preview_val, false) {
+                Some(draft) => {
+                    held.set(Some(draft));
+                    let mut r = create_res;
+                    r.restart();
+                }
+                None => {
+                    action_error.set(
+                        "This request cannot be sent yet. Review the calculation and try again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
+    let new_request = {
+        let list_res = list;
+        let preview_res = preview;
+        let create_res = create;
+        Callback::new(move |_: ()| {
+            type_pick.set(String::new());
+            first_day.set(String::new());
+            last_day.set(String::new());
+            first_part.set("full".to_owned());
+            last_part.set("full".to_owned());
+            note_text.set(String::new());
+            preview_req.set(None);
+            held.set(None);
+            action_error.set(String::new());
+            let mut p = preview_res;
+            p.restart();
+            let mut c = create_res;
+            c.restart();
+            let mut l = list_res;
+            l.restart();
+        })
+    };
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Leave", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Your leave",
+                h2 { class: "ppl-h2", "Your leave" }
+                if summary_waiting {
+                    p { class: "ppl-muted", "Loading…" }
+                }
+                if let Some(error) = &summary_error {
+                    {fail_block(error, retry_summary)}
+                }
+                if let Some(summary) = &summary_val {
+                    if summary.setup_required {
+                        div { class: "ppl-notice", role: "note",
+                            p { class: "ppl-notice-title", "Leave setup required" }
+                            p { class: "ppl-muted", "{summary.setup_message.clone().unwrap_or_else(|| \"Leave setup is required before you can request leave.\".to_owned())}" }
+                        }
+                    }
+                    if summary.policy_id.is_some() && !summary.policy_name.is_empty() {
+                        p { class: "ppl-muted", "{summary.policy_name} · version {summary.policy_version}" }
+                    }
+                    if !summary.balances.is_empty() {
+                        p { class: "ppl-label ppl-section-label", "Leave balances" }
+                        div { class: "ppl-rows",
+                            for balance in summary.balances.clone() {
+                                div { class: "ppl-row ppl-row-static", key: "{balance.id}",
+                                    span {
+                                        span { class: "ppl-row-title", "{balance.name}" }
+                                        span { class: "ppl-row-sub", "{balance.code}" }
+                                    }
+                                    span { class: "ppl-row-amount",
+                                        if balance.tracked {
+                                            "{units_text(balance.available)} available"
+                                        } else {
+                                            "Untracked entitlement"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    {leave_group("Upcoming leave", &summary.upcoming)}
+                    {leave_group("Pending leave", &summary.pending)}
+                    {leave_group("Leave history", &summary.history)}
+                    if !summary.holidays.is_empty() {
+                        p { class: "ppl-label ppl-section-label", "Upcoming holidays" }
+                        div { class: "ppl-rows",
+                            for holiday in summary.holidays.clone() {
+                                div { class: "ppl-row ppl-row-static", key: "{holiday.date}",
+                                    span { span { class: "ppl-row-title", "{holiday.name}" } }
+                                    span { class: "ppl-row-amount", "{holiday.date}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "ppl-card", aria_label: "Request leave",
+                h2 { class: "ppl-h2", "Request leave" }
+                if let Some(done) = &created {
+                    div { class: "ppl-notice", role: "status",
+                        p { class: "ppl-notice-title", "Leave request saved" }
+                        p { class: "ppl-muted", "Request {done.id} is {done.state}." }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            onclick: move |_| new_request.call(()),
+                            "Start a new request"
+                        }
+                    }
+                } else {
+                    if let Some(summary) = &summary_val {
+                        if !summary.setup_required && summary.balances.is_empty() {
+                            p { class: "ppl-muted", "No leave types are available yet. Ask HR to assign a leave policy to your engagement." }
+                        }
+                        if !summary.setup_required && !summary.balances.is_empty() {
+                            div { class: "ppl-filters",
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-type", "Leave type" }
+                                    select {
+                                        id: "ppl-leave-type",
+                                        class: "ppl-input",
+                                        value: "{form.leave_type_id}",
+                                        disabled: busy,
+                                        onchange: move |event| type_pick.set(event.value()),
+                                        option { value: "", "Choose a leave type" }
+                                        for balance in summary.balances.clone() {
+                                            option { key: "{balance.id}", value: "{balance.id}", "{balance.name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-first", "First day" }
+                                    input {
+                                        id: "ppl-leave-first",
+                                        class: "ppl-input",
+                                        r#type: "date",
+                                        value: "{form.start_date}",
+                                        disabled: busy,
+                                        oninput: move |event| first_day.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-first-part", "Portion" }
+                                    select {
+                                        id: "ppl-leave-first-part",
+                                        class: "ppl-input",
+                                        value: "{form.start_segment}",
+                                        disabled: busy,
+                                        onchange: move |event| first_part.set(event.value()),
+                                        for seg in SEGMENTS {
+                                            option { key: "{seg}", value: "{seg}", "{segment_label(seg)}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-last", "Last day" }
+                                    input {
+                                        id: "ppl-leave-last",
+                                        class: "ppl-input",
+                                        r#type: "date",
+                                        value: "{form.end_date}",
+                                        disabled: busy,
+                                        oninput: move |event| last_day.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-filter",
+                                    label { class: "ppl-label", r#for: "ppl-leave-last-part", "Portion" }
+                                    select {
+                                        id: "ppl-leave-last-part",
+                                        class: "ppl-input",
+                                        value: "{form.end_segment}",
+                                        disabled: busy,
+                                        onchange: move |event| last_part.set(event.value()),
+                                        for seg in SEGMENTS {
+                                            option { key: "{seg}", value: "{seg}", "{segment_label(seg)}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-leave-note", "Handover note" }
+                                textarea {
+                                    id: "ppl-leave-note",
+                                    class: "ppl-input ppl-textarea",
+                                    placeholder: "Share anything your team needs to keep work moving.",
+                                    value: "{form.handover_note}",
+                                    disabled: busy,
+                                    maxlength: "2048",
+                                    oninput: move |event| note_text.set(event.value()),
+                                }
+                            }
+                            p { class: "ppl-muted", "Non-working days and assigned holidays are excluded from the total." }
+                            if let Some(hint) = &form_hint {
+                                p { class: "ppl-error", role: "alert", "{hint}" }
+                            }
+                            if !action_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{action_text}" }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy || !form_ok,
+                                    onclick: move |_| review_now.call(()),
+                                    if preview_waiting {
+                                        "Calculating…"
+                                    } else {
+                                        "Review request"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if preview_waiting {
+                        p { class: "ppl-muted", "Calculating working days…" }
+                    }
+                    if let Some(error) = &preview_error {
+                        {fail_block(error, retry_preview)}
+                    }
+                    if let Some(pv) = &preview_ready {
+                        div {
+                            div { class: "ppl-detail-head",
+                                h2 { class: "ppl-h2", "Check the calculation" }
+                                span { class: "ppl-row-amount", "{units_text(pv.units)} working days" }
+                            }
+                            p { class: "ppl-muted", "{pv.leave_type_name} · {pv.policy_name} version {pv.policy_version}" }
+                            if pv.tracked {
+                                div { class: "ppl-rows",
+                                    for account in pv.accounts.clone() {
+                                        div { class: "ppl-row ppl-row-static", key: "{account.year}",
+                                            span {
+                                                span { class: "ppl-row-title", "{account.year}" }
+                                                span { class: "ppl-row-sub", "{units_text(account.available)} available → {units_text(account.available - account.units)} remaining" }
+                                            }
+                                            span { class: "ppl-row-amount", "{units_text(account.units)} requested" }
+                                        }
+                                    }
+                                }
+                            }
+                            details { class: "ppl-days",
+                                summary { "Working dates and portions · {pv.days.len()}" }
+                                ul {
+                                    for day in pv.days.clone() {
+                                        li { key: "{day.date}-{day.segment}", "{day.date} · {segment_label(&day.segment)} · {day.source}" }
+                                    }
+                                }
+                            }
+                            if !pv.approvers.is_empty() {
+                                p { class: "ppl-label ppl-section-label", "Review route" }
+                                div { class: "ppl-rows",
+                                    for approver in pv.approvers.clone() {
+                                        div { class: "ppl-row ppl-row-static", key: "{approver.stage}-{approver.name}",
+                                            span { span { class: "ppl-row-title", "{approver.name}" } }
+                                            span { class: "ppl-row-amount", "{approver.stage}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if pv.evidence_required {
+                                div { class: "ppl-notice", role: "note",
+                                    p { class: "ppl-notice-title", "Evidence required" }
+                                    p { class: "ppl-muted",
+                                        if pv.evidence_note.is_empty() {
+                                            if pv.evidence_due_stage == "before_submit" {
+                                                "Save a draft and attach supporting evidence before submitting."
+                                            } else {
+                                                "You may submit now. Final approval waits for the required clean evidence."
+                                            }
+                                        } else {
+                                            "{pv.evidence_note}"
+                                        }
+                                    }
+                                }
+                            }
+                            if !pv.blockers.is_empty() {
+                                div { role: "alert",
+                                    p { class: "ppl-notice-title", "This request needs attention" }
+                                    for blocker in pv.blockers.clone() {
+                                        p { class: "ppl-error", key: "{blocker}", "{blocker}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    disabled: busy,
+                                    onclick: move |_| edit_details.call(()),
+                                    "Edit details"
+                                }
+                                if pv.can_submit {
+                                    if evidence_before_submit(pv) {
+                                        p { class: "ppl-muted", "Save a draft, then attach evidence before submitting." }
+                                    } else {
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: busy,
+                                            onclick: move |_| submit_now.call(()),
+                                            if creating {
+                                                "Submitting…"
+                                            } else {
+                                                "Submit leave request"
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        disabled: busy,
+                                        onclick: move |_| save_now.call(()),
+                                        if creating {
+                                            "Sending…"
+                                        } else {
+                                            "Save draft"
+                                        }
+                                    }
+                                } else {
+                                    p { class: "ppl-muted", "Resolve the blockers above, then review the request again." }
+                                }
+                            }
+                        }
+                    }
+                    if creating {
+                        p { class: "ppl-muted", "Sending your request…" }
+                    }
+                    if let Some(error) = &create_error {
+                        {fail_block(error, retry_create)}
+                        if held_now.is_some() {
+                            p { class: "ppl-muted", "Retrying sends this same request with the same reference, so it cannot create a duplicate." }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn leave_group(label: &str, items: &[LeaveItem]) -> Element {
+    rsx! {
+        if !items.is_empty() {
+            p { class: "ppl-label ppl-section-label", "{label}" }
+            div { class: "ppl-rows",
+                for item in items {
+                    div { class: "ppl-row ppl-row-static", key: "{item.id}",
+                        span {
+                            span { class: "ppl-row-title", "{leave_item_row(item).title}" }
+                            span { class: "ppl-row-sub", "{leave_item_row(item).sub}" }
+                        }
+                        span { class: "ppl-row-amount", "{leave_item_row(item).amount}" }
+                    }
                 }
             }
         }

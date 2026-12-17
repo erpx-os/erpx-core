@@ -208,6 +208,49 @@ pub fn draft_ok(action: DispatchAction, technician: &str, at_text: &str, reason:
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub labor_minutes: i64,
+    pub evidence: String,
+    pub customer_confirmation: String,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn labor_minutes_of(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let value: i64 = trimmed.parse().ok()?;
+    if (0..=9_007_199_254_740_991).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+pub fn completion_draft_ok(labor: &str, evidence: &str, confirmation: &str, reason: &str) -> bool {
+    labor_minutes_of(labor).is_some()
+        && (3..=4000).contains(&evidence.trim().chars().count())
+        && (3..=4000).contains(&confirmation.trim().chars().count())
+        && (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn completion_open(job: &Job) -> bool {
+    job.status == "in_visit"
+}
+
+fn intent_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(nonce)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExceptionDraft {
     pub id: String,
     pub action: ExceptionAction,
@@ -519,6 +562,7 @@ fn dispatch_view(
     saving: bool,
     saved: Option<&Job>,
     error: Option<&ServiceError>,
+    key_error: Option<&str>,
     h: DispatchHandlers,
 ) -> Element {
     let actions = actions_for(job);
@@ -540,6 +584,9 @@ fn dispatch_view(
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
                     }
                 }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
             }
             match roster {
                 View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
@@ -626,6 +673,150 @@ fn dispatch_view(
                                     disabled: saving || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
                                     if saving { "Saving…" } else { "{action.label()}" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+pub struct CompletionHandlers {
+    pub labor: Callback<String>,
+    pub evidence: Callback<String>,
+    pub confirmation: Callback<String>,
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn completion_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    labor: &str,
+    evidence: &str,
+    confirmation: &str,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: CompletionHandlers,
+) -> Element {
+    let ready_ok = completion_draft_ok(labor, evidence, confirmation, reason);
+    rsx! {
+        section { class: "svc-card", aria_label: "Complete visit",
+            h2 { class: "svc-h2", "Complete visit" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be completed here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This visit has been completed. Refresh to reload parts, history and billing." } }
+                    } else if !completion_open(job) {
+                        rsx! { p { class: "svc-muted", "Completion is available while this visit is in progress." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-labor", "Labor minutes" }
+                                    input {
+                                        id: "svc-labor",
+                                        class: "svc-input",
+                                        r#type: "number",
+                                        min: "0",
+                                        step: "1",
+                                        inputmode: "numeric",
+                                        placeholder: "0",
+                                        value: "{labor}",
+                                        disabled: saving,
+                                        oninput: move |event| h.labor.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-evidence", "Evidence" }
+                                    input {
+                                        id: "svc-evidence",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "What evidence was captured?",
+                                        value: "{evidence}",
+                                        disabled: saving,
+                                        oninput: move |event| h.evidence.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-confirmation", "Customer confirmation" }
+                                    input {
+                                        id: "svc-confirmation",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Who confirmed, and how?",
+                                        value: "{confirmation}",
+                                        disabled: saving,
+                                        oninput: move |event| h.confirmation.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-complete-reason", "Reason" }
+                                    input {
+                                        id: "svc-complete-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is this visit being completed?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Complete visit" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -991,7 +1182,35 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut reason = use_signal(String::new);
     let mut action_pick = use_signal(|| DispatchAction::Schedule);
     let mut draft = use_signal(|| None::<VisitDraft>);
-    let mut attempts = use_signal(|| 0_u64);
+    let mut visit_key_error = use_signal(|| None::<String>);
+    let mut labor_text = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let mut confirmation_text = use_signal(String::new);
+    let mut complete_reason = use_signal(String::new);
+    let mut complete_draft = use_signal(|| None::<CompleteDraft>);
+    let mut complete_key_error = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let complete = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = complete_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .complete_visit(
+                        &want.id,
+                        want.expected_version,
+                        want.labor_minutes,
+                        &want.evidence,
+                        &want.customer_confirmation,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let fourth = port.clone();
     let visit = use_resource(move || {
         let p = fourth.clone();
@@ -1029,6 +1248,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let got_record = record.read();
     let got_roster = roster.read();
     let got_visit = visit.read();
+    let got_complete = complete.read();
     let detail_job = match view((*got_record).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.job.clone()),
         _ => None,
@@ -1041,8 +1261,28 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_job.clone().or_else(|| detail_job.clone());
+    let saved_complete = match view((*got_complete).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let complete_error = match view((*got_complete).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_complete
+        .clone()
+        .or_else(|| saved_job.clone())
+        .or_else(|| detail_job.clone());
     let saving = draft.read().is_some() && (*got_visit).is_none();
+    let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
+    let show_completion =
+        shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
+    let visit_key_error_now = visit_key_error.read().clone();
+    let complete_key_error_now = complete_key_error.read().clone();
+    let labor_now = labor_text.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let confirmation_now = confirmation_text.read().clone();
+    let complete_reason_now = complete_reason.read().clone();
     let (open_n, scheduled_n, dispatched_n, other_n) = {
         let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
         if let View::Ready(page) = view((*got).as_ref()) {
@@ -1108,9 +1348,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         let mut l = list;
         l.restart();
         draft.set(None);
+        visit_key_error.set(None);
         tech.set(String::new());
         at_text.set(String::new());
         reason.set(String::new());
+        labor_text.set(String::new());
+        evidence_text.set(String::new());
+        confirmation_text.set(String::new());
+        complete_reason.set(String::new());
+        complete_draft.set(None);
+        complete_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -1129,8 +1376,13 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
                     return;
                 }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
+                let Some(key) = intent_key() else {
+                    visit_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                visit_key_error.set(None);
                 draft.set(Some(VisitDraft {
                     id: job.id.clone(),
                     action: action_now,
@@ -1146,14 +1398,68 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                         None
                     },
                     reason: text.trim().to_owned(),
-                    key: format!("svc:{}:{}:{}", job.id, job.version, next),
+                    key,
                 }));
             })
         },
         refresh,
         retry: retry_visit,
         retry_roster,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: Callback::new(move |_: ()| {
+            draft.set(None);
+            visit_key_error.set(None);
+        }),
+    };
+    let retry_complete = Callback::new(move |_: ()| {
+        let mut r = complete;
+        r.restart();
+    });
+    let completion_handlers = CompletionHandlers {
+        labor: Callback::new(move |value: String| labor_text.set(value)),
+        evidence: Callback::new(move |value: String| evidence_text.set(value)),
+        confirmation: Callback::new(move |value: String| confirmation_text.set(value)),
+        reason: Callback::new(move |value: String| complete_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                let labor = labor_text.read().clone();
+                let evidence = evidence_text.read().clone();
+                let confirmation = confirmation_text.read().clone();
+                let text = complete_reason.read().clone();
+                if !completion_draft_ok(&labor, &evidence, &confirmation, &text) {
+                    return;
+                }
+                let Some(minutes) = labor_minutes_of(&labor) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    complete_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                complete_key_error.set(None);
+                complete_draft.set(Some(CompleteDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    labor_minutes: minutes,
+                    evidence: evidence.trim().to_owned(),
+                    customer_confirmation: confirmation.trim().to_owned(),
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_complete,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            complete_draft.set(None);
+            complete_key_error.set(None);
+        }),
     };
     let clear_filters = Callback::new(move |_: ()| {
         queue_pick.set("all".to_owned());
@@ -1230,9 +1536,16 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                             onclick: move |_| {
                                 picked.set(Some(row.id.clone()));
                                 draft.set(None);
+                                visit_key_error.set(None);
                                 tech.set(String::new());
                                 at_text.set(String::new());
                                 reason.set(String::new());
+                                labor_text.set(String::new());
+                                evidence_text.set(String::new());
+                                confirmation_text.set(String::new());
+                                complete_reason.set(String::new());
+                                complete_draft.set(None);
+                                complete_key_error.set(None);
                             },
                             span {
                                 span { class: "svc-row-title", "{row.title}" }
@@ -1253,7 +1566,12 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                             div {
                                 {job_detail(detail)}
                                 if let Some(shown) = &shown_job {
-                                    {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), handlers)}
+                                    {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
+                                }
+                                if show_completion {
+                                    if let Some(shown) = &shown_job {
+                                        {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                    }
                                 }
                             }
                         },
@@ -1284,7 +1602,35 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut reason = use_signal(String::new);
     let mut action_pick = use_signal(|| DispatchAction::Schedule);
     let mut draft = use_signal(|| None::<VisitDraft>);
-    let mut attempts = use_signal(|| 0_u64);
+    let mut visit_key_error = use_signal(|| None::<String>);
+    let mut labor_text = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let mut confirmation_text = use_signal(String::new);
+    let mut complete_reason = use_signal(String::new);
+    let mut complete_draft = use_signal(|| None::<CompleteDraft>);
+    let mut complete_key_error = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let complete = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = complete_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .complete_visit(
+                        &want.id,
+                        want.expected_version,
+                        want.labor_minutes,
+                        &want.evidence,
+                        &want.customer_confirmation,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let third = port.clone();
     let visit = use_resource(move || {
         let p = third.clone();
@@ -1310,6 +1656,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let got = record.read();
     let got_roster = roster.read();
     let got_visit = visit.read();
+    let got_complete = complete.read();
     let detail_job = match view((*got).as_ref()) {
         View::Ready(Some(detail)) => Some(detail.job.clone()),
         _ => None,
@@ -1322,8 +1669,28 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_job.clone().or_else(|| detail_job.clone());
+    let saved_complete = match view((*got_complete).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let complete_error = match view((*got_complete).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let shown_job = saved_complete
+        .clone()
+        .or_else(|| saved_job.clone())
+        .or_else(|| detail_job.clone());
     let saving = draft.read().is_some() && (*got_visit).is_none();
+    let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
+    let show_completion =
+        shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
+    let visit_key_error_now = visit_key_error.read().clone();
+    let complete_key_error_now = complete_key_error.read().clone();
+    let labor_now = labor_text.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let confirmation_now = confirmation_text.read().clone();
+    let complete_reason_now = complete_reason.read().clone();
     let tech_now = {
         let held = tech.read().clone();
         if held.trim().is_empty() {
@@ -1371,9 +1738,16 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         let mut r = record;
         r.restart();
         draft.set(None);
+        visit_key_error.set(None);
         tech.set(String::new());
         at_text.set(String::new());
         reason.set(String::new());
+        labor_text.set(String::new());
+        evidence_text.set(String::new());
+        confirmation_text.set(String::new());
+        complete_reason.set(String::new());
+        complete_draft.set(None);
+        complete_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -1392,8 +1766,13 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 if !draft_ok(action_now, &tech_for_submit, &at_for_submit, &text) {
                     return;
                 }
-                let next = attempts.read().saturating_add(1);
-                attempts.set(next);
+                let Some(key) = intent_key() else {
+                    visit_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                visit_key_error.set(None);
                 draft.set(Some(VisitDraft {
                     id: job.id.clone(),
                     action: action_now,
@@ -1409,14 +1788,68 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                         None
                     },
                     reason: text.trim().to_owned(),
-                    key: format!("svc:{}:{}:{}", job.id, job.version, next),
+                    key,
                 }));
             })
         },
         refresh,
         retry: retry_visit,
         retry_roster,
-        dismiss: Callback::new(move |_: ()| draft.set(None)),
+        dismiss: Callback::new(move |_: ()| {
+            draft.set(None);
+            visit_key_error.set(None);
+        }),
+    };
+    let retry_complete = Callback::new(move |_: ()| {
+        let mut r = complete;
+        r.restart();
+    });
+    let completion_handlers = CompletionHandlers {
+        labor: Callback::new(move |value: String| labor_text.set(value)),
+        evidence: Callback::new(move |value: String| evidence_text.set(value)),
+        confirmation: Callback::new(move |value: String| confirmation_text.set(value)),
+        reason: Callback::new(move |value: String| complete_reason.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            Callback::new(move |_: ()| {
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                let labor = labor_text.read().clone();
+                let evidence = evidence_text.read().clone();
+                let confirmation = confirmation_text.read().clone();
+                let text = complete_reason.read().clone();
+                if !completion_draft_ok(&labor, &evidence, &confirmation, &text) {
+                    return;
+                }
+                let Some(minutes) = labor_minutes_of(&labor) else {
+                    return;
+                };
+                let Some(key) = intent_key() else {
+                    complete_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                complete_key_error.set(None);
+                complete_draft.set(Some(CompleteDraft {
+                    id: job.id.clone(),
+                    expected_version: job.version,
+                    labor_minutes: minutes,
+                    evidence: evidence.trim().to_owned(),
+                    customer_confirmation: confirmation.trim().to_owned(),
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_complete,
+        retry_roster,
+        dismiss: Callback::new(move |_: ()| {
+            complete_draft.set(None);
+            complete_key_error.set(None);
+        }),
     };
     rsx! {
         div { class: "svc-root",
@@ -1430,7 +1863,12 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                         div {
                             {job_detail(detail)}
                             if let Some(shown) = &shown_job {
-                                {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), handlers)}
+                                {dispatch_view(shown, view((*got_roster).as_ref()), &tech_now, &at_now, &reason.read().clone(), action_now, saving, saved_job.as_ref(), visit_error.as_ref(), visit_key_error_now.as_deref(), handlers)}
+                            }
+                            if show_completion {
+                                if let Some(shown) = &shown_job {
+                                    {completion_view(shown, view((*got_roster).as_ref()), &labor_now, &evidence_now, &confirmation_now, &complete_reason_now, saving_complete, saved_complete.as_ref(), complete_error.as_ref(), complete_key_error_now.as_deref(), completion_handlers)}
+                                }
                             }
                         }
                     },
@@ -2132,6 +2570,73 @@ mod tests {
             "",
             "Seen now"
         ));
+    }
+
+    #[test]
+    fn completion_open_only_in_visit() {
+        assert!(completion_open(&job("j1", "in_visit")));
+        assert!(!completion_open(&job("j1", "dispatched")));
+        assert!(!completion_open(&job("j1", "completed")));
+        assert!(!completion_open(&job("j1", "open")));
+    }
+
+    #[test]
+    fn completion_draft_ok_mirrors_wire_rules() {
+        assert!(completion_draft_ok(
+            "90",
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested"
+        ));
+        assert!(completion_draft_ok(
+            "0",
+            "Evidence noted",
+            "Confirmed on site",
+            "No labor booked"
+        ));
+        assert!(!completion_draft_ok(
+            "",
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested"
+        ));
+        assert!(!completion_draft_ok(
+            "-1",
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested"
+        ));
+        assert!(!completion_draft_ok(
+            "1.5",
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested"
+        ));
+        assert!(!completion_draft_ok(
+            "90",
+            "no",
+            "Site manager confirmed by phone",
+            "Work finished and tested"
+        ));
+        assert!(!completion_draft_ok(
+            "90",
+            "Photo of repaired compressor",
+            "no",
+            "Work finished and tested"
+        ));
+        assert!(!completion_draft_ok(
+            "90",
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "no"
+        ));
+        assert_eq!(labor_minutes_of(" 45 "), Some(45));
+        assert_eq!(
+            labor_minutes_of("9007199254740991"),
+            Some(9_007_199_254_740_991)
+        );
+        assert_eq!(labor_minutes_of("9007199254740992"), None);
+        assert_eq!(labor_minutes_of("abc"), None);
     }
 
     #[test]

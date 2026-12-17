@@ -40,5 +40,17 @@
 .fin-check{width:18px;height:18px;cursor:pointer}
 .fin-balance-ok{color:#146c2e;font-size:14px;font-weight:600;margin:12px 0 4px}
 .fin-balance-bad{color:#b3261e;font-size:14px;font-weight:600;margin:12px 0 4px}
-.fin-root button:focus-visible,.fin-root input:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.fin-root button:focus-visible,.fin-root input:focus-visible,.fin-root select:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
 @media (max-width:640px){.fin-title{font-size:24px}.fin-lines{font-size:13px}}
+.fin-label{display:block;font-size:13px;color:#62748a;margin:12px 0 4px}
+.fin-input,.fin-select{display:block;width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;background:#fff;color:#17202b}
+.fin-input:disabled,.fin-select:disabled{opacity:.6}
+.fin-form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.fin-line{border-top:1px solid #e6ecf2;padding:12px 0}
+.fin-line-head{display:flex;justify-content:space-between;align-items:center}
+.fin-line-title{font-weight:650;font-size:14px}
+.fin-line-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px}
+.fin-remove{background:none;border:1px solid #e3b3b0;color:#b3261e;border-radius:8px;padding:6px 10px;cursor:pointer}
+.fin-remove:disabled{opacity:.5;cursor:wait}
+.fin-totals{font-variant-numeric:tabular-nums;font-weight:650;font-size:14px;margin:12px 0 4px}
+@media (max-width:640px){.fin-form-row,.fin-line-grid{grid-template-columns:1fr}}

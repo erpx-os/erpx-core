@@ -37,6 +37,7 @@ pub struct Line {
     pub id: String,
     pub name: String,
     pub quantity_milli: i64,
+    pub returned_milli: i64,
     pub price_minor: i64,
     pub discount_minor: i64,
     pub subtotal_minor: i64,
@@ -45,6 +46,7 @@ pub struct Line {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pay {
     pub state: String,
+    pub method: String,
     pub amount_minor: i64,
 }
 
@@ -53,6 +55,7 @@ pub struct Ticket {
     pub sale: Sale,
     pub lines: Vec<Line>,
     pub payments: Vec<Pay>,
+    pub shifts: Vec<Shift>,
     pub version: i64,
     pub can_sell: bool,
 }
@@ -98,6 +101,7 @@ pub trait PosPort: Send + Sync {
                     sale,
                     lines: Vec::new(),
                     payments: Vec::new(),
+                    shifts: Vec::new(),
                     version: 0,
                     can_sell: false,
                 })),
@@ -138,6 +142,43 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Cash payment is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn search_sales<'a>(&'a self, query: &'a str) -> Fut<'a, SalePage> {
+        let query = query.to_owned();
+        Box::pin(async move {
+            let page = self.list_sales(None).await?;
+            let needle = query.trim().to_lowercase();
+            if needle.is_empty() {
+                return Ok(page);
+            }
+            Ok(SalePage {
+                items: page
+                    .items
+                    .into_iter()
+                    .filter(|sale| {
+                        sale.number.to_lowercase().contains(&needle)
+                            || sale.id == query.trim()
+                    })
+                    .collect(),
+                next_cursor: None,
+            })
+        })
+    }
+    fn request_return<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        reason: &'a str,
+        lines: &'a [(String, i64, bool)],
+        payout_shift: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (sale, version, reason, lines, payout_shift, nonce);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Return requests are not available on this connection.".to_owned(),
             ))
         })
     }
@@ -355,6 +396,7 @@ fn line_of(row: &Value) -> Option<Line> {
             name
         },
         quantity_milli: minor_of(row, &["quantity_milli", "quantityMilli"]),
+        returned_milli: minor_of(row, &["returned_milli", "returnedMilli"]),
         price_minor: minor_of(row, &["price_minor", "priceMinor"]),
         discount_minor: minor_of(row, &["discount_minor", "discountMinor"]),
         subtotal_minor: minor_of(row, &["subtotal_minor", "subtotalMinor"]),
@@ -367,6 +409,7 @@ fn pay_of(row: &Value) -> Option<Pay> {
     }
     Some(Pay {
         state: text_of(row, &["state", "status"]),
+        method: text_of(row, &["method"]),
         amount_minor: minor_of(row, &["amount_minor", "amountMinor"]),
     })
 }
@@ -433,6 +476,23 @@ fn rows_of<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a Vec<Value>, 
         .ok_or_else(|| PosError::Unavailable(format!("missing {label} list")))
 }
 
+fn sales_page_of(body: &str) -> Result<SalePage, PosError> {
+    let data = data_of(body)?;
+    let page = data.get("salesPage");
+    let rows = match page {
+        Some(page) => rows_of(page.get("items"), "sales")?,
+        None => rows_of(data.get("sales"), "sales")?,
+    };
+    let items = sales_of(rows)?;
+    Ok(SalePage {
+        items,
+        next_cursor: page
+            .and_then(|page| page.get("nextCursor"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 fn sales_of(rows: &[Value]) -> Result<Vec<Sale>, PosError> {
     rows.iter()
         .map(|row| {
@@ -459,20 +519,24 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 _ => "?tab=history".to_owned(),
             };
             let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            let page = data.get("salesPage");
-            let rows = match page {
-                Some(page) => rows_of(page.get("items"), "sales")?,
-                None => rows_of(data.get("sales"), "sales")?,
-            };
-            let items = sales_of(rows)?;
-            Ok(SalePage {
-                items,
-                next_cursor: page
-                    .and_then(|page| page.get("nextCursor"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
+            sales_page_of(&reply.body)
+        })
+    }
+
+    fn search_sales<'a>(&'a self, query: &'a str) -> Fut<'a, SalePage> {
+        Box::pin(async move {
+            let query = query.trim();
+            if query.is_empty() {
+                return Err(PosError::Invalid(
+                    "Enter a receipt number to look up.".into(),
+                ));
+            }
+            if query.chars().count() > 100 {
+                return Err(PosError::Invalid("Review the receipt number.".into()));
+            }
+            let suffix = format!("?tab=history&q={}", escape(query));
+            let reply = self.get(&suffix)?;
+            sales_page_of(&reply.body)
         })
     }
 
@@ -553,6 +617,13 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                         .ok_or_else(|| PosError::Unavailable("malformed payment".to_owned()))?,
                 );
             }
+            let mut shifts = Vec::new();
+            for row in rows_of(data.get("shifts"), "shifts")? {
+                shifts.push(
+                    shift_of(row)
+                        .ok_or_else(|| PosError::Unavailable("malformed shift".to_owned()))?,
+                );
+            }
             let can_sell = data
                 .get("permissions")
                 .and_then(|stored| stored.get("pos.sell"))
@@ -562,6 +633,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 sale,
                 lines,
                 payments,
+                shifts,
                 version,
                 can_sell,
             }))
@@ -655,6 +727,69 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let amount_text = amount_minor.to_string();
             let key = cmd_key(&["pay", sale, &version_text, &amount_text]);
             self.post_cmd("payment.create", &body, &key)?;
+            Ok(())
+        })
+    }
+
+    fn request_return<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        reason: &'a str,
+        lines: &'a [(String, i64, bool)],
+        payout_shift: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=1000).contains(&reason.chars().count()) {
+                return Err(PosError::Invalid(
+                    "Enter a reason between 3 and 1000 characters.".into(),
+                ));
+            }
+            if lines.is_empty() || lines.len() > 100 {
+                return Err(PosError::Invalid("Select an item to return.".into()));
+            }
+            if nonce.is_empty() || nonce.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                return Err(PosError::Invalid("Review the return reference.".into()));
+            }
+            let mut seen: Vec<&str> = Vec::new();
+            let mut wire = Vec::new();
+            for (line, quantity, restock) in lines {
+                if line.is_empty() || seen.contains(&line.as_str()) {
+                    return Err(PosError::Invalid("Review the items to return.".into()));
+                }
+                if !(1..=999_999_999).contains(quantity) {
+                    return Err(PosError::Invalid("Review the return quantities.".into()));
+                }
+                seen.push(line);
+                wire.push(serde_json::json!({
+                    "lineId": line,
+                    "quantityMilli": quantity,
+                    "restock": restock
+                }));
+            }
+            let mut body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "reason": reason,
+                "lines": wire
+            });
+            if let Some(shift) = payout_shift {
+                if shift.is_empty() {
+                    return Err(PosError::Invalid(
+                        "Choose a cash session for the payout.".into(),
+                    ));
+                }
+                body["payoutShiftId"] = Value::String(shift.to_owned());
+            }
+            self.post_cmd("refund.request", &body, nonce)?;
             Ok(())
         })
     }

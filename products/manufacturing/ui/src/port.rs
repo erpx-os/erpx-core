@@ -105,6 +105,31 @@ pub struct ScenarioCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recommendation {
+    pub id: String,
+    pub scenario_id: String,
+    pub scenario_version: i64,
+    pub recommended_quantity_milli: i64,
+    pub required_minutes: i64,
+    pub feasible_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecommendationPage {
+    pub items: Vec<Recommendation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecommendationCommand {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub order_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManufacturingError {
     Unauthorized,
     NotFound,
@@ -180,6 +205,37 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
                 "planning scenario cancellation is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn list_recommendations<'a>(&'a self) -> Fut<'a, RecommendationPage> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "recommendation read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn get_recommendation<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Recommendation>> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "recommendation read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn review_recommendation<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, RecommendationCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "recommendation review is unavailable here".to_owned(),
             ))
         })
     }
@@ -424,6 +480,22 @@ fn scenario_of(row: &Value) -> Option<Scenario> {
     })
 }
 
+fn recommendation_of(row: &Value) -> Option<Recommendation> {
+    Some(Recommendation {
+        id: row.get("id")?.as_str()?.to_owned(),
+        scenario_id: text_req(row, &["scenario_id", "scenarioId"])?,
+        scenario_version: num_req(row, &["scenario_version", "scenarioVersion"])?,
+        recommended_quantity_milli: num_req(
+            row,
+            &["recommended_quantity_milli", "recommendedQuantityMilli"],
+        )?,
+        required_minutes: num_req(row, &["required_minutes", "requiredMinutes"])?,
+        feasible_date: text_req(row, &["feasible_date", "feasibleDate"])?,
+        state: text_req(row, &["status", "state"])?,
+        version: num_req(row, &["version"])?,
+    })
+}
+
 fn rows_of<'a>(
     value: Option<&'a Value>,
     label: &str,
@@ -449,6 +521,53 @@ fn scenarios_of(rows: &[Value]) -> Result<Vec<Scenario>, ManufacturingError> {
                 .ok_or_else(|| ManufacturingError::Unavailable("malformed scenario row".to_owned()))
         })
         .collect()
+}
+
+fn recommendations_of(rows: &[Value]) -> Result<Vec<Recommendation>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            recommendation_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed recommendation row".to_owned())
+            })
+        })
+        .collect()
+}
+
+fn rec_command_of(body: &str) -> Result<RecommendationCommand, ManufacturingError> {
+    let data = data_of(body)?;
+    let malformed =
+        || ManufacturingError::Unavailable("malformed recommendation command result".to_owned());
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?
+        .to_owned();
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?
+        .to_owned();
+    let version = data.get("version").and_then(Value::as_i64).ok_or_else(malformed)?;
+    let order_raw = data
+        .get("orderId")
+        .or_else(|| data.get("order_id"))
+        .ok_or_else(malformed)?;
+    let order_id = match order_raw {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(malformed()),
+    };
+    if (status == "approved") != order_id.is_some() {
+        return Err(malformed());
+    }
+    Ok(RecommendationCommand {
+        id,
+        status,
+        version,
+        order_id,
+    })
 }
 
 fn command_of(body: &str) -> Result<SpecCommand, ManufacturingError> {
@@ -746,6 +865,63 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             let suffix = format!("/planning/scenarios/{}", escape(id));
             let reply = self.post(&suffix, key, &body)?;
             scenario_command_of(&reply.body)
+        })
+    }
+
+    fn list_recommendations<'a>(&'a self) -> Fut<'a, RecommendationPage> {
+        Box::pin(async move {
+            let reply = self.get("/planning/workspace")?;
+            let data = data_of(&reply.body)?;
+            let items = recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
+            Ok(RecommendationPage { items })
+        })
+    }
+
+    fn get_recommendation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Recommendation>> {
+        Box::pin(async move {
+            self.check_record(id, "recommendation id is required")?;
+            match self.list_recommendations().await {
+                Ok(page) => Ok(page.items.into_iter().find(|rec| rec.id == id)),
+                Err(ManufacturingError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn review_recommendation<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RecommendationCommand> {
+        Box::pin(async move {
+            self.check_record(id, "recommendation id is required")?;
+            check_key(key)?;
+            if !matches!(action, "approve" | "reject") {
+                return Err(ManufacturingError::Invalid(
+                    "choose approve or reject".to_owned(),
+                ));
+            }
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the recommendation before reviewing".to_owned(),
+                ));
+            }
+            if !reason_ok(reason) {
+                return Err(ManufacturingError::Invalid(
+                    "give a review reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": action,
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+            });
+            let suffix = format!("/planning/recommendations/{}", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            rec_command_of(&reply.body)
         })
     }
 }

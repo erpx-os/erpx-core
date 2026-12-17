@@ -23,6 +23,7 @@ pub struct Milestone {
     pub title: String,
     pub description: String,
     pub state: String,
+    pub version: i64,
     pub due_at: i64,
     pub owner: String,
     pub overdue: bool,
@@ -72,6 +73,23 @@ pub struct SaveReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionMilestone {
+    pub project_id: String,
+    pub milestone_id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsError {
     Unauthorized,
     NotFound,
@@ -112,6 +130,16 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "project save is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn transition_milestone<'a>(
+        &'a self,
+        _input: &'a TransitionMilestone,
+    ) -> Fut<'a, TransitionReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "milestone transition is unavailable".to_owned(),
             ))
         })
     }
@@ -253,7 +281,9 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
         401 | 403 => ProjectsError::Unauthorized,
-        404 if error_code(body).as_deref() == Some("PROJECT_NOT_FOUND") => ProjectsError::NotFound,
+        404 if matches!(error_code(body).as_deref(), Some("PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND")) => {
+            ProjectsError::NotFound
+        }
         404 => ProjectsError::Unavailable(message),
         409 => ProjectsError::Conflict(message),
         400 | 422 => ProjectsError::Invalid(message),
@@ -389,6 +419,10 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
     if due_at < 0 {
         return Err(malformed("milestone"));
     }
+    let version = req_num(row, "version", "milestone")?;
+    if version < 1 {
+        return Err(malformed("milestone"));
+    }
     req_nonempty(row, "owner_user_id", "milestone")?;
     Ok(Milestone {
         id: req_nonempty(row, "id", "milestone")?,
@@ -396,6 +430,7 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
         title: req_nonempty(row, "title", "milestone")?,
         description: req_text(row, "description", "milestone")?,
         state,
+        version,
         due_at,
         owner: owner_name_of(row)?,
         overdue: req_bool(row, "is_overdue", "milestone")?,
@@ -503,6 +538,78 @@ fn receipt_of(data: &Value) -> Result<SaveReceipt, ProjectsError> {
     Ok(SaveReceipt { id, version })
 }
 
+pub fn transition_next_state(action: &str) -> Option<&'static str> {
+    match action {
+        "start" | "reopen" => Some("in_progress"),
+        "complete" => Some("completed"),
+        "cancel" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn validate_transition(input: &TransitionMilestone) -> Result<(), ProjectsError> {
+    if input.project_id.is_empty()
+        || input.milestone_id.is_empty()
+        || input.project_id.chars().any(char::is_control)
+        || input.milestone_id.chars().any(char::is_control)
+        || input.project_id.contains('/')
+        || input.milestone_id.contains('/')
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    if transition_next_state(&input.action).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Choose a supported milestone transition.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    let key_len = input.key.chars().count();
+    if !(8..=180).contains(&key_len)
+        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+    {
+        return Err(ProjectsError::Invalid(
+            "Reload the milestone and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn transition_body(input: &TransitionMilestone) -> String {
+    serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn transition_receipt_of(
+    data: &Value,
+    input: &TransitionMilestone,
+) -> Result<TransitionReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "milestone transition")?;
+    let version = req_num(data, "version", "milestone transition")?;
+    let state = req_text(data, "state", "milestone transition")?;
+    let want_version = input.expected_version.checked_add(1).unwrap_or(-1);
+    let want_state = transition_next_state(&input.action).unwrap_or_default();
+    if id != input.milestone_id || version != want_version || state != want_state {
+        return Err(malformed("milestone transition"));
+    }
+    Ok(TransitionReceipt { id, version, state })
+}
+
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
@@ -595,6 +702,23 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 }
             }
             Ok(receipt)
+        })
+    }
+
+    fn transition_milestone<'a>(
+        &'a self,
+        input: &'a TransitionMilestone,
+    ) -> Fut<'a, TransitionReceipt> {
+        Box::pin(async move {
+            validate_transition(input)?;
+            let suffix = format!(
+                "/{}/milestones/{}/transition",
+                escape(&input.project_id),
+                escape(&input.milestone_id)
+            );
+            let reply = self.post(&suffix, &transition_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            transition_receipt_of(&data, input)
         })
     }
 
@@ -897,6 +1021,126 @@ mod tests {
         assert_eq!(
             err,
             ProjectsError::Invalid("Enter a title of 2 to 200 characters.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_transition() -> TransitionMilestone {
+        TransitionMilestone {
+            project_id: "project-1".to_owned(),
+            milestone_id: "milestone-1".to_owned(),
+            action: "start".to_owned(),
+            expected_version: 2,
+            reason: "  Kick off foundation  ".to_owned(),
+            key: "mile-trans-0123456789abcdef0123456789abcdef-v2".to_owned(),
+        }
+    }
+
+    #[test]
+    fn transition_posts_and_reads_receipt() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"},"context":{}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).transition_milestone(&sample_transition()))
+            .expect("transition receipt");
+        assert_eq!(
+            receipt,
+            TransitionReceipt {
+                id: "milestone-1".to_owned(),
+                version: 3,
+                state: "in_progress".to_owned(),
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        let line = &seen[0];
+        assert!(
+            line.starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/milestones/milestone-1/transition | "
+            ),
+            "{line}"
+        );
+        for fragment in [
+            r#""action":"start""#,
+            r#""expectedVersion":2"#,
+            r#""reason":"Kick off foundation""#,
+            "idempotency-key:mile-trans-0123456789abcdef0123456789abcdef-v2",
+        ] {
+            assert!(line.contains(fragment), "{line}");
+        }
+    }
+
+    #[test]
+    fn transition_denied_conflict_and_malformed_never_succeed() {
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#
+                .to_owned(),
+        })
+        .transition_milestone(&sample_transition()))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Unauthorized);
+        let conflict = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#
+                .to_owned(),
+        })
+        .transition_milestone(&sample_transition()))
+        .expect_err("conflict must fail");
+        assert_eq!(conflict, ProjectsError::Conflict("Reload it".to_owned()));
+        let missing = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 404,
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#
+                .to_owned(),
+        })
+        .transition_milestone(&sample_transition()))
+        .expect_err("missing must fail");
+        assert_eq!(missing, ProjectsError::NotFound);
+        for body in [
+            r#"{"data":{"id":"milestone-2","version":3,"state":"in_progress"}}"#,
+            r#"{"data":{"id":"milestone-1","version":2,"state":"in_progress"}}"#,
+            r#"{"data":{"id":"milestone-1","version":3,"state":"completed"}}"#,
+            r#"{"data":{"id":"milestone-1","version":3}}"#,
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: body.to_owned(),
+            })
+            .transition_milestone(&sample_transition()))
+            .expect_err("malformed must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed milestone transition row in projects response".to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn transition_validates_before_any_request() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let mut bad = sample_transition();
+        bad.reason = " x ".to_owned();
+        let err = run(http(rec).transition_milestone(&bad)).expect_err("short reason must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter a reason of 3 to 2000 characters.".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
     }

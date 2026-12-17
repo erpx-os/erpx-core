@@ -1110,6 +1110,14 @@ pub trait PosCommandRepository: Send {
         company: &'a CompanyId,
         refund_id: &'a str,
     ) -> PosFuture<'a, Option<PosRefund>, Self::Error>;
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+        let _ = (company, sale_id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
     fn reject_refund<'a>(
         &'a mut self,
         refund_id: &'a str,
@@ -2965,6 +2973,32 @@ where
     Ok(PosResult::new(sale.id, Some(input.expected_version + 1)))
 }
 
+fn same_refund_intent(
+    kind: &str,
+    stored: &PosRefundDetail,
+    intent: &[(String, i64, bool)],
+    amount_minor: i64,
+) -> Result<bool, BusinessError> {
+    if stored.kind != kind {
+        return Ok(false);
+    }
+    if kind == "advance" {
+        return Ok(stored.amount_minor == amount_minor);
+    }
+    let mut lines: Vec<(String, i64, bool)> = refund_parts(&stored.lines_json)?
+        .iter()
+        .map(|part| {
+            (
+                part.line_id.clone(),
+                part.quantity_milli,
+                part.restock,
+            )
+        })
+        .collect();
+    lines.sort();
+    Ok(lines == intent)
+}
+
 async fn refund_request<R, H>(
     actor: &PosActor,
     input: &RefundRequestInput,
@@ -3090,6 +3124,37 @@ where
             return Err(request_invalid(
                 "POS_REFUND_EMPTY",
                 "Select an item with a refund amount.",
+            )
+            .into());
+        }
+    }
+    let kind = if advance { "advance" } else { "sale" };
+    let mut intent: Vec<(String, i64, bool)> = input
+        .lines
+        .iter()
+        .map(|line| (line.line_id.clone(), line.quantity_milli, line.restock))
+        .collect();
+    intent.sort();
+    for stored in repository
+        .sale_open_refunds(&actor.company_id, &sale.id)
+        .await?
+    {
+        if stored.sale_id != sale.id {
+            continue;
+        }
+        if stored.company_id != actor.company_id.as_str() {
+            return Err(source_invalid().into());
+        }
+        if !matches!(
+            stored.state.as_str(),
+            "requested" | "approved" | "processing" | "exception"
+        ) {
+            continue;
+        }
+        if same_refund_intent(kind, &stored, &intent, amount)? {
+            return Err(conflict(
+                "POS_REFUND_PENDING",
+                "An identical refund request is already pending for this bill.",
             )
             .into());
         }
@@ -8374,6 +8439,7 @@ mod customer_bootstrap_tests {
         inserted_register: Option<(String, String, String, String, String, String)>,
         prepared: Option<(String, String)>,
         receipts: Vec<(String, String, String)>,
+        open_refunds: Vec<PosRefundDetail>,
     }
 
     fn id_queue(count: u64) -> Vec<String> {
@@ -9084,6 +9150,21 @@ mod customer_bootstrap_tests {
     ) -> PosFuture<'a, Option<PosRefundDetail>, Self::Error> {
         Box::pin(async { Err(source_invalid().into()) })
     }
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+        Box::pin(async move {
+            let _ = company;
+            Ok(self
+                .open_refunds
+                .iter()
+                .filter(|refund| refund.sale_id == sale_id)
+                .cloned()
+                .collect())
+        })
+    }
     fn sale_succeeded_payments<'a>(
         &'a mut self,
         sale_id: &'a str,
@@ -9389,6 +9470,71 @@ mod customer_bootstrap_tests {
         let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
         assert_eq!(err.code, "POS_CUSTOMER_DUPLICATE");
         assert!(repo.inserted_customer.is_none());
+    }
+
+    fn stored_refund(kind: &str, lines_json: &str, amount_minor: i64) -> PosRefundDetail {
+        PosRefundDetail {
+            id: "r1".to_owned(),
+            sale_id: "s1".to_owned(),
+            company_id: "c1".to_owned(),
+            branch_id: "b1".to_owned(),
+            kind: kind.to_owned(),
+            state: "requested".to_owned(),
+            lines_json: lines_json.to_owned(),
+            amount_minor,
+            tax_minor: 0,
+            accounting_date: "2026-12-17".to_owned(),
+            requested_by: "u1".to_owned(),
+            payout_shift_id: None,
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn same_sale_intent_matches_regardless_of_line_order() {
+        let stored = stored_refund(
+            "sale",
+            "[{\"lineId\":\"l2\",\"quantityMilli\":1000,\"restock\":false,\"subtotalMinor\":10,\"taxMinor\":1,\"previousReturned\":0},{\"lineId\":\"l1\",\"quantityMilli\":2000,\"restock\":true,\"subtotalMinor\":20,\"taxMinor\":2,\"previousReturned\":0}]",
+            33,
+        );
+        let intent = vec![("l1".to_owned(), 2000, true), ("l2".to_owned(), 1000, false)];
+        assert!(same_refund_intent("sale", &stored, &intent, 33).unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 2000, true)],
+            33
+        )
+        .unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 1000, true), ("l2".to_owned(), 1000, false)],
+            33
+        )
+        .unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 2000, false), ("l2".to_owned(), 1000, false)],
+            33
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn corrupt_sale_intent_fails_closed() {
+        let stored = stored_refund("sale", "not-json", 33);
+        let error = same_refund_intent("sale", &stored, &[], 33).unwrap_err();
+        assert_eq!(error.code, "POS_REFUND_CHANGED");
+    }
+
+    #[test]
+    fn advance_intent_matches_only_same_amount() {
+        let stored = stored_refund("advance", "[]", 500);
+        assert!(same_refund_intent("advance", &stored, &[], 500).unwrap());
+        assert!(!same_refund_intent("advance", &stored, &[], 400).unwrap());
+        assert!(!same_refund_intent("sale", &stored, &[], 500).unwrap());
     }
 
     #[tokio::test]

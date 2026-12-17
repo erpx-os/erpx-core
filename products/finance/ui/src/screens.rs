@@ -3,8 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
-    JournalLine, JournalPage, Voided, command_key,
+    AccountRef, ChartRef, CreatedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail,
+    InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft,
+    JournalPage, PeriodRef, Voided, command_key, create_key, draft_totals, parse_fx_micros,
+    parse_minor, valid_date, validate_journal,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -294,6 +296,153 @@ pub fn review_line(reviewed: usize, total: usize, balanced: bool) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineForm {
+    pub account_id: String,
+    pub description: String,
+    pub debit: String,
+    pub credit: String,
+}
+
+impl LineForm {
+    pub fn blank() -> Self {
+        Self {
+            account_id: String::new(),
+            description: String::new(),
+            debit: String::new(),
+            credit: String::new(),
+        }
+    }
+}
+
+pub fn form_totals(lines: &[LineForm]) -> Option<(i64, i64)> {
+    let mut debit = 0i64;
+    let mut credit = 0i64;
+    for line in lines {
+        let debit_amt = if line.debit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.debit)?
+        };
+        let credit_amt = if line.credit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.credit)?
+        };
+        debit = debit.checked_add(debit_amt)?;
+        credit = credit.checked_add(credit_amt)?;
+    }
+    Some((debit, credit))
+}
+
+pub fn build_journal_draft(
+    chart_id: &str,
+    period_id: &str,
+    entry_date: &str,
+    currency: &str,
+    fx_rate: &str,
+    memo: &str,
+    base_currency: &str,
+    lines: &[LineForm],
+) -> Result<JournalDraftInput, String> {
+    if chart_id.trim().is_empty() {
+        return Err("Choose a chart.".into());
+    }
+    if period_id.trim().is_empty() {
+        return Err("Choose a period.".into());
+    }
+    if !valid_date(entry_date.trim()) {
+        return Err("Use a valid entry date (YYYY-MM-DD).".into());
+    }
+    let currency_code = currency.trim().to_uppercase();
+    if currency_code.len() != 3 || !currency_code.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err("Use a three-letter currency code.".into());
+    }
+    if memo.chars().count() > 2000 {
+        return Err("Memo must be at most 2,000 characters.".into());
+    }
+    if !(2..=500).contains(&lines.len()) {
+        return Err("A journal needs at least two lines.".into());
+    }
+    let base = base_currency.trim().to_uppercase();
+    let fx = if currency_code == base {
+        None
+    } else if parse_fx_micros(fx_rate).is_none() {
+        if fx_rate.trim().is_empty() {
+            return Err(format!(
+                "Enter the exchange rate to {base} for {currency_code}."
+            ));
+        }
+        return Err(
+            "Exchange rate must be a positive number with at most six decimal places.".into(),
+        );
+    } else {
+        Some(fx_rate.trim().to_owned())
+    };
+    let mut draft_lines = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        if line.account_id.trim().is_empty() {
+            return Err(format!("Line {}: choose an account.", index + 1));
+        }
+        if line.description.chars().count() > 500 {
+            return Err(format!("Line {}: description is too long.", index + 1));
+        }
+        let debit = if line.debit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.debit).ok_or_else(|| {
+                format!(
+                    "Line {}: debit must use at most two decimal places.",
+                    index + 1
+                )
+            })?
+        };
+        let credit = if line.credit.trim().is_empty() {
+            0
+        } else {
+            parse_minor(&line.credit).ok_or_else(|| {
+                format!(
+                    "Line {}: credit must use at most two decimal places.",
+                    index + 1
+                )
+            })?
+        };
+        if (debit > 0) == (credit > 0) {
+            return Err(format!(
+                "Line {}: enter exactly one of debit or credit.",
+                index + 1
+            ));
+        }
+        draft_lines.push(JournalLineDraft {
+            account_id: line.account_id.trim().to_owned(),
+            description: line.description.trim().to_owned(),
+            debit_minor: debit,
+            credit_minor: credit,
+        });
+    }
+    let input = JournalDraftInput {
+        chart_id: chart_id.trim().to_owned(),
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        currency: currency_code,
+        fx_rate: fx,
+        memo: memo.trim().to_owned(),
+        lines: draft_lines,
+    };
+    validate_journal(&input, base_currency)?;
+    Ok(input)
+}
+
+pub fn created_notice(created: &CreatedJournal) -> String {
+    format!(
+        "Journal {} created — server confirms status {} (version {}), total {}.",
+        created.number,
+        created.status,
+        created.version,
+        money(created.debit_minor, &created.base_currency)
+    )
+}
+
 #[component]
 fn JournalDetailView(detail: JournalDetail) -> Element {
     let mut reviewed = use_signal(Vec::<usize>::new);
@@ -555,6 +704,687 @@ fn InvoiceVoid(port: Arc<dyn FinancePort>, detail: InvoiceDetail, done: Callback
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Prepared {
+    input: JournalDraftInput,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CreateAttempt {
+    key: String,
+    input: JournalDraftInput,
+    base: String,
+}
+
+fn held_uncertain(held: Option<&Prepared>, failed: Option<&(String, FinanceError)>) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_line(held: &Prepared) -> String {
+    let total = draft_totals(&held.input.lines)
+        .map(|(debit, _)| money(debit, &held.input.currency))
+        .unwrap_or_else(|| held.input.currency.clone());
+    format!(
+        "Result unknown: this attempt may already have reached the server. Try again resends exactly this journal (total {total}) under the same reference, so it cannot create a duplicate. Terms are locked until this resolves — check the journal list, or reload, to see whether it landed before changing anything."
+    )
+}
+
+#[derive(Clone)]
+struct CreatePort(Arc<dyn FinancePort>);
+
+impl PartialEq for CreatePort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn JournalCreateView(port: CreatePort, done: Callback<()>) -> Element {
+    JournalCreateForm(port.0, done)
+}
+
+#[allow(non_snake_case)]
+fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<()>) -> Element {
+    let first = port.clone();
+    let charts_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_charts().await }
+    });
+    let second = port.clone();
+    let periods_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.list_periods().await }
+    });
+    let mut chart_sel = use_signal(String::new);
+    let mut period_sel = use_signal(String::new);
+    let mut entry_date = use_signal(String::new);
+    let mut currency_in = use_signal(String::new);
+    let mut fx_in = use_signal(String::new);
+    let mut memo_in = use_signal(String::new);
+    let mut lines_sig = use_signal(|| vec![LineForm::blank(), LineForm::blank()]);
+    let mut prepared = use_signal(|| None::<Prepared>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<CreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut notice = use_signal(|| None::<String>);
+    let chart_sig = chart_sel;
+    let third = port.clone();
+    let accounts_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let want = chart_sig.read().clone();
+            if want.is_empty() {
+                Ok(Vec::new())
+            } else {
+                p.list_accounts(&want).await
+            }
+        }
+    });
+    use_effect(move || {
+        if !chart_sel.read().is_empty() {
+            return;
+        }
+        if let Some(Ok(charts)) = &*charts_res.read() {
+            if let Some(first) = charts.first() {
+                let id = first.id.clone();
+                chart_sel.set(id);
+            }
+        }
+    });
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_journal(&a.input, &a.base, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                notice.set(Some(created_notice(&created)));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let charts_got = charts_res.read();
+    let (charts_now, charts_error, charts_waiting): (Vec<ChartRef>, Option<FinanceError>, bool) =
+        match view((*charts_got).as_ref()) {
+            View::Ready(list) => (list.clone(), None, false),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, true),
+        };
+    let periods_got = periods_res.read();
+    let (periods_now, periods_error, periods_waiting): (
+        Vec<PeriodRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*periods_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let chart_now = chart_sel.read().clone();
+    let effective_chart = if !chart_now.is_empty() {
+        chart_now.clone()
+    } else {
+        charts_now
+            .first()
+            .map(|chart| chart.id.clone())
+            .unwrap_or_default()
+    };
+    let base_now = charts_now
+        .iter()
+        .find(|chart| chart.id == effective_chart)
+        .map(|chart| chart.base_currency.clone())
+        .unwrap_or_default();
+    let currency_typed = currency_in.read().clone();
+    let currency_now = if currency_typed.trim().is_empty() {
+        base_now.clone()
+    } else {
+        currency_typed.trim().to_uppercase()
+    };
+    let foreign = !base_now.is_empty() && currency_now != base_now.to_uppercase();
+    let accounts_got = accounts_res.read();
+    let (accounts_now, accounts_error, accounts_waiting): (
+        Vec<AccountRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*accounts_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let entry_now = entry_date.read().clone();
+    let fx_now = fx_in.read().clone();
+    let memo_now = memo_in.read().clone();
+    let period_now = period_sel.read().clone();
+    let lines_now = lines_sig.read().clone();
+    let totals = form_totals(&lines_now);
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let notice_now = notice.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = prepared_now.is_some()
+        && (*latched_uncertain.read()
+            || held_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
+    let locked = busy || uncertain;
+    let retry_charts = Callback::new(move |_: ()| {
+        let mut r = charts_res;
+        r.restart();
+    });
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods_res;
+        r.restart();
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts_res;
+        r.restart();
+    });
+    let accounts_known = accounts_now.clone();
+    let base_for_prepare = base_now.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read() || held_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            if let Some(held_item) = &held_now {
+                prep_error.set(Some(uncertain_line(held_item)));
+            }
+            return;
+        }
+        let chart_v = chart_sel.read().clone();
+        let period_v = period_sel.read().clone();
+        let entry_v = entry_date.read().clone();
+        let currency_v = currency_in.read().clone();
+        let fx_v = fx_in.read().clone();
+        let memo_v = memo_in.read().clone();
+        let lines_v = lines_sig.read().clone();
+        let effective_currency = if currency_v.trim().is_empty() {
+            base_for_prepare.clone()
+        } else {
+            currency_v.clone()
+        };
+        let built = build_journal_draft(
+            &chart_v,
+            &period_v,
+            &entry_v,
+            &effective_currency,
+            &fx_v,
+            &memo_v,
+            &base_for_prepare,
+            &lines_v,
+        );
+        match built {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                let known: Vec<String> = accounts_known
+                    .iter()
+                    .map(|account| account.id.clone())
+                    .collect();
+                if input
+                    .lines
+                    .iter()
+                    .any(|line| !known.contains(&line.account_id))
+                {
+                    prep_error.set(Some(
+                        "Choose an active account in this chart for every line.".to_owned(),
+                    ));
+                    prepared.set(None);
+                } else {
+                    match erpx_client::new_intent_nonce().and_then(|nonce| create_key(&nonce)) {
+                        Some(key) => {
+                            prepared.set(Some(Prepared { input, key }));
+                            prep_error.set(None);
+                            failed.set(None);
+                            notice.set(None);
+                        }
+                        None => {
+                            prep_error.set(Some(
+                                "A secure reference is unavailable — reload the page, then try again."
+                                    .to_owned(),
+                            ));
+                            prepared.set(None);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let base_for_create = base_now.clone();
+    let create_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(CreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+            base: base_for_create.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let add_line = Callback::new(move |_: ()| {
+        let held_now = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_now.is_some()
+            && (*latched_uncertain.read() || held_uncertain(held_now.as_ref(), failed_now.as_ref()))
+        {
+            return;
+        }
+        let mut rows = lines_sig.write();
+        if rows.len() < 500 {
+            rows.push(LineForm::blank());
+        }
+        drop(rows);
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    rsx! {
+        section { class: "fin-card", aria_label: "New manual journal",
+            h2 { class: "fin-h2", "New manual journal" }
+            p { class: "fin-muted", "Prepare a balanced draft, check the totals, then create it. The server checks your finance.write permission." }
+            label { class: "fin-label", r#for: "fin-chart", "Chart" }
+            if charts_waiting {
+                p { class: "fin-muted", "Loading charts…" }
+            }
+            if let Some(error) = &charts_error {
+                {fail_block(error, retry_charts)}
+            }
+            if !charts_waiting && charts_error.is_none() {
+                if charts_now.is_empty() {
+                    p { class: "fin-muted", "No active chart is available in this workspace." }
+                } else {
+                    select {
+                        id: "fin-chart",
+                        class: "fin-select",
+                        value: "{effective_chart}",
+                        disabled: locked,
+                        onchange: move |event| {
+                            chart_sel.set(event.value());
+                            {
+                                let mut rows = lines_sig.write();
+                                for row in rows.iter_mut() {
+                                    row.account_id = String::new();
+                                }
+                            }
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                            notice.set(None);
+                        },
+                        for chart in charts_now.clone() {
+                            option { key: "{chart.id}", value: "{chart.id}",
+                                if chart.name.is_empty() { "{chart.id} ({chart.base_currency})" } else { "{chart.name} ({chart.base_currency})" }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-period", "Period" }
+                    if periods_waiting {
+                        p { class: "fin-muted", "Loading periods…" }
+                    }
+                    if let Some(error) = &periods_error {
+                        {fail_block(error, retry_periods)}
+                    }
+                    if !periods_waiting && periods_error.is_none() {
+                        if periods_now.is_empty() {
+                            p { class: "fin-muted", "No open period is available in this workspace." }
+                        } else {
+                            select {
+                                id: "fin-period",
+                                class: "fin-select",
+                                value: "{period_now}",
+                                disabled: locked,
+                                onchange: move |event| {
+                                    period_sel.set(event.value());
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                    notice.set(None);
+                                },
+                                option { value: "", "Choose a period" }
+                                for period in periods_now.clone() {
+                                    option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} to {period.end_date}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-entry-date", "Entry date" }
+                    input {
+                        id: "fin-entry-date",
+                        class: "fin-input",
+                        r#type: "date",
+                        value: "{entry_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            entry_date.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                            notice.set(None);
+                        },
+                    }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-currency", "Currency" }
+                    input {
+                        id: "fin-currency",
+                        class: "fin-input",
+                        value: "{currency_typed}",
+                        placeholder: "{base_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            currency_in.set(event.value());
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                            notice.set(None);
+                        },
+                    }
+                    p { class: "fin-muted", "Leave empty to use {base_now}." }
+                }
+                if foreign {
+                    div {
+                        label { class: "fin-label", r#for: "fin-fx", "Exchange rate ({base_now} per {currency_now})" }
+                        input {
+                            id: "fin-fx",
+                            class: "fin-input",
+                            inputmode: "decimal",
+                            value: "{fx_now}",
+                            placeholder: "For example 31.25",
+                            disabled: locked,
+                            oninput: move |event| {
+                                fx_in.set(event.value());
+                                prepared.set(None);
+                                prep_error.set(None);
+                                failed.set(None);
+                                notice.set(None);
+                            },
+                        }
+                    }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-memo", "Memo" }
+            input {
+                id: "fin-memo",
+                class: "fin-input",
+                value: "{memo_now}",
+                disabled: locked,
+                oninput: move |event| {
+                    memo_in.set(event.value());
+                    prepared.set(None);
+                    prep_error.set(None);
+                    failed.set(None);
+                    notice.set(None);
+                },
+            }
+            if accounts_waiting && !effective_chart.is_empty() {
+                p { class: "fin-muted", "Loading accounts…" }
+            }
+            if let Some(error) = &accounts_error {
+                {fail_block(error, retry_accounts)}
+            }
+            if !accounts_waiting && accounts_error.is_none() && !effective_chart.is_empty() && accounts_now.is_empty() {
+                p { class: "fin-muted", "No active accounts are available in this chart." }
+            }
+            for (index, line) in lines_now.clone().iter().enumerate() {
+                div { class: "fin-line", key: "{index}",
+                    div { class: "fin-line-head",
+                        span { class: "fin-line-title", "Line {index + 1}" }
+                        button {
+                            class: "fin-remove",
+                            disabled: locked || lines_now.len() <= 2,
+                            aria_label: "Remove line {index + 1}",
+                            onclick: move |_| {
+                                {
+                                    let mut rows = lines_sig.write();
+                                    if index < rows.len() {
+                                        rows.remove(index);
+                                    }
+                                }
+                                prepared.set(None);
+                                prep_error.set(None);
+                                failed.set(None);
+                                notice.set(None);
+                            },
+                            "Remove"
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-line-account-{index}", "Account" }
+                    select {
+                        id: "fin-line-account-{index}",
+                        class: "fin-select",
+                        value: "{line.account_id}",
+                        disabled: locked || accounts_waiting,
+                        onchange: move |event| {
+                            {
+                                let mut rows = lines_sig.write();
+                                if let Some(row) = rows.get_mut(index) {
+                                    row.account_id = event.value();
+                                }
+                            }
+                            prepared.set(None);
+                            prep_error.set(None);
+                            failed.set(None);
+                            notice.set(None);
+                        },
+                        option { value: "", "Choose an account" }
+                        for account in accounts_now.clone() {
+                            option { key: "{account.id}", value: "{account.id}",
+                                if account.code.is_empty() && account.name.is_empty() { "{account.id}" }
+                                else if account.code.is_empty() { "{account.name}" }
+                                else if account.name.is_empty() { "{account.code}" }
+                                else { "{account.code} · {account.name}" }
+                            }
+                        }
+                    }
+                    div { class: "fin-line-grid",
+                        div {
+                            label { class: "fin-label", r#for: "fin-line-desc-{index}", "Description" }
+                            input {
+                                id: "fin-line-desc-{index}",
+                                class: "fin-input",
+                                value: "{line.description}",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.description = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                    notice.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "fin-label", r#for: "fin-line-debit-{index}", "Debit ({currency_now})" }
+                            input {
+                                id: "fin-line-debit-{index}",
+                                class: "fin-input",
+                                inputmode: "decimal",
+                                value: "{line.debit}",
+                                placeholder: "0.00",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.debit = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                    notice.set(None);
+                                },
+                            }
+                        }
+                        div {
+                            label { class: "fin-label", r#for: "fin-line-credit-{index}", "Credit ({currency_now})" }
+                            input {
+                                id: "fin-line-credit-{index}",
+                                class: "fin-input",
+                                inputmode: "decimal",
+                                value: "{line.credit}",
+                                placeholder: "0.00",
+                                disabled: locked,
+                                oninput: move |event| {
+                                    {
+                                        let mut rows = lines_sig.write();
+                                        if let Some(row) = rows.get_mut(index) {
+                                            row.credit = event.value();
+                                        }
+                                    }
+                                    prepared.set(None);
+                                    prep_error.set(None);
+                                    failed.set(None);
+                                    notice.set(None);
+                                },
+                            }
+                        }
+                        div {}
+                    }
+                }
+            }
+            button {
+                class: "fin-btn fin-btn-ghost",
+                disabled: locked || lines_now.len() >= 500,
+                onclick: move |_| add_line.call(()),
+                "Add line"
+            }
+            if let Some((debit, credit)) = totals {
+                if debit > 0 && debit == credit {
+                    p { class: "fin-balance-ok", role: "status", aria_live: "polite", "Debits and credits balance at {money(debit, &currency_now)}." }
+                } else {
+                    p { class: "fin-totals", aria_live: "polite", "Debits {money(debit, &currency_now)} · Credits {money(credit, &currency_now)}" }
+                }
+            } else {
+                p { class: "fin-muted", "Amounts use at most two decimal places." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if prepared_now.is_none() {
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn",
+                        disabled: busy,
+                        onclick: move |_| prepare_cb.call(()),
+                        "Prepare journal"
+                    }
+                }
+            }
+            if busy {
+                p { class: "fin-muted", role: "status", aria_live: "polite", "Sending journal create request…" }
+            }
+            if let Some(message) = &notice_now {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            if let Some(current) = &prepared_now {
+                if let Some((debit, credit)) = draft_totals(&current.input.lines) {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared journal" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Chart" } dd { "{current.input.chart_id}" } }
+                            div { class: "fin-field", dt { "Period" } dd { "{current.input.period_id}" } }
+                            div { class: "fin-field", dt { "Entry date" } dd { "{current.input.entry_date}" } }
+                            div { class: "fin-field", dt { "Currency" } dd { "{current.input.currency}" } }
+                            div { class: "fin-field", dt { "Lines" } dd { "{current.input.lines.len()}" } }
+                            div { class: "fin-field", dt { "Total debit" } dd { "{money(debit, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Total credit" } dd { "{money(credit, &current.input.currency)}" } }
+                        }
+                        p { class: "fin-muted", "Creating uses the secure reference held for this prepared draft. Editing any field discards this draft — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| create_cb.call(()),
+                                if busy { "Creating…" } else { "Create journal" }
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this journal, so none was created. Try again resends exactly this journal under the same reference; editing any field discards this draft." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| create_cb.call(()),
+                                            "Try again"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -699,11 +1529,7 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 }
 
 #[allow(non_snake_case)]
-pub fn InvoiceRecord(
-    port: Arc<dyn FinancePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn InvoiceRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -781,6 +1607,10 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         let mut r = record;
         r.restart();
     });
+    let fresh_list = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+    });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -815,6 +1645,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     }
                 }
             }
+            JournalCreateView { port: CreatePort(port.clone()), done: fresh_list }
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Journal record",
                     h2 { class: "fin-h2", "Journal {id}" }
@@ -831,11 +1662,19 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 }
 
 #[allow(non_snake_case)]
-pub fn JournalRecord(
-    port: Arc<dyn FinancePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn JournalCreate(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let done = Callback::new(move |_: ()| {});
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("New manual journal", &holding_slug)}
+            JournalCreateView { port: CreatePort(port.clone()), done }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -905,7 +1744,10 @@ mod review_tests {
 
     #[test]
     fn labels_fall_back_without_hardcoded_accounts() {
-        assert_eq!(line_account_label(&line("1000", "Cash", 1, 0), 0), "1000 · Cash");
+        assert_eq!(
+            line_account_label(&line("1000", "Cash", 1, 0), 0),
+            "1000 · Cash"
+        );
         assert_eq!(line_account_label(&line("", "", 1, 0), 2), "acct");
         let bare = JournalLine {
             account_id: String::new(),
@@ -921,14 +1763,20 @@ mod review_tests {
 
     #[test]
     fn balance_and_review_copy() {
-        let shut = detail(vec![line("1000", "Cash", 100, 0), line("4000", "Sales", 0, 100)]);
+        let shut = detail(vec![
+            line("1000", "Cash", 100, 0),
+            line("4000", "Sales", 0, 100),
+        ]);
         assert!(shut.balanced());
         assert_eq!(balance_line(&shut), "Balanced — debits equal credits.");
         assert_eq!(review_line(1, 2, true), "1 of 2 lines reviewed");
         assert!(review_line(2, 2, true).contains("stay on this device"));
         let open = detail(vec![line("1000", "Cash", 100, 0)]);
         assert_eq!(balance_line(&open), "Out of balance by 100.00 THB");
-        assert_eq!(review_line(1, 1, false), "All lines reviewed, but totals do not balance yet.");
+        assert_eq!(
+            review_line(1, 1, false),
+            "All lines reviewed, but totals do not balance yet."
+        );
         let empty = detail(Vec::new());
         assert!(!empty.balanced());
         assert_eq!(review_line(0, 0, false), "Nothing to review yet.");
@@ -955,10 +1803,25 @@ mod review_tests {
         let open = inv_detail("draft", 3, "receivable", "standalone");
         assert!(can_void(&open));
         assert_eq!(void_note(&open), None);
-        assert!(!can_void(&inv_detail("posted", 3, "receivable", "standalone")));
-        assert!(!can_void(&inv_detail("draft", 0, "receivable", "standalone")));
+        assert!(!can_void(&inv_detail(
+            "posted",
+            3,
+            "receivable",
+            "standalone"
+        )));
+        assert!(!can_void(&inv_detail(
+            "draft",
+            0,
+            "receivable",
+            "standalone"
+        )));
         assert!(!can_void(&inv_detail("draft", 3, "payable", "standalone")));
-        assert!(!can_void(&inv_detail("draft", 3, "receivable", "opening_import")));
+        assert!(!can_void(&inv_detail(
+            "draft",
+            3,
+            "receivable",
+            "opening_import"
+        )));
         assert_eq!(
             void_note(&inv_detail("draft", 3, "payable", "standalone")),
             Some("Only standalone draft sales invoices can be voided here.".to_owned())
@@ -967,7 +1830,10 @@ mod review_tests {
             void_note(&inv_detail("voided", 4, "receivable", "standalone")),
             Some("This invoice was voided.".to_owned())
         );
-        assert_eq!(void_note(&inv_detail("paid", 4, "receivable", "standalone")), None);
+        assert_eq!(
+            void_note(&inv_detail("paid", 4, "receivable", "standalone")),
+            None
+        );
     }
 
     #[test]
@@ -980,6 +1846,209 @@ mod review_tests {
         assert_eq!(
             void_notice(&voided),
             "Voided — server confirms voided (version 4)."
+        );
+    }
+
+    fn form_line(account: &str, debit: &str, credit: &str) -> LineForm {
+        LineForm {
+            account_id: account.to_owned(),
+            description: String::new(),
+            debit: debit.to_owned(),
+            credit: credit.to_owned(),
+        }
+    }
+
+    #[test]
+    fn build_draft_parses_exact_minor() {
+        let lines = vec![
+            form_line("acct-cash", "100.00", ""),
+            form_line("acct-sales", "", "100"),
+        ];
+        let input = build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "thb",
+            "",
+            "Memo",
+            "THB",
+            &lines,
+        )
+        .expect("draft");
+        assert_eq!(input.currency, "THB");
+        assert_eq!(input.lines[0].debit_minor, 10_000);
+        assert_eq!(input.lines[1].credit_minor, 10_000);
+        assert_eq!(form_totals(&lines), Some((10_000, 10_000)));
+    }
+
+    #[test]
+    fn build_draft_fails_closed() {
+        let lines = vec![
+            form_line("acct-cash", "10.005", ""),
+            form_line("acct-sales", "", "10.00"),
+        ];
+        let err = build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "THB",
+            "",
+            "",
+            "THB",
+            &lines,
+        )
+        .expect_err("scale");
+        assert!(err.contains("two decimal places"), "{err}");
+        let both = vec![
+            form_line("acct-cash", "10.00", "10.00"),
+            form_line("acct-sales", "", "10.00"),
+        ];
+        assert!(
+            build_journal_draft(
+                "chart-1",
+                "period-1",
+                "2026-01-15",
+                "THB",
+                "",
+                "",
+                "THB",
+                &both
+            )
+            .is_err()
+        );
+        let open = vec![
+            form_line("acct-cash", "10.00", ""),
+            form_line("acct-sales", "", "9.99"),
+        ];
+        let err = build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "THB",
+            "",
+            "",
+            "THB",
+            &open,
+        )
+        .expect_err("balance");
+        assert_eq!(err, "Debits and credits must balance.");
+        let no_account = vec![
+            form_line("", "10.00", ""),
+            form_line("acct-sales", "", "10.00"),
+        ];
+        assert!(
+            build_journal_draft(
+                "chart-1",
+                "period-1",
+                "2026-01-15",
+                "THB",
+                "",
+                "",
+                "THB",
+                &no_account
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn build_draft_requires_fx_for_foreign_currency() {
+        let lines = vec![
+            form_line("acct-cash", "10.00", ""),
+            form_line("acct-sales", "", "10.00"),
+        ];
+        let err = build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "USD",
+            "",
+            "",
+            "THB",
+            &lines,
+        )
+        .expect_err("fx required");
+        assert!(err.contains("exchange rate"), "{err}");
+        let input = build_journal_draft(
+            "chart-1",
+            "period-1",
+            "2026-01-15",
+            "USD",
+            "31.25",
+            "",
+            "THB",
+            &lines,
+        )
+        .expect("draft");
+        assert_eq!(input.fx_rate.as_deref(), Some("31.25"));
+    }
+
+    #[test]
+    fn uncertain_held_preserves_exact_amount() {
+        let held = Prepared {
+            input: JournalDraftInput {
+                chart_id: "chart-1".to_owned(),
+                period_id: "period-1".to_owned(),
+                entry_date: "2026-01-15".to_owned(),
+                currency: "THB".to_owned(),
+                fx_rate: None,
+                memo: String::new(),
+                lines: vec![
+                    JournalLineDraft {
+                        account_id: "acct-cash".to_owned(),
+                        description: String::new(),
+                        debit_minor: 10_001,
+                        credit_minor: 0,
+                    },
+                    JournalLineDraft {
+                        account_id: "acct-sales".to_owned(),
+                        description: String::new(),
+                        debit_minor: 0,
+                        credit_minor: 10_001,
+                    },
+                ],
+            },
+            key: "finance-journal-create-test".to_owned(),
+        };
+        let lost = FinanceError::Unavailable("response lost".to_owned());
+        assert!(held_uncertain(
+            Some(&held),
+            Some(&("finance-journal-create-test".to_owned(), lost.clone()))
+        ));
+        assert!(!held_uncertain(
+            Some(&held),
+            Some(&("other-key".to_owned(), lost.clone()))
+        ));
+        assert!(!held_uncertain(
+            Some(&held),
+            Some(&(
+                "finance-journal-create-test".to_owned(),
+                FinanceError::Invalid("rejected".to_owned())
+            ))
+        ));
+        assert!(!held_uncertain(
+            None,
+            Some(&("finance-journal-create-test".to_owned(), lost))
+        ));
+        let line = uncertain_line(&held);
+        assert!(line.contains("100.01 THB"), "{line}");
+        assert!(line.contains("cannot create a duplicate"), "{line}");
+    }
+
+    #[test]
+    fn created_notice_reports_server_confirmation() {
+        let created = CreatedJournal {
+            id: "journal-1".to_owned(),
+            number: "J-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            debit_minor: 10_000,
+            credit_minor: 10_000,
+            base_currency: "THB".to_owned(),
+        };
+        assert_eq!(
+            created_notice(&created),
+            "Journal J-1 created — server confirms status draft (version 1), total 100.00 THB."
         );
     }
 }

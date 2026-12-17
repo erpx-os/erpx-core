@@ -2153,6 +2153,14 @@ mod tests {
         ) -> PosFuture<'a, Option<PosRefund>, Self::Error> {
             Box::pin(async { Err(source_invalid().into()) })
         }
+        fn sale_open_refunds<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+            sale_id: &'a str,
+        ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+            let _ = (company, sale_id);
+            Box::pin(async { Err(source_invalid().into()) })
+        }
         fn reject_refund<'a>(
             &'a mut self,
             refund_id: &'a str,
@@ -2337,5 +2345,33 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "POS_COMMAND_INVALID");
+    }
+
+    #[tokio::test]
+    async fn refund_request_without_receipt_fails_closed_on_front() {
+        let mut repo = ReplayRepo { result_json: None };
+        let company = CompanyId::new("company-1").unwrap();
+        let error = repo.sale_open_refunds(&company, "s1").await.unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
+
+        let (mut pf, mut pi, mut ph, mut po) = (Ports, Ports, Ports, Ports);
+        let mut repo = ReplayRepo { result_json: None };
+        let error = execute_front_native_command(
+            &actor(&["pos.sell"], None),
+            "refund.request",
+            KEY,
+            r#"{"id":"s1","expectedVersion":1,"reason":"Duplicate check","lines":[{"lineId":"l1","quantityMilli":1000,"restock":false}]}"#,
+            None,
+            None,
+            &mut repo,
+            &mut pf,
+            &mut pi,
+            &mut ph,
+            &mut po,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
     }
 }

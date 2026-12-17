@@ -36,6 +36,128 @@ pub struct RunPage {
     pub items: Vec<Run>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveBalance {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub tracked: bool,
+    pub available: f64,
+    pub reserved: f64,
+    pub used: f64,
+    pub accrued: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveItem {
+    pub id: String,
+    pub number: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub units: Option<f64>,
+    pub days: i64,
+    pub state: String,
+    pub leave_type_name: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveHoliday {
+    pub date: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveSummary {
+    pub setup_required: bool,
+    pub setup_message: Option<String>,
+    pub policy_id: Option<String>,
+    pub policy_name: String,
+    pub policy_version: i64,
+    pub balances: Vec<LeaveBalance>,
+    pub upcoming: Vec<LeaveItem>,
+    pub pending: Vec<LeaveItem>,
+    pub history: Vec<LeaveItem>,
+    pub holidays: Vec<LeaveHoliday>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeavePreviewRequest {
+    pub leave_type_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub start_segment: String,
+    pub end_segment: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveDay {
+    pub date: String,
+    pub segment: String,
+    pub units: f64,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveAccount {
+    pub year: i64,
+    pub units: f64,
+    pub available: f64,
+    pub reserved: f64,
+    pub used: f64,
+    pub accrued: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveApprover {
+    pub stage: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeavePreview {
+    pub units: f64,
+    pub days: Vec<LeaveDay>,
+    pub accounts: Vec<LeaveAccount>,
+    pub balance_before: Option<f64>,
+    pub balance_after: Option<f64>,
+    pub can_submit: bool,
+    pub blockers: Vec<String>,
+    pub evidence_required: bool,
+    pub evidence_due_stage: String,
+    pub evidence_note: String,
+    pub evidence: Value,
+    pub policy_id: String,
+    pub policy_name: String,
+    pub policy_version: i64,
+    pub leave_type_id: String,
+    pub leave_type_name: String,
+    pub tracked: bool,
+    pub approvers: Vec<LeaveApprover>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveCreate {
+    pub leave_type_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub start_segment: String,
+    pub end_segment: String,
+    pub handover_note: String,
+    pub days: i64,
+    pub calculated_units: f64,
+    pub policy_version_id: String,
+    pub evidence: Value,
+    pub submit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCreated {
+    pub id: String,
+    pub state: String,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeopleError {
     Unauthorized,
@@ -64,6 +186,85 @@ pub trait PeoplePort: Send + Sync {
     fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>>;
     fn list_runs<'a>(&'a self) -> Fut<'a, RunPage>;
     fn get_run<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Run>>;
+    fn get_leave_summary<'a>(&'a self) -> Fut<'a, LeaveSummary> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave summary is unavailable".into(),
+            ))
+        })
+    }
+    fn preview_leave<'a>(&'a self, _req: &'a LeavePreviewRequest) -> Fut<'a, LeavePreview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave preview is unavailable".into(),
+            ))
+        })
+    }
+    fn create_leave<'a>(&'a self, _req: &'a LeaveCreate, _key: &'a str) -> Fut<'a, LeaveCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave create is unavailable".into(),
+            ))
+        })
+    }
+}
+
+pub fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let year: i32 = value[..4].parse().unwrap_or(0);
+    let month: u32 = value[5..7].parse().unwrap_or(0);
+    let day: u32 = value[8..].parse().unwrap_or(0);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    day >= 1 && day <= max
+}
+
+fn days_from_civil(date: &str) -> i64 {
+    let mut year: i64 = date[..4].parse().unwrap_or(0);
+    let month: i64 = date[5..7].parse().unwrap_or(0);
+    let day: i64 = date[8..].parse().unwrap_or(0);
+    if month <= 2 {
+        year -= 1;
+    }
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn date_span(start: &str, end: &str) -> Option<i64> {
+    if !valid_date(start) || !valid_date(end) {
+        return None;
+    }
+    Some(days_from_civil(end) - days_from_civil(start))
+}
+
+pub fn segment_ok(value: &str) -> bool {
+    matches!(value, "full" | "first_half" | "second_half")
+}
+
+pub fn key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.len())
+        && key.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
+        })
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -185,6 +386,47 @@ impl<T: Transport> HttpPeoplePort<T> {
             }) if not_found_codes.contains(&code.as_str()) => Ok(None),
             Err(error) => Err(error.into_error()),
         }
+    }
+
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, PeopleError> {
+        if self.slug.is_empty() {
+            return Err(PeopleError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(key) = key {
+            if !key_ok(key) {
+                return Err(PeopleError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            }
+            .into_error());
+        }
+        data_of(&reply.body)?;
+        Ok(reply)
     }
 
     fn check_record(&self, id: &str, missing: &str) -> Result<(), PeopleError> {
@@ -369,6 +611,235 @@ fn rows_of<'a>(data: &'a Value, label: &str) -> Result<&'a Vec<Value>, PeopleErr
         .ok_or_else(|| PeopleError::Unavailable(format!("missing {label} list")))
 }
 
+fn num_of(row: &Value, key: &str) -> Option<f64> {
+    row.get(key)?.as_f64()
+}
+
+fn opt_num(row: &Value, key: &str) -> Option<Option<f64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(_)) => row.get(key)?.as_f64().map(Some),
+        _ => None,
+    }
+}
+
+fn opt_text_of(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn items_of(data: &Value, key: &str) -> Option<Vec<LeaveItem>> {
+    match data.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(rows)) => rows.iter().map(leave_item_of).collect(),
+        _ => None,
+    }
+}
+
+fn leave_item_of(row: &Value) -> Option<LeaveItem> {
+    let start = req_str(row, "start_date")?;
+    if !valid_date(&start) {
+        return None;
+    }
+    let state = req_str(row, "state")?;
+    if id_of(row).is_none() || state.trim().is_empty() {
+        return None;
+    }
+    Some(LeaveItem {
+        id: id_of(row)?,
+        number: req_str(row, "number").unwrap_or_default(),
+        start_date: start,
+        end_date: opt_text_of(row, "end_date")?,
+        units: opt_num(row, "calculated_units")?,
+        days: row.get("days")?.as_i64()?,
+        state,
+        leave_type_name: opt_text_of(row, "leave_type_name")?,
+        version: row.get("version").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+fn leave_summary_of(data: &Value) -> Option<LeaveSummary> {
+    let balances_value = data.get("balances")?.as_array()?;
+    let mut balances = Vec::new();
+    for row in balances_value {
+        let kind = row.get("type")?;
+        let id = id_of(kind)?;
+        let name = req_str(kind, "name")?;
+        if name.trim().is_empty() {
+            return None;
+        }
+        balances.push(LeaveBalance {
+            id,
+            code: req_str(kind, "code")?,
+            name,
+            tracked: kind.get("tracked")?.as_bool()?,
+            available: num_of(row, "available")?,
+            reserved: num_of(row, "reserved")?,
+            used: num_of(row, "used")?,
+            accrued: num_of(row, "accrued")?,
+        });
+    }
+    let (policy_id, policy_name, policy_version) = match data.get("policy") {
+        None | Some(Value::Null) => (None, String::new(), 0),
+        Some(policy) => (
+            Some(id_of(policy)?),
+            req_str(policy, "name").unwrap_or_default(),
+            policy.get("version").and_then(Value::as_i64).unwrap_or(0),
+        ),
+    };
+    let mut holidays = Vec::new();
+    match data.get("holidays") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let date = req_str(row, "holiday_date")?;
+                if !valid_date(&date) {
+                    return None;
+                }
+                holidays.push(LeaveHoliday {
+                    date,
+                    name: req_str(row, "name").unwrap_or_default(),
+                });
+            }
+        }
+        _ => return None,
+    }
+    Some(LeaveSummary {
+        setup_required: data.get("setupRequired")?.as_bool()?,
+        setup_message: opt_text_of(data, "setupMessage")?,
+        policy_id,
+        policy_name,
+        policy_version,
+        balances,
+        upcoming: items_of(data, "upcoming")?,
+        pending: items_of(data, "pending")?,
+        history: items_of(data, "history")?,
+        holidays,
+    })
+}
+
+fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePreview> {
+    let units = num_of(data, "units")?;
+    if !units.is_finite() || units <= 0.0 || units > 366.0 {
+        return None;
+    }
+    let day_rows = data.get("days")?.as_array()?;
+    if day_rows.is_empty() || day_rows.len() > 366 {
+        return None;
+    }
+    let mut days = Vec::new();
+    let mut total = 0.0;
+    for row in day_rows {
+        let date = req_str(row, "date")?;
+        let segment = req_str(row, "segment")?;
+        let day_units = num_of(row, "units")?;
+        if !valid_date(&date) || !segment_ok(&segment) || day_units <= 0.0 {
+            return None;
+        }
+        total += day_units;
+        days.push(LeaveDay {
+            date,
+            segment,
+            units: day_units,
+            source: req_str(row, "source")?,
+        });
+    }
+    if (total - units).abs() > 0.001 {
+        return None;
+    }
+    let kind = data.get("leaveType")?;
+    let leave_type_id = id_of(kind)?;
+    if leave_type_id != want.leave_type_id {
+        return None;
+    }
+    let policy = data.get("policy")?;
+    let evidence = data.get("evidence")?.clone();
+    if !evidence.is_object() {
+        return None;
+    }
+    let mut accounts = Vec::new();
+    for row in data.get("accounts")?.as_array()? {
+        accounts.push(LeaveAccount {
+            year: row.get("year")?.as_i64()?,
+            units: num_of(row, "units")?,
+            available: num_of(row, "available")?,
+            reserved: num_of(row, "reserved")?,
+            used: num_of(row, "used")?,
+            accrued: num_of(row, "accrued")?,
+        });
+    }
+    let mut blockers = Vec::new();
+    for item in data.get("blockers")?.as_array()? {
+        blockers.push(item.as_str()?.to_owned());
+    }
+    let mut approvers = Vec::new();
+    for row in data.get("approverRoute")?.as_array()? {
+        approvers.push(LeaveApprover {
+            stage: req_str(row, "stage")?,
+            name: req_str(row, "name")?,
+        });
+    }
+    Some(LeavePreview {
+        units,
+        days,
+        accounts,
+        balance_before: opt_num(data, "balanceBefore")?,
+        balance_after: opt_num(data, "balanceAfter")?,
+        can_submit: data.get("canSubmit")?.as_bool()?,
+        blockers,
+        evidence_required: data.get("evidenceRequired")?.as_bool()?,
+        evidence_due_stage: evidence
+            .get("dueStage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        evidence_note: req_str(data, "evidenceNote").unwrap_or_default(),
+        evidence,
+        policy_id: id_of(policy)?,
+        policy_name: req_str(policy, "name")?,
+        policy_version: policy.get("version")?.as_i64()?,
+        leave_type_id,
+        leave_type_name: req_str(kind, "name")?,
+        tracked: kind.get("tracked")?.as_bool()?,
+        approvers,
+    })
+}
+
+fn check_leave_dates(
+    leave_type_id: &str,
+    start: &str,
+    end: &str,
+    start_segment: &str,
+    end_segment: &str,
+) -> Result<(), PeopleError> {
+    if leave_type_id.trim().is_empty() || leave_type_id.len() > 180 {
+        return Err(PeopleError::Invalid("Choose a leave type.".into()));
+    }
+    if !valid_date(start) || !valid_date(end) {
+        return Err(PeopleError::Invalid("Use valid leave dates.".into()));
+    }
+    if end < start {
+        return Err(PeopleError::Invalid(
+            "End date must be on or after the start date.".into(),
+        ));
+    }
+    match date_span(start, end) {
+        Some(span) if span <= 365 => {}
+        _ => {
+            return Err(PeopleError::Invalid(
+                "A request can cover at most 366 calendar dates.".into(),
+            ));
+        }
+    }
+    if !segment_ok(start_segment) || !segment_ok(end_segment) {
+        return Err(PeopleError::Invalid("Choose a valid day portion.".into()));
+    }
+    Ok(())
+}
+
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
         Box::pin(async move {
@@ -436,6 +907,102 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 return Err(PeopleError::Unavailable("run id mismatch".into()));
             }
             Ok(Some(entry))
+        })
+    }
+
+    fn get_leave_summary<'a>(&'a self) -> Fut<'a, LeaveSummary> {
+        Box::pin(async move {
+            let reply = self.get("/leave/summary")?;
+            let data = data_of(&reply.body)?;
+            leave_summary_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave summary".into()))
+        })
+    }
+
+    fn preview_leave<'a>(&'a self, req: &'a LeavePreviewRequest) -> Fut<'a, LeavePreview> {
+        Box::pin(async move {
+            check_leave_dates(
+                &req.leave_type_id,
+                &req.start_date,
+                &req.end_date,
+                &req.start_segment,
+                &req.end_segment,
+            )?;
+            let body = serde_json::json!({
+                "leaveTypeId": req.leave_type_id,
+                "startDate": req.start_date,
+                "endDate": req.end_date,
+                "startSegment": req.start_segment,
+                "endSegment": req.end_segment,
+            })
+            .to_string();
+            let reply = self.post("/leave-requests/preview", &body, None)?;
+            let data = data_of(&reply.body)?;
+            leave_preview_of(&data, req)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave preview".into()))
+        })
+    }
+
+    fn create_leave<'a>(&'a self, req: &'a LeaveCreate, key: &'a str) -> Fut<'a, LeaveCreated> {
+        Box::pin(async move {
+            check_leave_dates(
+                &req.leave_type_id,
+                &req.start_date,
+                &req.end_date,
+                &req.start_segment,
+                &req.end_segment,
+            )?;
+            if !(1..=365).contains(&req.days) {
+                return Err(PeopleError::Invalid("Use a valid day count.".into()));
+            }
+            if !req.calculated_units.is_finite()
+                || req.calculated_units <= 0.0
+                || req.calculated_units > 365.0
+            {
+                return Err(PeopleError::Invalid("Use a valid day count.".into()));
+            }
+            if req.policy_version_id.trim().is_empty() || req.policy_version_id.len() > 180 {
+                return Err(PeopleError::Invalid(
+                    "Review the calculation before sending.".into(),
+                ));
+            }
+            if !req.evidence.is_object() {
+                return Err(PeopleError::Invalid(
+                    "Review the calculation before sending.".into(),
+                ));
+            }
+            if req.handover_note.chars().count() > 2048 {
+                return Err(PeopleError::Invalid(
+                    "Handover note is too long.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "leaveTypeId": req.leave_type_id,
+                "startDate": req.start_date,
+                "endDate": req.end_date,
+                "startSegment": req.start_segment,
+                "endSegment": req.end_segment,
+                "handoverNote": req.handover_note,
+                "days": req.days,
+                "calculatedUnits": req.calculated_units,
+                "policyVersionId": req.policy_version_id,
+                "evidencePolicy": req.evidence,
+                "submit": req.submit,
+                "saveOnly": !req.submit,
+            })
+            .to_string();
+            let reply = self.post("/leave-requests", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let created = LeaveCreated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                state: req_str(&data, "state").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if created.id.trim().is_empty() || created.state.trim().is_empty() || created.version < 1
+            {
+                return Err(PeopleError::Unavailable("malformed leave result".into()));
+            }
+            Ok(created)
         })
     }
 }

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Availability, Bill, BillPage, Movement, Rfq, RfqCreateInput, RfqCreateLine, RfqPage,
-    SupplyError, SupplyPort,
+    Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, Movement, Rfq,
+    RfqCreateInput, RfqCreateLine, RfqPage, SupplyError, SupplyPort,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -348,6 +348,82 @@ pub fn create_input(
             })
             .collect(),
     }
+}
+
+pub fn decide_ready(detail: &BillDetail) -> bool {
+    detail.can_review && detail.version >= 1
+}
+
+pub fn decide_replay_held(
+    held_id: Option<&str>,
+    bill_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(bill_id) && error.is_some_and(retryable)
+}
+
+pub fn account_options(accounts: &[BillAccount]) -> Vec<(String, String)> {
+    accounts
+        .iter()
+        .map(|account| {
+            let label = join_bits(&[&account.code, &account.name]);
+            let label = if label.is_empty() {
+                account.id.clone()
+            } else {
+                label
+            };
+            (account.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn decide_problems(
+    action: &str,
+    version: i64,
+    reason: &str,
+    variance_account_id: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if action != "approve" && action != "return" {
+        problems.push("Choose approve or return.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the bill before deciding.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().len()) {
+        problems.push("Reason needs at least 3 characters.".to_owned());
+    }
+    if variance_account_id.len() > 200 {
+        problems.push("Choose a valid variance account.".to_owned());
+    }
+    problems
+}
+
+pub fn decide_input(
+    action: &str,
+    version: i64,
+    reason: &str,
+    variance_account_id: &str,
+) -> BillDecisionInput {
+    let variance = variance_account_id.trim();
+    BillDecisionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        reason: reason.trim().to_owned(),
+        variance_account_id: if variance.is_empty() {
+            None
+        } else {
+            Some(variance.to_owned())
+        },
+    }
+}
+
+fn mint_bill_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-bill-{nonce}-{attempt}"))
 }
 
 fn mint_key(attempt: u64) -> Option<String> {
@@ -766,7 +842,7 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
         _ => None,
     };
     let saving = draft.read().is_some() && (*got_made).is_none();
-    let failed_before = create_error.is_some();
+    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
     use_effect(move || {
         let got = made.read();
         if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
@@ -781,6 +857,15 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
         r.restart();
     });
     let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
         let input = create_input(
             &title.read().clone(),
             &warehouse.read().clone(),
@@ -805,13 +890,11 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
         }
         problems.set(Vec::new());
         let held = draft.read().clone();
-        if failed_before {
-            if let Some((held_input, _)) = &held {
-                if *held_input == input {
-                    let mut r = made;
-                    r.restart();
-                    return;
-                }
+        if let Some((held_input, _)) = &held {
+            if *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
             }
         }
         let next = attempts.read().saturating_add(1);
@@ -1142,6 +1225,196 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
 }
 
 #[allow(non_snake_case)]
+pub fn BillDecisionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: BillDetail,
+    on_decided: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(String, BillDecisionInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((bill_id, input, key)) => {
+                    p.decide_bill(&bill_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut action = use_signal(|| "approve".to_owned());
+    let mut reason = use_signal(String::new);
+    let mut variance = use_signal(String::new);
+    let bill_id_now = detail.bill.id.clone();
+    let got_made = made.read();
+    let decided = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.id == bill_id_now => Some(receipt.clone()),
+        _ => None,
+    };
+    let held_id = draft.read().as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_bill = held_id.as_deref() == Some(bill_id_now.as_str());
+    let decide_error = if held_for_bill {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_bill && (*got_made).is_none() && decided.is_none();
+    let replay_held = decide_replay_held(held_id.as_deref(), &bill_id_now, decide_error.as_ref());
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_decided.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let ready_now = decide_ready(&detail);
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !decide_ready(&detail_now) {
+            problems.set(vec![
+                "This bill cannot be reviewed from your current access.".to_owned(),
+            ]);
+            return;
+        }
+        let input = decide_input(
+            &action.read().clone(),
+            detail_now.version,
+            &reason.read().clone(),
+            &variance.read().clone(),
+        );
+        let found = decide_problems(
+            &input.action,
+            input.expected_version,
+            &input.reason,
+            input.variance_account_id.as_deref().unwrap_or(""),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail_now.bill.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_bill_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.bill.id.clone(), input, key)));
+    });
+    let accounts = account_options(&detail.accounts);
+    let action_now = action.read().clone();
+    let reason_now = reason.read().clone();
+    let variance_now = variance.read().clone();
+    let problems_now = problems.read().clone();
+    rsx! {
+        div {
+            h3 { class: "sup-h3", "Review this bill" }
+            if let Some(receipt) = &decided {
+                div { class: "sup-created", role: "status",
+                    p { "Bill decision recorded — {receipt.status} (version {receipt.version})." }
+                }
+            } else if !ready_now {
+                p { class: "sup-muted", "You cannot review this bill. A reviewer other than its preparer, with Finance approval access, is required." }
+            } else {
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-bill-action", "Decision" }
+                    select {
+                        id: "sup-bill-action",
+                        class: "sup-search-input",
+                        value: "{action_now}",
+                        disabled: saving,
+                        onchange: move |evt| action.set(evt.value()),
+                        option { value: "approve", "Approve" }
+                        option { value: "return", "Return for correction" }
+                    }
+                }
+                div { class: "sup-form-field",
+                    label { class: "sup-search-label", r#for: "sup-bill-reason", "Reason" }
+                    textarea {
+                        id: "sup-bill-reason",
+                        class: "sup-search-input",
+                        rows: "3",
+                        value: "{reason_now}",
+                        disabled: saving,
+                        placeholder: "Why is this bill being approved or returned?",
+                        oninput: move |evt| reason.set(evt.value()),
+                    }
+                }
+                if !accounts.is_empty() {
+                    div { class: "sup-form-field",
+                        label { class: "sup-search-label", r#for: "sup-bill-variance", "Variance account" }
+                        select {
+                            id: "sup-bill-variance",
+                            class: "sup-search-input",
+                            value: "{variance_now}",
+                            disabled: saving,
+                            onchange: move |evt| variance.set(evt.value()),
+                            option { value: "", "No variance account" }
+                            for (id, label) in accounts.clone() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                    }
+                }
+                div { class: "sup-actions",
+                    button {
+                        class: "sup-btn",
+                        disabled: saving,
+                        onclick: move |_| submit.call(()),
+                        if saving { "Recording…" } else { "Record decision" }
+                    }
+                }
+                if !problems_now.is_empty() {
+                    div { class: "sup-problems", role: "alert",
+                        for problem in problems_now.clone() {
+                            p { class: "sup-error", "{problem}" }
+                        }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your decision…" }
+                }
+                if let Some(error) = &decide_error {
+                    {fail_block(error, retry_made)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
@@ -1155,7 +1428,7 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_bill(&id).await,
+                Some(id) => p.get_bill_detail(&id).await,
                 None => Ok(None),
             }
         }
@@ -1174,6 +1447,12 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         r.restart();
     });
     let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_decided = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
         let mut r = record;
         r.restart();
     });
@@ -1217,7 +1496,10 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(bill)) => bill_detail(bill),
+                        View::Ready(Some(detail)) => rsx! {
+                            {bill_detail(&detail.bill)}
+                            {BillDecisionJourney(port.clone(), detail.clone(), on_decided)}
+                        },
                         View::Ready(None) => not_found("Bill not found"),
                     }
                 }
@@ -1233,10 +1515,14 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_bill(&want).await }
+        async move { p.get_bill_detail(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_decided = Callback::new(move |_: String| {
         let mut r = record;
         r.restart();
     });
@@ -1248,7 +1534,10 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(bill)) => bill_detail(bill),
+                    View::Ready(Some(detail)) => rsx! {
+                        {bill_detail(&detail.bill)}
+                        {BillDecisionJourney(port.clone(), detail.clone(), on_decided)}
+                    },
                     View::Ready(None) => not_found("Bill not found"),
                 }
             }

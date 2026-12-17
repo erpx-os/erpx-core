@@ -197,6 +197,114 @@ pub fn product_from_search(search: &str) -> Option<Product> {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+pub fn catalog_from_search(search: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let pick = |name: &str| -> Option<String> {
+        for pair in search.trim_start_matches('?').split('&') {
+            if pair == name {
+                return Some(String::new());
+            }
+            let prefix = format!("{name}=");
+            if let Some(value) = pair.strip_prefix(&prefix) {
+                return Some(decode_part(value));
+            }
+        }
+        None
+    };
+    (
+        pick("catalog_external"),
+        pick("catalog_manifest"),
+        pick("catalog_package_b64"),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn catalog_params() -> (Option<String>, Option<String>, Option<String>) {
+    match web_sys::window().and_then(|window| window.location().search().ok()) {
+        Some(search) => catalog_from_search(&search),
+        None => (None, None, None),
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn valid_company_selector(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with(' ')
+        && !value.ends_with(' ')
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+#[cfg(target_arch = "wasm32")]
+const COMPANY_SELECTOR_KEY: &str = "erpx:standalone-company";
+
+#[cfg(target_arch = "wasm32")]
+fn session_storage() -> Option<web_sys::wasm_bindgen::JsValue> {
+    use web_sys::wasm_bindgen::JsCast;
+    let storage = web_sys::js_sys::Reflect::get(
+        web_sys::window()?.unchecked_ref::<web_sys::wasm_bindgen::JsValue>(),
+        &web_sys::wasm_bindgen::JsValue::from("sessionStorage"),
+    )
+    .ok()?;
+    if storage.is_null() || storage.is_undefined() {
+        None
+    } else {
+        Some(storage)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_method(
+    storage: &web_sys::wasm_bindgen::JsValue,
+    name: &str,
+) -> Option<web_sys::js_sys::Function> {
+    use web_sys::wasm_bindgen::JsCast;
+    let method =
+        web_sys::js_sys::Reflect::get(storage, &web_sys::wasm_bindgen::JsValue::from(name)).ok()?;
+    method.dyn_into::<web_sys::js_sys::Function>().ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stored_value(key: &str) -> Option<String> {
+    let storage = session_storage()?;
+    let get_item = storage_method(&storage, "getItem")?;
+    let value = get_item
+        .call1(&storage, &web_sys::wasm_bindgen::JsValue::from(key))
+        .ok()?;
+    if value.is_null() || value.is_undefined() {
+        return None;
+    }
+    value.as_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn store_value(key: &str, value: &str) -> bool {
+    let Some(storage) = session_storage() else {
+        return false;
+    };
+    let Some(set_item) = storage_method(&storage, "setItem") else {
+        return false;
+    };
+    set_item
+        .call2(
+            &storage,
+            &web_sys::wasm_bindgen::JsValue::from(key),
+            &web_sys::wasm_bindgen::JsValue::from(value),
+        )
+        .is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn stored_company_selector() -> Option<String> {
+    stored_value(COMPANY_SELECTOR_KEY).filter(|value| valid_company_selector(value))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub fn save_company_selector(value: &str) -> bool {
+    valid_company_selector(value) && store_value(COMPANY_SELECTOR_KEY, value)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn decode_part(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -647,9 +755,10 @@ fn build_context(
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextProblem, Product, arg_product, build_context, header_value, identity, label_slug,
-        normalize_slug, product_from_saved, product_from_search, product_from_setting,
-        slug_for_host, valid_host, valid_slug, visible_ascii,
+        ContextProblem, Product, arg_product, build_context, catalog_from_search, header_value,
+        identity, label_slug, normalize_slug, product_from_saved, product_from_search,
+        product_from_setting, slug_for_host, valid_company_selector, valid_host, valid_slug,
+        visible_ascii,
     };
 
     #[test]
@@ -689,6 +798,61 @@ mod tests {
         );
         assert_eq!(product_from_search("?product=%70os"), Some(Product::Pos));
         assert_eq!(product_from_search("?product=%zz"), None);
+    }
+
+    #[test]
+    fn catalog_from_search_reads_external_claim_and_bundle() {
+        assert_eq!(
+            catalog_from_search(
+                "?product=finance&catalog_external=1&catalog_manifest=%7B%22schema%22%3A1%7D&catalog_package_b64=QUJD"
+            ),
+            (
+                Some("1".to_owned()),
+                Some("{\"schema\":1}".to_owned()),
+                Some("QUJD".to_owned())
+            )
+        );
+        assert_eq!(catalog_from_search("?product=finance"), (None, None, None));
+        assert_eq!(
+            catalog_from_search("?company=evil&role=admin&user=root"),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn catalog_from_search_presence_first_wins_and_prefix_safety() {
+        assert_eq!(
+            catalog_from_search("?catalog_external"),
+            (Some(String::new()), None, None)
+        );
+        assert_eq!(
+            catalog_from_search("?catalog_manifest=&catalog_package_b64="),
+            (None, Some(String::new()), Some(String::new()))
+        );
+        assert_eq!(
+            catalog_from_search("?catalog_manifest=x&catalog_manifest=y"),
+            (None, Some("x".to_owned()), None)
+        );
+        assert_eq!(
+            catalog_from_search("?catalog_external_x=1&catalog_manifests=y"),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn valid_company_selector_requires_identifier_shape() {
+        assert!(valid_company_selector("acme-co"));
+        assert!(valid_company_selector("company"));
+        assert!(valid_company_selector("h003"));
+        assert!(valid_company_selector("alternate-company"));
+        assert!(valid_company_selector("a b"));
+        assert!(valid_company_selector(&"a".repeat(200)));
+        assert!(!valid_company_selector(""));
+        assert!(!valid_company_selector(&"a".repeat(201)));
+        assert!(!valid_company_selector(" acme"));
+        assert!(!valid_company_selector("acme "));
+        assert!(!valid_company_selector("acme\nco"));
+        assert!(!valid_company_selector("café"));
     }
 
     #[test]

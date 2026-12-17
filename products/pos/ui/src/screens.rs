@@ -180,6 +180,56 @@ pub fn due_minor(ticket: &Ticket) -> i64 {
     (ticket.sale.total_minor - reserved).max(0)
 }
 
+pub fn returnable_milli(line: &Line) -> i64 {
+    (line.quantity_milli - line.returned_milli).max(0)
+}
+
+pub fn valid_return_lines(
+    ticket: &Ticket,
+    selected: &[(String, i64, bool)],
+) -> Vec<(String, i64, bool)> {
+    let mut out = Vec::new();
+    for (id, quantity, restock) in selected {
+        if *quantity < 1 {
+            continue;
+        }
+        let Some(line) = ticket.lines.iter().find(|line| line.id == *id) else {
+            continue;
+        };
+        if *quantity <= returnable_milli(line) && !out.iter().any(|(seen, _, _)| seen == id) {
+            out.push((id.clone(), *quantity, *restock));
+        }
+    }
+    out
+}
+
+pub type RetAct = (i64, String, Vec<(String, i64, bool)>, Option<String>, String);
+
+pub fn ret_uncertain(error: &PosError) -> bool {
+    matches!(error, PosError::Unavailable(_))
+}
+
+pub fn same_ret_intent(
+    held: &RetAct,
+    version: i64,
+    reason: &str,
+    lines: &[(String, i64, bool)],
+    shift: &Option<String>,
+) -> bool {
+    held.0 == version && held.1 == reason && held.2 == lines && held.3 == *shift
+}
+
+pub fn ret_request_resolved(ticket: &Ticket, held: &RetAct) -> bool {
+    held.2.iter().any(|(id, quantity, _)| {
+        ticket
+            .lines
+            .iter()
+            .find(|line| line.id == *id)
+            .map(|line| returnable_milli(line) < *quantity)
+            .unwrap_or(true)
+    })
+}
+
 pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
     if ticket.version < 1 {
@@ -434,6 +484,35 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut ret_act =
+        use_signal(|| None::<(i64, String, Vec<(String, i64, bool)>, Option<String>, String)>);
+    let fifth = port.clone();
+    let ret_id = id.clone();
+    let ret = use_resource(move || {
+        let p = fifth.clone();
+        let ret_id = ret_id.clone();
+        async move {
+            match ret_act.read().clone() {
+                Some((version, reason, lines, payout_shift, nonce)) => {
+                    p.request_return(
+                        &ret_id,
+                        version,
+                        &reason,
+                        &lines,
+                        payout_shift.as_deref(),
+                        &nonce,
+                    )
+                    .await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
+    let mut ret_reason = use_signal(|| String::new());
+    let mut ret_shift = use_signal(|| None::<String>);
+    let mut ret_note = use_signal(|| None::<String>);
     let mut pending = use_signal(|| Vec::<(String, i64)>::new());
     let got = ticket.read();
     let ticket_error = match view((*got).as_ref()) {
@@ -466,6 +545,15 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let got_ret = ret.read();
+    let returned_now = matches!(view((*got_ret).as_ref()), View::Ready(Some(())));
+    let ret_error = match view((*got_ret).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let ret_uncertain_now =
+        ret_act.read().is_some() && ret_error.as_ref().is_some_and(ret_uncertain);
+    let ret_locked = ret_uncertain_now || returned_now;
     let rows: Vec<(Line, i64, bool, String, String, String, String)> = ready
         .as_ref()
         .map(|found| {
@@ -529,16 +617,100 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     .any(|pay| pay.state == "requested" || pay.state == "pending")
         })
         .unwrap_or(false);
+    let completed_sale = ready
+        .as_ref()
+        .map(|found| found.sale.state == "completed")
+        .unwrap_or(false);
+    let cash_payout = ready
+        .as_ref()
+        .map(|found| {
+            found
+                .payments
+                .iter()
+                .any(|pay| pay.state == "succeeded" && pay.method == "cash")
+        })
+        .unwrap_or(false);
+    let open_shifts: Vec<Shift> = ready
+        .as_ref()
+        .map(|found| {
+            found
+                .shifts
+                .iter()
+                .filter(|shift| shift.state == "open")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let picked = ready
+        .as_ref()
+        .map(|found| valid_return_lines(found, &ret_sel.read()))
+        .unwrap_or_default();
+    let ret_reason_value = ret_reason.read().clone();
+    let ret_reason_text = ret_reason_value.trim().to_owned();
+    let reason_ok = (3..=1000).contains(&ret_reason_text.chars().count());
+    let payout_shifted = ret_shift.read().clone();
+    let payout_ok = !cash_payout || payout_shifted.is_some();
+    let ret_editable = ready
+        .as_ref()
+        .map(|found| found.can_sell && !ret_locked)
+        .unwrap_or(false);
+    let can_return = ready
+        .as_ref()
+        .map(|found| {
+            found.can_sell
+                && found.version >= 1
+                && completed_sale
+                && paid > 0
+                && !picked.is_empty()
+                && reason_ok
+                && payout_ok
+                && !ret_uncertain_now
+        })
+        .unwrap_or(false);
+    let any_returnable = ready
+        .as_ref()
+        .map(|found| found.lines.iter().any(|line| returnable_milli(line) > 0))
+        .unwrap_or(false);
+    let ret_rows: Vec<(Line, i64, bool, String, String, String, String, i64)> = ready
+        .as_ref()
+        .map(|found| {
+            found
+                .lines
+                .iter()
+                .map(|line| {
+                    let (qty, restock) = ret_sel
+                        .read()
+                        .iter()
+                        .find(|(line_id, _, _)| line_id == &line.id)
+                        .map(|(_, qty, restock)| (*qty, *restock))
+                        .unwrap_or((0, false));
+                    let label = if line.name.is_empty() {
+                        line.id.clone()
+                    } else {
+                        line.name.clone()
+                    };
+                    let dec_id = line.id.clone();
+                    let inc_id = line.id.clone();
+                    let restock_id = line.id.clone();
+                    let ret_max = returnable_milli(line);
+                    (line.clone(), qty, restock, label, dec_id, inc_id, restock_id, ret_max)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let done_text = if completed_now {
         "Sale completed."
     } else if paid_now {
         "Payment recorded."
+    } else if returned_now {
+        "Return requested."
     } else {
         "Quantity saved."
     };
     let busy = (qty_act.read().is_some() && (*got_save).is_none())
         || (done_act.read().is_some() && (*got_done).is_none())
-        || (pay_act.read().is_some() && (*got_pay).is_none());
+        || (pay_act.read().is_some() && (*got_pay).is_none())
+        || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
         r.restart();
@@ -555,7 +727,12 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = pay;
         r.restart();
     });
+    let retry_ret = Callback::new(move |_: ()| {
+        let mut r = ret;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
+    let ret_keep = ret_locked;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -563,8 +740,34 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         qty_act.set(None);
         done_act.set(None);
         pay_act.set(None);
+        if !ret_keep {
+            ret_act.set(None);
+            ret_sel.set(Vec::new());
+            ret_reason.set(String::new());
+            ret_shift.set(None);
+            ret_note.set(None);
+        }
         let mut r = ticket;
         r.restart();
+    });
+    use_effect(move || {
+        let Some(held) = ret_act.read().clone() else {
+            return;
+        };
+        if !matches!((*ret.read()).as_ref(), Some(Ok(Some(())))) {
+            return;
+        }
+        let fresh = match (*ticket.read()).as_ref() {
+            Some(Ok(Some(found))) => found.clone(),
+            _ => return,
+        };
+        if ret_request_resolved(&fresh, &held) {
+            ret_act.set(None);
+            ret_sel.set(Vec::new());
+            ret_reason.set(String::new());
+            ret_shift.set(None);
+            ret_note.set(None);
+        }
     });
     rsx! {
         section { class: "pos-card", aria_label: "Cashier ticket",
@@ -671,7 +874,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     if let Some(error) = &pay_error {
                         {fail_block(error, retry_pay)}
                     }
-                    if saved_line.is_some() || completed_now || paid_now {
+                    if let Some(error) = &ret_error {
+                        {fail_block(error, retry_ret)}
+                    }
+                    if saved_line.is_some() || completed_now || paid_now || returned_now {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -699,6 +905,180 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         if found.sale.state == "completed" { "Completed" } else { "Complete sale" }
                     }
                 }
+                if completed_sale {
+                    section { class: "pos-ready", aria_label: "Returns",
+                        h3 { class: "pos-h3", "Returns" }
+                        p { class: "pos-muted", "Choose the items coming back. A reviewer checks the request before any money is paid back." }
+                        if !found.can_sell {
+                            p { class: "pos-muted", "Your role cannot request returns on this sale." }
+                        }
+                        if !any_returnable {
+                            p { class: "pos-muted", "Every item on this receipt has already come back." }
+                        }
+                        if ret_uncertain_now {
+                            p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same return request once — it will not create a duplicate. Reload the ticket to check its status; the items stay locked until the outcome is known." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload ticket"
+                            }
+                        }
+                        if returned_now {
+                            p { class: "pos-muted", "This return request is waiting for review. Reload the ticket after the review to request another return." }
+                        }
+                        div { class: "pos-lines",
+                            for (line, cur, restock, label, dec_id, inc_id, restock_id, ret_max) in ret_rows.clone() {
+                                if ret_max > 0 || cur > 0 {
+                                    div { class: "pos-line", key: "return-{line.id}",
+                                        div { class: "pos-line-main",
+                                            span { class: "pos-row-title", "{label}" }
+                                            span { class: "pos-row-sub", "{qty_text(line.quantity_milli)} sold · {qty_text(ret_max)} can return" }
+                                        }
+                                        div { class: "pos-stepper", role: "group", aria_label: "Return quantity for {label}",
+                                            button {
+                                                class: "pos-step",
+                                                type: "button",
+                                                aria_label: "Return one fewer {label}",
+                                                disabled: !ret_editable || busy || cur <= 0,
+                                                onclick: move |_| {
+                                                    let next = (cur - 1000).max(0);
+                                                    let mut v = ret_sel.write();
+                                                    match v.iter_mut().find(|(line_id, _, _)| line_id == &dec_id) {
+                                                        Some((_, qty, _)) => *qty = next,
+                                                        None => v.push((dec_id.clone(), next, false)),
+                                                    }
+                                                    ret_note.set(None);
+                                                },
+                                                "−"
+                                            }
+                                            span { class: "pos-qty", aria_live: "polite", "{qty_text(cur)}" }
+                                            button {
+                                                class: "pos-step",
+                                                type: "button",
+                                                aria_label: "Return one more {label}",
+                                                disabled: !ret_editable || busy || cur >= ret_max,
+                                                onclick: move |_| {
+                                                    let next = (cur + 1000).min(ret_max);
+                                                    let mut v = ret_sel.write();
+                                                    match v.iter_mut().find(|(line_id, _, _)| line_id == &inc_id) {
+                                                        Some((_, qty, _)) => *qty = next,
+                                                        None => v.push((inc_id.clone(), next, false)),
+                                                    }
+                                                    ret_note.set(None);
+                                                },
+                                                "+"
+                                            }
+                                        }
+                                        if cur > 0 {
+                                            button {
+                                                class: if restock { "pos-btn" } else { "pos-btn pos-btn-ghost" },
+                                                type: "button",
+                                                aria_pressed: if restock { "true" } else { "false" },
+                                                disabled: !ret_editable || busy,
+                                                onclick: move |_| {
+                                                    let mut v = ret_sel.write();
+                                                    match v.iter_mut().find(|(line_id, _, _)| line_id == &restock_id) {
+                                                        Some((_, _, flag)) => *flag = !*flag,
+                                                        None => v.push((restock_id.clone(), 0, true)),
+                                                    }
+                                                    ret_note.set(None);
+                                                },
+                                                if restock { "Restocking" } else { "Restock item" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "pos-field",
+                            span { "Reason" }
+                            input {
+                                class: "pos-input",
+                                type: "text",
+                                value: "{ret_reason_value}",
+                                placeholder: "Why is this coming back?",
+                                aria_label: "Return reason",
+                                disabled: !ret_editable || busy,
+                                oninput: move |evt| {
+                                    ret_reason.set(evt.value());
+                                    ret_note.set(None);
+                                },
+                            }
+                        }
+                        if cash_payout {
+                            h3 { class: "pos-h3", "Cash payout session" }
+                            if open_shifts.is_empty() {
+                                p { class: "pos-muted", "Open a cash session before requesting this return." }
+                            } else {
+                                p { class: "pos-muted", "Choose the open cash session that will pay this refund." }
+                                div { class: "pos-rows",
+                                    for shift in open_shifts.clone() {
+                                        button {
+                                            key: "payout-{shift.id}",
+                                            class: if payout_shifted.as_ref() == Some(&shift.id) { "pos-row pos-row-active" } else { "pos-row" },
+                                            aria_pressed: if payout_shifted.as_ref() == Some(&shift.id) { "true" } else { "false" },
+                                            disabled: !ret_editable || busy,
+                                            onclick: move |_| {
+                                                ret_shift.set(Some(shift.id.clone()));
+                                                ret_note.set(None);
+                                            },
+                                            span {
+                                                span { class: "pos-row-title", "{shift_row(&shift).title}" }
+                                                span { class: "pos-row-sub", "{shift_row(&shift).sub}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(note) = ret_note.read().clone() {
+                            p { class: "pos-error", role: "alert", "{note}" }
+                        }
+                        if !ret_locked {
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                disabled: !can_return || busy,
+                                onclick: move |_| {
+                                    let held_now = ret_act.read().clone();
+                                    if let Some(held) = held_now {
+                                        if ret_uncertain_now
+                                            || same_ret_intent(
+                                                &held,
+                                                version,
+                                                &ret_reason_text,
+                                                &picked,
+                                                &payout_shifted,
+                                            )
+                                        {
+                                            ret_act.set(Some(held));
+                                            return;
+                                        }
+                                    }
+                                    let nonce = match erpx_client::new_intent_nonce() {
+                                        Some(nonce) => nonce,
+                                        None => {
+                                            ret_note.set(Some(
+                                                "Could not start the return reference. Try again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                    };
+                                    ret_note.set(None);
+                                    ret_act.set(Some((
+                                        version,
+                                        ret_reason_text.clone(),
+                                        picked.clone(),
+                                        payout_shifted.clone(),
+                                        nonce,
+                                    )));
+                                },
+                                "Request return"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -712,6 +1092,42 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         async move { p.list_sales(None).await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut lookup_text = use_signal(|| String::new());
+    let mut lookup_act = use_signal(|| None::<String>);
+    let second = port.clone();
+    let lookup = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match lookup_act.read().clone() {
+                Some(query) => {
+                    let by_id = match p.get_ticket(&query).await {
+                        Ok(Some(ticket)) => Some(ticket.sale.id),
+                        Ok(None) => None,
+                        Err(PosError::Invalid(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    if by_id.is_some() {
+                        return Ok(by_id);
+                    }
+                    let page = p.search_sales(&query).await?;
+                    let exact = page
+                        .items
+                        .iter()
+                        .find(|sale| sale.id == query || sale.number.eq_ignore_ascii_case(&query))
+                        .map(|sale| sale.id.clone());
+                    match exact {
+                        Some(id) => Ok(Some(id)),
+                        None => Ok(page
+                            .items
+                            .first()
+                            .filter(|_| page.items.len() == 1)
+                            .map(|sale| sale.id.clone())),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (sale_rows(page), None),
@@ -719,9 +1135,25 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let got_lookup = lookup.read();
+    let lookup_error = match view((*got_lookup).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let lookup_found = match view((*got_lookup).as_ref()) {
+        View::Ready(Some(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let lookup_missing =
+        matches!(view((*got_lookup).as_ref()), View::Ready(None)) && lookup_act.read().is_some();
+    let lookup_value = lookup_text.read().clone();
+    let want = picked.read().clone().or(lookup_found);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
+        r.restart();
+    });
+    let retry_lookup = Callback::new(move |_: ()| {
+        let mut r = lookup;
         r.restart();
     });
     rsx! {
@@ -730,6 +1162,35 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             {head("Sales", &holding_slug)}
             section { class: "pos-card", aria_label: "Sales",
                 h2 { class: "pos-h2", "Sales" }
+                div { class: "pos-lookup",
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        value: "{lookup_value}",
+                        placeholder: "Receipt number",
+                        aria_label: "Receipt number",
+                        oninput: move |evt| lookup_text.set(evt.value()),
+                    }
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        disabled: lookup_value.trim().is_empty(),
+                        onclick: move |_| {
+                            let query = lookup_text.read().trim().to_owned();
+                            if !query.is_empty() {
+                                picked.set(None);
+                                lookup_act.set(Some(query));
+                            }
+                        },
+                        "Look up receipt"
+                    }
+                }
+                if let Some(error) = &lookup_error {
+                    {fail_block(error, retry_lookup)}
+                }
+                if lookup_missing {
+                    p { class: "pos-muted", "No sale matched that receipt. Check the number and try again." }
+                }
                 if waiting {
                     p { class: "pos-muted", "Loading…" }
                 }
@@ -748,7 +1209,10 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "pos-row pos-row-active" } else { "pos-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                lookup_act.set(None);
+                            },
                             span {
                                 span { class: "pos-row-title", "{row.title}" }
                                 span { class: "pos-row-sub", "{row.sub}" }

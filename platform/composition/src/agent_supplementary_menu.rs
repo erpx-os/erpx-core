@@ -76,6 +76,57 @@ fn bounded_role(value: &str) -> bool {
         && !value.chars().any(char::is_whitespace)
 }
 
+pub(crate) const MAX_APPROVED_FIELDS: usize = 100;
+
+pub(crate) type ApprovedByScope = BTreeMap<(String, String), BTreeSet<String>>;
+
+pub(crate) fn valid_extension_field(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+        && !matches!(value.chars().next_back(), Some('.' | '_' | '-'))
+        && !value.contains("..")
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b'-'
+        })
+        && value.split(['.', '_', '-']).next() != Some("core")
+}
+
+pub(crate) fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
+    scoped
+        .into_iter()
+        .filter_map(|((slug, company), fields)| {
+            if slug.is_empty() || company.is_empty() {
+                return None;
+            }
+            let fields: BTreeSet<String> = fields
+                .into_iter()
+                .filter(|field| valid_extension_field(field))
+                .take(MAX_APPROVED_FIELDS)
+                .collect();
+            (!fields.is_empty()).then_some(((slug, company), fields))
+        })
+        .collect()
+}
+
+pub(crate) fn approved_for(
+    scoped: &ApprovedByScope,
+    slug: &str,
+    company: &str,
+) -> BTreeSet<String> {
+    scoped
+        .get(&(slug.to_owned(), company.to_owned()))
+        .cloned()
+        .unwrap_or_default()
+}
+
 fn parse_roles(value: Option<String>) -> Result<BTreeSet<String>, BusinessError> {
     let mut roles = BTreeSet::new();
     if let Some(value) = value {
@@ -102,24 +153,34 @@ fn permitted_fields(definition: &MenuDefinition, roles: &BTreeSet<String>) -> BT
 
 pub struct SupplementaryMenuBackend {
     holdings: BTreeMap<String, DatabasePool>,
-    approved_extension_fields: BTreeSet<String>,
+    approved_extension_fields: ApprovedByScope,
 }
 
 impl SupplementaryMenuBackend {
     pub fn new(
         holdings: impl IntoIterator<Item = (String, DatabasePool)>,
-        approved_extension_fields: BTreeSet<String>,
+        approved_extension_fields: ApprovedByScope,
     ) -> Self {
         Self {
             holdings: holdings.into_iter().collect(),
-            approved_extension_fields,
+            approved_extension_fields: sanitize(approved_extension_fields),
         }
     }
 
-    fn context(&self, headers: &HeaderMap) -> Result<MenuPublishContext, BusinessError> {
+    fn context(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+    ) -> Result<MenuPublishContext, BusinessError> {
+        let company_id = single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default();
         Ok(MenuPublishContext {
             actor_id: single_header(headers, CONTEXT_USER)?,
-            company_id: single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default(),
+            approved_extension_fields: approved_for(
+                &self.approved_extension_fields,
+                holding_slug,
+                &company_id,
+            ),
+            company_id,
             has_publish_permission: single_header(headers, CONTEXT_PERMISSIONS)?
                 .map(|value| {
                     value
@@ -127,18 +188,23 @@ impl SupplementaryMenuBackend {
                         .any(|permission| permission == MENU_PUBLISH_PERMISSION)
                 })
                 .unwrap_or(false),
-            approved_extension_fields: self.approved_extension_fields.clone(),
         })
     }
 
     fn submission_context(
         &self,
         headers: &HeaderMap,
+        holding_slug: &str,
     ) -> Result<MenuSubmissionContext, BusinessError> {
+        let company_id = single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default();
         Ok(MenuSubmissionContext {
             actor_id: single_header(headers, CONTEXT_USER)?,
-            company_id: single_header(headers, CONTEXT_COMPANY)?.unwrap_or_default(),
-            approved_extension_fields: self.approved_extension_fields.clone(),
+            approved_extension_fields: approved_for(
+                &self.approved_extension_fields,
+                holding_slug,
+                &company_id,
+            ),
+            company_id,
             actor_roles: parse_roles(single_header(headers, CONTEXT_ROLES)?)?,
             authorized_fields: BTreeSet::new(),
         })
@@ -156,7 +222,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.context(request.headers)?;
+            let context = self.context(request.headers, request.holding_slug)?;
             let input = request.input;
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -183,7 +249,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.context(request.headers)?;
+            let context = self.context(request.headers, request.holding_slug)?;
             let input = request.input;
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -210,7 +276,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.context(request.headers)?;
+            let context = self.context(request.headers, request.holding_slug)?;
             let menu_id = request.menu_id.to_owned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -237,7 +303,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.context(request.headers)?;
+            let context = self.context(request.headers, request.holding_slug)?;
             let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
             let menu_id = request.menu_id.to_owned();
             PgUnitOfWork::new(pool)
@@ -273,7 +339,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.context(request.headers)?;
+            let context = self.context(request.headers, request.holding_slug)?;
             let menu_id = request.menu_id.to_owned();
             let input = request.input;
             PgUnitOfWork::new(pool)
@@ -301,7 +367,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let context = self.submission_context(request.headers)?;
+            let context = self.submission_context(request.headers, request.holding_slug)?;
             let menu_id = request.menu_id.to_owned();
             let input = request.input;
             let key = request.key.to_owned();
@@ -414,7 +480,7 @@ mod submission_context_tests {
 
     #[test]
     fn submission_context_ignores_client_authorized_fields() {
-        let backend = SupplementaryMenuBackend::new([], BTreeSet::new());
+        let backend = SupplementaryMenuBackend::new([], std::collections::BTreeMap::new());
         let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static("x-erpx-context-user"),
@@ -432,7 +498,7 @@ mod submission_context_tests {
             HeaderName::from_static("x-erpx-context-authorized-fields"),
             HeaderValue::from_static("audit,hours"),
         );
-        let context = backend.submission_context(&headers).unwrap();
+        let context = backend.submission_context(&headers, "acme").unwrap();
         assert_eq!(context.actor_id.as_deref(), Some("u-1"));
         assert_eq!(context.company_id, "co-1");
         assert_eq!(context.actor_roles, set(&["managers"]));
@@ -451,5 +517,47 @@ mod submission_context_tests {
             permitted_fields(&definition, &set(&["auditors", "managers"])),
             set(&["audit", "hours", "note"])
         );
+    }
+
+    #[test]
+    fn approved_fields_are_scoped_to_exact_holding_and_company() {
+        use super::approved_for;
+        use std::collections::BTreeMap;
+        let scoped =
+            BTreeMap::from([(("acme".to_owned(), "co-1".to_owned()), set(&["shift.note"]))]);
+        assert_eq!(approved_for(&scoped, "acme", "co-1"), set(&["shift.note"]));
+        assert_eq!(approved_for(&scoped, "acme", "co-2"), BTreeSet::new());
+        assert_eq!(approved_for(&scoped, "northstar", "co-1"), BTreeSet::new());
+        assert_eq!(approved_for(&scoped, "acme", ""), BTreeSet::new());
+    }
+
+    #[test]
+    fn constructor_drops_core_and_malformed_approved_fields() {
+        use std::collections::BTreeMap;
+        let backend = SupplementaryMenuBackend::new(
+            [],
+            BTreeMap::from([(
+                ("acme".to_owned(), "co-1".to_owned()),
+                set(&[
+                    "core.shift.note",
+                    "Shift.Note",
+                    "shift..note",
+                    "shift.note-",
+                    "",
+                    "shift.note",
+                ]),
+            )]),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("co-1"),
+        );
+        let context = backend.context(&headers, "acme").unwrap();
+        assert_eq!(context.approved_extension_fields, set(&["shift.note"]));
+        let other = backend.context(&headers, "northstar").unwrap();
+        assert_eq!(other.approved_extension_fields, BTreeSet::new());
+        let unknown_company = backend.context(&headers, "acme").unwrap();
+        assert_eq!(unknown_company.company_id, "co-1");
     }
 }

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage,
-    TimelineDetail, TimelineItem, TimelinePage,
+    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
+    OrgList, OrgSwitch, TimelineDetail, TimelineItem, TimelinePage, stale_org_error,
 };
 
 const CSS: &str = include_str!("customer.css");
@@ -154,13 +154,81 @@ pub fn acknowledgeable(doc: &Doc) -> bool {
         && !doc.actions.iter().any(|action| action == ACK_ACTION)
 }
 
-pub fn acknowledge_key(doc: &Doc) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in format!("{}:{}", doc.id, doc.binding_version).bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+pub fn mint_key(tag: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
-    format!("ack-{}-{hash:016x}", doc.binding_version)
+    let key = format!("{tag}-{nonce}");
+    (8..=180).contains(&key.len()).then_some(key)
+}
+
+pub fn entropy_error() -> CustomerError {
+    CustomerError::Unavailable(
+        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+    )
+}
+
+pub fn acknowledge_key() -> Option<String> {
+    mint_key("ack")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgIntent {
+    pub org_id: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrgView {
+    Wait,
+    Fail(CustomerError),
+    Ready {
+        items: Vec<OrgChoice>,
+        active_id: Option<String>,
+    },
+    Sending(String),
+    Switched(String),
+    Failed(CustomerError),
+}
+
+pub fn org_view_for(
+    list: Option<&Result<OrgList, CustomerError>>,
+    intent: Option<&OrgIntent>,
+    local_error: Option<&CustomerError>,
+    result: Option<&Result<Option<OrgSwitch>, CustomerError>>,
+) -> OrgView {
+    if let Some(intent) = intent {
+        return match result {
+            None => OrgView::Sending(intent.org_id.clone()),
+            Some(Ok(Some(switched))) => {
+                if switched.organization_id == intent.org_id {
+                    OrgView::Switched(intent.org_id.clone())
+                } else {
+                    OrgView::Failed(CustomerError::Unavailable(
+                        "invalid organization switch".to_owned(),
+                    ))
+                }
+            }
+            Some(Ok(None)) => OrgView::Sending(intent.org_id.clone()),
+            Some(Err(error)) => OrgView::Failed(error.clone()),
+        };
+    }
+    if let Some(error) = local_error {
+        return OrgView::Failed(error.clone());
+    }
+    match list {
+        None => OrgView::Wait,
+        Some(Err(error)) => OrgView::Fail(error.clone()),
+        Some(Ok(list)) => OrgView::Ready {
+            items: list.items.clone(),
+            active_id: list.active_id.clone(),
+        },
+    }
+}
+
+pub fn org_changed(before: &Option<String>, now: &Option<String>) -> bool {
+    before != now
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -515,17 +583,209 @@ fn doc_detail(
     }
 }
 
+fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Element {
+    let first = port.clone();
+    let orgs = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_organizations().await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
+    });
+    let mut intent = use_signal(|| None::<OrgIntent>);
+    let mut local_error = use_signal(|| None::<CustomerError>);
+    let mut pending = use_signal(|| None::<String>);
+    let third = port.clone();
+    let notify = on_switched.clone();
+    let orgs_again = orgs;
+    let mut pending_again = pending;
+    let submit = use_resource(move || {
+        let p = third.clone();
+        let notify = notify.clone();
+        async move {
+            match intent.read().clone() {
+                Some(want) => {
+                    let outcome = p.switch_organization(&want.org_id, &want.key).await;
+                    let current = intent.read().clone() == Some(want.clone());
+                    if current && outcome.is_ok() {
+                        pending_again.set(None);
+                        let mut r = orgs_again;
+                        r.restart();
+                        notify.call(());
+                        outcome.map(Some)
+                    } else if current {
+                        outcome.map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let pick_org = Callback::new(move |org_id: String| {
+        pending.set(Some(org_id.clone()));
+        match mint_key("org") {
+            Some(key) => {
+                local_error.set(None);
+                intent.set(Some(OrgIntent { org_id, key }));
+                let mut s = submit;
+                s.restart();
+            }
+            None => {
+                intent.set(None);
+                local_error.set(Some(entropy_error()));
+            }
+        }
+    });
+    let retry_org = Callback::new(move |_: ()| {
+        if intent.read().is_some() {
+            let mut s = submit;
+            s.restart();
+        } else if let Some(org_id) = pending.read().clone() {
+            pick_org.call(org_id);
+        }
+    });
+    let refresh_org = Callback::new(move |_: ()| {
+        intent.set(None);
+        pending.set(None);
+        local_error.set(None);
+        let mut s = submit;
+        s.restart();
+        let mut r = orgs;
+        r.restart();
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = orgs;
+        r.restart();
+    });
+    let got = orgs.read();
+    let got_submit = submit.read();
+    let view_now = org_view_for(
+        (*got).as_ref(),
+        intent.read().as_ref(),
+        local_error.read().as_ref(),
+        (*got_submit).as_ref(),
+    );
+    rsx! {
+        section { class: "cus-card", aria_label: "Organization",
+            h2 { class: "cus-h2", "Organization" }
+            match view_now {
+                OrgView::Wait => rsx! { p { class: "cus-muted", "Loading organizations…" } },
+                OrgView::Fail(ref error) => fail_block(error, retry_list),
+                OrgView::Ready { items, active_id } => rsx! {
+                    if items.is_empty() {
+                        p { class: "cus-muted", "No organization is available for this account." }
+                    }
+                    div { class: "cus-rows",
+                        for org in items {
+                            if active_id.as_ref() == Some(&org.id) {
+                                button {
+                                    key: "{org.id}",
+                                    class: "cus-row cus-row-active",
+                                    aria_pressed: "true",
+                                    disabled: true,
+                                    span {
+                                        span { class: "cus-row-title", "{org.name}" }
+                                        span { class: "cus-row-sub", "Current organization · {org.slug}" }
+                                    }
+                                }
+                            } else {
+                                button {
+                                    key: "{org.id}",
+                                    class: "cus-row",
+                                    aria_pressed: "false",
+                                    onclick: move |_| pick_org.call(org.id.clone()),
+                                    span {
+                                        span { class: "cus-row-title", "{org.name}" }
+                                        span { class: "cus-row-sub", "{org.slug}" }
+                                    }
+                                    span { class: "cus-row-amount", "Switch" }
+                                }
+                            }
+                        }
+                    }
+                },
+                OrgView::Sending(_) => rsx! {
+                    p { class: "cus-muted", role: "status", "Switching organization…" }
+                    div { class: "cus-ack-actions",
+                        button { class: "cus-btn", type: "button", disabled: true, "Switching…" }
+                    }
+                },
+                OrgView::Switched(_) => rsx! {
+                    div { role: "status",
+                        p { class: "cus-empty-title", "Organization switched" }
+                        p { class: "cus-muted", "Records now load from the new organization. Earlier selections and filters were cleared." }
+                    }
+                    div { class: "cus-ack-actions",
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_org.call(()),
+                            "Browse organizations"
+                        }
+                    }
+                },
+                OrgView::Failed(ref error) => rsx! {
+                    div { class: "cus-load-error",
+                        p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                        div { class: "cus-ack-actions",
+                            if retryable(error) {
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_org.call(()),
+                                    "Try again"
+                                }
+                            }
+                            if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| refresh_org.call(()),
+                                    "Refresh organizations"
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn CustomerHome(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let customers = use_resource(move || {
         let p = first.clone();
-        async move { p.list_customers(None).await }
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_customers(None).await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
     });
     let second = port.clone();
     let docs = use_resource(move || {
         let p = second.clone();
-        async move { p.list_docs().await }
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_docs().await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
     });
     let got_customers = customers.read();
     let (cus_value, cus_caption) =
@@ -536,10 +796,17 @@ pub fn CustomerHome(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
     let (doc_value, doc_caption) = tile(view((*got_docs).as_ref()), |page: &DocPage| {
         (page.items.len(), false)
     });
+    let reset_org = Callback::new(move |_: ()| {
+        let mut c = customers;
+        c.restart();
+        let mut d = docs;
+        d.restart();
+    });
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
             {head("Customer home", &holding_slug)}
+            {org_switcher(port.clone(), reset_org)}
             section { class: "cus-tiles", aria_label: "Customer summary",
                 div { class: "cus-tile",
                     span { class: "cus-tile-label", "Customers" }
@@ -573,6 +840,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
         let p = first.clone();
         async move {
             let want = *dir_pages.read();
+            let org = p.active_organization();
             let mut merged: Vec<Customer> = Vec::new();
             let mut cursor: Option<String> = None;
             let mut next_cursor: Option<String> = None;
@@ -581,6 +849,10 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
             for _ in 0..want.max(1) {
                 match p.list_customers(cursor.as_deref()).await {
                     Ok(page) => {
+                        if org_changed(&org, &p.active_organization()) {
+                            failed = Some(stale_org_error());
+                            break;
+                        }
                         append_customers(&mut merged, &page);
                         next_cursor = page.next_cursor.clone();
                         cursor = page.next_cursor;
@@ -625,6 +897,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                 }),
                 Some(id) => {
                     let want = *tl_pages.read();
+                    let org = p.active_organization();
                     let mut merged: Option<TimelineDetail> = None;
                     let mut cursor: Option<String> = None;
                     let mut more_error: Option<CustomerError> = None;
@@ -632,6 +905,10 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                     for _ in 0..want.max(1) {
                         match p.get_customer_page(&id, cursor.as_deref()).await {
                             Ok(Some(detail)) => {
+                                if org_changed(&org, &p.active_organization()) {
+                                    failed = Some(stale_org_error());
+                                    break;
+                                }
                                 cursor = detail.next_cursor.clone();
                                 match &mut merged {
                                     Some(into) => {
@@ -651,7 +928,12 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                                     break;
                                 }
                             }
-                            Ok(None) => break,
+                            Ok(None) => {
+                                if org_changed(&org, &p.active_organization()) {
+                                    failed = Some(stale_org_error());
+                                }
+                                break;
+                            }
                             Err(error) => {
                                 if merged.is_none() && cursor.is_none() {
                                     failed = Some(error);
@@ -711,10 +993,21 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
     let pick_source = Callback::new(move |src: Option<String>| {
         tl_source.set(src);
     });
+    let reset_org = Callback::new(move |_: ()| {
+        dir_pages.set(1);
+        picked.set(None);
+        tl_pages.set(1);
+        tl_source.set(None);
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
             {head("Customers", &holding_slug)}
+            {org_switcher(port.clone(), reset_org)}
             section { class: "cus-card", aria_label: "Customers",
                 h2 { class: "cus-h2", "Customers" }
                 if waiting {
@@ -796,6 +1089,7 @@ pub fn CustomerRecord(
                 })
             } else {
                 let want_pages = *tl_pages.read();
+                let org = p.active_organization();
                 let mut merged: Option<TimelineDetail> = None;
                 let mut cursor: Option<String> = None;
                 let mut more_error: Option<CustomerError> = None;
@@ -803,6 +1097,10 @@ pub fn CustomerRecord(
                 for _ in 0..want_pages.max(1) {
                     match p.get_customer_page(&want, cursor.as_deref()).await {
                         Ok(Some(detail)) => {
+                            if org_changed(&org, &p.active_organization()) {
+                                failed = Some(stale_org_error());
+                                break;
+                            }
                             cursor = detail.next_cursor.clone();
                             match &mut merged {
                                 Some(into) => {
@@ -822,7 +1120,12 @@ pub fn CustomerRecord(
                                 break;
                             }
                         }
-                        Ok(None) => break,
+                        Ok(None) => {
+                            if org_changed(&org, &p.active_organization()) {
+                                failed = Some(stale_org_error());
+                            }
+                            break;
+                        }
                         Err(error) => {
                             if merged.is_none() && cursor.is_none() {
                                 failed = Some(error);
@@ -858,10 +1161,17 @@ pub fn CustomerRecord(
     let pick_source = Callback::new(move |src: Option<String>| {
         tl_source.set(src);
     });
+    let reset_org = Callback::new(move |_: ()| {
+        tl_pages.set(1);
+        tl_source.set(None);
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
             {head("Customer", &holding_slug)}
+            {org_switcher(port.clone(), reset_org)}
             section { class: "cus-card", aria_label: "Customer record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "cus-muted", "Loading…" } },
@@ -878,7 +1188,15 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_docs().await }
+        async move {
+            let org = p.active_organization();
+            let outcome = p.list_docs().await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -887,21 +1205,38 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_doc(&id).await,
+                Some(id) => {
+                    let org = p.active_organization();
+                    let outcome = p.get_doc(&id).await;
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
                 None => Ok(None),
             }
         }
     });
     let mut ack_intent = use_signal(|| None::<AckIntent>);
+    let mut ack_local = use_signal(|| None::<CustomerError>);
     let third = port.clone();
     let ack_submit = use_resource(move || {
         let p = third.clone();
         async move {
             match ack_intent.read().clone() {
-                Some(intent) => p
-                    .acknowledge_delivery(&intent.doc, &intent.key)
-                    .await
-                    .map(Some),
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p
+                        .acknowledge_delivery(&intent.doc, &intent.key)
+                        .await
+                        .map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
                 None => Ok(None),
             }
         }
@@ -923,12 +1258,20 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
-    let ack_retry = Callback::new(move |_: ()| {
-        let mut r = ack_submit;
-        r.restart();
-    });
     let ack_refresh = Callback::new(move |_: ()| {
         ack_intent.set(None);
+        ack_local.set(None);
+        let mut a = ack_submit;
+        a.restart();
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let reset_org = Callback::new(move |_: ()| {
+        picked.set(None);
+        ack_intent.set(None);
+        ack_local.set(None);
         let mut a = ack_submit;
         a.restart();
         let mut l = list;
@@ -941,6 +1284,7 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         div { class: "cus-root",
             style { "{CSS}" }
             {head("Portal documents", &holding_slug)}
+            {org_switcher(port.clone(), reset_org)}
             section { class: "cus-card", aria_label: "Portal documents",
                 h2 { class: "cus-h2", "Portal documents" }
                 if waiting {
@@ -963,6 +1307,7 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
                             onclick: move |_| {
                                 ack_intent.set(None);
+                                ack_local.set(None);
                                 let mut s = ack_submit;
                                 s.restart();
                                 picked.set(Some(row.id.clone()));
@@ -985,17 +1330,49 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                         View::Ready(Some(doc)) => {
                             let ack_doc = doc.clone();
                             let on_ack = Callback::new(move |_: ()| {
-                                ack_intent.set(Some(AckIntent {
-                                    doc: ack_doc.clone(),
-                                    key: acknowledge_key(&ack_doc),
-                                }));
-                                let mut s = ack_submit;
-                                s.restart();
+                                match acknowledge_key() {
+                                    Some(key) => {
+                                        ack_local.set(None);
+                                        ack_intent.set(Some(AckIntent {
+                                            doc: ack_doc.clone(),
+                                            key,
+                                        }));
+                                        let mut s = ack_submit;
+                                        s.restart();
+                                    }
+                                    None => ack_local.set(Some(entropy_error())),
+                                }
+                            });
+                            let retry_doc = doc.clone();
+                            let on_retry_ack = Callback::new(move |_: ()| {
+                                if ack_intent.read().is_some() {
+                                    let mut s = ack_submit;
+                                    s.restart();
+                                } else {
+                                    match acknowledge_key() {
+                                        Some(key) => {
+                                            ack_local.set(None);
+                                            ack_intent.set(Some(AckIntent {
+                                                doc: retry_doc.clone(),
+                                                key,
+                                            }));
+                                            let mut s = ack_submit;
+                                            s.restart();
+                                        }
+                                        None => ack_local.set(Some(entropy_error())),
+                                    }
+                                }
                             });
                             let intent_now = ack_intent.read().clone();
-                            let view_now =
-                                ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref());
-                            doc_detail(doc, &view_now, on_ack, ack_retry, ack_refresh)
+                            let view_now = if intent_now.is_none() {
+                                match ack_local.read().as_ref() {
+                                    Some(error) => AckView::Failed(error.clone()),
+                                    None => ack_view_for(doc, None, (*got_ack).as_ref()),
+                                }
+                            } else {
+                                ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
+                            };
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh)
                         },
                         View::Ready(None) => not_found("Document not found"),
                     }
@@ -1020,20 +1397,35 @@ pub fn DocRecord(
             if want.is_empty() {
                 Ok(None)
             } else {
-                p.get_doc(&want).await
+                let org = p.active_organization();
+                let outcome = p.get_doc(&want).await;
+                if org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
+                }
             }
         }
     });
     let mut ack_intent = use_signal(|| None::<AckIntent>);
+    let mut ack_local = use_signal(|| None::<CustomerError>);
     let second = port.clone();
     let ack_submit = use_resource(move || {
         let p = second.clone();
         async move {
             match ack_intent.read().clone() {
-                Some(intent) => p
-                    .acknowledge_delivery(&intent.doc, &intent.key)
-                    .await
-                    .map(Some),
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p
+                        .acknowledge_delivery(&intent.doc, &intent.key)
+                        .await
+                        .map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
                 None => Ok(None),
             }
         }
@@ -1044,12 +1436,17 @@ pub fn DocRecord(
         let mut r = record;
         r.restart();
     });
-    let ack_retry = Callback::new(move |_: ()| {
-        let mut r = ack_submit;
-        r.restart();
-    });
     let ack_refresh = Callback::new(move |_: ()| {
         ack_intent.set(None);
+        ack_local.set(None);
+        let mut a = ack_submit;
+        a.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let reset_org = Callback::new(move |_: ()| {
+        ack_intent.set(None);
+        ack_local.set(None);
         let mut a = ack_submit;
         a.restart();
         let mut r = record;
@@ -1059,6 +1456,7 @@ pub fn DocRecord(
         div { class: "cus-root",
             style { "{CSS}" }
             {head("Document", &holding_slug)}
+            {org_switcher(port.clone(), reset_org)}
             section { class: "cus-card", aria_label: "Document record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "cus-muted", "Loading…" } },
@@ -1066,17 +1464,49 @@ pub fn DocRecord(
                     View::Ready(Some(doc)) => {
                             let ack_doc = doc.clone();
                             let on_ack = Callback::new(move |_: ()| {
-                                ack_intent.set(Some(AckIntent {
-                                    doc: ack_doc.clone(),
-                                    key: acknowledge_key(&ack_doc),
-                                }));
-                                let mut s = ack_submit;
-                                s.restart();
+                                match acknowledge_key() {
+                                    Some(key) => {
+                                        ack_local.set(None);
+                                        ack_intent.set(Some(AckIntent {
+                                            doc: ack_doc.clone(),
+                                            key,
+                                        }));
+                                        let mut s = ack_submit;
+                                        s.restart();
+                                    }
+                                    None => ack_local.set(Some(entropy_error())),
+                                }
+                            });
+                            let retry_doc = doc.clone();
+                            let on_retry_ack = Callback::new(move |_: ()| {
+                                if ack_intent.read().is_some() {
+                                    let mut s = ack_submit;
+                                    s.restart();
+                                } else {
+                                    match acknowledge_key() {
+                                        Some(key) => {
+                                            ack_local.set(None);
+                                            ack_intent.set(Some(AckIntent {
+                                                doc: retry_doc.clone(),
+                                                key,
+                                            }));
+                                            let mut s = ack_submit;
+                                            s.restart();
+                                        }
+                                        None => ack_local.set(Some(entropy_error())),
+                                    }
+                                }
                             });
                             let intent_now = ack_intent.read().clone();
-                            let view_now =
-                                ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref());
-                            doc_detail(doc, &view_now, on_ack, ack_retry, ack_refresh)
+                            let view_now = if intent_now.is_none() {
+                                match ack_local.read().as_ref() {
+                                    Some(error) => AckView::Failed(error.clone()),
+                                    None => ack_view_for(doc, None, (*got_ack).as_ref()),
+                                }
+                            } else {
+                                ack_view_for(doc, intent_now.as_ref(), (*got_ack).as_ref())
+                            };
+                            doc_detail(doc, &view_now, on_ack, on_retry_ack, ack_refresh)
                         },
                     View::Ready(None) => not_found("Document not found"),
                 }

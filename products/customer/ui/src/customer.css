@@ -38,3 +38,4 @@
 .cus-ack{margin-top:16px;border-top:1px solid #e6ecf2;padding-top:16px}
 .cus-ack-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .cus-btn:disabled{opacity:.55;cursor:default}
+.cus-row:disabled{opacity:.75;cursor:default}

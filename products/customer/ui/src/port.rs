@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -77,6 +78,24 @@ pub struct AckOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgChoice {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgList {
+    pub items: Vec<OrgChoice>,
+    pub active_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgSwitch {
+    pub organization_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CustomerError {
     Unauthorized,
     NotFound,
@@ -131,6 +150,24 @@ pub trait CustomerPort: Send + Sync {
             ))
         })
     }
+    fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Organization switching is not available for this account.".into(),
+            ))
+        })
+    }
+    fn active_organization(&self) -> Option<String> {
+        None
+    }
+    fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
+        let _ = (org_id, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Organization switching is not available for this account.".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -146,7 +183,8 @@ pub struct HttpCustomerPort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
-    context: Option<Context>,
+    context: Mutex<Option<Context>>,
+    generation: Mutex<u64>,
     transport: T,
 }
 
@@ -161,17 +199,59 @@ impl<T: Transport> HttpCustomerPort<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
-            context: None,
+            context: Mutex::new(None),
+            generation: Mutex::new(0),
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Some(context);
+        self.context = Mutex::new(Some(context));
+        self.generation = Mutex::new(0);
         self
     }
 
-    fn send_headers(&self) -> Vec<(String, String)> {
+    fn held_context(&self) -> Option<Context> {
+        match self.context.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn install_context(&self, context: Context) {
+        match self.context.lock() {
+            Ok(mut held) => *held = Some(context),
+            Err(poisoned) => *poisoned.into_inner() = Some(context),
+        }
+        self.bump_generation();
+    }
+
+    fn generation(&self) -> u64 {
+        match self.generation.lock() {
+            Ok(held) => *held,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    fn bump_generation(&self) {
+        match self.generation.lock() {
+            Ok(mut held) => *held = held.wrapping_add(1),
+            Err(poisoned) => {
+                let mut held = poisoned.into_inner();
+                *held = held.wrapping_add(1);
+            }
+        }
+    }
+
+    fn check_generation(&self, generation: u64) -> Result<(), CustomerError> {
+        if self.generation() == generation {
+            Ok(())
+        } else {
+            Err(stale_org_error())
+        }
+    }
+
+    fn base_headers(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .headers
             .iter()
@@ -182,7 +262,19 @@ impl<T: Transport> HttpCustomerPort<T> {
             })
             .cloned()
             .collect();
-        if let Some(context) = &self.context {
+        if !out
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            out.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+        out
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        let mut out = self.base_headers();
+        let held = self.held_context();
+        if let Some(context) = held.as_ref() {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
             out.push((
@@ -229,12 +321,25 @@ impl<T: Transport> HttpCustomerPort<T> {
     }
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, CustomerError> {
+        self.get_with(suffix, true)
+    }
+
+    fn get_unscoped(&self, suffix: &str) -> Result<TransportResponse, CustomerError> {
+        self.get_with(suffix, false)
+    }
+
+    fn get_with(&self, suffix: &str, scoped: bool) -> Result<TransportResponse, CustomerError> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
+        let headers = if scoped {
+            self.send_headers()
+        } else {
+            self.base_headers()
+        };
         let reply = self
             .transport
-            .get(&self.url(suffix), &self.send_headers())
+            .get(&self.url(suffix), &headers)
             .map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -256,12 +361,36 @@ impl<T: Transport> HttpCustomerPort<T> {
         key: &str,
         body: &str,
     ) -> Result<TransportResponse, CustomerError> {
+        self.post_command_with(suffix, key, body, true)
+    }
+
+    fn post_command_unscoped(
+        &self,
+        suffix: &str,
+        key: &str,
+        body: &str,
+    ) -> Result<TransportResponse, CustomerError> {
+        self.post_command_with(suffix, key, body, false)
+    }
+
+    fn post_command_with(
+        &self,
+        suffix: &str,
+        key: &str,
+        body: &str,
+        scoped: bool,
+    ) -> Result<TransportResponse, CustomerError> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
+        let source = if scoped {
+            self.send_headers()
+        } else {
+            self.base_headers()
+        };
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut seen_origin = false;
-        for (name, value) in self.send_headers() {
+        for (name, value) in source {
             if name.eq_ignore_ascii_case("content-type") {
                 continue;
             }
@@ -284,6 +413,12 @@ impl<T: Transport> HttpCustomerPort<T> {
         }
         Err(map_command_status(reply.status, &reply.body))
     }
+}
+
+pub fn stale_org_error() -> CustomerError {
+    CustomerError::Unavailable(
+        "organization changed while loading; refresh to load current organization records".into(),
+    )
 }
 
 fn map_status(status: u16, body: &str) -> CustomerError {
@@ -341,6 +476,74 @@ fn ack_outcome_of(data: &Value, binding_id: &str) -> Result<AckOutcome, Customer
         return Err(bad());
     }
     Ok(outcome)
+}
+
+fn org_list_of(data: &Value, active_id: Option<String>) -> Result<OrgList, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid organization list".into());
+    let rows = data
+        .get("companies")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let id = text_of(row, &["id"]);
+        let slug = text_of(row, &["slug"]);
+        if id.is_empty() || slug.is_empty() || items.iter().any(|seen: &OrgChoice| seen.id == id) {
+            return Err(bad());
+        }
+        items.push(OrgChoice {
+            id,
+            slug,
+            name: text_of(row, &["name"]),
+        });
+    }
+    Ok(OrgList { items, active_id })
+}
+
+fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid organization switch".into());
+    if data.get("valid").and_then(Value::as_bool) != Some(true) {
+        return Err(bad());
+    }
+    if text_of(data, &["companyId", "company_id"]) != org_id {
+        return Err(bad());
+    }
+    let selection = data.get("selection").ok_or_else(bad)?;
+    let assignment = text_of(selection, &["assignmentId", "assignment_id"]);
+    if assignment.is_empty() {
+        return Err(bad());
+    }
+    if let Some(options) = data.get("options").and_then(Value::as_array) {
+        if !options.is_empty()
+            && !options
+                .iter()
+                .any(|option| text_of(option, &["id"]) == assignment)
+        {
+            return Err(bad());
+        }
+    }
+    let revision = selection
+        .get("revision")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 0)
+        .ok_or_else(bad)?;
+    let version = selection
+        .get("assignmentVersion")
+        .or_else(|| selection.get("assignment_version"))
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0)
+        .ok_or_else(bad)?;
+    let branch = text_of(data, &["branchSlug", "branch_slug"]);
+    let department = text_of(data, &["departmentSlug", "department_slug"]);
+    Context::new(
+        org_id.to_owned(),
+        assignment,
+        revision as u64,
+        version as u64,
+        (!branch.is_empty()).then_some(branch),
+        (!department.is_empty()).then_some(department),
+    )
+    .ok_or_else(bad)
 }
 
 fn error_message(body: &str) -> Option<String> {
@@ -522,7 +725,9 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
     fn list_customers<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
         Box::pin(async move {
             let suffix = format!("/customers{}", cursor_suffix(cursor));
+            let generation = self.generation();
             let reply = self.get(&suffix)?;
+            self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             let bad = || CustomerError::Unavailable("invalid customer directory".into());
             let mut items = Vec::new();
@@ -559,12 +764,15 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
     ) -> Fut<'a, Option<TimelineDetail>> {
         Box::pin(async move {
             self.check(id, "customer id is required")?;
+            let generation = self.generation();
             let suffix = format!(
                 "/customers/{}/timeline{}",
                 escape(id),
                 cursor_suffix(cursor)
             );
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let reply = self.get_opt(&suffix)?;
+            self.check_generation(generation)?;
+            let Some(reply) = reply else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
@@ -574,7 +782,9 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
 
     fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
         Box::pin(async move {
+            let generation = self.generation();
             let reply = self.get("/customer-portal")?;
+            self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             Ok(DocPage {
                 items: docs_of(&data)?,
@@ -585,7 +795,10 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
     fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
         Box::pin(async move {
             self.check(id, "portal document id is required")?;
-            let Some(reply) = self.get_opt("/customer-portal")? else {
+            let generation = self.generation();
+            let reply = self.get_opt("/customer-portal")?;
+            self.check_generation(generation)?;
+            let Some(reply) = reply else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
@@ -615,9 +828,74 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
                 "attachmentSetIds": []
             })
             .to_string();
+            let generation = self.generation();
             let reply = self.post_command("/customer-portal", key, &body)?;
+            self.check_generation(generation)?;
             let data = data_of(&reply.body)?;
             ack_outcome_of(&data, &doc.id)
+        })
+    }
+
+    fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(CustomerError::Invalid("holding slug is required".into()));
+            }
+            let generation = self.generation();
+            let reply = self.get_unscoped("/field-service/work-roles/companies")?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let active_id = self
+                .held_context()
+                .map(|context| context.company().to_owned());
+            org_list_of(&data, active_id)
+        })
+    }
+
+    fn active_organization(&self) -> Option<String> {
+        self.held_context().map(|context| context.company().to_owned())
+    }
+
+    fn switch_organization<'a>(&'a self, org_id: &'a str, key: &'a str) -> Fut<'a, OrgSwitch> {
+        Box::pin(async move {
+            self.check(org_id, "organization id is required")?;
+            if org_id.len() > 128 {
+                return Err(CustomerError::Invalid(
+                    "organization id is required".into(),
+                ));
+            }
+            if !valid_ack_key(key) {
+                return Err(CustomerError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = serde_json::json!({ "companyId": org_id }).to_string();
+            let generation = self.generation();
+            let reply = self.post_command_unscoped(
+                "/field-service/work-roles/preferences",
+                key,
+                &body,
+            )?;
+            self.check_generation(generation)?;
+            let data = data_of(&reply.body)?;
+            let saved = data
+                .get("company")
+                .and_then(|company| company.get("companyId"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if saved != org_id {
+                return Err(CustomerError::Unavailable(
+                    "invalid organization switch".into(),
+                ));
+            }
+            let reply = self.get_unscoped("/field-service/work-roles/context")?;
+            let data = data_of(&reply.body)?;
+            let context = work_context_of(&data, org_id)?;
+            self.check_generation(generation)?;
+            self.install_context(context);
+            Ok(OrgSwitch {
+                organization_id: org_id.to_owned(),
+            })
         })
     }
 }

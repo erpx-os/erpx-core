@@ -37,3 +37,7 @@
 @media (max-width:640px){.pms-title{font-size:24px}.pms-form{grid-template-columns:1fr 1fr}.pms-field{flex-wrap:wrap}}
 @media (max-width:420px){.pms-form{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.pms-root *{transition:none!important;animation:none!important}}
+.pms-actions{margin-top:12px;border-top:1px solid #e6ecf2;padding-top:12px}
+.pms-action-form{display:flex;flex-direction:column;gap:8px;margin:12px 0;align-items:flex-start}
+.pms-action-form .pms-form-field{width:100%}
+.pms-ok{color:#137333;font-size:14px}

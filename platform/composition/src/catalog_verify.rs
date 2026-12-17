@@ -2,19 +2,15 @@ use std::{
     fs::File,
     io::Read,
     path::PathBuf,
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Json, Router,
-    body::Body,
-    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_catalog::{
     Ed25519Trust, Manifest, ProductId, TrustError, TrustPort, TrustSnapshot, TrustedEntry,
 };
@@ -87,61 +83,30 @@ enum Fail {
 }
 
 pub fn router() -> Router {
-    with(None)
+    denied_router()
 }
 
-pub fn router_with_path(path: PathBuf) -> Router {
-    with(Some(path))
+pub fn router_with_path(_path: PathBuf) -> Router {
+    denied_router()
 }
 
-fn with(path: Option<PathBuf>) -> Router {
-    Router::new()
-        .route(PATH, post(verify))
-        .with_state(Arc::new(Cfg { path }))
+fn denied_router() -> Router {
+    Router::new().route(PATH, post(legacy_denied))
 }
 
-async fn verify(State(cfg): State<Arc<Cfg>>, body: Body) -> Response {
-    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "BODY_TOO_LARGE",
-                "The verification request is too large.",
-            );
-        }
-    };
-    let input: Input = match serde_json::from_slice(&bytes) {
-        Ok(input) => input,
-        Err(_) => {
-            return fail(
-                StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
-                "The verification request is invalid.",
-            );
-        }
-    };
-    let package = match STANDARD.decode(input.package_b64.as_bytes()) {
-        Ok(package) => package,
-        Err(_) => {
-            return fail(
-                StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
-                "The verification request is invalid.",
-            );
-        }
-    };
-    let (entries, trust, now) = match load(&cfg) {
+async fn legacy_denied() -> Response {
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "CATALOG_VERIFY_LEGACY_UNAVAILABLE",
+        "Catalog verification requires an authenticated session.",
+    )
+}
+
+fn core(cfg: &Cfg, manifest: &Manifest, package: &[u8]) -> Response {
+    let (entries, trust, now) = match load(cfg) {
         Ok(loaded) => loaded,
         Err(error) => return error.response(),
     };
-    let manifest: Manifest = match serde_json::from_value(input.manifest) {
-        Ok(manifest) => manifest,
-        Err(_) => return out(Verdict::InvalidManifest, None),
-    };
-    if manifest.validate().is_err() {
-        return out(Verdict::InvalidManifest, None);
-    }
     let pinned: Vec<&TrustedEntry> = entries
         .iter()
         .filter(|entry| {
@@ -151,25 +116,25 @@ async fn verify(State(cfg): State<Arc<Cfg>>, body: Body) -> Response {
         })
         .collect();
     if pinned.is_empty() {
-        return out(Verdict::UnknownSigner, Some(&manifest));
+        return out(Verdict::UnknownSigner, Some(manifest));
     }
     if pinned.iter().any(|entry| entry.revoked) {
-        return out(Verdict::Revoked, Some(&manifest));
+        return out(Verdict::Revoked, Some(manifest));
     }
     if pinned
         .iter()
         .all(|entry| entry.expires_at.is_some_and(|expires_at| now >= expires_at))
     {
-        return out(Verdict::Expired, Some(&manifest));
+        return out(Verdict::Expired, Some(manifest));
     }
-    let verdict = match trust.package(&package).verify(&manifest) {
+    let verdict = match trust.package(package).verify(manifest) {
         Ok(_) => Verdict::Valid,
         Err(TrustError::DigestMismatch) => Verdict::DigestMismatch,
         Err(TrustError::Revoked) => Verdict::Revoked,
         Err(TrustError::Expired) => Verdict::Expired,
         Err(TrustError::Unsigned | TrustError::UnknownSigner(_)) => Verdict::BadSignature,
     };
-    out(verdict, Some(&manifest))
+    out(verdict, Some(manifest))
 }
 
 fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust, u64), Fail> {
@@ -271,3 +236,313 @@ impl Fail {
         }
     }
 }
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+mod bound {
+    use super::{Cfg, Input, Manifest, PATH, Verdict, core, fail, out};
+    use crate::http_scope::BusinessScopeSlugs;
+    use axum::{
+        extract::{Request, State},
+        http::{HeaderMap, StatusCode, header},
+        routing::post,
+    };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use erpx_identity_access_server::public::{
+        AccountPolicy, RequestAudience,
+        account_inbound_http::parse_inbound_account_request,
+        effective_authority::{
+            HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+            WorkPermissionRequirement,
+        },
+        work_context::{HoldingWorkContextInspector, HoldingWorkspaceRequest},
+    };
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+    use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
+    use sqlx::PgConnection;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    pub struct CatalogVerifyTarget {
+        pub host: String,
+        pub holding_id: HoldingId,
+        pub authorizer: Arc<HoldingWorkAuthorizer>,
+        pub inspector: Arc<HoldingWorkContextInspector>,
+    }
+
+    struct BoundTarget {
+        holding_id: HoldingId,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        inspector: Arc<HoldingWorkContextInspector>,
+    }
+
+    struct BoundState {
+        cfg: Arc<Cfg>,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        targets: BTreeMap<String, BoundTarget>,
+    }
+
+    struct Facts {
+        holding_id: HoldingId,
+        company_id: CompanyId,
+        permissions: BTreeSet<String>,
+    }
+
+    #[derive(Clone)]
+    struct NoSources;
+
+    impl HoldingWorkSourcePreparation for NoSources {
+        fn prepare<'c>(
+            &'c self,
+            _: &'c mut PgConnection,
+        ) -> PgWorkFuture<'c, (), BusinessError> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    pub fn router_for_holdings(
+        targets: Vec<CatalogVerifyTarget>,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+    ) -> Result<axum::Router, BusinessError> {
+        let mut map = BTreeMap::new();
+        for target in targets {
+            let bound = BoundTarget {
+                holding_id: target.holding_id,
+                authorizer: target.authorizer,
+                inspector: target.inspector,
+            };
+            if map.insert(target.host, bound).is_some() {
+                return Err(BusinessError::invalid(
+                    "CATALOG_VERIFY_CONFIG_INVALID",
+                    "Use exact distinct Holding hosts.",
+                ));
+            }
+        }
+        Ok(axum::Router::new()
+            .route(PATH, post(verify_bound))
+            .with_state(Arc::new(BoundState {
+                cfg: Arc::new(Cfg { path: None }),
+                policy,
+                scopes,
+                targets: map,
+            })))
+    }
+
+    fn not_found() -> BusinessError {
+        BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+    }
+
+    fn unauthenticated() -> BusinessError {
+        BusinessError::new(
+            FailureKind::Unauthenticated,
+            "UNAUTHENTICATED",
+            "Sign in to continue.",
+        )
+    }
+
+    fn changed() -> BusinessError {
+        BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before retrying.",
+        )
+    }
+
+    fn denied() -> axum::response::Response {
+        fail(
+            StatusCode::FORBIDDEN,
+            "CATALOG_ACCESS_DENIED",
+            "Your current role cannot verify this catalog package.",
+        )
+    }
+
+    fn business_response(error: BusinessError) -> axum::response::Response {
+        let status = match error.kind {
+            FailureKind::InvalidInput => StatusCode::BAD_REQUEST,
+            FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+            FailureKind::Forbidden => StatusCode::FORBIDDEN,
+            FailureKind::NotFound => StatusCode::NOT_FOUND,
+            FailureKind::Conflict => StatusCode::CONFLICT,
+            FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        fail(status, error.code, error.message)
+    }
+
+    fn tx_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => BusinessError::new(
+                FailureKind::Unavailable,
+                "CATALOG_AUTHORITY_UNAVAILABLE",
+                "Catalog authorization is unavailable.",
+            ),
+        }
+    }
+
+    fn company_selector(headers: &HeaderMap, holding_id: &str) -> Option<CompanyId> {
+        let cookie = format!("erpx_company_{holding_id}=");
+        let from_cookie = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .map(str::trim)
+            .find_map(|pair| pair.strip_prefix(cookie.as_str()))
+            .filter(|value| !value.is_empty());
+        let value = from_cookie.or_else(|| {
+            headers
+                .get("x-erpx-requested-company")
+                .and_then(|value| value.to_str().ok())
+        })?;
+        CompanyId::new(value).ok()
+    }
+
+    async fn verify_bound(
+        State(state): State<Arc<BoundState>>,
+        request: Request,
+    ) -> axum::response::Response {
+        let headers = request.headers().clone();
+        let inbound = match parse_inbound_account_request(&state.policy, &headers) {
+            Ok(inbound) => inbound,
+            Err(error) => return business_response(error),
+        };
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return business_response(not_found());
+        }
+        let host = inbound.host().to_owned();
+        let Some(target) = state.targets.get(&host) else {
+            return business_response(not_found());
+        };
+        let holding_id = target.holding_id.clone();
+        let authorizer = target.authorizer.clone();
+        let inspector = target.inspector.clone();
+        let proof = inbound.into_proof();
+        if proof.active.is_none() {
+            return business_response(unauthenticated());
+        }
+        let company = match company_selector(&headers, holding_id.as_str()) {
+            Some(company) => company,
+            None => {
+                let result = inspector
+                    .with_holding_account(&host, proof, NoSources, |_, _| {
+                        Box::pin(async { Ok(()) })
+                    })
+                    .await;
+                return match result {
+                    Ok(()) => business_response(changed()),
+                    Err(error) => business_response(tx_business(error)),
+                };
+            }
+        };
+        let (branch, department) = match state.scopes.slugs(&headers) {
+            Ok(slugs) => slugs,
+            Err(error) => return business_response(error),
+        };
+        let facts = match authorizer
+            .execute(
+                &host,
+                proof,
+                HoldingWorkspaceRequest {
+                    company_id: company,
+                    branch_slug: branch,
+                    department_slug: department,
+                    expected: None,
+                    mutation: false,
+                },
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "catalog/verify".to_owned(),
+                    api: true,
+                },
+                move |_connection, current| {
+                    Box::pin(async move {
+                        Ok(Facts {
+                            holding_id: current.holding_id().clone(),
+                            company_id: current.selection().workspace().company_id.clone(),
+                            permissions: current
+                                .command_iam_metadata()
+                                .permissions
+                                .iter()
+                                .cloned()
+                                .collect(),
+                        })
+                    })
+                },
+            )
+            .await
+        {
+            Ok(facts) => facts,
+            Err(error) => return business_response(tx_business(error)),
+        };
+        core_bound(&state, request, facts, holding_id).await
+    }
+
+    async fn core_bound(
+        state: &BoundState,
+        request: Request,
+        facts: Facts,
+        holding_id: HoldingId,
+    ) -> axum::response::Response {
+        let bytes = match axum::body::to_bytes(request.into_body(), super::MAX_BODY).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return fail(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "BODY_TOO_LARGE",
+                    "The verification request is too large.",
+                );
+            }
+        };
+        let input: Input = match serde_json::from_slice(&bytes) {
+            Ok(input) => input,
+            Err(_) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    "The verification request is invalid.",
+                );
+            }
+        };
+        let package = match STANDARD.decode(input.package_b64.as_bytes()) {
+            Ok(package) => package,
+            Err(_) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    "The verification request is invalid.",
+                );
+            }
+        };
+        let manifest: Manifest = match serde_json::from_value(input.manifest) {
+            Ok(manifest) => manifest,
+            Err(_) => return out(Verdict::InvalidManifest, None),
+        };
+        if manifest.validate().is_err() {
+            return out(Verdict::InvalidManifest, None);
+        }
+        if facts.holding_id != holding_id {
+            return denied();
+        }
+        if !manifest.companies.is_empty()
+            && !manifest
+                .companies
+                .iter()
+                .any(|company| company == facts.company_id.as_str())
+        {
+            return denied();
+        }
+        if !manifest
+            .permissions
+            .iter()
+            .all(|permission| facts.permissions.contains(permission))
+        {
+            return denied();
+        }
+        core(&state.cfg, &manifest, &package)
+    }
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+pub use bound::{CatalogVerifyTarget, router_for_holdings};

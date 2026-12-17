@@ -39,4 +39,8 @@
 .pos-done{margin:10px 0}
 .pos-btn:disabled,.pos-step:disabled{opacity:.45;cursor:not-allowed}
 .pos-btn:focus-visible,.pos-step:focus-visible,.pos-row:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.pos-lookup{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.pos-input{flex:1 1 200px;min-width:0;border:1px solid #b9cbdf;border-radius:8px;padding:10px 12px;font-size:14px;color:#17202b;background:#fff}
+.pos-input:focus-visible{outline:2px solid #1d5fb8;outline-offset:2px}
+.pos-input:disabled{opacity:.45;cursor:not-allowed}
 @media (max-width:640px){.pos-line{align-items:flex-start}.pos-stepper{order:3}.pos-save{order:4}}

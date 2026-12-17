@@ -15,6 +15,11 @@ pub use crate::adapters::migration_inventory::{
 pub use crate::application::inspection::{
     MigrationInventory, MigrationInventoryReader, MigrationPhase, MigrationSurface, OwnerMigration,
 };
+pub use crate::adapters::postgres::{
+    MigrationFile, MigrationPreflight, MigrationTrack, PersistenceError, preflight_from_receipts,
+    preflight_migrations, validate_n_minus_1_from_receipts, validate_n_minus_1_migrations,
+    validate_restore_from_receipts, validate_restore_migrations,
+};
 pub use crate::domain::migration::MigrationReadiness;
 #[cfg(feature = "owned-process")]
 pub mod owned_process;

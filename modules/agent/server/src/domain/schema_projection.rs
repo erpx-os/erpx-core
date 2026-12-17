@@ -1,6 +1,6 @@
 use super::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind, MenuFieldRule};
 use erpx_platform_shared_server::public::BusinessError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_MENU_FIELDS: usize = 100;
@@ -157,12 +157,57 @@ fn projected_validation(field: &MenuField) -> Option<MenuFieldRule> {
     Some(projected)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectedSchema {
     pub fields: Vec<MenuField>,
     #[serde(default)]
     pub field_types: Vec<FieldTypeDescriptor>,
+}
+
+impl<'de> Deserialize<'de> for ProjectedSchema {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            fields: Vec<MenuField>,
+            #[serde(default)]
+            field_types: Option<Vec<FieldTypeDescriptor>>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let schema_only = raw.fields.len() <= MAX_MENU_FIELDS
+            && raw
+                .fields
+                .iter()
+                .all(|field| field.default.is_none() && field.audience.is_empty());
+        let consistent = raw
+            .field_types
+            .as_ref()
+            .is_none_or(|declared| declared == &present_descriptors(&raw.fields));
+        if !schema_only || !consistent {
+            return Err(D::Error::custom("Invalid projected schema."));
+        }
+        Ok(ProjectedSchema {
+            fields: raw.fields,
+            field_types: raw.field_types.unwrap_or_default(),
+        })
+    }
+}
+
+fn present_descriptors(fields: &[MenuField]) -> Vec<FieldTypeDescriptor> {
+    let mut present: Vec<MenuFieldKind> = Vec::new();
+    for field in fields {
+        if !present.contains(&field.kind) {
+            present.push(field.kind);
+        }
+    }
+    field_types()
+        .into_iter()
+        .filter(|descriptor| present.contains(&descriptor.kind))
+        .collect()
 }
 
 pub fn project_schema(
@@ -199,16 +244,7 @@ pub fn project_schema(
             })
         })
         .collect();
-    let mut present: Vec<MenuFieldKind> = Vec::new();
-    for field in &fields {
-        if !present.contains(&field.kind) {
-            present.push(field.kind);
-        }
-    }
-    let field_types: Vec<FieldTypeDescriptor> = field_types()
-        .into_iter()
-        .filter(|descriptor| present.contains(&descriptor.kind))
-        .collect();
+    let field_types: Vec<FieldTypeDescriptor> = present_descriptors(&fields);
     Ok(ProjectedSchema {
         fields,
         field_types,
@@ -585,5 +621,57 @@ mod tests {
                 MenuFieldKind::Date,
             ]
         );
+    }
+
+    #[test]
+    fn wire_rejects_unknown_fields_variants_and_mixed_user_data() {
+        assert!(
+            serde_json::from_str::<FieldAccess>(r#"{"locked":false,"readable":true,"extra":1}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<FieldAccess>(r#"{"locked":false}"#).is_err());
+        assert!(serde_json::from_str::<FieldValueType>("\"text\"").is_err());
+        assert_eq!(
+            serde_json::from_str::<FieldValueType>("\"integer\"").unwrap(),
+            FieldValueType::Integer
+        );
+        assert!(serde_json::from_str::<FieldTypeDescriptor>(
+            r#"{"kind":"text","valueType":"string","money":false,"lengthBounds":true,"valueBounds":false,"fixedLength":null,"extra":1}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn wire_projected_schema_must_be_schema_only_and_consistent() {
+        let projected = project_schema(&source(), &access(), true).unwrap();
+        let wire = serde_json::to_string(&projected).unwrap();
+        let round_trip: ProjectedSchema = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_trip, projected);
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["surprise"] = json!(1);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["default"] = json!("copied production value");
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["audience"] = json!(["managers"]);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fields"][0]["surprise"] = json!(1);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value["fieldTypes"] = json!([]);
+        assert!(serde_json::from_value::<ProjectedSchema>(value).is_err());
+
+        let mut value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        value.as_object_mut().unwrap().remove("fieldTypes");
+        let legacy: ProjectedSchema = serde_json::from_value(value).unwrap();
+        assert!(legacy.field_types.is_empty());
+        assert_eq!(legacy.fields, projected.fields);
     }
 }
