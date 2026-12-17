@@ -2,7 +2,8 @@ use crate::adapters::native_read_sql::{PlanClass, PlanStatement, plan_statement}
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
 use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
@@ -239,6 +240,132 @@ pub async fn execute_plan(
     execute_plan_statement(connection, statement, values).await
 }
 
+#[derive(Clone, Debug)]
+pub struct MaintenancePlanAccess {
+    pub company_id: CompanyId,
+    pub maintenance_module: bool,
+    pub can_read: bool,
+    pub can_write: bool,
+}
+
+impl MaintenancePlanAccess {
+    pub fn from_context(current: &AuthorizedWorkContext) -> Self {
+        Self {
+            company_id: current.selection().workspace().company_id.clone(),
+            maintenance_module: current.modules().iter().any(|module| module == "maintenance"),
+            can_read: current.has_permission("records.read"),
+            can_write: current.has_permission("records.write"),
+        }
+    }
+}
+
+pub fn require_plan_access(
+    access: &MaintenancePlanAccess,
+    statement: &PlanStatement,
+) -> Result<(), BusinessError> {
+    if !access.maintenance_module {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MODULE_FORBIDDEN",
+            "Your current role cannot access maintenance.",
+        ));
+    }
+    let allowed = match statement.class {
+        PlanClass::Read | PlanClass::Guard => access.can_read,
+        PlanClass::Write | PlanClass::Lock => access.can_write,
+    };
+    if !allowed {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FORBIDDEN",
+            "Your current role cannot run this Maintenance plan.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn company_binds(statement: &PlanStatement) -> Vec<usize> {
+    let sql = statement.sql;
+    let mut placeholders: Vec<usize> = Vec::new();
+    let mut quoted: Option<u8> = None;
+    let bytes = sql.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quoted {
+            Some(b'\'') => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        quoted = None;
+                    }
+                }
+            }
+            Some(_) => {
+                if byte == b'"' {
+                    quoted = None;
+                }
+            }
+            None if byte == b'\'' || byte == b'"' => quoted = Some(byte),
+            None if byte == b'?' => placeholders.push(index),
+            _ => {}
+        }
+        index += 1;
+    }
+    placeholders
+        .into_iter()
+        .enumerate()
+        .filter_map(|(bind, position)| {
+            let before = sql[..position].trim_end();
+            let after = sql[position + 1..].trim_start();
+            let company_equals = before.ends_with('=')
+                && before[..before.len() - 1]
+                    .trim_end()
+                    .ends_with("company_id");
+            let company_alias = after.starts_with("::text")
+                && after["::text".len()..]
+                    .trim_start()
+                    .starts_with("company_id");
+            if company_equals || company_alias {
+                Some(bind)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn scope_plan_values(
+    statement: &PlanStatement,
+    access: &MaintenancePlanAccess,
+    values: &[Value],
+) -> Result<Vec<Value>, BusinessError> {
+    if values.len() != statement.bind_count {
+        return Err(invalid());
+    }
+    let binds = company_binds(statement);
+    if binds.is_empty() {
+        return Err(invalid());
+    }
+    let mut scoped = values.to_vec();
+    for bind in binds {
+        scoped[bind] = Value::String(access.company_id.as_str().to_owned());
+    }
+    Ok(scoped)
+}
+
+pub async fn execute_plan_statement_scoped(
+    connection: &mut PgConnection,
+    access: &MaintenancePlanAccess,
+    statement: &PlanStatement,
+    values: &[Value],
+) -> Result<Value, BusinessError> {
+    require_plan_access(access, statement)?;
+    let values = scope_plan_values(statement, access, values)?;
+    execute_plan_statement(connection, statement, &values).await
+}
+
 pub struct PgMaintenancePlanExecutor {
     pool: DatabasePool,
 }
@@ -251,6 +378,28 @@ impl PgMaintenancePlanExecutor {
     pub async fn execute(&self, kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
         let statement = resolve_plan(kind, values)?;
         let values = values.to_vec();
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let values = values.clone();
+            Box::pin(async move {
+                execute_plan_statement(connection, statement, &values)
+                    .await
+                    .map_err(PgTransactionError::Business)
+            })
+        })
+        .await
+        .map_err(persistence)
+    }
+
+    pub async fn execute_scoped(
+        &self,
+        access: &MaintenancePlanAccess,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Value, BusinessError> {
+        let statement = resolve_plan(kind, values)?;
+        require_plan_access(access, statement)?;
+        let values = scope_plan_values(statement, access, values)?;
         let unit = PgUnitOfWork::new(self.pool.clone());
         unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
             let values = values.clone();
@@ -375,6 +524,113 @@ mod tests {
     fn bind_values_counts_text_bounds_in_unicode_scalars() {
         assert!(bind_values(&[Value::String("é".repeat(MAX_TEXT))]).is_ok());
         assert!(bind_values(&[Value::String("é".repeat(MAX_TEXT + 1))]).is_err());
+    }
+
+    fn access() -> MaintenancePlanAccess {
+        MaintenancePlanAccess {
+            company_id: CompanyId::new("company-1").unwrap(),
+            maintenance_module: true,
+            can_read: true,
+            can_write: true,
+        }
+    }
+
+    #[test]
+    fn company_binds_match_registered_statement_shapes() {
+        let cases: [(&str, &[usize]); 9] = [
+            ("maintenance_rd_attachment_image", &[1]),
+            ("maintenance_rd_work_items", &[1]),
+            ("maintenance_rd_work_assets", &[0]),
+            ("maintenance_rd_work_downtime", &[0]),
+            ("maintenance_rd_package_facts", &[0]),
+            ("maintenance_gd_attachment_work", &[1]),
+            (
+                "maintenance_rd_exec_metric_open_work_orders_enforced_branch",
+                &[3],
+            ),
+            (
+                "maintenance_rd_exec_metric_asset_downtime_enforced_asset",
+                &[5],
+            ),
+            ("maintenance_rd_calendar_facts_shadow", &[0, 15, 23]),
+        ];
+        for (kind, expected) in cases {
+            let statement = plan_statement(kind).unwrap();
+            assert_eq!(company_binds(statement).as_slice(), expected, "{kind}");
+        }
+        for statement in STATEMENTS {
+            let binds = company_binds(statement);
+            assert!(
+                binds.windows(2).all(|pair| pair[0] < pair[1]),
+                "{}",
+                statement.kind
+            );
+            assert!(
+                binds.iter().all(|bind| *bind < statement.bind_count),
+                "{}",
+                statement.kind
+            );
+        }
+        assert!(
+            company_binds(plan_statement("maintenance_rd_work_history").unwrap()).is_empty()
+        );
+        assert!(
+            company_binds(
+                plan_statement("maintenance_wr_attachment_work_version").unwrap()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn scope_overwrites_foreign_company_binds() {
+        let guard = plan_statement("maintenance_gd_attachment_work").unwrap();
+        let scoped = scope_plan_values(
+            guard,
+            &access(),
+            &[json!("work-1"), json!("company-foreign"), json!(3)],
+        )
+        .unwrap();
+        assert_eq!(scoped, vec![json!("work-1"), json!("company-1"), json!(3)]);
+        assert!(scope_plan_values(guard, &access(), &[json!("work-1")]).is_err());
+        let history = plan_statement("maintenance_rd_work_history").unwrap();
+        assert!(scope_plan_values(history, &access(), &[json!("work-1")]).is_err());
+        let facts = plan_statement("maintenance_rd_package_facts").unwrap();
+        let scoped = scope_plan_values(facts, &access(), &[json!("company-foreign"), json!("assets")])
+            .unwrap();
+        assert_eq!(scoped, vec![json!("company-1"), json!("assets")]);
+    }
+
+    #[test]
+    fn access_requires_module_and_class_permission() {
+        let read = plan_statement("maintenance_rd_work_items").unwrap();
+        let write = PlanStatement {
+            kind: "maintenance_wr_test",
+            sql: "UPDATE maintenance_work_orders SET version=? WHERE id=? AND company_id=?",
+            bind_count: 3,
+            class: PlanClass::Write,
+        };
+        let mut denied = access();
+        denied.maintenance_module = false;
+        assert_eq!(
+            require_plan_access(&denied, read).unwrap_err().code,
+            "MODULE_FORBIDDEN"
+        );
+        let mut no_read = access();
+        no_read.can_read = false;
+        assert_eq!(
+            require_plan_access(&no_read, read).unwrap_err().code,
+            "FORBIDDEN"
+        );
+        assert!(require_plan_access(&no_read, write).is_ok());
+        let mut no_write = access();
+        no_write.can_write = false;
+        assert_eq!(
+            require_plan_access(&no_write, write).unwrap_err().code,
+            "FORBIDDEN"
+        );
+        assert!(require_plan_access(&access(), read).is_ok());
+        assert!(require_plan_access(&access(), write).is_ok());
     }
 
     #[test]

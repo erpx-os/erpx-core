@@ -119,6 +119,7 @@ impl Mock {
                     version: 3,
                     exception_reason: String::new(),
                     can_work: true,
+                    can_release_billing: false,
                 },
                 Job {
                     id: "job2".to_owned(),

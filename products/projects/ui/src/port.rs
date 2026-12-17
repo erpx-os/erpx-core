@@ -310,7 +310,7 @@ pub trait ProjectsPort: Send + Sync {
     }
     fn decide_work_log<'a>(
         &'a self,
-        _input: despair_unused(),
+        _input: &'a DecideWorkLog,
     ) -> Fut<'a, DecideReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -528,6 +528,106 @@ fn owner_name_of(row: &Value) -> Result<String, ProjectsError> {
         Some(Value::String(found)) => Ok(found.clone()),
         _ => Err(malformed("milestone")),
     }
+}
+
+fn opt_text(row: &Value, key: &str, kind: &str) -> Result<String, ProjectsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(found)) => Ok(found.clone()),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn valid_day(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return false;
+    }
+    let Some(year) = digits_at(bytes, 0, 4) else {
+        return false;
+    };
+    let Some(month) = digits_at(bytes, 5, 2) else {
+        return false;
+    };
+    let Some(day) = digits_at(bytes, 8, 2) else {
+        return false;
+    };
+    (1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && day >= 1
+        && day <= month_days(year, month)
+}
+
+fn work_log_of(row: &Value) -> Result<WorkLog, ProjectsError> {
+    let state = req_text(row, "state", "work log")?;
+    if !matches!(state.as_str(), "submitted" | "approved" | "rejected") {
+        return Err(malformed("work log"));
+    }
+    let work_date = req_text(row, "work_date", "work log")?;
+    if !valid_day(&work_date) {
+        return Err(malformed("work log"));
+    }
+    let minutes = req_num(row, "minutes", "work log")?;
+    let version = req_num(row, "version", "work log")?;
+    let created_at = req_num(row, "created_at", "work log")?;
+    let updated_at = req_num(row, "updated_at", "work log")?;
+    if !(1..=1440).contains(&minutes) || version < 1 || created_at < 0 || updated_at < 0 {
+        return Err(malformed("work log"));
+    }
+    Ok(WorkLog {
+        id: req_nonempty(row, "id", "work log")?,
+        project_id: req_nonempty(row, "project_id", "work log")?,
+        user_id: req_nonempty(row, "user_id", "work log")?,
+        work_date,
+        minutes,
+        state,
+        version,
+        reviewed_by: opt_text(row, "reviewed_by", "work log")?,
+        rejection_reason: req_text(row, "rejection_reason", "work log")?,
+        created_at,
+        updated_at,
+        is_actor: req_bool(row, "is_actor", "work log")?,
+        can_review: req_bool(row, "can_review", "work log")?,
+    })
+}
+
+fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
+    let state = req_text(row, "state", "cost allocation")?;
+    if !matches!(state.as_str(), "submitted" | "approved" | "rejected") {
+        return Err(malformed("cost allocation"));
+    }
+    let entry_date = req_text(row, "entry_date", "cost allocation")?;
+    if !valid_day(&entry_date) {
+        return Err(malformed("cost allocation"));
+    }
+    let amount_minor = req_text(row, "amount_minor", "cost allocation")?;
+    if amount_minor.parse::<i64>().is_err() {
+        return Err(malformed("cost allocation"));
+    }
+    let version = req_num(row, "version", "cost allocation")?;
+    let created_at = req_num(row, "created_at", "cost allocation")?;
+    let updated_at = req_num(row, "updated_at", "cost allocation")?;
+    if version < 1 || created_at < 0 || updated_at < 0 {
+        return Err(malformed("cost allocation"));
+    }
+    Ok(CostAllocation {
+        id: req_nonempty(row, "id", "cost allocation")?,
+        project_id: req_nonempty(row, "project_id", "cost allocation")?,
+        journal_line_id: req_nonempty(row, "journal_line_id", "cost allocation")?,
+        amount: req_text(row, "amount", "cost allocation")?,
+        currency: req_nonempty(row, "currency", "cost allocation")?,
+        state,
+        version,
+        created_by: req_nonempty(row, "created_by", "cost allocation")?,
+        approved_by: opt_text(row, "approved_by", "cost allocation")?,
+        rejection_reason: req_text(row, "rejection_reason", "cost allocation")?,
+        entry_date,
+        journal_number: req_text(row, "journal_number", "cost allocation")?,
+        account_code: req_text(row, "account_code", "cost allocation")?,
+        account_name: req_text(row, "account_name", "cost allocation")?,
+        can_review: req_bool(row, "can_review", "cost allocation")?,
+        is_creator: req_bool(row, "is_creator", "cost allocation")?,
+    })
 }
 
 fn project_of(row: &Value) -> Result<Project, ProjectsError> {
@@ -1025,6 +1125,142 @@ fn revise_receipt_of(
     Ok(ReviseReceipt { id, version })
 }
 
+fn bare_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value.chars().any(char::is_control)
+        && !value.contains('/')
+}
+
+fn key_ok(key: &str) -> bool {
+    (8..=180).contains(&key.chars().count())
+        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+}
+
+pub fn validate_save_work_log(input: &SaveWorkLog) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the project and try again.".to_owned(),
+        ));
+    }
+    if !valid_day(&input.work_date) {
+        return Err(ProjectsError::Invalid(
+            "Enter a valid work date.".to_owned(),
+        ));
+    }
+    if !(1..=1440).contains(&input.minutes) {
+        return Err(ProjectsError::Invalid(
+            "Enter minutes between 1 and 1440.".to_owned(),
+        ));
+    }
+    match (&input.expected_id, input.expected_version) {
+        (Some(id), Some(version)) if bare_id(id) && version >= 1 => {}
+        (None, None) => {}
+        _ => {
+            return Err(ProjectsError::Invalid(
+                "Reload the time entry and try again.".to_owned(),
+            ));
+        }
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the time entries and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn save_work_log_body(input: &SaveWorkLog) -> String {
+    let mut body = serde_json::json!({
+        "workDate": input.work_date,
+        "minutes": input.minutes,
+    });
+    if let Some(version) = input.expected_version {
+        body["expectedVersion"] = serde_json::json!(version);
+    }
+    body.to_string()
+}
+
+fn work_log_receipt_of(
+    data: &Value,
+    input: &SaveWorkLog,
+) -> Result<WorkLogReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "work log save")?;
+    let version = req_num(data, "version", "work log save")?;
+    let state = req_text(data, "state", "work log save")?;
+    let shape_ok = match (&input.expected_id, input.expected_version) {
+        (Some(want_id), Some(want_version)) => {
+            id == *want_id && version == want_version.checked_add(1).unwrap_or(-1)
+        }
+        _ => id == format!("project-time-{}", input.key) && version == 1,
+    };
+    if !shape_ok || state != "submitted" {
+        return Err(malformed("work log save"));
+    }
+    Ok(WorkLogReceipt { id, version, state })
+}
+
+pub fn decide_next_state(action: &str) -> Option<&'static str> {
+    match action {
+        "approve" => Some("approved"),
+        "reject" => Some("rejected"),
+        _ => None,
+    }
+}
+
+pub fn validate_decide_work_log(input: &DecideWorkLog) -> Result<(), ProjectsError> {
+    if !bare_id(&input.project_id) || !bare_id(&input.log_id) {
+        return Err(ProjectsError::Invalid(
+            "Reload the time entry and try again.".to_owned(),
+        ));
+    }
+    if decide_next_state(&input.action).is_none() {
+        return Err(ProjectsError::Invalid(
+            "Choose approve or reject.".to_owned(),
+        ));
+    }
+    if input.expected_version < 1 {
+        return Err(ProjectsError::Invalid(
+            "Reload the time entry and try again.".to_owned(),
+        ));
+    }
+    let reason_len = js_trim(&input.reason).chars().count();
+    if !(3..=2000).contains(&reason_len) {
+        return Err(ProjectsError::Invalid(
+            "Enter a reason of 3 to 2000 characters.".to_owned(),
+        ));
+    }
+    if !key_ok(&input.key) {
+        return Err(ProjectsError::Invalid(
+            "Reload the time entries and try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn decide_work_log_body(input: &DecideWorkLog) -> String {
+    serde_json::json!({
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": js_trim(&input.reason),
+    })
+    .to_string()
+}
+
+fn decide_receipt_of(
+    data: &Value,
+    input: &DecideWorkLog,
+) -> Result<DecideReceipt, ProjectsError> {
+    let id = req_nonempty(data, "id", "work log decision")?;
+    let version = req_num(data, "version", "work log decision")?;
+    let state = req_text(data, "state", "work log decision")?;
+    let want_version = input.expected_version.checked_add(1).unwrap_or(-1);
+    let want_state = decide_next_state(&input.action).unwrap_or_default();
+    if id != input.log_id || version != want_version || state != want_state {
+        return Err(malformed("work log decision"));
+    }
+    Ok(DecideReceipt { id, version, state })
+}
+
 
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
@@ -1173,6 +1409,80 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let reply = self.post(&suffix, &revise_body(input), &input.key)?;
             let data = data_of(&reply.body)?;
             revise_receipt_of(&data, input)
+        })
+    }
+
+    fn list_work_logs<'a>(&'a self, project_id: &'a str) -> Fut<'a, WorkLogPage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/work-logs", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "work log")?
+                .iter()
+                .map(work_log_of)
+                .collect::<Result<Vec<WorkLog>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items.iter().any(|found| {
+                found.project_id != project_id || !seen.insert(found.id.clone())
+            }) {
+                return Err(malformed("work log"));
+            }
+            Ok(WorkLogPage { items })
+        })
+    }
+
+    fn list_cost_allocations<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, CostAllocationPage> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/cost-allocations", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "cost allocation")?
+                .iter()
+                .map(cost_allocation_of)
+                .collect::<Result<Vec<CostAllocation>, ProjectsError>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            if items.iter().any(|found| {
+                found.project_id != project_id || !seen.insert(found.id.clone())
+            }) {
+                return Err(malformed("cost allocation"));
+            }
+            Ok(CostAllocationPage { items })
+        })
+    }
+
+    fn save_work_log<'a>(&'a self, input: &'a SaveWorkLog) -> Fut<'a, WorkLogReceipt> {
+        Box::pin(async move {
+            validate_save_work_log(input)?;
+            let suffix = format!("/{}/work-logs", escape(&input.project_id));
+            let reply = self.post(&suffix, &save_work_log_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            work_log_receipt_of(&data, input)
+        })
+    }
+
+    fn decide_work_log<'a>(
+        &'a self,
+        input: &'a DecideWorkLog,
+    ) -> Fut<'a, DecideReceipt> {
+        Box::pin(async move {
+            validate_decide_work_log(input)?;
+            let suffix = format!(
+                "/{}/work-logs/{}/decision",
+                escape(&input.project_id),
+                escape(&input.log_id)
+            );
+            let reply = self.post(&suffix, &decide_work_log_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            decide_receipt_of(&data, input)
         })
     }
 

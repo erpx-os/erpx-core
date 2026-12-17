@@ -1029,7 +1029,7 @@ mod tests {
         }
     }
 
-    fn port(status: u16, body: &str) -> (HttpFrontAccess<Fake>, Seen) {
+    fn fake_port(status: u16, body: &str) -> (HttpFrontAccess<Fake>, Seen) {
         let (fake, seen) = Fake::new(status, body);
         let port = HttpFrontAccess::new("https://account.example", fake).unwrap();
         (port, seen)
@@ -1041,7 +1041,7 @@ mod tests {
 
     #[test]
     fn sign_in_posts_credentials_without_password_in_url() {
-        let (port, seen) = port(200, USER_OK);
+        let (port, seen) = fake_port(200, USER_OK);
         assert_eq!(
             port.sign_in("a@b.co", "correct horse", Some("/front-access")),
             Ok(())
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn sign_in_validates_before_network() {
-        let (port, seen) = port(200, USER_OK);
+        let (port, seen) = fake_port(200, USER_OK);
         assert_eq!(
             port.sign_in("not-an-email", "correct horse", None),
             Err(AccessError::InvalidEmail)
@@ -1096,32 +1096,32 @@ mod tests {
 
     #[test]
     fn sign_in_requires_user_shape_and_maps_errors() {
-        let (bad, _) = port(200, "{\"status\":true}");
+        let (bad, _) = fake_port(200, "{\"status\":true}");
         assert_eq!(
             bad.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::Unavailable)
         );
-        let (html, _) = port(200, "<html>ok</html>");
+        let (html, _) = fake_port(200, "<html>ok</html>");
         assert_eq!(
             html.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::Unavailable)
         );
-        let (denied_port, _) = port(401, &error_body("INVALID_EMAIL_OR_PASSWORD"));
+        let (denied_port, _) = fake_port(401, &error_body("INVALID_EMAIL_OR_PASSWORD"));
         assert_eq!(
             denied_port.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::InvalidCredentials)
         );
-        let (origin_port, _) = port(403, &error_body("INVALID_ORIGIN"));
+        let (origin_port, _) = fake_port(403, &error_body("INVALID_ORIGIN"));
         assert_eq!(
             origin_port.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::WrongHost)
         );
-        let (stale_port, _) = port(409, &error_body("DEVICE_ACCOUNTS_CHANGED"));
+        let (stale_port, _) = fake_port(409, &error_body("DEVICE_ACCOUNTS_CHANGED"));
         assert_eq!(
             stale_port.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::DeviceChanged)
         );
-        let (limited_port, _) = port(429, &error_body("RATE_LIMITED"));
+        let (limited_port, _) = fake_port(429, &error_body("RATE_LIMITED"));
         assert_eq!(
             limited_port.sign_in("a@b.co", "correct horse", None),
             Err(AccessError::Throttled)
@@ -1130,7 +1130,7 @@ mod tests {
 
     #[test]
     fn send_verification_posts_email_and_requires_status() {
-        let (port, seen) = port(200, "{\"status\":true}");
+        let (port, seen) = fake_port(200, "{\"status\":true}");
         assert_eq!(
             port.send_verification("a@b.co", Some("/onboarding")),
             Ok(())
@@ -1143,12 +1143,12 @@ mod tests {
         );
         assert!(body.contains("\"email\":\"a@b.co\""));
         assert!(body.contains("\"callbackURL\":\"/onboarding\""));
-        let (wrong, _) = port(200, USER_OK);
+        let (wrong, _) = fake_port(200, USER_OK);
         assert_eq!(
             wrong.send_verification("a@b.co", None),
             Err(AccessError::Unavailable)
         );
-        let (invalid, seen_invalid) = port(200, "{\"status\":true}");
+        let (invalid, seen_invalid) = fake_port(200, "{\"status\":true}");
         assert_eq!(
             invalid.send_verification("nope", None),
             Err(AccessError::InvalidEmail)
@@ -1158,14 +1158,14 @@ mod tests {
 
     #[test]
     fn verify_email_gates_token_shape_before_network() {
-        let (port, seen) = port(200, USER_OK);
+        let (port, seen) = fake_port(200, USER_OK);
         assert_eq!(port.verify_email(TOKEN, Some("/")), Ok(()));
         let captured = seen.lock().unwrap();
         let (url, _, body) = &captured[0];
         assert_eq!(url, "https://account.example/api/auth/verify-email");
         assert!(!url.contains(TOKEN));
         assert!(body.contains(&format!("\"token\":\"{TOKEN}\"")));
-        let (bad, seen_bad) = port(200, USER_OK);
+        let (bad, seen_bad) = fake_port(200, USER_OK);
         assert_eq!(
             bad.verify_email("abc", None),
             Err(AccessError::ProofUnavailable)
@@ -1175,7 +1175,7 @@ mod tests {
             Err(AccessError::ProofUnavailable)
         );
         assert!(seen_bad.lock().unwrap().is_empty());
-        let (dead, _) = port(401, &error_body("ACCOUNT_PROOF_UNAVAILABLE"));
+        let (dead, _) = fake_port(401, &error_body("ACCOUNT_PROOF_UNAVAILABLE"));
         assert_eq!(
             dead.verify_email(TOKEN, None),
             Err(AccessError::ProofUnavailable)

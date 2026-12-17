@@ -1629,7 +1629,7 @@ impl Transport for Dual {
         ));
         Ok(TransportResponse {
             status: 200,
-            body: self.get_body.clone(),
+            body: (*self.get_body).clone(),
         })
     }
 
@@ -1647,7 +1647,7 @@ impl Transport for Dual {
         ));
         Ok(TransportResponse {
             status: 200,
-            body: self.post_body.clone(),
+            body: (*self.post_body).clone(),
         })
     }
 

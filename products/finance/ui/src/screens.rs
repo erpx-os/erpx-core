@@ -671,6 +671,10 @@ pub fn build_reverse(
     entry_date: &str,
     memo: &str,
 ) -> Result<ReverseDraft, String> {
+    if !can_reverse(detail) {
+        return Err(reverse_note(detail)
+            .unwrap_or_else(|| "Refresh the journal, then reverse it again.".to_owned()));
+    }
     let Some(basis) = reverse_basis(detail) else {
         return Err(reverse_note(detail)
             .unwrap_or_else(|| "Refresh the journal, then reverse it again.".to_owned()));
@@ -922,6 +926,10 @@ pub struct PostDraft {
 }
 
 pub fn build_post(detail: &JournalDetail) -> Result<PostDraft, String> {
+    if !can_post(detail) {
+        return Err(post_note(detail)
+            .unwrap_or_else(|| "Refresh the journal, then post it again.".to_owned()));
+    }
     let Some(basis) = post_basis(detail) else {
         return Err(post_note(detail)
             .unwrap_or_else(|| "Refresh the journal, then post it again.".to_owned()));
@@ -1059,6 +1067,21 @@ pub fn can_reconcile_txn(txn: &BankTransaction) -> bool {
     txn.version >= 1 && matches!(txn.match_status.as_str(), "unmatched" | "proposed")
 }
 
+pub fn reconcile_perm_note(access: &Access) -> Option<String> {
+    if access.can_approve() {
+        None
+    } else {
+        Some(
+            "Your role can view bank rows but cannot match them. Matching needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn can_reconcile(access: &Access, txn: &BankTransaction) -> bool {
+    can_reconcile_txn(txn) && access.can_approve()
+}
+
 pub fn txn_note(txn: &BankTransaction) -> Option<String> {
     if can_reconcile_txn(txn) {
         None
@@ -1099,11 +1122,17 @@ pub fn candidate_block(txn: &BankTransaction, candidate: &PaymentCandidate) -> O
 }
 
 pub fn build_reconcile(
+    access: &Access,
     txn: &BankTransaction,
     candidates: &[PaymentCandidate],
     matched_id: &str,
     proof: &str,
 ) -> Result<ReconcileDraft, String> {
+    if let Some(note) = reconcile_perm_note(access) {
+        if can_reconcile_txn(txn) {
+            return Err(note);
+        }
+    }
     if !can_reconcile_txn(txn) {
         return Err(txn_note(txn)
             .unwrap_or_else(|| "Refresh the bank row, then reconcile it again.".to_owned()));
