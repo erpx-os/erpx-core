@@ -680,7 +680,7 @@ fn requisition_detail(req: &Requisition) -> Element {
             div { class: "rec-field", dt { "Job title" } dd { "{req.title}" } }
             div { class: "rec-field", dt { "Openings" } dd { "{req.openings}" } }
             div { class: "rec-field", dt { "Target start" } dd { "{req.starts}" } }
-            div { class: "rec-field", dt { "State" } dd { "{req.state}" } }
+            div { class: "rec-field", dt { "State" } dd { "{requisition_status_label(&req.state)}" } }
             div { class: "rec-field", dt { "Version" } dd { "{req.version}" } }
         }
     }

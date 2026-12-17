@@ -46,6 +46,7 @@
 .rec-change-actions{display:flex;align-items:center;gap:12px;margin-top:4px}
 .rec-btn[disabled],.rec-stage[disabled]{opacity:.55;cursor:not-allowed}
 .rec-input[disabled]{opacity:.7}
-.rec-root button:focus-visible,.rec-root input:focus-visible,.rec-root select:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
+.rec-root button:focus-visible,.rec-root input:focus-visible,.rec-root select:focus-visible,.rec-root textarea:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.rec-root *,.rec-root *::before,.rec-root *::after{animation-duration:.01ms!important;animation-delay:0ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.rec-root{scroll-behavior:auto!important}}
 @media (max-width:640px){.rec-filters{flex-direction:column;align-items:stretch}.rec-board{grid-template-columns:1fr}.rec-field{flex-direction:column;gap:2px}.rec-field dd{text-align:left}.rec-row{flex-wrap:wrap}}
 .rec-area{resize:vertical;min-height:88px}
