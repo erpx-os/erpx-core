@@ -1,4 +1,4 @@
-pub use crate::adapters::billing::MemoryStore;
+pub use crate::adapters::billing::{FileStore, MemoryStore};
 pub use crate::application::billing::BillingStore;
 pub use crate::domain::billing::{
     BillingAttribution, BillingError, EvalRecord, ExtensionAttribution,
