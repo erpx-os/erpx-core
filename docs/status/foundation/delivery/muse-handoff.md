@@ -5,6 +5,17 @@ On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-f
 
 ## Wonder CLI takeover
 
+### Latest stop on 2026-12-17 after e4dd0209ee
+
+The owner requested immediate handoff before Docker cutover. All Codex-dispatched Ember processes have exited. No Wonder process was started. Use this checkout on this machine to retain untracked work. This checkpoint supersedes earlier instructions to finish Docker before takeover.
+
+- Read the untracked paths below plus `scripts/local/docker-provision.sh`. Do not assume that a fresh clone contains these files. Review and checkpoint the current code before changing it. Preserve unrelated editor settings. Use the current queue as the only task register.
+- Completed local reports under ignored `.scratch/dev/p01-p08/reviews/` include `compose52.md`, `native52.md`, `web52.md`, `config52.md` and `db52.md`. Operator mode is `ERPX_LOCAL_OPERATOR=1`. Config preparation and isolated checks ran. The actual operator stack has not passed an integrated startup. The host is still authoritative. No live writer freeze or final transfer occurred.
+- Interrupted workers were `cut52`, `pg53`, `transfer53` and `join54`. Treat their edits as partial. Check syntax and inspect Docker state before any execution. At stop there was no running operator database container. The existing scanner, local preparation workspace, rehearsal DB, leased devdest pair, Foundation workspace and live Docker tunnel remained running.
+- **Never run final transfer against the existing devdest cluster.** The independent review found 22 overlapping role names. Its leased databases must remain isolated. Provision a new PostgreSQL 18 operator project and fresh volumes using key `erpx-3595247530-arm64-operator`, or an equivalently isolated target. Refuse shared roles, populated destinations, unexpected volumes, published database ports and unverified endpoints. Reconcile operator manifests, secrets, native and web gates, source writer detection, network namespace and loopback relay before cutover. Confirm storage consistency and test rollback before freezing writes. After destination writes start, do not restart the old writers without reconciliation.
+- First parallel assignments should cover isolated target setup, transfer guards, runtime integration and independent review. Serialize all shared resources and the final switch. Continue unrelated eligible P01–P08 implementation immediately. Preserve the working Docker tunnel. Do not publish a release.
+
+
 2026-12-17, branch `codex/erpx-dioxus-foundation`. Codex stopped dispatching and collected all its Muse workers at the owner's request. The last verified implementation and documentation base was `161d87fdaa`. Use current HEAD, including later handoff commits. Verify live processes, claims, HEAD, remote and dirty paths before taking ownership. Do not resume the paused lead or run two coordinators. Preserve unrelated `.vscode/settings.json` edits.
 
 1. Read [GOAL.md](../../../../GOAL.md) and [the environment guide](../../../development/environment.md). Inspect the live queue, then reconcile the uncommitted `ops/docker/erpx-local/`, `scripts/local/dev-container-docker-data.sh`, `scripts/local/docker-{cutover,db-transfer,native,web}.sh` and `scripts/local/docker-web.ts`. Include untracked files in review. Do not reset, clean or stage everything. Private local evidence, when available, is under `.scratch/dev/p01-p08/reviews/` in localLead37, localDb39, localPrep42, cutoverPlan46 and reconcile47. Recheck actual state if any evidence is missing.
