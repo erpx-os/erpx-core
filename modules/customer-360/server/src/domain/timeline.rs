@@ -173,7 +173,7 @@ impl CustomerTimelineQuery {
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 fn valid_href(value: &str) -> bool {
@@ -553,4 +553,57 @@ pub struct CustomerTimelinePage {
     pub next_cursor: Option<String>,
     pub coverage: Vec<&'static str>,
     pub limitations: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(name: String, code: String) -> CustomerAccount {
+        CustomerAccount {
+            id: "customer-1".into(),
+            name,
+            code,
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(
+            account("ก".repeat(300), "C-001".into())
+                .validate("customer-1")
+                .is_ok()
+        );
+        assert!(
+            account("ก".repeat(301), "C-001".into())
+                .validate("customer-1")
+                .is_err()
+        );
+        assert!(
+            account("Acme".into(), "ก".repeat(200))
+                .validate("customer-1")
+                .is_ok()
+        );
+        assert!(
+            account("Acme".into(), "ก".repeat(201))
+                .validate("customer-1")
+                .is_err()
+        );
+        let mut item = CustomerTimelineItem {
+            id: "order:source-1".into(),
+            source_id: "source-1".into(),
+            source_type: "order".into(),
+            title: "ก".repeat(500),
+            status: "😀".repeat(200),
+            version: 1,
+            at: 1,
+            href: "/commerce/orders/source-1".into(),
+        };
+        assert!(item.validate().is_ok());
+        item.title = "ก".repeat(501);
+        assert!(item.validate().is_err());
+        item.title = "recorded".into();
+        item.status = "ก".repeat(201);
+        assert!(item.validate().is_err());
+    }
 }

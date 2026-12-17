@@ -131,7 +131,7 @@ pub(crate) fn decode_directory_cursor(
     let wire: Wire = serde_json::from_slice(&bytes).map_err(|_| cursor_invalid())?;
     if wire.scope != directory_scope(actor, view)?
         || wire.name.is_empty()
-        || wire.name.len() > 300
+        || wire.name.chars().count() > 300
         || RecordId::new(wire.id.clone()).is_err()
         || wire.name.chars().any(char::is_control)
     {
@@ -227,9 +227,9 @@ impl CustomerDirectoryEntry {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if RecordId::new(self.id.clone()).is_err()
             || self.name.is_empty()
-            || self.name.len() > 300
+            || self.name.chars().count() > 300
             || self.code.is_empty()
-            || self.code.len() > 200
+            || self.code.chars().count() > 200
             || self.name.chars().any(char::is_control)
             || self.code.chars().any(char::is_control)
         {
@@ -278,5 +278,27 @@ pub fn directory_view(actor: &CustomerTimelineActor) -> CustomerDirectoryView {
         field_service: actor.field_service_visible(),
         finance: actor.finance_visible(),
         legal: actor.legal_visible(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: String, code: String) -> CustomerDirectoryEntry {
+        CustomerDirectoryEntry {
+            id: "customer-1".into(),
+            name,
+            code,
+        }
+    }
+
+    #[test]
+    fn entry_text_bounds_count_unicode_scalars() {
+        assert!(entry("ก".repeat(300), "C-001".into()).validate().is_ok());
+        assert!(entry("ก".repeat(301), "C-001".into()).validate().is_err());
+        assert!(entry("😀".repeat(300), "C-001".into()).validate().is_ok());
+        assert!(entry("Acme".into(), "ก".repeat(200)).validate().is_ok());
+        assert!(entry("Acme".into(), "ก".repeat(201)).validate().is_err());
     }
 }
