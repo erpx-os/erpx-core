@@ -120,6 +120,82 @@ def owner_crates(text, by_folder):
     return crates
 
 
+def crates_for(owners, by_folder):
+    crates = []
+    for o in sorted(owners):
+        if o not in by_folder:
+            raise ValueError("Unknown evidence owner: " + o)
+        crates.append(by_folder[o]["rust_crate"])
+    return crates
+
+
+def evidence_maps(routes):
+    by_type = collections.defaultdict(set)
+    by_token = collections.defaultdict(set)
+    by_app = collections.defaultdict(list)
+    for r in routes:
+        vo = r["verified_owner"].strip()
+        if not vo:
+            continue
+        owners = frozenset(o.strip() for o in vo.split(";") if o.strip())
+        m = re.search(r"/records/([a-z0-9_]+)/", r["source_path"])
+        if m:
+            by_type[m.group(1)] |= owners
+            by_token[m.group(1).split("_")[0]] |= owners
+        _, url = route_url(r["source_path"])
+        by_app[r["legacy_app"]].append(([s for s in url.split("/") if s], owners))
+    return by_type, by_token, by_app
+
+
+def evidence_crates(r, maps, by_folder):
+    by_type, by_token, by_app = maps
+    _, url = route_url(r["source_path"])
+    segs = [s for s in url.split("/") if s]
+    m = re.search(r"/records/([a-z0-9_]+)/", r["source_path"])
+    if m and m.group(1) in by_type:
+        return crates_for(by_type[m.group(1)], by_folder)
+    if m and m.group(1).split("_")[0] in by_folder:
+        return crates_for({m.group(1).split("_")[0]}, by_folder)
+    rest = segs[1:] if segs[:1] == ["holdings"] else segs
+    if rest[:1] == ["[holdingSlug]"]:
+        rest = rest[1:]
+    for tok in rest[:2]:
+        if tok in ("records", "[holdingSlug]"):
+            continue
+        for c in [tok] + ([tok[:-1]] if tok.endswith("s") else []):
+            if c in by_folder:
+                return crates_for({c}, by_folder)
+        if tok in by_token:
+            return crates_for(by_token[tok], by_folder)
+    entry = {
+        ("admin", "/admin/launch"): "identity-access",
+        ("admin", "/account/continue"): "work-projection",
+        ("portal", "/customer-portal/[holdingSlug]/tickets"): "support",
+    }
+    if (r["legacy_app"], url) in entry:
+        return crates_for({entry[(r["legacy_app"], url)]}, by_folder)
+    best = 0
+    for vs, _ in by_app.get(r["legacy_app"], []):
+        n = 0
+        while n < len(segs) and n < len(vs) and segs[n] == vs[n]:
+            n += 1
+        best = max(best, n)
+    if best:
+        sets = {
+            vo for vs, vo in by_app.get(r["legacy_app"], []) if vs[:best] == segs[:best]
+        }
+        if len(sets) == 1:
+            return crates_for(next(iter(sets)), by_folder)
+    if (
+        r["legacy_app"] == "account"
+        and segs[:1]
+        and segs[0]
+        in ("login", "join", "signup", "forgot-password", "reset-password", "verify-email")
+    ):
+        return crates_for({"identity-access"}, by_folder)
+    return []
+
+
 def route_url(path):
     m = re.fullmatch(r"apps/([^/]+)/src/app/(.*)", path)
     if not m:
@@ -279,6 +355,7 @@ def build():
             if x.strip()
         ]:
             by_legacy[leg].append(o["rust_crate"])
+    maps = evidence_maps(routes)
     url_groups = collections.defaultdict(list)
     for r in routes:
         _, url = route_url(r["source_path"])
@@ -299,6 +376,8 @@ def build():
             if vo
             else lane_crates(lane, by_legacy, by_folder)
         )
+        if not vo and not crates:
+            crates = evidence_crates(r, maps, by_folder)
         ag = short_id("A", url) if len(url_groups[url]) > 1 else ""
         allow, deny, fail = expected(action, "route")
         cases.append(
