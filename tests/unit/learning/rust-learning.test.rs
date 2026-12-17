@@ -249,7 +249,7 @@ fn calendar_dates_and_utc_defaults_are_bounded() {
 }
 
 #[test]
-fn course_text_limits_count_code_points_for_request_and_utf16_for_readback() {
+fn course_text_limits_count_scalars_for_request_and_readback() {
     let input = CourseRequest {
         title: "ก".repeat(160),
         description: "คำอธิบาย".into(),
@@ -268,15 +268,17 @@ fn course_text_limits_count_code_points_for_request_and_utf16_for_readback() {
     assert!(CourseRequest { title: "😀".repeat(161), ..input.clone() }.validate().is_err());
     assert!(CourseRequest { title: "ก".repeat(161), ..input.clone() }.validate().is_err());
     assert!(CourseRequest { title: "🙂x".into(), ..input.clone() }.validate().is_err());
-    let mut utf16_row = course("draft", Some("ช่าง"));
-    utf16_row.title = "😀".repeat(80);
-    utf16_row.description = valid.description.clone();
-    utf16_row.provider = valid.provider.clone();
-    utf16_row.validate_source().unwrap();
-    utf16_row.title.push('ก');
-    assert!(utf16_row.validate_source().is_err());
-    utf16_row.title = "😀".repeat(160);
-    assert!(utf16_row.validate_source().is_err());
+    let mut scalar_row = course("draft", Some("ช่าง"));
+    scalar_row.title = "😀".repeat(80);
+    scalar_row.description = valid.description.clone();
+    scalar_row.provider = valid.provider.clone();
+    scalar_row.validate_source().unwrap();
+    scalar_row.title.push('ก');
+    assert!(scalar_row.validate_source().is_ok());
+    scalar_row.title = "😀".repeat(160);
+    assert!(scalar_row.validate_source().is_ok());
+    scalar_row.title = "😀".repeat(161);
+    assert!(scalar_row.validate_source().is_err());
 }
 
 #[test]
@@ -300,6 +302,8 @@ fn learning_field_boundaries_and_js_whitespace_are_preserved() {
     row.duration_minutes = valid.duration_minutes;
     row.validate_source().unwrap();
     row.title.push('ก');
+    assert!(row.validate_source().is_ok());
+    row.title = "😀".repeat(161);
     assert!(row.validate_source().is_err());
     assert!(erpx_learning_server::public::learning::normalize_reason(&"ก".repeat(3_000)).is_ok());
     assert!(erpx_learning_server::public::learning::normalize_reason(&"ก".repeat(3_001)).is_err());
@@ -901,7 +905,7 @@ fn completion_rows_require_terminal_reason_and_handoff_rows_require_open_status(
 }
 
 #[test]
-fn eligibility_code_keeps_utf16_and_control_identity_across_handoff() {
+fn eligibility_code_keeps_scalar_and_control_identity_across_handoff() {
     let scope = EligibilityScope::new("company", Some("branch"), Some("department")).unwrap();
     for code in ["ช".repeat(120), "😀".repeat(60), "a\nb\u{0085}c".into()] {
         let query = EligibilityQuery { eligibility_code: code.clone(), ..eligibility_query() };
@@ -914,7 +918,8 @@ fn eligibility_code_keeps_utf16_and_control_identity_across_handoff() {
         row.handoff.eligibility_code.push('x');
         assert!(eligibility_facts_json(&scope, &query, vec![row]).is_err());
     }
-    for code in [format!("{}ก", "😀".repeat(60)), "ab\0c".into(), "\u{feff}ab".into()] {
+    assert!(EligibilityQuery { eligibility_code: format!("{}ก", "😀".repeat(60)), ..eligibility_query() }.validate().is_ok());
+    for code in [format!("{}ก", "😀".repeat(120)), "ab\0c".into(), "\u{feff}ab".into()] {
         assert!(EligibilityQuery { eligibility_code: code, ..eligibility_query() }.validate().is_err());
     }
 }
