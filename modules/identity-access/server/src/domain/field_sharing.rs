@@ -1,7 +1,10 @@
+use crate::domain::permission_catalog::{PermissionAvailability, PermissionCatalog};
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
@@ -873,9 +876,452 @@ pub fn snapshot_source_mismatch() -> BusinessError {
     )
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum PairDirection {
+    Send,
+    ReceiveReport,
+    Transact,
+}
+
+impl PairDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::ReceiveReport => "receive_report",
+            Self::Transact => "transact",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "send" => Some(Self::Send),
+            "receive_report" => Some(Self::ReceiveReport),
+            "transact" => Some(Self::Transact),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PairAppGrantState {
+    Active,
+    Revoked,
+}
+
+impl PairAppGrantState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Revoked => "revoked",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "revoked" => Some(Self::Revoked),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PairAppGrant {
+    pub pair_id: RecordId,
+    pub package_id: String,
+    pub directions: Vec<PairDirection>,
+    pub permission_ids: Vec<String>,
+    pub grant_revision: String,
+    pub state: PairAppGrantState,
+    pub version: i64,
+}
+
+impl PairAppGrant {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        let mut directions = BTreeSet::new();
+        let mut permissions = BTreeSet::new();
+        if !valid_text(&self.package_id)
+            || self.directions.is_empty()
+            || !hex64(&self.grant_revision)
+            || self.version <= 0
+            || self.directions.iter().any(|d| !directions.insert(*d))
+            || self
+                .permission_ids
+                .iter()
+                .any(|id| !valid_text(id) || !permissions.insert(id.as_str()))
+        {
+            return Err(app_grant_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum AppGrantChange {
+    Upsert {
+        package_id: String,
+        directions: Vec<PairDirection>,
+        permission_ids: Vec<String>,
+        expected_version: i64,
+    },
+    Revoke {
+        package_id: String,
+        expected_version: i64,
+    },
+}
+
+impl AppGrantChange {
+    pub fn package_id(&self) -> &str {
+        match self {
+            Self::Upsert { package_id, .. } | Self::Revoke { package_id, .. } => package_id,
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Upsert {
+                expected_version, ..
+            }
+            | Self::Revoke {
+                expected_version, ..
+            } => *expected_version,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AppGrantBatch {
+    pub pair_id: RecordId,
+    pub expected_revision: String,
+    pub changes: Vec<AppGrantChange>,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppGrantBatchOutcome {
+    pub revision: String,
+    pub grants: Vec<PairAppGrant>,
+}
+
+pub fn validate_permission_refs(
+    catalog: &PermissionCatalog,
+    permission_ids: &[String],
+) -> Result<(), BusinessError> {
+    for id in permission_ids {
+        if !valid_text(id) {
+            return Err(app_grant_invalid());
+        }
+        match catalog.definition(id) {
+            Some(definition) if definition.availability == PermissionAvailability::Live => {}
+            _ => return Err(app_permission_unknown()),
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_app_grant_batch(batch: &AppGrantBatch) -> Result<(), BusinessError> {
+    if !hex64(&batch.expected_revision)
+        || !(16..=128).contains(&batch.idempotency_key.len())
+        || !batch
+            .idempotency_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || batch.changes.is_empty()
+        || batch.changes.len() > 100
+    {
+        return Err(app_grant_invalid());
+    }
+    let mut seen = BTreeSet::new();
+    for change in &batch.changes {
+        if !valid_text(change.package_id())
+            || change.expected_version() < 0
+            || !seen.insert(change.package_id())
+        {
+            return Err(app_grant_invalid());
+        }
+        if let AppGrantChange::Upsert {
+            directions,
+            permission_ids,
+            ..
+        } = change
+        {
+            if directions.is_empty() || permission_ids.iter().any(|id| !valid_text(id)) {
+                return Err(app_grant_invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn app_grant_batch_digest(batch: &AppGrantBatch) -> Result<String, BusinessError> {
+    #[derive(Serialize)]
+    struct Digest<'a> {
+        pair_id: &'a str,
+        expected_revision: &'a str,
+        changes: &'a [AppGrantChange],
+    }
+    digest(&Digest {
+        pair_id: batch.pair_id.as_str(),
+        expected_revision: &batch.expected_revision,
+        changes: &batch.changes,
+    })
+}
+
+fn digest(value: &impl Serialize) -> Result<String, BusinessError> {
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(value).map_err(|_| app_grant_invalid())?,
+    )))
+}
+
+pub fn pair_app_grant_revision(
+    pair_id: &RecordId,
+    grants: &[PairAppGrant],
+) -> Result<String, BusinessError> {
+    #[derive(Serialize)]
+    struct Grant<'a> {
+        package_id: &'a str,
+        directions: Vec<&'static str>,
+        permission_ids: Vec<&'a str>,
+        state: &'static str,
+        version: i64,
+    }
+    #[derive(Serialize)]
+    struct Revision<'a> {
+        pair_id: &'a str,
+        grants: Vec<Grant<'a>>,
+    }
+    let mut scoped: Vec<&PairAppGrant> = grants
+        .iter()
+        .filter(|grant| grant.pair_id == *pair_id)
+        .collect();
+    scoped.sort_by(|a, b| a.package_id.cmp(&b.package_id));
+    let mut projected = Vec::with_capacity(scoped.len());
+    for grant in scoped {
+        let mut directions = grant.directions.clone();
+        directions.sort();
+        directions.dedup();
+        let mut permission_ids: Vec<&str> =
+            grant.permission_ids.iter().map(String::as_str).collect();
+        permission_ids.sort_unstable();
+        permission_ids.dedup();
+        projected.push(Grant {
+            package_id: &grant.package_id,
+            directions: directions.iter().map(|d| d.as_str()).collect(),
+            permission_ids,
+            state: grant.state.as_str(),
+            version: grant.version,
+        });
+    }
+    digest(&Revision {
+        pair_id: pair_id.as_str(),
+        grants: projected,
+    })
+}
+
+pub fn admits(
+    pair: &InstallationPair,
+    grants: &[PairAppGrant],
+    package_id: &str,
+    direction: PairDirection,
+) -> Result<(), BusinessError> {
+    pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    let mut matched: Option<&PairAppGrant> = None;
+    for grant in grants {
+        if grant.pair_id == pair.id && grant.package_id == package_id {
+            if matched.is_some() {
+                return Err(app_grant_ambiguous());
+            }
+            matched = Some(grant);
+        }
+    }
+    let grant = matched.ok_or_else(app_grant_not_found)?;
+    if grant.state == PairAppGrantState::Revoked {
+        return Err(app_grant_revoked());
+    }
+    if !grant.directions.contains(&direction) {
+        return Err(app_grant_direction_denied());
+    }
+    Ok(())
+}
+
+pub fn apply_app_grant_batch(
+    pair: &InstallationPair,
+    current: &[PairAppGrant],
+    batch: &AppGrantBatch,
+    catalog: &PermissionCatalog,
+) -> Result<AppGrantBatchOutcome, BusinessError> {
+    validate_app_grant_batch(batch)?;
+    if batch.pair_id != pair.id {
+        return Err(app_grant_invalid());
+    }
+    pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    let mut after: Vec<PairAppGrant> = Vec::new();
+    for grant in current.iter().filter(|grant| grant.pair_id == pair.id) {
+        if after
+            .iter()
+            .any(|row: &PairAppGrant| row.package_id == grant.package_id)
+        {
+            return Err(app_grant_ambiguous());
+        }
+        after.push(grant.clone());
+    }
+    if pair_app_grant_revision(&pair.id, current)? != batch.expected_revision {
+        return Err(app_grant_revision_stale());
+    }
+    for change in &batch.changes {
+        if let AppGrantChange::Upsert { permission_ids, .. } = change {
+            validate_permission_refs(catalog, permission_ids)?;
+        }
+    }
+    let mut changed: Vec<String> = Vec::new();
+    for change in &batch.changes {
+        let existing = after
+            .iter()
+            .position(|grant| grant.package_id == change.package_id());
+        let current_version = existing.map_or(0, |index| after[index].version);
+        if change.expected_version() != current_version {
+            return Err(app_grant_version_stale());
+        }
+        match change {
+            AppGrantChange::Upsert {
+                package_id,
+                directions,
+                permission_ids,
+                ..
+            } => {
+                let mut directions = directions.clone();
+                directions.sort();
+                directions.dedup();
+                let mut permission_ids = permission_ids.clone();
+                permission_ids.sort();
+                permission_ids.dedup();
+                let row = PairAppGrant {
+                    pair_id: pair.id.clone(),
+                    package_id: package_id.clone(),
+                    directions,
+                    permission_ids,
+                    grant_revision: "0".repeat(64),
+                    state: PairAppGrantState::Active,
+                    version: current_version + 1,
+                };
+                match existing {
+                    Some(index) => after[index] = row,
+                    None => after.push(row),
+                }
+                changed.push(package_id.clone());
+            }
+            AppGrantChange::Revoke { package_id, .. } => {
+                let Some(index) = existing else {
+                    return Err(app_grant_not_found());
+                };
+                if after[index].state == PairAppGrantState::Revoked {
+                    return Err(app_grant_revoked());
+                }
+                after[index].state = PairAppGrantState::Revoked;
+                after[index].version += 1;
+                after[index].grant_revision = "0".repeat(64);
+                changed.push(package_id.clone());
+            }
+        }
+    }
+    after.sort_by(|a, b| a.package_id.cmp(&b.package_id));
+    let revision = pair_app_grant_revision(&pair.id, &after)?;
+    for grant in &mut after {
+        if changed.contains(&grant.package_id) {
+            grant.grant_revision = revision.clone();
+        }
+        grant.validate()?;
+    }
+    Ok(AppGrantBatchOutcome {
+        revision,
+        grants: after,
+    })
+}
+
+pub fn app_grant_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PAIR_APP_GRANT_INVALID",
+        "Review the pair app grant and try again.",
+    )
+}
+
+pub fn app_permission_unknown() -> BusinessError {
+    BusinessError::invalid(
+        "PAIR_APP_PERMISSION_UNKNOWN",
+        "This pair app grant references a permission that is not live in the current catalog.",
+    )
+}
+
+pub fn app_grant_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "PAIR_APP_GRANT_NOT_FOUND",
+        "No app grant on this pair covers this app.",
+    )
+}
+
+pub fn app_grant_revoked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PAIR_APP_GRANT_REVOKED",
+        "This app grant on the pair was revoked.",
+    )
+}
+
+pub fn app_grant_direction_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PAIR_APP_DIRECTION_DENIED",
+        "This pair app grant does not allow that direction.",
+    )
+}
+
+pub fn app_grant_revision_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAIR_APP_GRANT_REVISION_STALE",
+        "These pair app grants changed. Reload before retrying.",
+    )
+}
+
+pub fn app_grant_version_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAIR_APP_GRANT_VERSION_STALE",
+        "This pair app grant changed. Reload before retrying.",
+    )
+}
+
+pub fn app_grant_ambiguous() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAIR_APP_GRANT_AMBIGUOUS",
+        "More than one pair app grant matches this app.",
+    )
+}
+
+pub fn app_grant_idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAIR_APP_GRANT_IDEMPOTENCY_CONFLICT",
+        "This idempotency key was already used with a different pair app grant change.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::permission_catalog::{
+        PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+    };
 
     fn revision() -> String {
         "a".repeat(64)
@@ -1729,5 +2175,536 @@ mod tests {
             code(&assess_freshness(&proposed(), None, &incoming, 200).unwrap_err()),
             "INSTALLATION_PAIR_NOT_ACTIVE"
         );
+    }
+
+    fn permission(id: &str, availability: PermissionAvailability) -> PermissionMetadata {
+        PermissionMetadata {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            module: "crm".to_owned(),
+            roles: Vec::new(),
+            conditions: Vec::new(),
+            risk: "normal".to_owned(),
+            availability,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: None,
+            identity_based: false,
+        }
+    }
+
+    fn catalog() -> PermissionCatalog {
+        PermissionCatalog::new(vec![
+            permission("crm.read", PermissionAvailability::Live),
+            permission("crm.write", PermissionAvailability::Live),
+            permission("pos.charge", PermissionAvailability::Live),
+            permission("crm.preview", PermissionAvailability::Preview),
+        ])
+        .unwrap()
+    }
+
+    fn app_grant(
+        package_id: &str,
+        directions: &[PairDirection],
+        version: i64,
+        state: PairAppGrantState,
+    ) -> PairAppGrant {
+        PairAppGrant {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: package_id.to_owned(),
+            directions: directions.to_vec(),
+            permission_ids: vec!["crm.read".to_owned()],
+            grant_revision: revision(),
+            state,
+            version,
+        }
+    }
+
+    fn upsert(
+        package_id: &str,
+        directions: &[PairDirection],
+        expected_version: i64,
+    ) -> AppGrantChange {
+        AppGrantChange::Upsert {
+            package_id: package_id.to_owned(),
+            directions: directions.to_vec(),
+            permission_ids: vec!["crm.read".to_owned()],
+            expected_version,
+        }
+    }
+
+    fn batch(changes: Vec<AppGrantChange>, expected_revision: String) -> AppGrantBatch {
+        AppGrantBatch {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            expected_revision,
+            changes,
+            idempotency_key: "app-grant-key-0001".to_owned(),
+        }
+    }
+
+    fn empty_revision(pair: &InstallationPair) -> String {
+        pair_app_grant_revision(&pair.id, &[]).unwrap()
+    }
+
+    #[test]
+    fn pairing_without_app_grant_admits_no_traffic() {
+        let pair = active();
+        assert_eq!(
+            code(&admits(&pair, &[], "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_NOT_FOUND"
+        );
+        let grants = vec![app_grant(
+            "pos",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        )];
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_NOT_FOUND"
+        );
+        admits(&pair, &grants, "pos", PairDirection::Transact).unwrap();
+    }
+
+    #[test]
+    fn grant_admits_only_its_directions() {
+        let pair = active();
+        let grants = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            1,
+            PairAppGrantState::Active,
+        )];
+        admits(&pair, &grants, "crm", PairDirection::Send).unwrap();
+        for direction in [PairDirection::ReceiveReport, PairDirection::Transact] {
+            assert_eq!(
+                code(&admits(&pair, &grants, "crm", direction).unwrap_err()),
+                "PAIR_APP_DIRECTION_DENIED"
+            );
+        }
+    }
+
+    #[test]
+    fn reporting_only_grant_cannot_transact() {
+        let pair = active();
+        let grants = vec![app_grant(
+            "crm",
+            &[PairDirection::ReceiveReport],
+            1,
+            PairAppGrantState::Active,
+        )];
+        admits(&pair, &grants, "crm", PairDirection::ReceiveReport).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Transact).unwrap_err()),
+            "PAIR_APP_DIRECTION_DENIED"
+        );
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_DIRECTION_DENIED"
+        );
+    }
+
+    #[test]
+    fn revoked_and_foreign_and_duplicate_grants_admit_nothing() {
+        let pair = active();
+        let grants = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            2,
+            PairAppGrantState::Revoked,
+        )];
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_REVOKED"
+        );
+        let mut foreign = app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active);
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        assert_eq!(
+            code(&admits(&pair, &[foreign], "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_NOT_FOUND"
+        );
+        let duplicate = vec![
+            app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active),
+            app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active),
+        ];
+        assert_eq!(
+            code(&admits(&pair, &duplicate, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_AMBIGUOUS"
+        );
+    }
+
+    #[test]
+    fn admits_requires_an_active_same_company_pair() {
+        let grants = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            1,
+            PairAppGrantState::Active,
+        )];
+        assert_eq!(
+            code(&admits(&proposed(), &grants, "crm", PairDirection::Send).unwrap_err()),
+            "INSTALLATION_PAIR_NOT_ACTIVE"
+        );
+        let mut pair = active();
+        pair.suspend(2).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "INSTALLATION_PAIR_SUSPENDED"
+        );
+        let mut pair = active();
+        pair.detach(2, 500).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "INSTALLATION_PAIR_DETACHED"
+        );
+        let mut pair = active();
+        pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn batch_upsert_creates_active_grants_that_admit() {
+        let pair = active();
+        let input = batch(
+            vec![upsert(
+                "crm",
+                &[PairDirection::ReceiveReport, PairDirection::Send],
+                0,
+            )],
+            empty_revision(&pair),
+        );
+        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap();
+        assert_eq!(outcome.grants.len(), 1);
+        let grant = &outcome.grants[0];
+        assert_eq!(grant.package_id, "crm");
+        assert_eq!(grant.state, PairAppGrantState::Active);
+        assert_eq!(grant.version, 1);
+        assert_eq!(
+            grant.directions,
+            [PairDirection::Send, PairDirection::ReceiveReport]
+        );
+        assert_eq!(grant.grant_revision, outcome.revision);
+        assert_eq!(outcome.revision.len(), 64);
+        assert_ne!(outcome.revision, empty_revision(&pair));
+        assert_eq!(
+            pair_app_grant_revision(&pair.id, &outcome.grants).unwrap(),
+            outcome.revision
+        );
+        admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap();
+        admits(&pair, &outcome.grants, "crm", PairDirection::ReceiveReport).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Transact).unwrap_err()),
+            "PAIR_APP_DIRECTION_DENIED"
+        );
+    }
+
+    #[test]
+    fn batch_stale_revision_is_denied() {
+        let pair = active();
+        let input = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            "d".repeat(64),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap_err()),
+            "PAIR_APP_GRANT_REVISION_STALE"
+        );
+    }
+
+    #[test]
+    fn batch_binds_only_to_an_active_pair() {
+        let catalog = catalog();
+        let input = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            empty_revision(&active()),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&proposed(), &[], &input, &catalog).unwrap_err()),
+            "INSTALLATION_PAIR_NOT_ACTIVE"
+        );
+        let mut pair = active();
+        pair.suspend(2).unwrap();
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+            "INSTALLATION_PAIR_SUSPENDED"
+        );
+        let mut pair = active();
+        pair.revoke(2, 500).unwrap();
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+            "INSTALLATION_PAIR_REVOKED"
+        );
+    }
+
+    #[test]
+    fn batch_revoke_leaves_sibling_grant_untouched() {
+        let pair = active();
+        let mut current = vec![
+            app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active),
+            app_grant(
+                "pos",
+                &[PairDirection::Transact],
+                1,
+                PairAppGrantState::Active,
+            ),
+        ];
+        let stamped = pair_app_grant_revision(&pair.id, &current).unwrap();
+        for grant in &mut current {
+            grant.grant_revision = stamped.clone();
+        }
+        assert_eq!(
+            pair_app_grant_revision(&pair.id, &current).unwrap(),
+            stamped
+        );
+        let sibling = current[1].clone();
+        let input = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "crm".to_owned(),
+                expected_version: 1,
+            }],
+            stamped,
+        );
+        let outcome = apply_app_grant_batch(&pair, &current, &input, &catalog()).unwrap();
+        assert_eq!(outcome.grants.len(), 2);
+        let revoked = &outcome.grants[0];
+        assert_eq!(revoked.package_id, "crm");
+        assert_eq!(revoked.state, PairAppGrantState::Revoked);
+        assert_eq!(revoked.version, 2);
+        assert_eq!(revoked.directions, [PairDirection::Send]);
+        assert_eq!(revoked.grant_revision, outcome.revision);
+        assert_eq!(outcome.grants[1], sibling);
+        admits(&pair, &outcome.grants, "pos", PairDirection::Transact).unwrap();
+        assert_eq!(
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap_err()),
+            "PAIR_APP_GRANT_REVOKED"
+        );
+    }
+
+    #[test]
+    fn batch_checks_versions_and_revoke_targets() {
+        let pair = active();
+        let current = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            1,
+            PairAppGrantState::Active,
+        )];
+        let revision_now = pair_app_grant_revision(&pair.id, &current).unwrap();
+        let catalog = catalog();
+        let stale = batch(
+            vec![upsert("crm", &[PairDirection::Transact], 0)],
+            revision_now.clone(),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &current, &stale, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_VERSION_STALE"
+        );
+        let updated = batch(
+            vec![upsert("crm", &[PairDirection::Transact], 1)],
+            revision_now.clone(),
+        );
+        let outcome = apply_app_grant_batch(&pair, &current, &updated, &catalog).unwrap();
+        assert_eq!(outcome.grants[0].version, 2);
+        assert_eq!(outcome.grants[0].directions, [PairDirection::Transact]);
+        let missing = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "pos".to_owned(),
+                expected_version: 0,
+            }],
+            revision_now.clone(),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &current, &missing, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_NOT_FOUND"
+        );
+        let revoked_current = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            2,
+            PairAppGrantState::Revoked,
+        )];
+        let revoked_revision = pair_app_grant_revision(&pair.id, &revoked_current).unwrap();
+        let again = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "crm".to_owned(),
+                expected_version: 2,
+            }],
+            revoked_revision,
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &revoked_current, &again, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_REVOKED"
+        );
+    }
+
+    #[test]
+    fn batch_rejects_unknown_and_preview_permission_refs() {
+        let pair = active();
+        let catalog = catalog();
+        for permission_id in ["crm.unknown", "crm.preview"] {
+            let input = batch(
+                vec![AppGrantChange::Upsert {
+                    package_id: "crm".to_owned(),
+                    directions: vec![PairDirection::Send],
+                    permission_ids: vec![permission_id.to_owned()],
+                    expected_version: 0,
+                }],
+                empty_revision(&pair),
+            );
+            assert_eq!(
+                code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+                "PAIR_APP_PERMISSION_UNKNOWN"
+            );
+        }
+        validate_permission_refs(&catalog, &["crm.read".to_owned()]).unwrap();
+        validate_permission_refs(&catalog, &[]).unwrap();
+    }
+
+    #[test]
+    fn batch_without_permission_refs_admits_by_direction() {
+        let pair = active();
+        let input = batch(
+            vec![AppGrantChange::Upsert {
+                package_id: "crm".to_owned(),
+                directions: vec![PairDirection::Send],
+                permission_ids: Vec::new(),
+                expected_version: 0,
+            }],
+            empty_revision(&pair),
+        );
+        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap();
+        assert!(outcome.grants[0].permission_ids.is_empty());
+        admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap();
+    }
+
+    #[test]
+    fn malformed_batches_and_grants_are_invalid() {
+        let pair = active();
+        let catalog = catalog();
+        let empty = batch(vec![upsert("crm", &[], 0)], empty_revision(&pair));
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &empty, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_INVALID"
+        );
+        let duplicate = batch(
+            vec![
+                upsert("crm", &[PairDirection::Send], 0),
+                upsert("crm", &[PairDirection::Transact], 0),
+            ],
+            empty_revision(&pair),
+        );
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &duplicate, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_INVALID"
+        );
+        let mut bad_key = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            empty_revision(&pair),
+        );
+        bad_key.idempotency_key = "short".to_owned();
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &bad_key, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_INVALID"
+        );
+        let mut bad_revision = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            empty_revision(&pair),
+        );
+        bad_revision.expected_revision = "not-hex".to_owned();
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &bad_revision, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_INVALID"
+        );
+        let mut wrong_pair = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            empty_revision(&pair),
+        );
+        wrong_pair.pair_id = RecordId::new("pair-2").unwrap();
+        assert_eq!(
+            code(&apply_app_grant_batch(&pair, &[], &wrong_pair, &catalog).unwrap_err()),
+            "PAIR_APP_GRANT_INVALID"
+        );
+        let mut row = app_grant("crm", &[], 1, PairAppGrantState::Active);
+        assert_eq!(code(&row.validate().unwrap_err()), "PAIR_APP_GRANT_INVALID");
+        row.directions = vec![PairDirection::Send, PairDirection::Send];
+        assert_eq!(code(&row.validate().unwrap_err()), "PAIR_APP_GRANT_INVALID");
+        row.directions = vec![PairDirection::Send];
+        row.grant_revision = "not-hex".to_owned();
+        assert_eq!(code(&row.validate().unwrap_err()), "PAIR_APP_GRANT_INVALID");
+    }
+
+    #[test]
+    fn revision_ignores_grants_of_other_pairs() {
+        let pair = active();
+        let mut foreign = app_grant(
+            "pos",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        );
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        assert_eq!(
+            pair_app_grant_revision(&pair.id, &[foreign]).unwrap(),
+            empty_revision(&pair)
+        );
+        let outcome = apply_app_grant_batch(
+            &pair,
+            &[app_grant(
+                "pos",
+                &[PairDirection::Transact],
+                1,
+                PairAppGrantState::Active,
+            )],
+            &batch(
+                vec![upsert("crm", &[PairDirection::Send], 0)],
+                pair_app_grant_revision(
+                    &pair.id,
+                    &[app_grant(
+                        "pos",
+                        &[PairDirection::Transact],
+                        1,
+                        PairAppGrantState::Active,
+                    )],
+                )
+                .unwrap(),
+            ),
+            &catalog(),
+        )
+        .unwrap();
+        assert_eq!(outcome.grants.len(), 2);
+        assert!(outcome.grants.iter().all(|grant| grant.pair_id == pair.id));
+    }
+
+    #[test]
+    fn direction_and_grant_state_round_trip_db_strings() {
+        for direction in [
+            PairDirection::Send,
+            PairDirection::ReceiveReport,
+            PairDirection::Transact,
+        ] {
+            assert_eq!(PairDirection::parse(direction.as_str()), Some(direction));
+        }
+        assert_eq!(PairDirection::parse("receive-report"), None);
+        assert_eq!(PairDirection::parse("read"), None);
+        for state in [PairAppGrantState::Active, PairAppGrantState::Revoked] {
+            assert_eq!(PairAppGrantState::parse(state.as_str()), Some(state));
+        }
+        assert_eq!(PairAppGrantState::parse("inactive"), None);
+    }
+
+    #[test]
+    fn batch_digest_is_stable_for_the_same_payload() {
+        let input = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            "e".repeat(64),
+        );
+        let digest = app_grant_batch_digest(&input).unwrap();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(app_grant_batch_digest(&input).unwrap(), digest);
+        let mut changed = input.clone();
+        changed.changes[0] = upsert("crm", &[PairDirection::Transact], 0);
+        assert_ne!(app_grant_batch_digest(&changed).unwrap(), digest);
     }
 }

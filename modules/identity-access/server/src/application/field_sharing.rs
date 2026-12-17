@@ -1,7 +1,10 @@
 use crate::domain::field_sharing::{
-    DecidePair, FieldSharingKey, FieldSharingPolicy, InstallationPair, ProposePair,
-    SharingDecision, decide_field_sharing, propose_pair,
+    AppGrantBatch, AppGrantBatchOutcome, DecidePair, FieldSharingKey, FieldSharingPolicy,
+    InstallationPair, PairAppGrant, PairDirection, ProposePair, SharingDecision, admits,
+    app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
+    decide_field_sharing, propose_pair,
 };
+use crate::domain::permission_catalog::PermissionCatalog;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::future::Future;
 use std::pin::Pin;
@@ -134,10 +137,101 @@ pub async fn field_sharing_decision<R: InstallationPairRepository>(
     )?)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppGrantBatchReceipt {
+    pub key: String,
+    pub digest: String,
+    pub outcome: AppGrantBatchOutcome,
+}
+
+pub trait PairAppGrantRepository {
+    type Error: From<BusinessError>;
+
+    fn load_pair<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Option<InstallationPair>, Self::Error>;
+
+    fn load_app_grants<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<PairAppGrant>, Self::Error>;
+
+    fn save_app_grants<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+        grants: &'a [PairAppGrant],
+    ) -> PairFuture<'a, (), Self::Error>;
+
+    fn load_app_grant_receipt<'a>(
+        &'a mut self,
+        key: &'a str,
+    ) -> PairFuture<'a, Option<AppGrantBatchReceipt>, Self::Error>;
+
+    fn save_app_grant_receipt<'a>(
+        &'a mut self,
+        receipt: &'a AppGrantBatchReceipt,
+    ) -> PairFuture<'a, (), Self::Error>;
+}
+
+pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
+    repository: &mut R,
+    catalog: &PermissionCatalog,
+    batch: &AppGrantBatch,
+) -> Result<AppGrantBatchOutcome, R::Error> {
+    let digest = app_grant_batch_digest(batch)?;
+    let pair = repository
+        .load_pair(batch.pair_id.as_str())
+        .await?
+        .ok_or_else(pair_not_found)?;
+    if let Some(receipt) = repository
+        .load_app_grant_receipt(&batch.idempotency_key)
+        .await?
+    {
+        if receipt.digest != digest {
+            return Err(app_grant_idempotency_conflict().into());
+        }
+        return Ok(receipt.outcome);
+    }
+    let current = repository.load_app_grants(pair.id.as_str()).await?;
+    let outcome = apply_app_grant_batch(&pair, &current, batch, catalog)?;
+    repository
+        .save_app_grants(pair.id.as_str(), &outcome.grants)
+        .await?;
+    repository
+        .save_app_grant_receipt(&AppGrantBatchReceipt {
+            key: batch.idempotency_key.clone(),
+            digest,
+            outcome: outcome.clone(),
+        })
+        .await?;
+    Ok(outcome)
+}
+
+pub async fn admit_pair_app_traffic<R: PairAppGrantRepository>(
+    repository: &mut R,
+    pair_id: &str,
+    package_id: &str,
+    direction: PairDirection,
+) -> Result<(), R::Error> {
+    let pair = repository
+        .load_pair(pair_id)
+        .await?
+        .ok_or_else(pair_not_found)?;
+    let grants = repository.load_app_grants(pair_id).await?;
+    Ok(admits(&pair, &grants, package_id, direction)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::field_sharing::{InstallationId, PairState, SharingDisposition};
+    use crate::domain::field_sharing::{
+        AppGrantChange, InstallationId, PairAppGrant, PairDirection, PairState, SharingDisposition,
+        pair_app_grant_revision, propose_pair,
+    };
+    use crate::domain::permission_catalog::{
+        PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+    };
     use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, UserId};
 
     fn revision() -> String {
@@ -304,5 +398,201 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+    }
+
+    fn active_pair() -> InstallationPair {
+        let mut pair = propose_pair(propose()).unwrap();
+        pair.activate(&decide(), 200).unwrap();
+        pair
+    }
+
+    fn catalog() -> PermissionCatalog {
+        PermissionCatalog::new(vec![PermissionMetadata {
+            id: "crm.read".to_owned(),
+            label: "crm.read".to_owned(),
+            module: "crm".to_owned(),
+            roles: Vec::new(),
+            conditions: Vec::new(),
+            risk: "normal".to_owned(),
+            availability: PermissionAvailability::Live,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: None,
+            identity_based: false,
+        }])
+        .unwrap()
+    }
+
+    fn grant_batch(expected_revision: String, direction: PairDirection) -> AppGrantBatch {
+        AppGrantBatch {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            expected_revision,
+            changes: vec![AppGrantChange::Upsert {
+                package_id: "crm".to_owned(),
+                directions: vec![direction],
+                permission_ids: vec!["crm.read".to_owned()],
+                expected_version: 0,
+            }],
+            idempotency_key: "app-grant-key-0001".to_owned(),
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeGrants {
+        pair: Option<InstallationPair>,
+        grants: Vec<PairAppGrant>,
+        receipts: Vec<AppGrantBatchReceipt>,
+        grant_saves: usize,
+        receipt_saves: usize,
+    }
+
+    impl PairAppGrantRepository for FakeGrants {
+        type Error = BusinessError;
+
+        fn load_pair<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+            Box::pin(async move { Ok(self.pair.clone()) })
+        }
+
+        fn load_app_grants<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<PairAppGrant>, Self::Error> {
+            Box::pin(async move { Ok(self.grants.clone()) })
+        }
+
+        fn save_app_grants<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+            grants: &'a [PairAppGrant],
+        ) -> PairFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.grant_saves += 1;
+                self.grants = grants.to_vec();
+                Ok(())
+            })
+        }
+
+        fn load_app_grant_receipt<'a>(
+            &'a mut self,
+            key: &'a str,
+        ) -> PairFuture<'a, Option<AppGrantBatchReceipt>, Self::Error> {
+            Box::pin(async move {
+                Ok(self
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.key == key)
+                    .cloned())
+            })
+        }
+
+        fn save_app_grant_receipt<'a>(
+            &'a mut self,
+            receipt: &'a AppGrantBatchReceipt,
+        ) -> PairFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.receipt_saves += 1;
+                self.receipts.push(receipt.clone());
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn app_grant_batch_applies_once_and_replays_without_reapplying() {
+        let pair = active_pair();
+        let empty = pair_app_grant_revision(&pair.id, &[]).unwrap();
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            ..FakeGrants::default()
+        };
+        let input = grant_batch(empty, PairDirection::Send);
+        let outcome = apply_pair_app_grant_batch(&mut repo, &catalog(), &input)
+            .await
+            .unwrap();
+        assert_eq!(outcome.grants.len(), 1);
+        assert_eq!(outcome.grants[0].version, 1);
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+        let replayed = apply_pair_app_grant_batch(&mut repo, &catalog(), &input)
+            .await
+            .unwrap();
+        assert_eq!(replayed, outcome);
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+        assert_eq!(repo.grants[0].version, 1);
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap();
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Transact)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_APP_DIRECTION_DENIED");
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "pos", PairDirection::Send)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_APP_GRANT_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn same_key_with_different_payload_conflicts_without_saving() {
+        let pair = active_pair();
+        let empty = pair_app_grant_revision(&pair.id, &[]).unwrap();
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            ..FakeGrants::default()
+        };
+        apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch(empty.clone(), PairDirection::Send),
+        )
+        .await
+        .unwrap();
+        let error = apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch(empty, PairDirection::Transact),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_APP_GRANT_IDEMPOTENCY_CONFLICT");
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+        assert_eq!(repo.grants[0].directions, [PairDirection::Send]);
+    }
+
+    #[tokio::test]
+    async fn stale_app_grant_revision_never_saves() {
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            ..FakeGrants::default()
+        };
+        let error = apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch("d".repeat(64), PairDirection::Send),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_APP_GRANT_REVISION_STALE");
+        assert_eq!(repo.grant_saves, 0);
+        assert_eq!(repo.receipt_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn app_grants_for_missing_pair_are_not_found() {
+        let mut repo = FakeGrants::default();
+        let error = apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch("d".repeat(64), PairDirection::Send),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(repo.grant_saves, 0);
+        assert_eq!(repo.receipt_saves, 0);
     }
 }
