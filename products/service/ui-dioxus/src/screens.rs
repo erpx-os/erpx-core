@@ -247,6 +247,22 @@ pub fn visit_exception_open(job: &Job) -> bool {
     matches!(job.status.as_str(), "dispatched" | "in_visit")
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingReleaseDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn billing_release_draft_ok(reason: &str) -> bool {
+    (3..=3000).contains(&reason.trim().chars().count())
+}
+
+pub fn billing_release_open(job: &Job) -> bool {
+    job.status == "completed"
+}
+
 fn intent_key() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1171,6 +1187,110 @@ fn visit_exception_view(
     }
 }
 
+pub struct BillingReleaseHandlers {
+    pub reason: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_roster: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn billing_release_view(
+    job: &Job,
+    roster: View<DispatchRoster>,
+    reason: &str,
+    saving: bool,
+    saved: Option<&Job>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: BillingReleaseHandlers,
+) -> Element {
+    let ready_ok = billing_release_draft_ok(reason);
+    rsx! {
+        section { class: "svc-card", aria_label: "Release billing",
+            h2 { class: "svc-h2", "Release billing" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match roster {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading technicians…" } },
+                View::Fail(roster_error) => fail_block(roster_error, h.retry_roster),
+                View::Ready(roster) => {
+                    if !roster.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so billing cannot be released here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_none() && !job.can_release_billing {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Billing release needs an independent reviewer, so billing cannot be released here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "Billing has been released. Refresh to reload parts, history and billing." } }
+                    } else if !billing_release_open(job) {
+                        rsx! { p { class: "svc-muted", "Billing release is available once this visit is completed." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-billing-reason", "Reason" }
+                                    input {
+                                        id: "svc-billing-reason",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Why is billing being released?",
+                                        value: "{reason}",
+                                        disabled: saving,
+                                        oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else { "Release billing" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
 pub struct OpenHandlers {
     pub policy: Callback<String>,
     pub owner: Callback<String>,
@@ -1697,6 +1817,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut visit_exception_reason = use_signal(String::new);
     let mut visit_exception_draft = use_signal(|| None::<VisitExceptionDraft>);
     let mut visit_exception_key_error = use_signal(|| None::<String>);
+    let mut billing_reason = use_signal(String::new);
+    let mut billing_draft = use_signal(|| None::<BillingReleaseDraft>);
+    let mut billing_key_error = use_signal(|| None::<String>);
     let fifth = port.clone();
     let complete = use_resource(move || {
         let p = fifth.clone();
@@ -1752,6 +1875,20 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             }
         }
     });
+    let eighth = port.clone();
+    let billing = use_resource(move || {
+        let p = eighth.clone();
+        async move {
+            let current = billing_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .release_billing(&want.id, want.expected_version, &want.reason, &want.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let fourth = port.clone();
     let visit = use_resource(move || {
         let p = fourth.clone();
@@ -1785,6 +1922,15 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None, 0),
     };
     let waiting = (*got).is_none();
+    let got_billing = billing.read();
+    let saved_billing = match view((*got_billing).as_ref()) {
+        View::Ready(Some(job)) => Some(job.clone()),
+        _ => None,
+    };
+    let billing_error = match view((*got_billing).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let want = picked.read().clone();
     let got_record = record.read();
     let got_roster = roster.read();
@@ -1828,8 +1974,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let shown_job = saved_resume
+    let shown_job = saved_billing
         .clone()
+        .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
@@ -1839,21 +1986,26 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
+    let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
     let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
     let show_visit_exception =
         shown_job.as_ref().is_some_and(visit_exception_open) || saved_visit_exception.is_some();
+    let show_billing_release =
+        shown_job.as_ref().is_some_and(billing_release_open) || saved_billing.is_some();
     let visit_key_error_now = visit_key_error.read().clone();
     let complete_key_error_now = complete_key_error.read().clone();
     let resume_key_error_now = resume_key_error.read().clone();
     let visit_exception_key_error_now = visit_exception_key_error.read().clone();
+    let billing_key_error_now = billing_key_error.read().clone();
     let labor_now = labor_text.read().clone();
     let evidence_now = evidence_text.read().clone();
     let confirmation_now = confirmation_text.read().clone();
     let complete_reason_now = complete_reason.read().clone();
     let resume_reason_now = resume_reason.read().clone();
     let visit_exception_reason_now = visit_exception_reason.read().clone();
+    let billing_reason_now = billing_reason.read().clone();
     let (open_n, scheduled_n, dispatched_n, other_n) = {
         let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
         if let View::Ready(page) = view((*got).as_ref()) {
@@ -1935,6 +2087,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         visit_exception_reason.set(String::new());
         visit_exception_draft.set(None);
         visit_exception_key_error.set(None);
+        billing_reason.set(String::new());
+        billing_draft.set(None);
+        billing_key_error.set(None);
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),

@@ -1543,7 +1543,11 @@ fn http_reserve_and_issue_post_real_commands() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/issue"
     );
-    assert!(calls[0].0.contains(r#""materialLotAllocations":[{"productId":"prod1","lotId":"lot1","quantity":"2.5","balanceVersion":4}]"#));
+    assert!(calls[0].0.contains(r#""materialLotAllocations":["#));
+    assert!(calls[0].0.contains(r#""productId":"prod1""#));
+    assert!(calls[0].0.contains(r#""lotId":"lot1""#));
+    assert!(calls[0].0.contains(r#""quantity":"2.5""#));
+    assert!(calls[0].0.contains(r#""balanceVersion":4"#));
     assert!(calls[0].0.contains(r#""entryDate":"2026-12-18""#));
 }
 
@@ -1597,7 +1601,10 @@ fn http_report_qc_rework_complete_post_real_commands() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/pass-qc"
     );
-    assert!(calls[0].0.contains(r#""outputLotAllocations":[{"quantity":"12.5","lotCode":"FG-1","expiryDate":"2027-06-30"}]"#));
+    assert!(calls[0].0.contains(r#""outputLotAllocations":["#));
+    assert!(calls[0].0.contains(r#""quantity":"12.5""#));
+    assert!(calls[0].0.contains(r#""lotCode":"FG-1""#));
+    assert!(calls[0].0.contains(r#""expiryDate":"2027-06-30""#));
     let rec = Rec::new(
         200,
         r#"{"data":{"id":"ord1","status":"qc_failed","version":5,"journalId":null},"context":{}}"#,

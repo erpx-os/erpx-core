@@ -2355,7 +2355,6 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         .unwrap_or_default();
     let reason_value = cancel_reason.read().clone();
     let reason_ok = kitchen_reason_ok(&reason_value);
-    let reason_text = reason_value.trim().to_owned();
     let recovered_text = recovered.read().clone();
     let adv_target = adv_act
         .read()
@@ -2398,7 +2397,8 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             Some(Ok(page)) => page.clone(),
             _ => return,
         };
-        if let Some(held) = (*adv_act.read()).clone() {
+        let held = (*adv_act.read()).clone();
+        if let Some(held) = held {
             if kitchen_adv_landed(&fresh, &held) {
                 let target = kitchen_action(&held.2)
                     .map(|(_, target)| target)
@@ -2407,7 +2407,8 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 recovered.set(Some(kitchen_done_text(target).to_owned()));
             }
         }
-        if let Some(held) = (*cancel_act.read()).clone() {
+        let held = (*cancel_act.read()).clone();
+        if let Some(held) = held {
             if kitchen_cancel_landed(&fresh, &(held.0.clone(), held.1)) {
                 cancel_act.set(None);
                 cancel_ask.set(None);

@@ -69,6 +69,15 @@ pub struct CommentReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub target_id: String,
+    pub relation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
     Forbidden,
@@ -263,6 +272,40 @@ pub fn comment_key(
     ))
 }
 
+pub const RELATIONS: [&str; 5] = ["related", "evidence", "amends", "obligation", "derived"];
+
+pub fn valid_relation(relation: &str) -> bool {
+    RELATIONS.contains(&relation)
+}
+
+pub fn checked_target(target: &str) -> Option<String> {
+    let target = js_trim(target);
+    if !target.is_empty() && target.chars().count() <= 200 && !target.chars().any(char::is_control) {
+        Some(target.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn link_key(
+    id: &str,
+    expected_version: i64,
+    target: &str,
+    relation: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let target = js_trim(target);
+    let relation = js_trim(relation);
+    Some(command_key(
+        "legal-link",
+        &[nonce, id, &version, target, relation],
+    ))
+}
+
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage>;
 
@@ -393,6 +436,33 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, CommentReceipt> {
         let _ = (expected_version, expected_state, key);
         self.comment_kind(kind, id, body)
+    }
+
+    fn link_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+    ) -> Fut<'a, LinkReceipt> {
+        let _ = (kind, id, target_id, relation);
+        Box::pin(async move {
+            Err(LegalError::Invalid("record links are unavailable".into()))
+        })
+    }
+
+    fn link_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LinkReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.link_kind(kind, id, target_id, relation)
     }
 }
 
@@ -1086,6 +1156,148 @@ impl<T: Transport> HttpLegalPort<T> {
         })?;
         self.post_comment(kind, id, &body, expected_version, expected_state, key)
     }
+
+    fn fetch_link(
+        &self,
+        kind: &str,
+        id: &str,
+        target_id: &str,
+        relation: &str,
+    ) -> Result<LinkReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let target = checked_target(target_id).ok_or_else(|| {
+            LegalError::Invalid("choose a record to link".into())
+        })?;
+        if !valid_relation(relation) {
+            return Err(LegalError::Invalid(
+                "choose how the records relate".into(),
+            ));
+        }
+        if target == id {
+            return Err(LegalError::Invalid("choose another record".into()));
+        }
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot link this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| link_key(id, facts.version, &target, relation, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_link(
+            kind,
+            id,
+            &target,
+            relation,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn post_link(
+        &self,
+        kind: &str,
+        id: &str,
+        target: &str,
+        relation: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LinkReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        if target == id {
+            return Err(LegalError::Invalid("choose another record".into()));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let body = serde_json::json!({
+            "action": "link",
+            "id": id,
+            "expectedVersion": expected_version,
+            "targetId": target,
+            "relation": relation,
+        })
+        .to_string();
+        let reply = self.post_command(&body, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal link response".into(),
+            ));
+        }
+        Ok(LinkReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+            target_id: target.to_owned(),
+            relation: relation.to_owned(),
+        })
+    }
+
+    fn fetch_link_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        target_id: &str,
+        relation: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LinkReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let target = checked_target(target_id).ok_or_else(|| {
+            LegalError::Invalid("choose a record to link".into())
+        })?;
+        if !valid_relation(relation) {
+            return Err(LegalError::Invalid(
+                "choose how the records relate".into(),
+            ));
+        }
+        self.post_link(
+            kind,
+            id,
+            &target,
+            relation,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
 }
 
 enum FetchError {
@@ -1281,6 +1493,39 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
     ) -> Fut<'a, CommentReceipt> {
         Box::pin(async move {
             self.fetch_comment_exact(kind, id, body, expected_version, expected_state, key)
+        })
+    }
+
+    fn link_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+    ) -> Fut<'a, LinkReceipt> {
+        Box::pin(async move { self.fetch_link(kind, id, target_id, relation) })
+    }
+
+    fn link_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        target_id: &'a str,
+        relation: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LinkReceipt> {
+        Box::pin(async move {
+            self.fetch_link_exact(
+                kind,
+                id,
+                target_id,
+                relation,
+                expected_version,
+                expected_state,
+                key,
+            )
         })
     }
 }

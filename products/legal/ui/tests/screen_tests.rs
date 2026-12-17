@@ -6,8 +6,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordFacts,
-    RecordPage, assign_key, checked_owner, checked_reason, comment_key, transition_key,
+    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
+    RecordFacts, RecordPage, assign_key, checked_owner, checked_reason, checked_target,
+    comment_key, link_key, transition_key, valid_relation,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
@@ -1420,4 +1421,288 @@ fn can_edit_false_blocks_all_commands_without_post() {
     let calls = map.calls();
     assert_eq!(calls.len(), 3);
     assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn link_relations_and_target_bounds() {
+    assert_eq!(RELATIONS, ["related", "evidence", "amends", "obligation", "derived"]);
+    for relation in RELATIONS {
+        assert!(valid_relation(relation), "{relation}");
+    }
+    assert!(!valid_relation(""));
+    assert!(!valid_relation("Related"));
+    assert!(!valid_relation("bogus"));
+    assert_eq!(checked_target(" m1 "), Some("m1".to_owned()));
+    assert_eq!(checked_target(""), None);
+    assert_eq!(checked_target("   "), None);
+    assert_eq!(checked_target("a\u{0001}b"), None);
+    let target = "ก".repeat(200);
+    assert_eq!(checked_target(&target), Some(target));
+    assert_eq!(checked_target(&"ก".repeat(201)), None);
+}
+
+#[test]
+fn link_keys_are_fresh_and_fail_closed() {
+    let first = erpx_client::new_intent_nonce().expect("nonce");
+    let second = erpx_client::new_intent_nonce().expect("nonce");
+    let key1 = link_key("r1", 2, "m1", "evidence", &first).expect("command key");
+    let key2 = link_key("r1", 2, "m1", "evidence", &second).expect("command key");
+    assert_ne!(key1, key2);
+    assert!(valid_command_key(&key1));
+    assert_eq!(
+        key1,
+        link_key("r1", 2, "m1", "evidence", &first).expect("held key")
+    );
+    assert_eq!(
+        key1,
+        link_key("r1", 2, " m1 ", " evidence ", &first).expect("trimmed held key")
+    );
+    let transition = transition_key("r1", 2, "evidence", "ready for review", &first)
+        .expect("command key");
+    assert_ne!(key1, transition);
+    let assign = assign_key("r1", 2, "m1", "ready for review", &first).expect("command key");
+    assert_ne!(key1, assign);
+    let comment = comment_key("r1", 2, "evidence", &first).expect("command key");
+    assert_ne!(key1, comment);
+    assert_eq!(link_key("r1", 2, "m1", "evidence", ""), None);
+    assert_eq!(link_key("r1", 2, "m1", "evidence", "zzzz"), None);
+    assert_eq!(link_key("r1", 2, "m1", "evidence", "not a nonce"), None);
+}
+
+fn http_cmd(rec: CmdRec) -> HttpLegalPort<CmdRec> {
+    HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    )
+    .with_context(ctx())
+}
+
+fn held_link_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    link_key("r1", 2, "m1", "evidence", &nonce).expect("command key")
+}
+
+#[test]
+fn http_link_exact_request_and_receipt() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_link_key();
+    let done = run(port.link_exact("request", "r1", " m1 ", "evidence", 2, "draft", &key))
+        .expect("link");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    assert_eq!(done.target_id, "m1");
+    assert_eq!(done.relation, "evidence");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"link\""));
+    assert!(calls[0].3.contains("\"targetId\":\"m1\""));
+    assert!(calls[0].3.contains("\"relation\":\"evidence\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_link_exact_validation_stays_local() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let port = http_cmd(rec.clone());
+    let key = held_link_key();
+    let err = run(port.link_exact("request", "r1", "m1", "bogus", 2, "draft", &key))
+        .expect_err("bad relation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose how the records relate".to_owned())
+    );
+    let err = run(port.link_exact("request", "r1", "r1", "related", 2, "draft", &key))
+        .expect_err("self link must fail");
+    assert_eq!(err, LegalError::Invalid("choose another record".to_owned()));
+    let err = run(port.link_exact("request", "r1", "", "related", 2, "draft", &key))
+        .expect_err("empty target must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a record to link".to_owned())
+    );
+    let err = run(port.link_exact(
+        "request",
+        "r1",
+        "a\u{0001}b",
+        "related",
+        2,
+        "draft",
+        &key,
+    ))
+    .expect_err("control target must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a record to link".to_owned())
+    );
+    let err = run(port.link_exact("bogus", "r1", "m1", "related", 2, "draft", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.link_exact("request", "r1", "m1", "related", 2, "draft", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    let err = run(port.link_exact("request", "r1", "m1", "related", 0, "draft", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("check this record before trying again".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_link_unexpected_receipt_is_unavailable() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":9,"state":"draft"}}"#);
+    let port = http_cmd(rec);
+    let key = held_link_key();
+    let err = run(port.link_exact("request", "r1", "m1", "evidence", 2, "draft", &key))
+        .expect_err("wrong version must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal link response".to_owned())
+    );
+}
+
+#[test]
+fn can_edit_false_blocks_link_without_post() {
+    let det_url = api("/records/r1");
+    let denied = det("request", "r1", "active").replace("\"can_edit\":true", "\"can_edit\":false");
+    let map = Map::new(&[(det_url.as_str(), 200, &denied)]);
+    let port = http_map(map.clone());
+    let err = run(port.link_kind("request", "r1", "m1", "related"))
+        .expect_err("link must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot link this record".to_owned())
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[derive(Clone)]
+struct Dual {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    get_body: Arc<String>,
+    post_body: Arc<String>,
+}
+
+impl Dual {
+    fn new(get_body: &str, post_body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            get_body: Arc::new(get_body.to_owned()),
+            post_body: Arc::new(post_body.to_owned()),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Dual {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            String::new(),
+        ));
+        Ok(TransportResponse {
+            status: 200,
+            body: self.get_body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(TransportResponse {
+            status: 200,
+            body: self.post_body.clone(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by link".to_owned())
+    }
+}
+
+#[test]
+fn http_link_kind_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.link_kind("request", "r1", "m1", "related")).expect("link");
+    assert_eq!(done.target_id, "m1");
+    assert_eq!(done.relation, "related");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert!(calls[1].3.contains("\"action\":\"link\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn mock_default_link_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.link_kind("request", "r1", "m1", "related"))
+        .expect_err("default link must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record links are unavailable".to_owned())
+    );
+    let err = run(mock.link_exact("request", "r1", "m1", "related", 2, "draft", "held"))
+        .expect_err("default exact link must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record links are unavailable".to_owned())
+    );
 }

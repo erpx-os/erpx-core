@@ -3133,6 +3133,7 @@ mod detail_tests {
                 Ok(JournalPage {
                     items: Vec::new(),
                     next_cursor: None,
+                    access: Access::none(),
                 })
             })
         }

@@ -5,11 +5,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
     HttpPortalPort, PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls,
-    QuickAccess, TicketProjection,
+    QuickAccess, TicketItem, TicketProjection, TicketResponse,
 };
 use erpx_portal_product_ui::screens::{
-    action_done, error_line, name_ok, note_ok, password_ok, quick_access_key, record_action_key,
-    record_open, record_rows, retryable, signup_ok, thread_rows, ticket_ack_key, ticket_rows,
+    action_done, error_line, find_ticket, name_ok, note_ok, password_ok, quick_access_key,
+    record_action_key, record_open, record_rows, retryable, signup_ok, thread_rows,
+    ticket_ack_key, ticket_ack_ready, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -433,12 +434,74 @@ fn http_list_tickets_parse_and_url() {
 }
 
 #[test]
-fn http_get_ticket_has_no_customer_by_id_route_and_makes_no_call() {
+fn http_get_ticket_resolves_inside_own_projection() {
     let rec = Rec::new(200, TICKETS_BODY);
     let port = http(rec.clone());
-    let err = run(port.get_ticket("tb1")).expect_err("no detail route");
-    assert!(matches!(err, PortalError::Unavailable(_)));
+    let got = run(port.get_ticket("tb1")).expect("ticket read");
+    let item = got.expect("approved ticket");
+    assert_eq!(item.id, "tb1");
+    assert_eq!(item.ticket_id, "t1");
+    assert_eq!(item.subject, "Help");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/tickets"
+    );
+}
+
+#[test]
+fn http_get_ticket_unknown_id_is_none() {
+    let rec = Rec::new(200, TICKETS_BODY);
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_ticket("gone")).expect("ticket read"), None);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_ticket_empty_id_is_invalid_without_call() {
+    let rec = Rec::new(200, TICKETS_BODY);
+    let port = http(rec.clone());
+    let err = run(port.get_ticket("")).expect_err("empty id");
+    assert!(matches!(err, PortalError::Invalid(_)), "{err:?}");
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn find_ticket_and_ack_gate_stay_inside_projection() {
+    let item = TicketItem {
+        id: "tb1".to_owned(),
+        ticket_id: "t1".to_owned(),
+        subject: "Help".to_owned(),
+        summary: "Need help".to_owned(),
+        customer_name: "Ann".to_owned(),
+        version: 2,
+        expires_at: 999,
+        response: Some(TicketResponse {
+            id: "resp-1".to_owned(),
+            version: 1,
+            message: "on it".to_owned(),
+            published_at: 110,
+        }),
+        acknowledged_at: None,
+        shared_files: Vec::new(),
+    };
+    let projection = TicketProjection {
+        schema_available: true,
+        context_key: "ctx1".to_owned(),
+        items: vec![item.clone()],
+    };
+    assert_eq!(find_ticket(&projection, "tb1").map(|found| found.id.as_str()), Some("tb1"));
+    assert_eq!(find_ticket(&projection, "gone"), None);
+    assert!(ticket_ack_ready(true, &item));
+    assert!(!ticket_ack_ready(false, &item));
+    let mut acked = item.clone();
+    acked.acknowledged_at = Some(120);
+    assert!(!ticket_ack_ready(true, &acked));
+    let mut pending = item;
+    pending.response = None;
+    assert!(!ticket_ack_ready(true, &pending));
 }
 
 #[test]

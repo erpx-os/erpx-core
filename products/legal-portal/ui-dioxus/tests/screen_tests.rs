@@ -11,8 +11,8 @@ use erpx_legal_portal_product_ui::port::{
     UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint, valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    can_recover, can_submit, detail_matches, error_line, expiry_text, pinned_first, quick_items,
-    retryable, share_rows,
+    can_recover, can_submit, continue_ready, detail_matches, error_line, expiry_text,
+    pinned_first, quick_items, retryable, share_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -988,6 +988,21 @@ fn http_continue_target_reads_server_recheck() {
         ))
     );
     assert!(empty_map.calls().is_empty());
+}
+
+#[test]
+fn continue_ready_gates_the_screen_before_any_call() {
+    assert!(continue_ready("s1"));
+    assert!(continue_ready(&"x".repeat(200)));
+    assert!(!continue_ready(""));
+    assert!(!continue_ready("a/b"));
+    assert!(!continue_ready("a\u{0007}b"));
+    assert!(!continue_ready(&"x".repeat(201)));
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.continue_target("s1")),
+        Ok("/legal-portal/acme?share=s1".to_owned())
+    );
 }
 
 #[test]

@@ -4150,10 +4150,19 @@ const WRITES: &[NativeStatement] = &[
     WRITE_ATTACHMENT_VERSION_LANDED_COSTS,
 ];
 
-/// Stock-effect write kinds (commerce-stock-owner-effects.ts) that callers
-/// may plan onto their own unit so stock writes commit or roll back with
-/// the caller's transaction instead of executing in a separate HTTP unit.
-const STOCK_WRITE_KINDS: &[&str] = &[
+/// Statement write kinds (commerce-facts.ts and
+/// commerce-stock-owner-effects.ts) that callers may plan onto their own
+/// unit so owner writes commit or roll back with the caller's transaction
+/// instead of executing in a separate HTTP unit.
+const PLAN_WRITE_KINDS: &[&str] = &[
+    "inventory_stmt_1",
+    "inventory_stmt_2",
+    "inventory_stmt_3",
+    "inventory_stmt_4",
+    "inventory_stmt_5",
+    "inventory_stmt_6",
+    "inventory_stmt_7",
+    "inventory_stmt_8",
     "inventory_stmt_9",
     "inventory_stmt_10",
     "inventory_stmt_11",

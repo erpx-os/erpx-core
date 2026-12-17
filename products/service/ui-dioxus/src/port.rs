@@ -17,6 +17,7 @@ pub struct Job {
     pub version: i64,
     pub exception_reason: String,
     pub can_work: bool,
+    pub can_release_billing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -340,6 +341,20 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Visit exception reporting is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn release_billing<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Billing release is not available from this client.".to_owned(),
             ))
         })
     }
@@ -955,6 +970,33 @@ fn resume_body(id: &str, expected_version: i64, reason: &str) -> Result<String, 
     .to_string())
 }
 
+fn billing_release_body(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, ServiceError> {
+    if id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(reason) = reason_ok(reason) else {
+        return Err(ServiceError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "id": id,
+        "action": "release-billing",
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
 fn visit_exception_body(
     id: &str,
     expected_version: i64,
@@ -1081,6 +1123,7 @@ fn job_of(row: &Value) -> Option<Job> {
         version: req_int(row, "version")?,
         exception_reason: opt_text(row, "exception_reason")?,
         can_work: flag_of(row, "can_work")?,
+        can_release_billing: flag_of(row, "can_release_billing")?,
     })
 }
 
@@ -1335,6 +1378,30 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
             let body = visit_exception_body(id, expected_version, reason)?;
+            self.post("", &body, key.trim())?;
+            match self.job_detail_now(id)? {
+                Some(detail) => Ok(detail.job),
+                None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )),
+            }
+        })
+    }
+
+    fn release_billing<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Job> {
+        Box::pin(async move {
+            self.check_record(id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = billing_release_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
             match self.job_detail_now(id)? {
                 Some(detail) => Ok(detail.job),
@@ -2434,6 +2501,140 @@ mod tests {
         let err =
             run(port(stub.clone()).report_visit_exception("job1", 4, "no", "key-exception-4"))
                 .expect_err("invalid");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn billing_release_body_field_shapes() {
+        let body = billing_release_body("job1", 5, "  Evidence reviewed and priced  ")
+            .expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["id"], "job1");
+        assert_eq!(value["action"], "release-billing");
+        assert_eq!(value["expectedVersion"], 5);
+        assert_eq!(value["reason"], "Evidence reviewed and priced");
+        assert!(value.get("technicianId").is_none());
+        assert!(value.get("scheduledAt").is_none());
+        assert!(value.get("laborMinutes").is_none());
+        assert!(value.get("evidence").is_none());
+    }
+
+    #[test]
+    fn billing_release_body_rejects_local_gaps() {
+        assert!(matches!(
+            billing_release_body("", 1, "Evidence reviewed and priced"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            billing_release_body("job1", 0, "Evidence reviewed and priced"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            billing_release_body("job1", 9_007_199_254_740_992, "Evidence reviewed and priced"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            billing_release_body("job1", 1, "no"),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            billing_release_body("job1", 1, &"x".repeat(3001)),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(billing_release_body("job1", 1, &"x".repeat(3000)).is_ok());
+    }
+
+    #[test]
+    fn billing_release_posts_then_rereads_job() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":{"id":"field-billing-k1","amount_minor":1500}}}"#,
+        );
+        let job = run(port(stub.clone()).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect("job");
+        assert_eq!(job.status, "billed");
+        assert_eq!(job.version, 6);
+        assert!(job.can_release_billing);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "key-billing-1"));
+        assert!(!calls[0]
+            .2
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("origin")));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "release-billing");
+        assert_eq!(sent["expectedVersion"], 5);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn billing_release_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"FIELD_SERVICE_STATE_CHANGED","message":"Refresh the service order before continuing."}}"#,
+        );
+        let err = run(port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn billing_release_independence_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"INDEPENDENT_BILLING_RELEASE_REQUIRED","message":"A different eligible reviewer must release billing."}}"#,
+        );
+        let err = run(port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-3",
+        ))
+        .expect_err("independence conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn billing_release_denial_maps() {
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FIELD_SERVICE_OWNER_REQUIRED","message":"The technician or an eligible reviewer must perform this action."}}"#,
+        );
+        let err = run(port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-4",
+        ))
+        .expect_err("denied");
+        assert_eq!(err, ServiceError::Forbidden);
+    }
+
+    #[test]
+    fn billing_release_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).release_billing("job1", 5, "no", "key-billing-5"))
+            .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
     }
