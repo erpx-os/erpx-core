@@ -732,6 +732,11 @@ path = "../../tests/integration/pos/rust-pos-transaction-rollback-postgres.test.
 required-features = ["existing-business"]
 
 [[test]]
+name = "pos_exit_read_proof_postgres"
+path = "../../tests/integration/pos/rust-pos-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
