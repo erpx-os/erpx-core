@@ -113,32 +113,15 @@ pub fn shift_rows(page: &ShiftPage) -> Vec<Row> {
     page.items.iter().map(shift_row).collect()
 }
 
-pub fn find_sale<'a>(page: &'a SalePage, id: &str) -> Option<&'a Sale> {
-    page.items.iter().find(|sale| sale.id == id)
-}
-
-pub fn find_shift<'a>(page: &'a ShiftPage, id: &str) -> Option<&'a Shift> {
-    page.items.iter().find(|shift| shift.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_sale(page: &SalePage, id: &str) -> Pick {
-    match find_sale(page, id) {
-        Some(sale) => Pick::Show(sale.id.clone()),
-        None => Pick::Missing(id.to_owned()),
+pub fn lookup_sale_id(page: &SalePage, query: &str) -> Option<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
     }
-}
-
-pub fn pick_shift(page: &ShiftPage, id: &str) -> Pick {
-    match find_shift(page, id) {
-        Some(shift) => Pick::Show(shift.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
+    page.items
+        .iter()
+        .find(|sale| sale.id == query || sale.number.eq_ignore_ascii_case(query))
+        .map(|sale| sale.id.clone())
 }
 
 pub fn qty_text(milli: i64) -> String {
@@ -603,13 +586,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let ticket = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_ticket(&want).await
-            }
-        }
+        async move { p.get_ticket(&want).await }
     });
     let mut qty_act = use_signal(|| None::<(String, i64, i64, i64)>);
     let second = port.clone();
@@ -1603,8 +1580,8 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         async move {
             match lookup_act.read().clone() {
                 Some(query) => {
-                    let by_id = match p.get_ticket(&query).await {
-                        Ok(Some(ticket)) => Some(ticket.sale.id),
+                    let by_id = match p.get_sale(&query).await {
+                        Ok(Some(sale)) => Some(sale.id),
                         Ok(None) => None,
                         Err(PosError::Invalid(_)) => None,
                         Err(error) => return Err(error),
@@ -1613,19 +1590,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         return Ok(by_id);
                     }
                     let page = p.search_sales(&query).await?;
-                    let exact = page
-                        .items
-                        .iter()
-                        .find(|sale| sale.id == query || sale.number.eq_ignore_ascii_case(&query))
-                        .map(|sale| sale.id.clone());
-                    match exact {
-                        Some(id) => Ok(Some(id)),
-                        None => Ok(page
-                            .items
-                            .first()
-                            .filter(|_| page.items.len() == 1)
-                            .map(|sale| sale.id.clone())),
-                    }
+                    Ok(lookup_sale_id(&page, &query))
                 }
                 None => Ok(None),
             }
@@ -1839,13 +1804,7 @@ pub fn ShiftRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> 
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_shift(&want).await
-            }
-        }
+        async move { p.get_shift(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {

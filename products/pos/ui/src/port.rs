@@ -111,21 +111,11 @@ pub trait PosPort: Send + Sync {
     fn get_sale<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Sale>>;
     fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage>;
     fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>>;
-    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Ticket>> {
+    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
         Box::pin(async move {
-            match self.get_sale(id).await? {
-                Some(sale) => Ok(Some(Ticket {
-                    sale,
-                    lines: Vec::new(),
-                    payments: Vec::new(),
-                    shifts: Vec::new(),
-                    version: 0,
-                    can_sell: false,
-                    refunds: Vec::new(),
-                    refunds_known: false,
-                })),
-                None => Ok(None),
-            }
+            Err(PosError::Unavailable(
+                "Ticket detail read is unavailable in this port.".to_owned(),
+            ))
         })
     }
     fn set_line_qty<'a>(
@@ -193,25 +183,11 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
-    fn search_sales<'a>(&'a self, query: &'a str) -> Fut<'a, SalePage> {
-        let query = query.to_owned();
+    fn search_sales<'a>(&'a self, _query: &'a str) -> Fut<'a, SalePage> {
         Box::pin(async move {
-            let page = self.list_sales(None).await?;
-            let needle = query.trim().to_lowercase();
-            if needle.is_empty() {
-                return Ok(page);
-            }
-            Ok(SalePage {
-                items: page
-                    .items
-                    .into_iter()
-                    .filter(|sale| {
-                        sale.number.to_lowercase().contains(&needle)
-                            || sale.id == query.trim()
-                    })
-                    .collect(),
-                next_cursor: None,
-            })
+            Err(PosError::Unavailable(
+                "Receipt search is unavailable in this port.".to_owned(),
+            ))
         })
     }
     fn request_return<'a>(
@@ -726,14 +702,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             };
             let data = data_of(&reply.body)?;
             let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
-            let mut matching = items.into_iter().filter(|shift| shift.id == id);
-            let shift = matching
-                .next()
-                .ok_or_else(|| PosError::Unavailable("missing shift".to_owned()))?;
-            if matching.next().is_some() {
-                return Err(PosError::Unavailable("duplicate shift".to_owned()));
+            match items.as_slice() {
+                [shift] if shift.id == id => Ok(Some(shift.clone())),
+                [] => Err(PosError::Unavailable("missing shift".to_owned())),
+                [_] => Err(PosError::Unavailable("missing shift".to_owned())),
+                _ => Err(PosError::Unavailable("duplicate shift".to_owned())),
             }
-            Ok(Some(shift))
         })
     }
 
