@@ -6,10 +6,7 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
     Bill, BillPage, Fut, HttpSupplyPort, Rfq, RfqPage, SupplyError, SupplyPort,
 };
-use erpx_supply_product_ui::screens::{
-    Pick, bill_rows, error_line, find_bill, find_rfq, money, pick_bill, pick_rfq, retryable,
-    rfq_rows,
-};
+use erpx_supply_product_ui::screens::{bill_rows, error_line, money, retryable, rfq_rows};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -170,7 +167,7 @@ impl SupplyPort for Mock {
 }
 
 #[test]
-fn mock_rfq_list_then_record_selection() {
+fn mock_rfq_list_and_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_rfqs()).expect("rfq page");
     let rows = rfq_rows(&page);
@@ -178,17 +175,14 @@ fn mock_rfq_list_then_record_selection() {
     assert_eq!(rows[0].title, "Office chairs");
     assert_eq!(rows[0].sub, "collecting · THB");
     assert_eq!(rows[0].tag, "2027-02-01");
-    assert_eq!(pick_rfq(&page, "rfq2"), Pick::Show("rfq2".to_owned()));
-    assert_eq!(pick_rfq(&page, "gone"), Pick::Missing("gone".to_owned()));
     let found = run(mock.get_rfq("rfq2")).expect("rfq read");
     assert_eq!(found.map(|rfq| rfq.title), Some("Laptops".to_owned()));
     let absent = run(mock.get_rfq("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_rfq(&page, "rfq1").is_some());
 }
 
 #[test]
-fn mock_bill_list_then_record_selection() {
+fn mock_bill_list_and_by_id_read() {
     let mock = Mock::sample();
     let page = run(mock.list_bills()).expect("bill page");
     let rows = bill_rows(&page);
@@ -196,9 +190,6 @@ fn mock_bill_list_then_record_selection() {
     assert_eq!(rows[0].title, "INV-900");
     assert_eq!(rows[0].sub, "Acme · review");
     assert_eq!(rows[0].tag, "1,864.00 THB");
-    assert_eq!(pick_bill(&page, "bill1"), Pick::Show("bill1".to_owned()));
-    assert_eq!(pick_bill(&page, "nope"), Pick::Missing("nope".to_owned()));
-    assert!(find_bill(&page, "bill1").is_some());
     let found = run(mock.get_bill("bill1")).expect("bill read");
     assert_eq!(found.map(|bill| bill.order_number), Some("PO-1".to_owned()));
 }
@@ -209,8 +200,6 @@ fn empty_pages_have_no_rows() {
     let bills = BillPage { items: Vec::new() };
     assert!(rfq_rows(&rfqs).is_empty());
     assert!(bill_rows(&bills).is_empty());
-    assert_eq!(pick_rfq(&rfqs, "x"), Pick::Missing("x".to_owned()));
-    assert_eq!(pick_bill(&bills, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -863,5 +852,96 @@ fn trait_detail_defaults_do_not_fabricate() {
     assert_eq!(
         run(mock.get_promise_detail("ord1")).expect_err("default must fail"),
         SupplyError::Unavailable("supplier promises are not supported by this port".to_owned())
+    );
+}
+
+#[test]
+fn http_list_availability_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"warehouseId":"wh1","productId":"prod1","sku":"SKU-1","name":"Chairs","unit":"pcs","trackingMode":"none","warehouseName":"Main","quantityMilli":10000,"reservedMilli":1000,"quarantinedMilli":0,"inTransitMilli":2000,"valueMinor":60000,"version":3,"availableMilli":9000}],"currency":"THB","context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_availability()).expect("availability page");
+    assert_eq!(page.currency, "THB");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].product_id, "prod1");
+    assert_eq!(page.items[0].warehouse_id, "wh1");
+    assert_eq!(page.items[0].available_milli, 9000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/availability"
+    );
+}
+
+#[test]
+fn http_list_movements_cursor_parse_and_url() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"mov1","warehouseId":"wh1","productId":"prod1","sku":"SKU-1","warehouseName":"Main","quantityMilli":-1000,"valueMinor":-6000,"movementDate":"2027-01-10","sourceType":"issue","sourceId":"src1","orderNumber":"SO-1","fulfillmentDate":"2027-01-11","createdAt":1768000000000}],"nextCursor":"cur2","context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_movements(None)).expect("movement page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "mov1");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    let again = run(port.list_movements(Some("cur2"))).expect("next movement page");
+    assert_eq!(again.items.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/movements"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/movements?cursor=cur2"
+    );
+    let port = http(Rec::new(200, r#"{"data":[],"nextCursor":null,"context":{}}"#));
+    let last = run(port.list_movements(None)).expect("last movement page");
+    assert!(last.items.is_empty());
+    assert_eq!(last.next_cursor, None);
+}
+
+#[test]
+fn http_stock_lists_denied_transport_and_not_found_stay_errors() {
+    let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#;
+    let port = http(Rec::new(403, denied));
+    assert_eq!(
+        run(port.list_availability()).expect_err("denied availability must fail"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::new(403, denied));
+    assert_eq!(
+        run(port.list_movements(None)).expect_err("denied movements must fail"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_availability()).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_movements(None)).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_availability()).expect_err("list 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_movements(None)).expect_err("list 404 must fail"),
+        SupplyError::NotFound
     );
 }

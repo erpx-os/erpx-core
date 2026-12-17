@@ -120,34 +120,6 @@ pub fn bill_rows(page: &BillPage) -> Vec<Row> {
     page.items.iter().map(bill_row).collect()
 }
 
-pub fn find_rfq<'a>(page: &'a RfqPage, id: &str) -> Option<&'a Rfq> {
-    page.items.iter().find(|rfq| rfq.id == id)
-}
-
-pub fn find_bill<'a>(page: &'a BillPage, id: &str) -> Option<&'a Bill> {
-    page.items.iter().find(|bill| bill.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_rfq(page: &RfqPage, id: &str) -> Pick {
-    match find_rfq(page, id) {
-        Some(rfq) => Pick::Show(rfq.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
-pub fn pick_bill(page: &BillPage, id: &str) -> Pick {
-    match find_bill(page, id) {
-        Some(bill) => Pick::Show(bill.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 pub fn qty_text(milli: i64, unit: &str) -> String {
     let sign = if milli < 0 { "-" } else { "" };
     let abs = milli.unsigned_abs();
@@ -230,24 +202,6 @@ pub fn filter_stocks(items: &[Availability], query: &str) -> Vec<Availability> {
         })
         .cloned()
         .collect()
-}
-
-pub fn movements_for(items: &[Movement], product_id: &str, warehouse_id: &str) -> Vec<Movement> {
-    items
-        .iter()
-        .filter(|item| item.product_id == product_id && item.warehouse_id == warehouse_id)
-        .cloned()
-        .collect()
-}
-
-pub fn find_stock<'a>(items: &'a [Availability], key: &str) -> Option<&'a Availability> {
-    items
-        .iter()
-        .find(|item| stock_key(&item.product_id, &item.warehouse_id) == key)
-}
-
-pub fn find_movement<'a>(items: &'a [Movement], id: &str) -> Option<&'a Movement> {
-    items.iter().find(|item| item.id == id)
 }
 
 pub fn warehouse_options(items: &[Availability]) -> Vec<(String, String)> {
@@ -558,10 +512,6 @@ pub fn count_row(count: &StockCount) -> Row {
 
 pub fn count_rows(page: &StockCountPage) -> Vec<Row> {
     page.items.iter().map(count_row).collect()
-}
-
-pub fn find_count<'a>(page: &'a StockCountPage, id: &str) -> Option<&'a StockCount> {
-    page.items.iter().find(|count| count.id == id)
 }
 
 pub fn count_actions(status: &str) -> Vec<(String, String)> {
@@ -1173,57 +1123,16 @@ fn not_found(title: &str) -> Element {
     }
 }
 
-fn stock_detail(item: &Availability, currency: &str) -> Element {
-    let unit = item.unit.as_str();
-    rsx! {
-        dl { class: "sup-fields",
-            div { class: "sup-field", dt { "SKU" } dd { "{item.sku}" } }
-            div { class: "sup-field", dt { "Product" } dd { "{item.name}" } }
-            div { class: "sup-field", dt { "Warehouse" } dd { "{item.warehouse_name}" } }
-            div { class: "sup-field", dt { "Unit" } dd { "{item.unit}" } }
-            div { class: "sup-field", dt { "Tracking" } dd { "{item.tracking_mode}" } }
-            div { class: "sup-field", dt { "On hand" } dd { "{qty_text(item.quantity_milli, unit)}" } }
-            div { class: "sup-field", dt { "Reserved" } dd { "{qty_text(item.reserved_milli, unit)}" } }
-            div { class: "sup-field", dt { "Quarantined" } dd { "{qty_text(item.quarantined_milli, unit)}" } }
-            div { class: "sup-field", dt { "In transit" } dd { "{qty_text(item.in_transit_milli, unit)}" } }
-            div { class: "sup-field", dt { "Available" } dd { "{qty_text(available_milli(item.quantity_milli, item.reserved_milli, item.quarantined_milli), unit)}" } }
-            div { class: "sup-field", dt { "Value" } dd { "{money(item.value_minor, currency)}" } }
-            div { class: "sup-field", dt { "Version" } dd { "{item.version}" } }
-        }
-    }
-}
-
-fn movement_detail(item: &Movement, currency: &str) -> Element {
-    rsx! {
-        dl { class: "sup-fields",
-            div { class: "sup-field", dt { "SKU" } dd { "{item.sku}" } }
-            div { class: "sup-field", dt { "Warehouse" } dd { "{item.warehouse_name}" } }
-            div { class: "sup-field", dt { "Quantity" } dd { "{qty_text(item.quantity_milli, \"\")}" } }
-            div { class: "sup-field", dt { "Value" } dd { "{money(item.value_minor, currency)}" } }
-            div { class: "sup-field", dt { "Movement date" } dd { "{item.movement_date}" } }
-            div { class: "sup-field", dt { "Source" } dd { "{item.source_type}" } }
-            div { class: "sup-field", dt { "Source number" } dd { "{item.order_number}" } }
-            div { class: "sup-field", dt { "Fulfilment date" } dd { "{item.fulfillment_date}" } }
-        }
-    }
-}
-
-fn movement_rows_view(
-    items: Vec<Movement>,
-    want: &Option<String>,
-    mut picked: Signal<Option<String>>,
-) -> Element {
+fn movement_rows_view(items: Vec<Movement>) -> Element {
     rsx! {
         div { class: "sup-rows",
             for item in items {
                 {
                     let row = movement_row(&item);
                     rsx! {
-                        button {
+                        div {
                             key: "{item.id}",
-                            class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
-                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(item.id.clone())),
+                            class: "sup-row",
                             span {
                                 span { class: "sup-row-title", "{row.title}" }
                                 span { class: "sup-row-sub", "{row.sub}" }
@@ -1244,8 +1153,6 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = first.clone();
         async move { p.list_availability().await }
     });
-    let mut picked_stock = use_signal(|| None::<String>);
-    let picked_move = use_signal(|| None::<String>);
     let mut query = use_signal(String::new);
     let mut stack = use_signal(|| vec![None::<String>]);
     let second = port.clone();
@@ -1260,10 +1167,10 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         }
     });
     let got_avail = avail.read();
-    let (stock_items, avail_error, avail_waiting, currency) = match view((*got_avail).as_ref()) {
-        View::Ready(page) => (page.items.clone(), None, false, page.currency.clone()),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), false, String::new()),
-        View::Wait => (Vec::new(), None, true, String::new()),
+    let (stock_items, avail_error, avail_waiting) = match view((*got_avail).as_ref()) {
+        View::Ready(page) => (page.items.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
     };
     let got_moves = moves.read();
     let (move_items, move_error, move_waiting) = match view((*got_moves).as_ref()) {
@@ -1279,20 +1186,6 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let search_text = query.read().clone();
     let visible = filter_stocks(&stock_items, &search_text);
     let stock_rows: Vec<Row> = visible.iter().map(stock_row).collect();
-    let want_stock = picked_stock.read().clone();
-    let picked_item = want_stock
-        .as_deref()
-        .and_then(|key| find_stock(&stock_items, key))
-        .cloned();
-    let want_move = picked_move.read().clone();
-    let picked_movement = want_move
-        .as_deref()
-        .and_then(|id| find_movement(&move_items, id))
-        .cloned();
-    let related = picked_item
-        .as_ref()
-        .map(|item| movements_for(&move_items, &item.product_id, &item.warehouse_id))
-        .unwrap_or_default();
     let retry_avail = Callback::new(move |_: ()| {
         let mut r = avail;
         r.restart();
@@ -1334,36 +1227,15 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
             }
             div { class: "sup-rows",
                 for row in stock_rows.clone() {
-                    button {
+                    div {
                         key: "{row.id}",
-                        class: if want_stock.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
-                        aria_pressed: if want_stock.as_ref() == Some(&row.id) { "true" } else { "false" },
-                        onclick: move |_| picked_stock.set(Some(row.id.clone())),
+                        class: "sup-row",
                         span {
                             span { class: "sup-row-title", "{row.title}" }
                             span { class: "sup-row-sub", "{row.sub}" }
                         }
                         span { class: "sup-row-tag", "{row.tag}" }
                     }
-                }
-            }
-        }
-        if let Some(item) = &picked_item {
-            section { class: "sup-card", aria_label: "Stock detail",
-                h2 { class: "sup-h2", "Stock detail" }
-                {stock_detail(item, &currency)}
-                h3 { class: "sup-h3", "Movements for this stock" }
-                if move_waiting {
-                    p { class: "sup-muted", "Loading movements…" }
-                }
-                if let Some(error) = &move_error {
-                    p { class: "sup-error", role: "alert", "{error_line(error)}" }
-                }
-                if !move_waiting && move_error.is_none() && related.is_empty() {
-                    p { class: "sup-muted", "No movements on the current page for this stock. Load the next page below to look further back." }
-                }
-                if !related.is_empty() {
-                    {movement_rows_view(related.clone(), &want_move, picked_move)}
                 }
             }
         }
@@ -1382,11 +1254,7 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
                 }
             }
             if !move_items.is_empty() {
-                {movement_rows_view(move_items.clone(), &want_move, picked_move)}
-            }
-            if let Some(item) = &picked_movement {
-                h3 { class: "sup-h3", "Movement detail" }
-                {movement_detail(item, &currency)}
+                {movement_rows_view(move_items.clone())}
             }
             div { class: "sup-actions",
                 if can_back {
