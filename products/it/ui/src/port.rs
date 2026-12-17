@@ -1573,27 +1573,43 @@ fn agent_page_of(data: &Value) -> Result<AgentPage, ItError> {
     })
 }
 
-fn agent_detail_of(kind: AgentKind, page: &AgentPage, id: &str) -> Option<AgentDetail> {
+fn agent_detail_of(
+    kind: AgentKind,
+    page: &AgentPage,
+    id: &str,
+) -> Result<Option<AgentDetail>, ItError> {
     match kind {
-        AgentKind::Version => page
-            .versions
-            .iter()
-            .find(|row| row.id == id)
-            .cloned()
-            .map(AgentDetail::Version),
-        AgentKind::Pool => page
-            .pools
-            .iter()
-            .find(|row| row.id == id)
-            .cloned()
-            .map(AgentDetail::Pool),
-        AgentKind::Assignment => page
-            .assignments
-            .iter()
-            .find(|row| row.id == id)
-            .cloned()
-            .map(AgentDetail::Assignment),
-        AgentKind::Invocation | AgentKind::Session => None,
+        AgentKind::Version => {
+            let mut matching = page.versions.iter().filter(|row| row.id == id);
+            let Some(row) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some() {
+                return Err(ItError::Unavailable("duplicate agent record".into()));
+            }
+            Ok(Some(AgentDetail::Version(row.clone())))
+        }
+        AgentKind::Pool => {
+            let mut matching = page.pools.iter().filter(|row| row.id == id);
+            let Some(row) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some() {
+                return Err(ItError::Unavailable("duplicate agent record".into()));
+            }
+            Ok(Some(AgentDetail::Pool(row.clone())))
+        }
+        AgentKind::Assignment => {
+            let mut matching = page.assignments.iter().filter(|row| row.id == id);
+            let Some(row) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some() {
+                return Err(ItError::Unavailable("duplicate agent record".into()));
+            }
+            Ok(Some(AgentDetail::Assignment(row.clone())))
+        }
+        AgentKind::Invocation | AgentKind::Session => Ok(None),
     }
 }
 
@@ -1746,11 +1762,15 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let found = rows_req(&data, "assignments")?
-                .iter()
-                .find(|row| text_of(row, &["id"]) == id)
-                .and_then(|row| assignment_of(row));
-            Ok(found)
+            let rows = rows_req(&data, "assignments")?;
+            let mut matching = rows.iter().filter(|row| text_of(row, &["id"]) == id);
+            let Some(row) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some() {
+                return Err(ItError::Unavailable("duplicate assignment".into()));
+            }
+            Ok(assignment_of(row))
         })
     }
 
@@ -1927,7 +1947,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             match kind {
                 AgentKind::Version | AgentKind::Pool | AgentKind::Assignment => {
                     let page = self.list_agents().await?;
-                    Ok(agent_detail_of(kind, &page, id))
+                    agent_detail_of(kind, &page, id)
                 }
                 AgentKind::Invocation | AgentKind::Session => {
                     let body = serde_json::json!({
@@ -1984,7 +2004,11 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                     "approval kind or record is invalid".into(),
                 ));
             }
-            let suffix = format!("/workflow/approvals/{}/{}", escape(kind), escape(record_id));
+            let suffix = format!(
+                "/workflow/approvals/{}/{}/evidence",
+                escape(kind),
+                escape(record_id)
+            );
             let reply = self.get(&suffix)?;
             parse_evidence(&reply.body, kind, record_id, self.company().as_deref())
         })
@@ -3101,5 +3125,136 @@ mod agent_tests {
         }
         let missing = run(port.get_agent_record(AgentKind::Version, "v-none"));
         assert_eq!(missing, Ok(None));
+    }
+
+    fn rec_at(status: u16, get_body: &str, post_body: &str) -> Rec {
+        Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            get_body: get_body.to_owned(),
+            post_body: post_body.to_owned(),
+            status,
+        }
+    }
+
+    struct Down;
+
+    impl Transport for Down {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("down".to_owned())
+        }
+    }
+
+    fn evidence_body() -> String {
+        serde_json::json!({
+            "data": {
+                "evaluatedAt": 99,
+                "approval": {
+                    "instance": {"id": "ap-1", "company_id": "co-1", "branch_id": null, "department_id": null, "record_type": "expense", "record_id": "exp-1", "phase": "request", "cycle": 0, "requester_user_id": "u-1", "assignee_user_id": null, "state": "pending", "current_step": 0, "blocked_reason": null, "version": 1, "created_at": 10, "updated_at": 11},
+                    "steps": [],
+                    "history": [],
+                    "receipts": [],
+                    "audit": [],
+                    "outbox": []
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn approval_evidence_reads_by_id_route() {
+        let rec = rec_at(200, &evidence_body(), "");
+        let port = http(rec.clone());
+        let evidence = run(port.get_approval_evidence("expense", "exp-1")).expect("evidence");
+        assert_eq!(evidence.instance.id, "ap-1");
+        assert_eq!(evidence.instance.record_type, "expense");
+        assert_eq!(evidence.instance.record_id, "exp-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/workflow/approvals/expense/exp-1/evidence"
+        );
+        let missing = run(http(rec_at(404, r#"{"error":{"message":"missing"}}"#, ""))
+            .get_approval_evidence("expense", "exp-1"));
+        assert_eq!(missing, Err(ItError::NotFound));
+        let denied = run(http(rec_at(403, r#"{"error":{"message":"denied"}}"#, ""))
+            .get_approval_evidence("expense", "exp-1"));
+        assert_eq!(denied, Err(ItError::Unauthorized));
+        let down = run(
+            HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Down)
+                .get_approval_evidence("expense", "exp-1"),
+        );
+        assert!(matches!(down, Err(ItError::Unavailable(_))));
+    }
+
+    #[test]
+    fn agent_evidence_record_errors_preserve_semantics() {
+        let missing = run(http(rec_at(404, "", r#"{"error":{"message":"missing"}}"#))
+            .get_agent_record(AgentKind::Invocation, "inv-1"));
+        assert_eq!(missing, Ok(None));
+        let denied = run(http(rec_at(403, "", r#"{"error":{"message":"denied"}}"#))
+            .get_agent_record(AgentKind::Session, "sess-1"));
+        assert_eq!(denied, Err(ItError::Unauthorized));
+        let down = run(
+            HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Down)
+                .get_agent_record(AgentKind::Invocation, "inv-1"),
+        );
+        assert!(matches!(down, Err(ItError::Unavailable(_))));
+    }
+
+    #[test]
+    fn agent_detail_duplicate_is_unavailable() {
+        let body = serde_json::json!({
+            "data": {
+                "agents": [],
+                "versions": [
+                    {"id": "v-1", "agent_id": "ag-1", "agent_name": "Helper", "version_number": 1, "status": "approved", "version": 1, "created_at": 1, "updated_at": 2},
+                    {"id": "v-1", "agent_id": "ag-1", "agent_name": "Helper", "version_number": 2, "status": "approved", "version": 1, "created_at": 1, "updated_at": 2}
+                ],
+                "pools": [
+                    {"id": "pool-1", "name": "Ops", "status": "active", "version": 1, "created_at": 1, "updated_at": 2},
+                    {"id": "pool-1", "name": "Ops", "status": "active", "version": 1, "created_at": 1, "updated_at": 2}
+                ],
+                "assignments": [],
+                "invocations": [],
+                "members": [],
+                "sessions": []
+            }
+        })
+        .to_string();
+        let port = http(rec_at(200, &body, ""));
+        assert_eq!(
+            run(port.get_agent_record(AgentKind::Version, "v-1")),
+            Err(ItError::Unavailable("duplicate agent record".to_owned()))
+        );
+        assert_eq!(
+            run(port.get_agent_record(AgentKind::Pool, "pool-1")),
+            Err(ItError::Unavailable("duplicate agent record".to_owned()))
+        );
+    }
+
+    #[test]
+    fn assignment_duplicate_is_unavailable() {
+        let body = r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true},{"id":"as-1","user_id":"u-2","role":"role-viewer","scope_kind":"branch","source":"directory","version":1,"active":false}]}}"#;
+        let port = http(rec_at(200, body, ""));
+        assert_eq!(
+            run(port.get_assignment("as-1")),
+            Err(ItError::Unavailable("duplicate assignment".to_owned()))
+        );
     }
 }

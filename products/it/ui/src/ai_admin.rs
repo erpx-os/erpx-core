@@ -798,7 +798,7 @@ impl<T: Transport + Send + Sync> AiAdminPort for HttpAiAdminPort<T> {
                 Some(want) => got_id == want,
                 None => !got_id.is_empty() && agent_id_ok(&got_id),
             };
-            if !id_ok || got_version < 1 {
+            if !id_ok || got_version != input.expected_version + 1 {
                 return Err(uncertain("save receipt did not confirm the change"));
             }
             Ok(AiSaveReceipt {
@@ -2261,9 +2261,9 @@ fn usage_section(ov: &AiOverview) -> Element {
 #[cfg(test)]
 mod ai_admin_tests {
     use super::*;
-    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::future::Future;
+    use std::sync::Mutex;
     use std::task::{Context as TaskContext, Poll, Waker};
 
     fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2280,20 +2280,23 @@ mod ai_admin_tests {
 
     #[derive(Default)]
     struct Fake {
-        requests: RefCell<Vec<(String, String, Vec<(String, String)>, String)>>,
-        replies: RefCell<VecDeque<TransportResponse>>,
+        requests: Mutex<Vec<(String, String, Vec<(String, String)>, String)>>,
+        replies: Mutex<VecDeque<TransportResponse>>,
     }
 
     impl Fake {
         fn push(&self, status: u16, body: &str) {
-            self.replies.borrow_mut().push_back(TransportResponse {
-                status,
-                body: body.to_owned(),
-            });
+            self.replies
+                .lock()
+                .expect("fake lock")
+                .push_back(TransportResponse {
+                    status,
+                    body: body.to_owned(),
+                });
         }
 
         fn take(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
-            self.requests.borrow_mut().drain(..).collect()
+            self.requests.lock().expect("fake lock").drain(..).collect()
         }
     }
 
@@ -2303,7 +2306,7 @@ mod ai_admin_tests {
             url: &str,
             headers: &[(String, String)],
         ) -> Result<TransportResponse, String> {
-            self.requests.borrow_mut().push((
+            self.requests.lock().expect("fake lock").push((
                 "GET".to_owned(),
                 url.to_owned(),
                 headers.to_vec(),
@@ -2311,7 +2314,8 @@ mod ai_admin_tests {
             ));
             Ok(self
                 .replies
-                .borrow_mut()
+                .lock()
+                .expect("fake lock")
                 .pop_front()
                 .unwrap_or(TransportResponse {
                     status: 500,
@@ -2325,7 +2329,7 @@ mod ai_admin_tests {
             headers: &[(String, String)],
             body: &str,
         ) -> Result<TransportResponse, String> {
-            self.requests.borrow_mut().push((
+            self.requests.lock().expect("fake lock").push((
                 "POST".to_owned(),
                 url.to_owned(),
                 headers.to_vec(),
@@ -2333,7 +2337,8 @@ mod ai_admin_tests {
             ));
             Ok(self
                 .replies
-                .borrow_mut()
+                .lock()
+                .expect("fake lock")
                 .pop_front()
                 .unwrap_or(TransportResponse {
                     status: 500,
