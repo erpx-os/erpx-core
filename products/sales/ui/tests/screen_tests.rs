@@ -4,7 +4,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{Doc, DocPage, Fut, HttpSalesPort, SalesError, SalesPort};
-use erpx_sales_product_ui::screens::{doc_rows, error_line, money, retryable};
+use erpx_sales_product_ui::screens::{doc_rows, error_line, held_retry, money, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -225,6 +225,11 @@ fn money_formats_minor_units() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&SalesError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&SalesError::Unauthorized));
+    assert!(error_line(&SalesError::Forbidden).contains("permission"));
+    assert!(!error_line(&SalesError::Forbidden).contains("Sign-in"));
+    assert!(retryable(&SalesError::Forbidden));
+    assert!(!held_retry(&SalesError::Forbidden));
+    assert!(held_retry(&SalesError::Unauthorized));
     assert_eq!(
         error_line(&SalesError::NotFound),
         "That record was not found."
@@ -390,8 +395,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_order("o1")).expect_err("must be unauthorized");
-    assert_eq!(err, SalesError::Unauthorized);
+    let err = run(port.get_order("o1")).expect_err("must be forbidden");
+    assert_eq!(err, SalesError::Forbidden);
 }
 
 #[test]
@@ -545,7 +550,7 @@ fn http_detail_denied_and_transport_are_errors() {
     ));
     assert_eq!(
         run(port.get_quote("q1")).expect_err("denied detail must fail"),
-        SalesError::Unauthorized
+        SalesError::Forbidden
     );
     let port = http(Rec::new(
         401,
@@ -561,7 +566,7 @@ fn http_detail_denied_and_transport_are_errors() {
     ));
     assert_eq!(
         run(port.list_quotes(None)).expect_err("denied list must fail"),
-        SalesError::Unauthorized
+        SalesError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -682,7 +687,7 @@ fn http_detail_not_found_denied_and_transport_semantics() {
     ));
     assert_eq!(
         run(port.get_quote_detail("q1")).expect_err("denied detail must fail"),
-        SalesError::Unauthorized
+        SalesError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -697,4 +702,60 @@ fn http_detail_not_found_denied_and_transport_semantics() {
         run(port.get_quote_detail("q9")).expect_err("generic 404 must fail"),
         SalesError::NotFound
     );
+}
+
+#[test]
+fn css_uses_horizon_pulse_tokens() {
+    let css = include_str!("../src/sales.css");
+    for token in [
+        "--ui-font-sans",
+        "--ui-ink-strong",
+        "--ui-muted",
+        "--ui-card",
+        "--ui-line",
+        "--ui-line-strong",
+        "--ui-brand",
+        "--ui-brand-strong",
+        "--ui-brand-soft",
+        "--ui-on-brand",
+        "--ui-red",
+        "--ui-green",
+        "--ui-radius-lg",
+        "--ui-radius-md",
+        "--ui-control-height",
+        "--ui-motion-fast",
+        "--ui-ease-standard",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    for hex in ["#17202b", "#62748a", "#d8e0ea", "#b9cbdf", "#1d5fb8"] {
+        assert!(
+            css.contains(&format!("var(--ui-")),
+            "hex {hex} has no token fallback context"
+        );
+        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
+        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+    }
+}
+
+#[test]
+fn css_keyboard_focus_and_reduced_motion_hold() {
+    let css = include_str!("../src/sales.css");
+    assert!(css.contains(":focus-visible"));
+    assert!(css.contains(".sal-input:focus-visible"));
+    assert!(css.contains(".sal-row:focus-visible"));
+    assert!(css.contains(".sal-btn:focus-visible"));
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains("transition:none"));
+    assert!(css.contains("animation:none"));
+}
+
+#[test]
+fn screens_source_has_no_mock_rows() {
+    let src = include_str!("../src/screens.rs");
+    let port = include_str!("../src/port.rs");
+    for banned in ["Mock::", "sample()", "QT-1", "SO-1", "Acme"] {
+        assert!(!src.contains(banned), "screens.rs contains {banned}");
+        assert!(!port.contains(banned), "port.rs contains {banned}");
+    }
 }

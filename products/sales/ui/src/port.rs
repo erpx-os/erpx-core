@@ -118,6 +118,7 @@ pub struct InvoiceReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Conflict(String),
     Unavailable(String),
@@ -128,6 +129,7 @@ impl fmt::Display for SalesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SalesError::Unauthorized => write!(f, "unauthorized"),
+            SalesError::Forbidden => write!(f, "forbidden"),
             SalesError::NotFound => write!(f, "not found"),
             SalesError::Conflict(message) => write!(f, "conflict: {message}"),
             SalesError::Unavailable(message) => write!(f, "unavailable: {message}"),
@@ -419,7 +421,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => SalesError::Unauthorized,
+                401 => SalesError::Unauthorized,
+                403 => SalesError::Forbidden,
                 404 => SalesError::NotFound,
                 409 => SalesError::Conflict(message),
                 400 | 422 => SalesError::Invalid(message),

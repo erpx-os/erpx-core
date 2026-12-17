@@ -61,6 +61,10 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &SalesError) -> String {
     match error {
         SalesError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        SalesError::Forbidden => {
+            "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
         SalesError::NotFound => "That record was not found.".to_owned(),
         SalesError::Conflict(message) => {
             if message.trim().is_empty() {
@@ -77,7 +81,10 @@ pub fn error_line(error: &SalesError) -> String {
 pub fn retryable(error: &SalesError) -> bool {
     matches!(
         error,
-        SalesError::Unauthorized | SalesError::Conflict(_) | SalesError::Unavailable(_)
+        SalesError::Unauthorized
+            | SalesError::Forbidden
+            | SalesError::Conflict(_)
+            | SalesError::Unavailable(_)
     )
 }
 
@@ -671,7 +678,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &SalesError, retry: Callback<()>) -> Element {
-    if *error == SalesError::Unauthorized {
+    if *error == SalesError::Forbidden {
+        rsx! {
+            div { class: "sal-signin", role: "alert",
+                p { class: "sal-signin-title", "No permission" }
+                p { class: "sal-muted", "{error_line(error)}" }
+                button {
+                    class: "sal-btn sal-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == SalesError::Unauthorized {
         rsx! {
             div { class: "sal-signin", role: "alert",
                 p { class: "sal-signin-title", "Sign-in required" }
@@ -941,6 +960,7 @@ fn detail_elements(
                 if needs_reason {
                     p { class: "sal-hint", "Approval requires a discount reason of at least 5 characters." }
                 }
+                p { class: "sal-hint", "Your permission is checked again when each change is recorded." }
                 div { class: "sal-action-row",
                     for (act, aid) in action_ids {
                         button {
@@ -998,7 +1018,7 @@ fn detail_elements(
         if show_stock {
             section { class: "sal-actions", aria_label: "Stock reservation",
                 h3 { class: "sal-h3", "Stock reservation" }
-                p { class: "sal-hint", "Reserve or release uses the current order version (v{version}). Each change increases the version and the record reloads. Reservations are held for 30 days." }
+                p { class: "sal-hint", "Reserve or release uses the current order version (v{version}). Each change increases the version and the record reloads. Reservations are held for 30 days. Your permission is checked again when it is recorded." }
                 label { class: "sal-label",
                     "Reservation reason"
                     textarea {
@@ -1072,7 +1092,7 @@ fn detail_elements(
         if show_service {
             section { class: "sal-actions", aria_label: "Complete service",
                 h3 { class: "sal-h3", "Complete service" }
-                p { class: "sal-hint", "Completing a service line uses the current order version (v{version}). Each completion increases the version and the record reloads." }
+                p { class: "sal-hint", "Completing a service line uses the current order version (v{version}). Each completion increases the version and the record reloads. Your permission is checked again when it is recorded." }
                 label { class: "sal-label",
                     "Completion date"
                     input {
@@ -1152,7 +1172,7 @@ fn detail_elements(
         if show_invoice {
             section { class: "sal-actions", aria_label: "Invoice completion",
                 h3 { class: "sal-h3", "Invoice this completion" }
-                p { class: "sal-hint", "Creates a receivable invoice for the service completion on {inv_date_text}. Leave the due date empty to use the order due date when it falls on or after the invoice date." }
+                p { class: "sal-hint", "Creates a receivable invoice for the service completion on {inv_date_text}. Leave the due date empty to use the order due date when it falls on or after the invoice date. Your permission is checked again when it is recorded." }
                 label { class: "sal-label",
                     "Invoice due date"
                     input {
