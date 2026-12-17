@@ -93,6 +93,24 @@ pub trait NativeReadPlanBackend: Send + Sync {
     }
 }
 
+pub type MarketingPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct MarketingPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub scope: &'a NativeReadPlanScope,
+}
+
+pub trait MarketingPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: MarketingPlanExecuteRequest<'a>,
+    ) -> MarketingPlanExecuteFuture<'a>;
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanEnvelope {
@@ -110,6 +128,7 @@ pub struct NativeReadPlanTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), NativeReadPlanTarget>,
+    plan_executor: Option<Arc<dyn MarketingPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -151,7 +170,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -256,6 +275,13 @@ fn bounded_response(body: serde_json::Value) -> Response {
 pub fn native_marketing_read_router(
     targets: Vec<NativeReadPlanTarget>,
 ) -> Result<Router, BusinessError> {
+    native_marketing_read_router_with_plan_executor(targets, None)
+}
+
+pub fn native_marketing_read_router_with_plan_executor(
+    targets: Vec<NativeReadPlanTarget>,
+    plan_executor: Option<Arc<dyn MarketingPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -278,6 +304,7 @@ pub fn native_marketing_read_router(
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -363,6 +390,22 @@ async fn read_plan(
         }
         if !is_owner_read(&envelope.kind) {
             return Err(invalid());
+        }
+        if let Some(executor) = &state.plan_executor {
+            let mut planned = plan(&envelope.kind, &envelope.scope)?;
+            let rows = executor
+                .execute_plan(MarketingPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: &envelope.kind,
+                    scope: &envelope.scope,
+                })
+                .await?;
+            if let serde_json::Value::Object(object) = &mut planned {
+                object.insert("rows".to_owned(), rows);
+            }
+            return Ok(planned);
         }
         target.backend.execute(backend_request).await
     }
@@ -680,6 +723,196 @@ mod tests {
         .await;
         assert_eq!(unknown.0, 422, "{}", unknown.1);
         assert_eq!(seen.lock().unwrap().len(), 1);
+        let _ = server.abort();
+    }
+
+    struct PlanProbe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl MarketingPlanExecutePort for PlanProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: MarketingPlanExecuteRequest<'a>,
+        ) -> MarketingPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}",
+                    request.host, request.holding_slug, request.kind
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(serde_json::json!([{"id": "asset-1", "company_id": "company-1"}]))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn read_route_with_executor_executes_owner_reads_and_keeps_other_kinds_planned() {
+        let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn MarketingPlanExecutePort> = Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: false,
+        });
+        let router = native_marketing_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(Probe {
+                    seen: backend_seen.clone(),
+                }),
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let full_scope = r#""assetId":"asset-1","companyId":"company-1","version":3,"campaignId":"campaign-1","commandId":"command-1","operation":"marketing.asset.activate","recordId":"record-1","actorId":"actor-1","submissionKey":"submission-1","assignmentId":"assignment-1","userId":"user-1","role":"owner","departmentId":"department-1","workIds":"[\"candidate-1\"]""#;
+        let body = format!(r#"{{"kind":"marketing-asset-point","scope":{{{full_scope}}}}}"#);
+        let executed = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(executed.0, 200, "{}", executed.1);
+        assert_eq!(
+            executed.1["data"]["rows"][0]["id"],
+            serde_json::json!("asset-1")
+        );
+        assert!(executed.1["data"]["statement"]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT"));
+        assert_eq!(
+            plan_seen.lock().unwrap().as_slice(),
+            &["acme.example.test|acme|marketing-asset-point".to_owned()]
+        );
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let lock_body = format!(r#"{{"kind":"marketing-lock-form-versioned","scope":{{{full_scope}}}}}"#);
+        let locked = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                &lock_body,
+            ),
+        )
+        .await;
+        assert_eq!(locked.0, 200, "{}", locked.1);
+        assert!(locked.1["data"]["statement"]["sql"].is_string());
+        assert!(locked.1["data"].get("rows").is_none());
+        let guard_body = r#"{"kind":"marketing_guard_form_content_exists"}"#;
+        let guarded = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                guard_body,
+            ),
+        )
+        .await;
+        assert_eq!(guarded.0, 200, "{}", guarded.1);
+        assert!(guarded.1["data"]["condition"].is_string());
+        let statement_body = r#"{"kind":"marketing_attachment_campaign_version_step"}"#;
+        let stepped = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                statement_body,
+            ),
+        )
+        .await;
+        assert_eq!(stepped.0, 200, "{}", stepped.1);
+        assert!(stepped.1["data"]["sql"].is_string());
+        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        let forbidden = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://other.example.test",
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.0, 403, "{}", forbidden.1);
+        let missing = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/unknown/marketing/read-plan",
+                "https://acme.example.test",
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(missing.0, 404, "{}", missing.1);
+        let unknown = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                r#"{"kind":"bogus.read","scope":{}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(unknown.0, 422, "{}", unknown.1);
+        assert_eq!(plan_seen.lock().unwrap().len(), 1);
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn read_route_with_denying_executor_fails_closed() {
+        let plan_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn MarketingPlanExecutePort> = Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: true,
+        });
+        let router = native_marketing_read_router_with_plan_executor(
+            vec![NativeReadPlanTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(Probe {
+                    seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                }),
+            }],
+            Some(executor),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let body = r#"{"kind":"marketing-asset-point","scope":{"assetId":"asset-1","companyId":"company-1","version":3}}"#;
+        let denied = http(
+            addr,
+            read_request(
+                "/api/v1/holdings/acme/marketing/read-plan",
+                "https://acme.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(denied.0, 403, "{}", denied.1);
+        assert_eq!(denied.1["error"]["code"], serde_json::json!("PLAN_DENIED"));
+        assert_eq!(plan_seen.lock().unwrap().len(), 1);
         let _ = server.abort();
     }
 }

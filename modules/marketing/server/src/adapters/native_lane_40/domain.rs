@@ -250,7 +250,7 @@ pub fn check_receipt_row(row: &Value) -> Result<(), BusinessError> {
         || !row
             .get("request_hash")
             .and_then(Value::as_str)
-            .is_some_and(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .is_some_and(|value| value.chars().count() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
         || !row
             .get("candidate_id")
             .and_then(Value::as_str)

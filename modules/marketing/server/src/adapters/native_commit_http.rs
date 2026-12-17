@@ -143,11 +143,11 @@ pub fn admit(command: &NativeCommitCommand) -> Result<(), BusinessError> {
         || command.record_id.is_empty()
         || command.record_id.chars().count() > 200
         || command.record_id.bytes().any(|b| b.is_ascii_control())
-        || command.request_hash.len() != 64
+        || command.request_hash.chars().count() != 64
         || !command.request_hash.bytes().all(|b| b.is_ascii_hexdigit())
         || !command.authority.is_object()
-        || command.result.to_string().len() > 64 * 1024
-        || command.authority.to_string().len() > 16 * 1024
+        || command.result.to_string().chars().count() > 64 * 1024
+        || command.authority.to_string().chars().count() > 16 * 1024
     {
         return Err(invalid());
     }
@@ -270,5 +270,22 @@ mod tests {
         let mut read = command();
         read.kind = "marketing_campaigns_read".to_owned();
         assert!(admit(&read).is_err());
+    }
+
+    #[test]
+    fn envelope_text_bounds_count_unicode_scalars() {
+        let mut wide = command();
+        wide.authority = json!({"companyId": "é".repeat(16_368)});
+        assert_eq!(wide.authority.to_string().chars().count(), 16_384);
+        assert!(wide.authority.to_string().len() > 16 * 1024);
+        assert!(admit(&wide).is_ok());
+        let mut over = command();
+        over.authority = json!({"companyId": "é".repeat(16_369)});
+        assert_eq!(over.authority.to_string().chars().count(), 16_385);
+        assert!(admit(&over).is_err());
+        let mut wide_result = command();
+        wide_result.result = json!({"note": "é".repeat(65_525)});
+        assert_eq!(wide_result.result.to_string().chars().count(), 64 * 1024);
+        assert!(admit(&wide_result).is_ok());
     }
 }
