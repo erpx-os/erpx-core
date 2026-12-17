@@ -192023,6 +192023,65 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "field_service.rust-service-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "field_service",
+      "modules": [
+        "field_service"
+      ],
+      "files": [
+        "tests/integration/field_service/rust-service-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Service EXIT step-4 live read proof: job list (workspace orders), job detail (parts, history, billing and billing link), exception list and exception detail reads return seeded rows for scoped actors, deny foreign-company, branch/department-scope and missing-transaction contexts with the ports' real codes, report missing records honestly, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "service_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "service"
+      ],
+      "packages": [
+        "@erpx/field-service-server",
+        "@erpx/operations-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
