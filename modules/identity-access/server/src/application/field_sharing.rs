@@ -8,11 +8,14 @@ use crate::domain::field_sharing::{
     admits, app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
     command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
     field_not_registered, field_policy_stale, field_revoked, field_write_denied,
-    pair_revision_stale, project_publication, propose_pair, require_field_not_revoked,
+    pair_revision_stale, pending_tombstones_since, project_publication, propose_pair,
+    require_field_not_revoked, validate_field_sharing_register,
     transport_command_not_found, transport_invalid, validate_revocation_tombstones,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
+};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -321,6 +324,340 @@ pub async fn field_sharing_decision<R: InstallationPairRepository>(
         .ok_or_else(field_not_registered)?;
     require_field_not_revoked(&tombstones, policy)?;
     Ok(decision)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthoritativeRevocationSnapshot {
+    pub pair: InstallationPair,
+    pub complete_high_water_at: i64,
+    pub tombstones: Vec<FieldRevocationTombstone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreBarrierRequest {
+    pub pair_id: RecordId,
+    pub holding_id: HoldingId,
+    pub company_id: CompanyId,
+    pub backup_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreBarrierReceipt {
+    pub pair_id: RecordId,
+    pub backup_at: i64,
+    pub source_high_water_at: i64,
+    pub pending_count: usize,
+    pub applied_count: usize,
+    pub already_present_count: usize,
+    pub pair_reconciled: bool,
+}
+
+pub trait RestoreBarrierRepository {
+    type Error: From<BusinessError>;
+
+    fn load_pair<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Option<InstallationPair>, Self::Error>;
+
+    fn load_policies<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error>;
+
+    fn load_restored_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error>;
+
+    fn load_authoritative_snapshot<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, AuthoritativeRevocationSnapshot, Self::Error>;
+
+    fn record_tombstone<'a>(
+        &'a mut self,
+        tombstone: &'a FieldRevocationTombstone,
+    ) -> PairFuture<'a, FieldRevocationTombstone, Self::Error>;
+
+    fn save_restored_pair<'a>(
+        &'a mut self,
+        pair: &'a InstallationPair,
+    ) -> PairFuture<'a, InstallationPair, Self::Error>;
+}
+
+fn restore_scope_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "RESTORE_BARRIER_SCOPE_MISMATCH",
+        "The restored pair does not match the requested pair and tenant scope.",
+    )
+}
+
+fn restore_incomplete() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_INCOMPLETE",
+        "The authoritative revocation source is not complete for this restore.",
+    )
+}
+
+fn restore_pending() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_PENDING",
+        "Pending revocations after the backup have not been re-applied yet.",
+    )
+}
+
+fn restore_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_CONFLICT",
+        "The restored revocation register conflicts with the authoritative source.",
+    )
+}
+
+fn restore_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "RESTORE_BARRIER_INVALID",
+        "Review the restore backup time and try again.",
+    )
+}
+
+fn tombstone_key(
+    tombstone: &FieldRevocationTombstone,
+) -> (RecordId, RevocationScope, Option<i64>) {
+    (
+        tombstone.pair_id.clone(),
+        tombstone.scope.clone(),
+        tombstone.field_version,
+    )
+}
+
+fn restore_receipt(
+    request: &RestoreBarrierRequest,
+    snapshot: &AuthoritativeRevocationSnapshot,
+    pending_count: usize,
+    applied_count: usize,
+    already_present_count: usize,
+    pair_reconciled: bool,
+) -> RestoreBarrierReceipt {
+    RestoreBarrierReceipt {
+        pair_id: request.pair_id.clone(),
+        backup_at: request.backup_at,
+        source_high_water_at: snapshot.complete_high_water_at,
+        pending_count,
+        applied_count,
+        already_present_count,
+        pair_reconciled,
+    }
+}
+
+struct RestoreState {
+    pair: InstallationPair,
+    snapshot: AuthoritativeRevocationSnapshot,
+    tombstones: Vec<FieldRevocationTombstone>,
+}
+
+async fn load_restore_state<R: RestoreBarrierRepository>(
+    repository: &mut R,
+    request: &RestoreBarrierRequest,
+    now: i64,
+) -> Result<RestoreState, R::Error> {
+    if request.backup_at <= 0 || request.backup_at > now {
+        return Err(restore_invalid().into());
+    }
+    let pair = repository
+        .load_pair(request.pair_id.as_str())
+        .await?
+        .ok_or_else(pair_not_found)?;
+    if pair.id != request.pair_id
+        || pair.holding_id != request.holding_id
+        || pair.company_id != request.company_id
+    {
+        return Err(restore_scope_mismatch().into());
+    }
+    let policies = repository.load_policies(pair.id.as_str()).await?;
+    validate_field_sharing_register(&policies)?;
+    if policies.iter().any(|row| row.pair_id != pair.id) {
+        return Err(restore_scope_mismatch().into());
+    }
+    let tombstones = repository
+        .load_restored_tombstones(pair.id.as_str())
+        .await?;
+    validate_revocation_tombstones(&tombstones)?;
+    if tombstones.iter().any(|row| row.pair_id != pair.id) {
+        return Err(restore_scope_mismatch().into());
+    }
+    let snapshot = repository
+        .load_authoritative_snapshot(pair.id.as_str())
+        .await?;
+    validate_revocation_tombstones(&snapshot.tombstones)?;
+    let source = &snapshot.pair;
+    if source.id != pair.id
+        || source.holding_id != request.holding_id
+        || source.company_id != request.company_id
+        || source.initiator_company_id != pair.initiator_company_id
+        || source.peer_company_id != pair.peer_company_id
+        || source.initiator_installation_id != pair.initiator_installation_id
+        || source.peer_installation_id != pair.peer_installation_id
+        || source.peer_fingerprint != pair.peer_fingerprint
+        || source.agreement_ref != pair.agreement_ref
+        || source.grant_revision != pair.grant_revision
+        || source.initiator_person_id != pair.initiator_person_id
+        || source.initiator_user_id != pair.initiator_user_id
+        || source.proposed_at != pair.proposed_at
+        || snapshot
+            .tombstones
+            .iter()
+            .any(|row| row.pair_id != pair.id)
+    {
+        return Err(restore_scope_mismatch().into());
+    }
+    let high_water = snapshot.complete_high_water_at;
+    let greatest_revoked = snapshot
+        .tombstones
+        .iter()
+        .map(|row| row.revoked_at)
+        .max()
+        .unwrap_or(0);
+    if high_water <= 0
+        || high_water > now
+        || high_water < request.backup_at
+        || high_water < greatest_revoked
+        || source.version < pair.version
+    {
+        return Err(restore_incomplete().into());
+    }
+    let pair_tombstone = snapshot
+        .tombstones
+        .iter()
+        .find(|row| row.scope == RevocationScope::Pair);
+    if source.state.is_terminal() {
+        let bound = matches!(
+            (source.terminal_at, pair_tombstone),
+            (Some(at), Some(row))
+                if at == row.revoked_at && row.grant_revision == source.grant_revision
+        );
+        if !bound {
+            return Err(restore_incomplete().into());
+        }
+    } else if pair_tombstone.is_some() {
+        return Err(restore_incomplete().into());
+    }
+    if pair.state.is_terminal() && pair.state != source.state {
+        return Err(restore_conflict().into());
+    }
+    Ok(RestoreState {
+        pair,
+        snapshot,
+        tombstones,
+    })
+}
+
+pub async fn require_restored_state_current<R: RestoreBarrierRepository>(
+    repository: &mut R,
+    request: &RestoreBarrierRequest,
+    now: i64,
+) -> Result<RestoreBarrierReceipt, R::Error> {
+    let state = load_restore_state(repository, request, now).await?;
+    let pending = pending_tombstones_since(&state.snapshot.tombstones, request.backup_at)?;
+    if state.pair.state != state.snapshot.pair.state
+        || pending
+            .iter()
+            .any(|row| !state.tombstones.contains(row))
+    {
+        return Err(restore_pending().into());
+    }
+    Ok(restore_receipt(
+        request,
+        &state.snapshot,
+        pending.len(),
+        0,
+        pending.len(),
+        false,
+    ))
+}
+
+pub async fn reapply_pending_revocations_after_restore<R: RestoreBarrierRepository>(
+    repository: &mut R,
+    request: &RestoreBarrierRequest,
+    now: i64,
+) -> Result<RestoreBarrierReceipt, R::Error> {
+    let mut state = load_restore_state(repository, request, now).await?;
+    let pending = pending_tombstones_since(&state.snapshot.tombstones, request.backup_at)?;
+    let mut applied_count = 0;
+    let mut already_present_count = 0;
+    let mut pair_reconciled = false;
+    if state.pair.state != state.snapshot.pair.state {
+        if state.pair.state.is_terminal()
+            || state.snapshot.pair.version <= state.pair.version
+        {
+            return Err(restore_conflict().into());
+        }
+        let mut reconciled = state.pair.clone();
+        reconciled.state = state.snapshot.pair.state;
+        reconciled.version = state.snapshot.pair.version;
+        reconciled.peer_approver_person_id =
+            state.snapshot.pair.peer_approver_person_id.clone();
+        reconciled.peer_approver_user_id = state.snapshot.pair.peer_approver_user_id.clone();
+        reconciled.effective_at = state.snapshot.pair.effective_at;
+        reconciled.expires_at = state.snapshot.pair.expires_at;
+        reconciled.decided_at = state.snapshot.pair.decided_at;
+        reconciled.terminal_at = state.snapshot.pair.terminal_at;
+        let saved = repository.save_restored_pair(&reconciled).await?;
+        if saved.state != reconciled.state
+            || saved.version != reconciled.version
+            || saved.terminal_at != reconciled.terminal_at
+        {
+            return Err(restore_conflict().into());
+        }
+        state.pair = saved;
+        pair_reconciled = true;
+    }
+    for tombstone in &pending {
+        let key = tombstone_key(tombstone);
+        if let Some(existing) = state
+            .tombstones
+            .iter()
+            .find(|row| tombstone_key(row) == key)
+        {
+            if existing != tombstone {
+                return Err(restore_conflict().into());
+            }
+            already_present_count += 1;
+            continue;
+        }
+        let stored = repository.record_tombstone(tombstone).await?;
+        if stored != *tombstone {
+            return Err(restore_conflict().into());
+        }
+        state.tombstones.push(stored);
+        applied_count += 1;
+    }
+    let readback = repository
+        .load_restored_tombstones(request.pair_id.as_str())
+        .await?;
+    validate_revocation_tombstones(&readback)?;
+    let readback_pair = repository
+        .load_pair(request.pair_id.as_str())
+        .await?
+        .ok_or_else(pair_not_found)?;
+    if pending.iter().any(|row| !readback.contains(row))
+        || readback_pair.state != state.snapshot.pair.state
+    {
+        return Err(restore_incomplete().into());
+    }
+    Ok(restore_receipt(
+        request,
+        &state.snapshot,
+        pending.len(),
+        applied_count,
+        already_present_count,
+        pair_reconciled,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3632,5 +3969,271 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "PAIR_APP_GRANT_IDEMPOTENCY_CONFLICT");
+    }
+
+    #[derive(Default)]
+    struct FakeRestore {
+        pair: Option<InstallationPair>,
+        policies: Vec<FieldSharingPolicy>,
+        restored: Vec<FieldRevocationTombstone>,
+        snapshot: Option<AuthoritativeRevocationSnapshot>,
+        writes: usize,
+        pair_saves: usize,
+        drop_writes: bool,
+    }
+
+    impl RestoreBarrierRepository for FakeRestore {
+        type Error = BusinessError;
+
+        fn load_pair<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+            Box::pin(async move { Ok(self.pair.clone()) })
+        }
+
+        fn load_policies<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+            Box::pin(async move { Ok(self.policies.clone()) })
+        }
+
+        fn load_restored_tombstones<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move { Ok(self.restored.clone()) })
+        }
+
+        fn load_authoritative_snapshot<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, AuthoritativeRevocationSnapshot, Self::Error> {
+            Box::pin(async move {
+                self.snapshot.clone().ok_or_else(restore_incomplete)
+            })
+        }
+
+        fn record_tombstone<'a>(
+            &'a mut self,
+            tombstone: &'a FieldRevocationTombstone,
+        ) -> PairFuture<'a, FieldRevocationTombstone, Self::Error> {
+            Box::pin(async move {
+                self.writes += 1;
+                if self.drop_writes {
+                    return Ok(tombstone.clone());
+                }
+                if let Some(existing) = self
+                    .restored
+                    .iter()
+                    .find(|row| tombstone_key(row) == tombstone_key(tombstone))
+                {
+                    if existing != tombstone {
+                        return Err(restore_conflict());
+                    }
+                    return Ok(existing.clone());
+                }
+                self.restored.push(tombstone.clone());
+                Ok(tombstone.clone())
+            })
+        }
+
+        fn save_restored_pair<'a>(
+            &'a mut self,
+            pair: &'a InstallationPair,
+        ) -> PairFuture<'a, InstallationPair, Self::Error> {
+            Box::pin(async move {
+                self.pair_saves += 1;
+                self.pair = Some(pair.clone());
+                Ok(pair.clone())
+            })
+        }
+    }
+
+    fn restore_request(backup_at: i64) -> RestoreBarrierRequest {
+        RestoreBarrierRequest {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            backup_at,
+        }
+    }
+
+    fn restore_repo() -> FakeRestore {
+        let pair = active_pair();
+        let mut other = policy();
+        other.field_id = "customer.email".to_owned();
+        let old = FieldRevocationTombstone::for_field(
+            &other,
+            "person-peer",
+            "old-withdrawal",
+            150,
+            CentralCopyRetention::Retain,
+            false,
+        )
+        .unwrap();
+        let pending = tombstone_for(&policy());
+        FakeRestore {
+            pair: Some(pair.clone()),
+            policies: vec![policy()],
+            restored: vec![old.clone()],
+            snapshot: Some(AuthoritativeRevocationSnapshot {
+                pair,
+                complete_high_water_at: 400,
+                tombstones: vec![old, pending],
+            }),
+            ..FakeRestore::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_guard_refuses_then_reapply_and_replay_is_idempotent() {
+        let mut repo = restore_repo();
+        let request = restore_request(200);
+        let error = require_restored_state_current(&mut repo, &request, 600)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_PENDING");
+        assert_eq!(repo.writes, 0);
+        let receipt = reapply_pending_revocations_after_restore(&mut repo, &request, 600)
+            .await
+            .unwrap();
+        assert_eq!(receipt.pending_count, 1);
+        assert_eq!(receipt.applied_count, 1);
+        assert_eq!(receipt.already_present_count, 0);
+        assert!(!receipt.pair_reconciled);
+        assert_eq!(receipt.source_high_water_at, 400);
+        assert!(repo.restored.contains(&tombstone_for(&policy())));
+        require_restored_state_current(&mut repo, &request, 600)
+            .await
+            .unwrap();
+        let replay = reapply_pending_revocations_after_restore(&mut repo, &request, 600)
+            .await
+            .unwrap();
+        assert_eq!(replay.applied_count, 0);
+        assert_eq!(replay.already_present_count, 1);
+        assert_eq!(repo.writes, 1);
+        assert_eq!(repo.restored.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn restore_incomplete_high_water_refuses_without_writes() {
+        let mut repo = restore_repo();
+        repo.snapshot.as_mut().unwrap().complete_high_water_at = 150;
+        let error =
+            reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_INCOMPLETE");
+        assert_eq!(repo.writes, 0);
+        let mut repo = restore_repo();
+        repo.snapshot.as_mut().unwrap().complete_high_water_at = 250;
+        let error =
+            reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_INCOMPLETE");
+        assert_eq!(repo.writes, 0);
+        assert_eq!(repo.restored.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn restore_scope_mismatch_refuses_without_writes() {
+        let mut repo = restore_repo();
+        let mut request = restore_request(200);
+        request.holding_id = HoldingId::new("holding-2").unwrap();
+        let error = reapply_pending_revocations_after_restore(&mut repo, &request, 600)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_SCOPE_MISMATCH");
+        assert_eq!(repo.writes, 0);
+        let mut repo = restore_repo();
+        let mut foreign = policy();
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        let foreign_tombstone = tombstone_for(&foreign);
+        repo.snapshot
+            .as_mut()
+            .unwrap()
+            .tombstones
+            .push(foreign_tombstone);
+        let error =
+            reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_SCOPE_MISMATCH");
+        assert_eq!(repo.writes, 0);
+    }
+
+    #[tokio::test]
+    async fn restore_conflicting_tombstone_aborts_without_overwrite() {
+        let mut repo = restore_repo();
+        let mut changed = tombstone_for(&policy());
+        changed.reason = "changed-reason".to_owned();
+        repo.restored = vec![changed.clone()];
+        let error =
+            reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_CONFLICT");
+        assert_eq!(repo.writes, 0);
+        assert_eq!(repo.restored, vec![changed]);
+    }
+
+    #[tokio::test]
+    async fn restore_pair_revocation_reconciles_pair_before_recording() {
+        let mut authoritative = active_pair();
+        authoritative.revoke(2, 500).unwrap();
+        let pair_tombstone = FieldRevocationTombstone::for_pair(
+            &authoritative,
+            "person-peer",
+            "pair-ended",
+            500,
+            CentralCopyRetention::Retain,
+            false,
+        )
+        .unwrap();
+        let mut repo = FakeRestore {
+            pair: Some(active_pair()),
+            policies: vec![policy()],
+            restored: Vec::new(),
+            snapshot: Some(AuthoritativeRevocationSnapshot {
+                pair: authoritative,
+                complete_high_water_at: 600,
+                tombstones: vec![pair_tombstone.clone()],
+            }),
+            ..FakeRestore::default()
+        };
+        let request = restore_request(200);
+        let error = require_restored_state_current(&mut repo, &request, 700)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_PENDING");
+        let receipt = reapply_pending_revocations_after_restore(&mut repo, &request, 700)
+            .await
+            .unwrap();
+        assert!(receipt.pair_reconciled);
+        assert_eq!(receipt.applied_count, 1);
+        let saved = repo.pair.as_ref().unwrap();
+        assert_eq!(saved.state, PairState::Revoked);
+        assert_eq!(saved.terminal_at, Some(500));
+        assert_eq!(saved.version, 3);
+        assert!(repo.restored.contains(&pair_tombstone));
+        require_restored_state_current(&mut repo, &request, 700)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_readback_omission_fails_closed() {
+        let mut repo = restore_repo();
+        repo.drop_writes = true;
+        let error =
+            reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "RESTORE_BARRIER_INCOMPLETE");
+        assert_eq!(repo.writes, 1);
+        assert!(!repo.restored.contains(&tombstone_for(&policy())));
     }
 }

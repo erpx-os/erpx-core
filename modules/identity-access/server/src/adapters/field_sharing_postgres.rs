@@ -1,6 +1,7 @@
 use crate::application::field_sharing::{
-    AppGrantBatchReceipt, DetachSuccessorProof, InstallationPairRepository,
-    PairAppGrantRepository, PairCommandRepository, PairFuture,
+    AppGrantBatchReceipt, AuthoritativeRevocationSnapshot, DetachSuccessorProof,
+    InstallationPairRepository, PairAppGrantRepository, PairCommandRepository, PairFuture,
+    RestoreBarrierRepository,
 };
 use crate::domain::field_sharing::{
     AppGrantBatchOutcome, CommandIntent, CommandReceipt, DetachWorkItem, FieldAccess,
@@ -80,6 +81,41 @@ fn command_conflict() -> FieldSharingError {
         FailureKind::Conflict,
         "PAIR_COMMAND_CONFLICT",
         "This pair command was already recorded with different content.",
+    )
+    .into()
+}
+
+fn restore_barrier_conflict() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_CONFLICT",
+        "The restored revocation register conflicts with the authoritative source.",
+    )
+    .into()
+}
+
+async fn database_identity(
+    connection: &mut PgConnection,
+) -> Result<(String, String, i64), FieldSharingError> {
+    let row = sqlx::query(
+        "SELECT current_database() AS database_name,\
+         (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid,\
+         floor(extract(epoch from pg_postmaster_start_time())*1000)::bigint AS postmaster_ms",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok((
+        row.try_get("database_name")?,
+        row.try_get("database_oid")?,
+        row.try_get("postmaster_ms")?,
+    ))
+}
+
+fn restore_barrier_incomplete() -> FieldSharingError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_INCOMPLETE",
+        "The authoritative revocation source is not complete for this restore.",
     )
     .into()
 }
@@ -322,13 +358,53 @@ pub(crate) struct DetachSuccessorProofWrite {
     pub verified_at: i64,
 }
 
+pub struct FieldSharingAuthoritativeSource<'s> {
+    connection: &'s mut PgConnection,
+    pair_id: RecordId,
+    holding_id: HoldingId,
+    company_id: CompanyId,
+    connected_installation_id: InstallationId,
+}
+
+impl<'s> FieldSharingAuthoritativeSource<'s> {
+    pub fn new(
+        connection: &'s mut PgConnection,
+        pair_id: RecordId,
+        holding_id: HoldingId,
+        company_id: CompanyId,
+        connected_installation_id: InstallationId,
+    ) -> Self {
+        Self {
+            connection,
+            pair_id,
+            holding_id,
+            company_id,
+            connected_installation_id,
+        }
+    }
+}
+
 pub struct PgFieldSharing<'c> {
     connection: &'c mut PgConnection,
+    authoritative_source: Option<FieldSharingAuthoritativeSource<'c>>,
 }
 
 impl<'c> PgFieldSharing<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            authoritative_source: None,
+        }
+    }
+
+    pub fn with_authoritative_source(
+        connection: &'c mut PgConnection,
+        source: FieldSharingAuthoritativeSource<'c>,
+    ) -> Self {
+        Self {
+            connection,
+            authoritative_source: Some(source),
+        }
     }
 
     async fn ready(&mut self) -> Result<(), FieldSharingError> {
@@ -354,6 +430,19 @@ impl<'c> PgFieldSharing<'c> {
             .fetch_optional(&mut *connection)
             .await?
         };
+        row.as_ref().map(map_pair).transpose()
+    }
+
+    async fn fetch_shared_pair(
+        connection: &mut PgConnection,
+        pair_id: &str,
+    ) -> Result<Option<InstallationPair>, FieldSharingError> {
+        let row = sqlx::query(
+            "SELECT id,holding_id,company_id,initiator_company_id,peer_company_id,initiator_installation_id,peer_installation_id,peer_fingerprint,agreement_ref,grant_revision,state,version,initiator_person_id,initiator_user_id,peer_approver_person_id,peer_approver_user_id,proposed_at,effective_at,expires_at,decided_at,terminal_at FROM installation_pairs WHERE id=$1 FOR SHARE",
+        )
+        .bind(pair_id)
+        .fetch_optional(&mut *connection)
+        .await?;
         row.as_ref().map(map_pair).transpose()
     }
 
@@ -1460,6 +1549,199 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             .fetch_all(&mut *self.connection)
             .await?;
             rows.iter().map(map_intent).collect()
+        })
+    }
+}
+
+impl RestoreBarrierRepository for PgFieldSharing<'_> {
+    type Error = FieldSharingError;
+
+    fn load_pair<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Option<InstallationPair>, Self::Error> {
+        Box::pin(
+            async move { <Self as InstallationPairRepository>::load_pair(self, pair_id).await },
+        )
+    }
+
+    fn load_policies<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldSharingPolicy>, Self::Error> {
+        Box::pin(
+            async move { <Self as InstallationPairRepository>::load_policies(self, pair_id).await },
+        )
+    }
+
+    fn load_restored_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move { self.load_persisted_revocation_tombstones(pair_id).await })
+    }
+
+    fn load_authoritative_snapshot<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, AuthoritativeRevocationSnapshot, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let Some(source) = self.authoritative_source.as_mut() else {
+                return Err(restore_barrier_incomplete());
+            };
+            if source.pair_id.as_str() != pair_id || source.connection.is_in_transaction() {
+                return Err(restore_barrier_incomplete());
+            }
+            let holding_id = source.holding_id.clone();
+            let company_id = source.company_id.clone();
+            let connected_installation_id = source.connected_installation_id.clone();
+            let restored_identity = database_identity(&mut *self.connection).await?;
+            let mut tx = source
+                .connection
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                .await?;
+            let loaded = async {
+                let row = sqlx::query(
+                    "SELECT current_database() AS database_name,\
+                     (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid,\
+                     floor(extract(epoch from pg_postmaster_start_time())*1000)::bigint AS postmaster_ms,\
+                     floor(extract(epoch from transaction_timestamp())*1000)::bigint AS snapshot_ms,\
+                     pg_is_in_recovery() AS source_in_recovery",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                let source_identity = (
+                    row.try_get::<String, _>("database_name")?,
+                    row.try_get::<String, _>("database_oid")?,
+                    row.try_get::<i64, _>("postmaster_ms")?,
+                );
+                if source_identity == restored_identity {
+                    return Err(restore_barrier_incomplete());
+                }
+                let source_in_recovery: bool = row.try_get("source_in_recovery")?;
+                let snapshot_ms: i64 = row.try_get("snapshot_ms")?;
+                if source_in_recovery || snapshot_ms <= 0 {
+                    return Err(restore_barrier_incomplete());
+                }
+                let Some(pair) = Self::fetch_shared_pair(&mut *tx, pair_id).await? else {
+                    return Err(restore_barrier_incomplete());
+                };
+                if pair.id.as_str() != pair_id
+                    || pair.holding_id != holding_id
+                    || pair.company_id != company_id
+                    || pair.initiator_company_id != company_id
+                    || pair.peer_company_id != company_id
+                    || (pair.initiator_installation_id != connected_installation_id
+                        && pair.peer_installation_id != connected_installation_id)
+                {
+                    return Err(restore_barrier_incomplete());
+                }
+                let mut source_repo = PgFieldSharing::new(&mut *tx);
+                let tombstones = source_repo
+                    .load_persisted_revocation_tombstones(pair_id)
+                    .await?;
+                drop(source_repo);
+                if tombstones
+                    .iter()
+                    .any(|tombstone| tombstone.revoked_at > snapshot_ms)
+                    || pair.terminal_at.is_some_and(|at| at > snapshot_ms)
+                {
+                    return Err(restore_barrier_incomplete());
+                }
+                let complete_high_water_at = snapshot_ms;
+                Ok(AuthoritativeRevocationSnapshot {
+                    pair,
+                    complete_high_water_at,
+                    tombstones,
+                })
+            }
+            .await;
+            tx.rollback().await?;
+            loaded
+        })
+    }
+
+    fn record_tombstone<'a>(
+        &'a mut self,
+        tombstone: &'a FieldRevocationTombstone,
+    ) -> PairFuture<'a, FieldRevocationTombstone, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let restored = self
+                .load_persisted_revocation_tombstones(tombstone.pair_id.as_str())
+                .await?;
+            if let Some(existing) = restored.iter().find(|row| {
+                row.pair_id == tombstone.pair_id
+                    && row.scope == tombstone.scope
+                    && row.field_version == tombstone.field_version
+            }) {
+                if existing != tombstone {
+                    return Err(restore_barrier_conflict());
+                }
+                return Ok(existing.clone());
+            }
+            self.record_revocation_tombstone(tombstone).await
+        })
+    }
+
+    fn save_restored_pair<'a>(
+        &'a mut self,
+        pair: &'a InstallationPair,
+    ) -> PairFuture<'a, InstallationPair, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let stored = Self::fetch_pair(&mut *self.connection, pair.id.as_str(), true).await?;
+            let Some(stored) = stored else {
+                return Err(detach_pair_not_found());
+            };
+            if stored.holding_id != pair.holding_id
+                || stored.company_id != pair.company_id
+                || stored.initiator_company_id != pair.initiator_company_id
+                || stored.peer_company_id != pair.peer_company_id
+                || stored.initiator_installation_id != pair.initiator_installation_id
+                || stored.peer_installation_id != pair.peer_installation_id
+                || stored.peer_fingerprint != pair.peer_fingerprint
+                || stored.agreement_ref != pair.agreement_ref
+                || stored.grant_revision != pair.grant_revision
+                || stored.initiator_person_id != pair.initiator_person_id
+                || stored.initiator_user_id != pair.initiator_user_id
+                || stored.proposed_at != pair.proposed_at
+                || pair.version <= stored.version
+                || (stored.state.is_terminal() && stored.state != pair.state)
+            {
+                return Err(restore_barrier_conflict());
+            }
+            let written = sqlx::query(
+                "UPDATE installation_pairs SET state=$2,version=$3,peer_approver_person_id=$4,\
+                 peer_approver_user_id=$5,effective_at=$6,expires_at=$7,decided_at=$8,\
+                 terminal_at=$9,updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint \
+                 WHERE id=$1 AND version=$10 AND state NOT IN ('revoked','detached')",
+            )
+            .bind(pair.id.as_str())
+            .bind(pair.state.as_str())
+            .bind(pair.version)
+            .bind(&pair.peer_approver_person_id)
+            .bind(
+                pair.peer_approver_user_id
+                    .as_ref()
+                    .map(|value| value.as_str()),
+            )
+            .bind(pair.effective_at)
+            .bind(pair.expires_at)
+            .bind(pair.decided_at)
+            .bind(pair.terminal_at)
+            .bind(stored.version)
+            .execute(&mut *self.connection)
+            .await?;
+            if written.rows_affected() != 1 {
+                return Err(restore_barrier_conflict());
+            }
+            let saved = Self::fetch_pair(&mut *self.connection, pair.id.as_str(), false).await?;
+            let Some(saved) = saved else {
+                return Err(restore_barrier_conflict());
+            };
+            Ok(saved)
         })
     }
 }

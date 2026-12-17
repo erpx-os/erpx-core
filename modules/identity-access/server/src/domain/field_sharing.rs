@@ -469,6 +469,9 @@ pub fn decide_field_sharing(
     now: i64,
 ) -> Result<SharingDecision, BusinessError> {
     pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
     let mut matched: Option<&FieldSharingPolicy> = None;
     for policy in policies {
         if policy.pair_id == pair.id && policy.key() == *key {
@@ -479,6 +482,7 @@ pub fn decide_field_sharing(
         }
     }
     let policy = matched.ok_or_else(field_not_registered)?;
+    policy.validate()?;
     if policy.grant_revision != pair.grant_revision || policy.grant_revision != grant_revision {
         return Err(field_policy_stale());
     }
@@ -505,6 +509,24 @@ pub fn decide_field_sharing(
     }
 }
 
+pub fn decide_field_sharing_with_tombstones(
+    pair: &InstallationPair,
+    policies: &[FieldSharingPolicy],
+    tombstones: &[FieldRevocationTombstone],
+    key: &FieldSharingKey,
+    purpose: &str,
+    grant_revision: &str,
+    now: i64,
+) -> Result<SharingDecision, BusinessError> {
+    let decision = decide_field_sharing(pair, policies, key, purpose, grant_revision, now)?;
+    let policy = policies
+        .iter()
+        .find(|policy| policy.pair_id == pair.id && policy.key() == *key)
+        .ok_or_else(field_not_registered)?;
+    require_field_not_revoked(tombstones, policy)?;
+    Ok(decision)
+}
+
 fn field_access_gate(
     pair: &InstallationPair,
     policy: &FieldSharingPolicy,
@@ -518,6 +540,7 @@ fn field_access_gate(
     if policy.pair_id != pair.id {
         return Err(field_not_registered());
     }
+    policy.validate()?;
     if policy.grant_revision != pair.grant_revision || policy.grant_revision != grant_revision {
         return Err(field_policy_stale());
     }
@@ -576,6 +599,43 @@ pub fn admit_field_export(
         return Err(field_export_denied());
     }
     Ok(())
+}
+
+pub fn admit_field_write_with_tombstones(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    tombstones: &[FieldRevocationTombstone],
+    access: &FieldAccess,
+    value: i64,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    admit_field_write(pair, policy, access, value, grant_revision, now)?;
+    require_field_not_revoked(tombstones, policy)
+}
+
+pub fn admit_field_read_with_tombstones(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    tombstones: &[FieldRevocationTombstone],
+    access: &FieldAccess,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    admit_field_read(pair, policy, access, grant_revision, now)?;
+    require_field_not_revoked(tombstones, policy)
+}
+
+pub fn admit_field_export_with_tombstones(
+    pair: &InstallationPair,
+    policy: &FieldSharingPolicy,
+    tombstones: &[FieldRevocationTombstone],
+    access: &FieldAccess,
+    grant_revision: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    admit_field_export(pair, policy, access, grant_revision, now)?;
+    require_field_not_revoked(tombstones, policy)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -748,7 +808,7 @@ impl FieldRevocationTombstone {
             RevocationScope::Pair => true,
             _ => {
                 candidate.version <= self.field_version.unwrap_or(0)
-                    || candidate.effective_at < self.revoked_at
+                    || candidate.effective_at <= self.revoked_at
             }
         }
     }
@@ -1164,6 +1224,9 @@ pub fn assess_freshness(
     if now >= incoming.fresh_until {
         return Err(snapshot_stale());
     }
+    if incoming.captured_at > now {
+        return Err(snapshot_invalid());
+    }
     let Some(current) = current else {
         return Ok(FreshnessDecision::Accept);
     };
@@ -1175,7 +1238,10 @@ pub fn assess_freshness(
         return Err(snapshot_regressed());
     }
     if incoming.version == current.version {
-        if incoming.digest == current.digest {
+        if incoming.digest == current.digest
+            && incoming.captured_at == current.captured_at
+            && incoming.fresh_until == current.fresh_until
+        {
             return Ok(FreshnessDecision::AcceptDuplicate);
         }
         return Err(snapshot_conflict());
@@ -1344,6 +1410,9 @@ pub fn project_publication<V: Clone>(
     if now >= registry.freshness.fresh_until {
         return Err(snapshot_stale());
     }
+    if registry.freshness.captured_at > now {
+        return Err(snapshot_invalid());
+    }
     let mut projected = Vec::new();
     for (key, value) in fields {
         let mut matched: Option<&PublishedField> = None;
@@ -1359,7 +1428,8 @@ pub fn project_publication<V: Clone>(
         let Some(entry) = matched.filter(|_| !ambiguous) else {
             continue;
         };
-        if !entry.kind.is_publishable()
+        if entry.validate().is_err()
+            || !entry.kind.is_publishable()
             || entry.sharing == SharingDisposition::NotShareable
             || entry.purpose != purpose
             || entry.effective_at > now
@@ -4927,5 +4997,273 @@ mod tests {
         let mut suspended = active();
         suspended.suspend(2).unwrap();
         require_detach_ready(&suspended, &[], &approval, 500).unwrap();
+    }
+
+    #[test]
+    fn future_dated_snapshot_is_refused_until_capture_time() {
+        let pair = active();
+        let incoming = snap("install-b", 1, 800, 2_000, 'a');
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &incoming, 700).unwrap_err()),
+            "SNAPSHOT_FRESHNESS_INVALID"
+        );
+        assert_eq!(
+            assess_freshness(&pair, None, &incoming, 800).unwrap(),
+            FreshnessDecision::Accept
+        );
+        let mut registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        registry.freshness = snap("install-a", 1, 800, 2_000, 'a');
+        assert_eq!(
+            code(&project_publication(&pair, &registry, "contact", 700, &record()).unwrap_err()),
+            "SNAPSHOT_FRESHNESS_INVALID"
+        );
+        assert_eq!(
+            project_publication(&pair, &registry, "contact", 800, &record())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn equal_version_same_digest_with_different_capture_conflicts() {
+        let pair = active();
+        let current = snap("install-b", 2, 500, 2_000, 'a');
+        let recaptured = snap("install-b", 2, 600, 2_000, 'a');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &recaptured, 700).unwrap_err()),
+            "SNAPSHOT_CONFLICT"
+        );
+        let refetched = snap("install-b", 2, 500, 3_000, 'a');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &refetched, 700).unwrap_err()),
+            "SNAPSHOT_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn invalid_policy_never_admits_sharing_or_access() {
+        let pair = active();
+        let mut row = fresh_policy(2_000);
+        row.version = 0;
+        assert_eq!(
+            code(
+                &decide_field_sharing(
+                    &pair,
+                    &[row.clone()],
+                    &key("customer.phone"),
+                    "contact",
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_POLICY_INVALID"
+        );
+        assert_eq!(
+            code(
+                &admit_field_write(&pair, &row, &ranged(2_000, 3_000), 2_500, &revision(), 499)
+                    .unwrap_err()
+            ),
+            "FIELD_SHARING_POLICY_INVALID"
+        );
+    }
+
+    #[test]
+    fn revoked_policy_never_shares_offline_until_successor_version() {
+        let pair = active();
+        let base = fresh_policy(2_000);
+        let tombstone = tombstone_for(&base);
+        assert_eq!(
+            code(
+                &decide_field_sharing_with_tombstones(
+                    &pair,
+                    &[base.clone()],
+                    &[tombstone.clone()],
+                    &key("customer.phone"),
+                    "contact",
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        let mut successor = base;
+        successor.version = 2;
+        successor.effective_at = 400;
+        assert_eq!(
+            decide_field_sharing_with_tombstones(
+                &pair,
+                &[successor],
+                &[tombstone],
+                &key("customer.phone"),
+                "contact",
+                &revision(),
+                499
+            )
+            .unwrap(),
+            SharingDecision::Share
+        );
+    }
+
+    #[test]
+    fn offline_cross_company_pair_never_shares() {
+        let mut pair = active();
+        pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        let row = fresh_policy(2_000);
+        assert_eq!(
+            code(
+                &decide_field_sharing(
+                    &pair,
+                    &[row.clone()],
+                    &key("customer.phone"),
+                    "contact",
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+        assert_eq!(
+            code(
+                &decide_field_sharing_with_tombstones(
+                    &pair,
+                    &[row],
+                    &[],
+                    &key("customer.phone"),
+                    "contact",
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn offline_revoked_policy_never_admits_access_until_strict_successor() {
+        let pair = active();
+        let base = fresh_policy(2_000);
+        let tombstone = tombstone_for(&base);
+        let rule = ranged(2_000, 3_000);
+        assert_eq!(
+            code(
+                &admit_field_write_with_tombstones(
+                    &pair,
+                    &base,
+                    &[tombstone.clone()],
+                    &rule,
+                    2_500,
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        assert_eq!(
+            code(
+                &admit_field_read_with_tombstones(
+                    &pair,
+                    &base,
+                    &[tombstone.clone()],
+                    &rule,
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        assert_eq!(
+            code(
+                &admit_field_export_with_tombstones(
+                    &pair,
+                    &base,
+                    &[tombstone.clone()],
+                    &rule,
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        let mut successor = base.clone();
+        successor.version = 2;
+        successor.effective_at = 300;
+        assert_eq!(
+            code(
+                &admit_field_write_with_tombstones(
+                    &pair,
+                    &successor,
+                    &[tombstone.clone()],
+                    &rule,
+                    2_500,
+                    &revision(),
+                    499
+                )
+                .unwrap_err()
+            ),
+            "FIELD_SHARING_REVOKED"
+        );
+        successor.effective_at = 400;
+        admit_field_write_with_tombstones(
+            &pair,
+            &successor,
+            &[tombstone],
+            &rule,
+            2_500,
+            &revision(),
+            499,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn offline_invalid_publication_entry_never_projects() {
+        let pair = active();
+        let mut bad_effective = entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        );
+        bad_effective.effective_at = 0;
+        let registry = publication(vec![bad_effective]);
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+        let mut bad_purpose = entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        );
+        bad_purpose.purpose = String::new();
+        let registry = publication(vec![bad_purpose]);
+        let projected = project_publication(&pair, &registry, "", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+    }
+
+    #[test]
+    fn restore_successor_at_revocation_instant_stays_revoked() {
+        let base = fresh_policy(2_000);
+        let tombstone = tombstone_for(&base);
+        let pending = pending_tombstones_since(&[tombstone.clone()], 299).unwrap();
+        assert_eq!(pending, vec![tombstone.clone()]);
+        let mut successor = base.clone();
+        successor.version = 2;
+        successor.effective_at = 300;
+        assert_eq!(
+            code(&require_field_not_revoked(&pending, &successor).unwrap_err()),
+            "FIELD_SHARING_REVOKED"
+        );
+        successor.effective_at = 301;
+        require_field_not_revoked(&pending, &successor).unwrap();
     }
 }

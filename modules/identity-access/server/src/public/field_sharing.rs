@@ -1,15 +1,20 @@
-pub use crate::adapters::field_sharing_postgres::{FieldSharingError, PgFieldSharing};
+pub use crate::adapters::field_sharing_postgres::{
+    FieldSharingAuthoritativeSource, FieldSharingError, PgFieldSharing,
+};
 pub use crate::adapters::field_sharing_postgres::approval::{
     ApproverAttestation, ApproverPin, ApproverPins, ApproverRole,
 };
 pub use crate::application::field_sharing::{
-    AppGrantBatchReceipt, CommandTransportOutcome, DetachSuccessorProof,
-    DetachWithClearanceOutcome, InstallationPairRepository, PairAppGrantRepository,
-    PairCommandRepository, PairCommandTransport, PairFuture, admit_pair_app_traffic,
-    apply_pair_app_grant_batch, decide_installation_pair,
+    AppGrantBatchReceipt, AuthoritativeRevocationSnapshot, CommandTransportOutcome,
+    DetachSuccessorProof, DetachWithClearanceOutcome, InstallationPairRepository,
+    PairAppGrantRepository, PairCommandRepository, PairCommandTransport, PairFuture,
+    RestoreBarrierReceipt, RestoreBarrierRepository, RestoreBarrierRequest,
+    admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
     detach_installation_pair_with_clearance, field_sharing_decision,
-    prepare_and_send_pair_command, propose_installation_pair, resume_installation_pair,
-    revoke_installation_pair, suspend_installation_pair, verify_pair_command,
+    prepare_and_send_pair_command, propose_installation_pair,
+    reapply_pending_revocations_after_restore, require_restored_state_current,
+    resume_installation_pair, revoke_installation_pair, suspend_installation_pair,
+    verify_pair_command,
 };
 pub use crate::domain::field_sharing::{
     AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, CommandEnvelope, CommandInput,
