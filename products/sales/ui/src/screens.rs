@@ -2597,7 +2597,10 @@ pub fn parse_price_minor(text: &str) -> Option<i64> {
     let whole: i64 = whole.parse().ok()?;
     let cents: i64 = match frac {
         None => 0,
-        Some(part) if part.chars().count() == 1 => part.parse().ok()? * 10,
+        Some(part) if part.chars().count() == 1 => {
+            let digit: i64 = part.parse().ok()?;
+            digit * 10
+        }
         Some(part) => part.parse().ok()?,
     };
     whole.checked_mul(100)?.checked_add(cents)
@@ -3023,6 +3026,7 @@ fn draft_editor(
     label: &str,
 ) -> Element {
     let rows = items_sig.read().clone();
+    let row_count = rows.len();
     let add = Callback::new(move |_: ()| {
         let mut n = next_sig;
         let value = *n.read() + 1;
@@ -3037,75 +3041,103 @@ fn draft_editor(
         });
         m.set(next);
     });
+    let edited: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Callback<String>,
+        Callback<String>,
+        Callback<String>,
+        Callback<()>,
+    )> = rows
+        .iter()
+        .map(|row| {
+            let pkey = row.key.clone();
+            let on_product = Callback::new(move |value: String| {
+                let mut m = items_sig;
+                let mut next = (*m.read()).clone();
+                if let Some(held) = next.iter_mut().find(|held| held.key == pkey) {
+                    held.product = value;
+                }
+                m.set(next);
+            });
+            let ikey = row.key.clone();
+            let on_price = Callback::new(move |value: String| {
+                let mut m = items_sig;
+                let mut next = (*m.read()).clone();
+                if let Some(held) = next.iter_mut().find(|held| held.key == ikey) {
+                    held.price = value;
+                }
+                m.set(next);
+            });
+            let tkey = row.key.clone();
+            let on_tax = Callback::new(move |value: String| {
+                let mut m = items_sig;
+                let mut next = (*m.read()).clone();
+                if let Some(held) = next.iter_mut().find(|held| held.key == tkey) {
+                    held.tax = value;
+                }
+                m.set(next);
+            });
+            let rkey = row.key.clone();
+            let on_remove = Callback::new(move |_: ()| {
+                let mut m = items_sig;
+                let mut next = (*m.read()).clone();
+                next.retain(|held| held.key != rkey);
+                m.set(next);
+            });
+            (
+                row.key.clone(),
+                row.product.clone(),
+                row.price.clone(),
+                row.tax.clone(),
+                on_product,
+                on_price,
+                on_tax,
+                on_remove,
+            )
+        })
+        .collect();
     rsx! {
         div { class: "sal-rows",
-            for row in rows {
+            for (row_key, product, price, tax, on_product, on_price, on_tax, on_remove) in edited {
                 div {
-                    key: "{row.key}",
+                    key: "{row_key}",
                     class: "sal-line",
                     div { class: "sal-res-row",
-                        label { class: "sal-res-label", r#for: "sal-pr-{label}-{row.key}", "Product" }
+                        label { class: "sal-res-label", r#for: "sal-pr-{label}-{row_key}", "Product" }
                         input {
-                            id: "sal-pr-{label}-{row.key}",
+                            id: "sal-pr-{label}-{row_key}",
                             class: "sal-input",
-                            value: "{row.product}",
+                            value: "{product}",
                             placeholder: "Active product ID",
                             aria_label: "Product ID in {label}",
-                            oninput: move |e| {
-                                let key = row.key.clone();
-                                let mut m = items_sig;
-                                let mut next = (*m.read()).clone();
-                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
-                                    held.product = e.value();
-                                }
-                                m.set(next);
-                            },
+                            oninput: move |e| on_product.call(e.value()),
                         }
-                        label { class: "sal-res-label", r#for: "sal-pri-{label}-{row.key}", "Price" }
+                        label { class: "sal-res-label", r#for: "sal-pri-{label}-{row_key}", "Price" }
                         input {
-                            id: "sal-pri-{label}-{row.key}",
+                            id: "sal-pri-{label}-{row_key}",
                             class: "sal-input sal-res-qty",
-                            value: "{row.price}",
+                            value: "{price}",
                             inputmode: "decimal",
                             aria_label: "Price in {label}",
-                            oninput: move |e| {
-                                let key = row.key.clone();
-                                let mut m = items_sig;
-                                let mut next = (*m.read()).clone();
-                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
-                                    held.price = e.value();
-                                }
-                                m.set(next);
-                            },
+                            oninput: move |e| on_price.call(e.value()),
                         }
-                        label { class: "sal-res-label", r#for: "sal-ptax-{label}-{row.key}", "Tax bps" }
+                        label { class: "sal-res-label", r#for: "sal-ptax-{label}-{row_key}", "Tax bps" }
                         input {
-                            id: "sal-ptax-{label}-{row.key}",
+                            id: "sal-ptax-{label}-{row_key}",
                             class: "sal-input sal-res-qty",
-                            value: "{row.tax}",
+                            value: "{tax}",
                             inputmode: "numeric",
                             aria_label: "Tax basis points in {label}",
-                            oninput: move |e| {
-                                let key = row.key.clone();
-                                let mut m = items_sig;
-                                let mut next = (*m.read()).clone();
-                                if let Some(held) = next.iter_mut().find(|held| held.key == key) {
-                                    held.tax = e.value();
-                                }
-                                m.set(next);
-                            },
+                            oninput: move |e| on_tax.call(e.value()),
                         }
                         button {
                             class: "sal-btn sal-btn-ghost",
-                            disabled: busy || rows.len() <= 1,
+                            disabled: busy || row_count <= 1,
                             aria_label: "Remove product in {label}",
-                            onclick: move |_| {
-                                let key = row.key.clone();
-                                let mut m = items_sig;
-                                let mut next = (*m.read()).clone();
-                                next.retain(|held| held.key != key);
-                                m.set(next);
-                            },
+                            onclick: move |_| on_remove.call(()),
                             "Remove"
                         }
                     }

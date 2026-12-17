@@ -2413,7 +2413,7 @@ fn work_intent_guards_block_changed_retry() {
         &create,
         &CreateWorkRequest {
             title: "Another title".to_owned(),
-            ..create
+            ..create.clone()
         }
     ));
 }

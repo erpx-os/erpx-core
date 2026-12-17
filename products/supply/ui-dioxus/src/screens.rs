@@ -1941,7 +1941,10 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(rfq)) => rfq_detail(rfq),
+                        View::Ready(Some(detail)) => rsx! {
+                            {rfq_detail(&detail.rfq)}
+                            {RfqActJourney(port.clone(), detail.clone(), on_acted)}
+                        },
                         View::Ready(None) => not_found("Request not found"),
                     }
                 }
@@ -1957,10 +1960,14 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_rfq(&want).await }
+        async move { p.get_rfq_detail(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
         let mut r = record;
         r.restart();
     });
@@ -1972,7 +1979,10 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(rfq)) => rfq_detail(rfq),
+                    View::Ready(Some(detail)) => rsx! {
+                        {rfq_detail(&detail.rfq)}
+                        {RfqActJourney(port.clone(), detail.clone(), on_acted)}
+                    },
                     View::Ready(None) => not_found("Request not found"),
                 }
             }
