@@ -816,7 +816,8 @@ fn switcher_of(data: &Value) -> Option<SwitcherContext> {
 fn selected_of(data: &Value) -> Option<RoleSelected> {
     let href = match data.get("href")? {
         Value::Null => None,
-        value => Some(value.as_str()?.to_owned()).filter(|text| !text.is_empty())?,
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => return None,
     };
     Some(RoleSelected { href })
 }

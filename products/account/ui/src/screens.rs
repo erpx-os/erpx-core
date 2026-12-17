@@ -1117,7 +1117,7 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
                                 }
                             }
                             if picked_now.is_some() {
-                                match view((*got_roles).as_ref()) {
+                                match view((*got_roles).as_ref().and_then(|inner| inner.as_ref())) {
                                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                                     View::Fail(error) => fail_block(error, retry_roles),
                                     View::Ready(rc) => {

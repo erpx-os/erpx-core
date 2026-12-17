@@ -381,7 +381,16 @@ pub fn shape_record(
     flow: &Value,
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
-    shape_record_kind(actor, count, lines, lots, decisions, flow, access)
+    shape_record_kind(
+        "initial-physical-stock-count",
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+    )
 }
 
 /// POS variant of `record()`: identical rows and flag conjunctions,
@@ -395,7 +404,16 @@ pub fn shape_record_pos(
     flow: &Value,
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
-    shape_record_kind(actor, count, lines, lots, decisions, flow, access)
+    shape_record_kind(
+        "pos-initial-physical-stock-count",
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+    )
 }
 
 /// Manufacturing variant of `record()`: identical rows and flag
@@ -410,10 +428,20 @@ pub fn shape_record_mfg(
     flow: &Value,
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
-    shape_record_kind(actor, count, lines, lots, decisions, flow, access)
+    shape_record_kind(
+        "manufacturing-initial-physical-stock-count",
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+    )
 }
 
 fn shape_record_kind(
+    source_kind: &'static str,
     actor: &InitialPhysicalActor,
     count: &Value,
     lines: &[Value],
@@ -472,7 +500,7 @@ fn shape_record_kind(
         })
         .collect::<Result<Vec<Value>, BusinessError>>()?;
     Ok(serde_json::json!({
-        "sourceKind": "initial-physical-stock-count",
+        "sourceKind": source_kind,
         "id": text(count, "id")?,
         "number": text(count, "number")?,
         "status": status,
