@@ -5,12 +5,13 @@ use crate::application::field_sharing::{
 use crate::domain::field_sharing::{
     AppGrantBatchOutcome, CommandIntent, CommandReceipt, DetachWorkItem, FieldAccess,
     FieldAccessGrant, FieldClass,
-    FieldDisposition, FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair,
+    FieldDisposition, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
+    InstallationId, InstallationPair,
     PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
     PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
     detach_revision_stale, detach_work_unresolved, field_policy_invalid, pair_revision_stale,
-    transport_invalid,
+    revocation_tombstone_invalid, transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, Row};
 
 pub(crate) mod approval;
+pub(crate) mod revocations;
 
 pub type FieldSharingError = PgTransactionError<BusinessError>;
 
@@ -785,6 +787,22 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
     ) -> PairFuture<'a, InstallationPair, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
+            let stored = Self::fetch_pair(&mut *self.connection, pair.id.as_str(), true).await?;
+            let tombstone = if pair.state.is_terminal() {
+                let Some(stored) = stored else {
+                    return Err(revocation_tombstone_invalid().into());
+                };
+                if stored.state.is_terminal() {
+                    None
+                } else {
+                    let approver = self
+                        .require_terminal_tombstone_evidence(&stored, pair)
+                        .await?;
+                    Some(revocations::terminal_tombstone(pair, &approver)?)
+                }
+            } else {
+                None
+            };
             let written = sqlx::query(
                 "INSERT INTO installation_pairs(id,holding_id,company_id,initiator_company_id,\
                  peer_company_id,initiator_installation_id,peer_installation_id,peer_fingerprint,\
@@ -834,8 +852,18 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             if written.rows_affected() != 1 {
                 return Err(pair_revision_stale().into());
             }
+            if let Some(tombstone) = &tombstone {
+                self.record_revocation_tombstone(tombstone).await?;
+            }
             Ok(pair.clone())
         })
+    }
+
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move { self.load_persisted_revocation_tombstones(pair_id).await })
     }
 
     fn load_detach_open_work<'a>(
@@ -1152,6 +1180,13 @@ impl PairAppGrantRepository for PgFieldSharing<'_> {
             Ok(())
         })
     }
+
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move { self.load_persisted_revocation_tombstones(pair_id).await })
+    }
 }
 
 impl PairCommandRepository for PgFieldSharing<'_> {
@@ -1219,6 +1254,13 @@ impl PairCommandRepository for PgFieldSharing<'_> {
         pair_id: &'a str,
     ) -> PairFuture<'a, Vec<FieldAccessGrant>, Self::Error> {
         Box::pin(async move { self.load_field_accesses(pair_id).await })
+    }
+
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move { self.load_persisted_revocation_tombstones(pair_id).await })
     }
 
     fn load_command_intent<'a>(

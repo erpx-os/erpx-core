@@ -4,14 +4,12 @@ use crate::domain::field_sharing::{
     DetachWorkItem, FieldAccessGrant, FieldRevocationTombstone,
     FieldSharingKey,
     FieldSharingPolicy, InstallationPair, PairAppGrant, PairDirection, ProposePair,
-    PublicationRegistry, SharingDecision, TransportReply, admit_field_write, admits,
-    app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
+    PublicationRegistry, RevocationScope, SharingDecision, TransportReply, admit_field_write,
+    admits, app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
     command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
-    field_not_registered,
-    field_policy_stale, field_write_denied, pair_revision_stale, project_publication,
-    propose_pair,
-    require_field_not_revoked,
-    transport_command_not_found, transport_invalid,
+    field_not_registered, field_policy_stale, field_revoked, field_write_denied,
+    pair_revision_stale, project_publication, propose_pair, require_field_not_revoked,
+    transport_command_not_found, transport_invalid, validate_revocation_tombstones,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, UserId};
@@ -360,6 +358,16 @@ pub trait PairAppGrantRepository {
         &'a mut self,
         receipt: &'a AppGrantBatchReceipt,
     ) -> PairFuture<'a, (), Self::Error>;
+
+    fn load_revocation_tombstones<'a>(
+        &'a mut self,
+        pair_id: &'a str,
+    ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+        Box::pin(async move {
+            let _ = pair_id;
+            Err(revocation_register_unsupported().into())
+        })
+    }
 }
 
 pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
@@ -389,10 +397,19 @@ pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
     repository
         .save_app_grant_receipt(&AppGrantBatchReceipt {
             key: batch.idempotency_key.clone(),
-            digest,
+            digest: digest.clone(),
             outcome: outcome.clone(),
         })
         .await?;
+    let stored_receipt = repository
+        .load_app_grant_receipt(&batch.idempotency_key)
+        .await?;
+    if !stored_receipt
+        .as_ref()
+        .is_some_and(|receipt| receipt.digest == digest)
+    {
+        return Err(app_grant_idempotency_conflict().into());
+    }
     Ok(outcome)
 }
 
@@ -406,8 +423,32 @@ pub async fn admit_pair_app_traffic<R: PairAppGrantRepository>(
         .load_pair(pair_id)
         .await?
         .ok_or_else(pair_not_found)?;
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
+    validate_revocation_tombstones(&tombstones)?;
     let grants = repository.load_app_grants(pair_id).await?;
-    Ok(admits(&pair, &grants, package_id, direction)?)
+    admits(&pair, &grants, package_id, direction)?;
+    let grant = grants
+        .iter()
+        .find(|grant| grant.pair_id == pair.id && grant.package_id == package_id)
+        .ok_or_else(field_not_registered)?;
+    for tombstone in &tombstones {
+        if tombstone.pair_id != pair.id {
+            continue;
+        }
+        let blocked = match &tombstone.scope {
+            RevocationScope::Pair => true,
+            RevocationScope::App { app_id } => {
+                app_id == package_id && grant.version <= tombstone.field_version.unwrap_or(0)
+            }
+            RevocationScope::Field { .. } => false,
+        };
+        if blocked {
+            return Err(field_revoked().into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -603,7 +644,9 @@ where
             && intent.company_id == pair.company_id
             && intent.package_id == input.package_id
             && intent.kind == input.kind
+            && intent.purpose == input.purpose
             && intent.payload_hash == payload_hash
+            && intent.fields == projected
     });
     if existing.is_some() && !same_command {
         let receipt = repository.load_command_receipt(&input.command_id).await?;
@@ -651,26 +694,69 @@ where
     if is_new {
         repository.save_command_intent(&intent).await?;
     }
+    let stored = repository.load_command_intent(&intent.command_id).await?;
+    if !stored
+        .as_ref()
+        .is_some_and(|row| intent_identity_matches(row, &intent))
+    {
+        let receipt = repository.load_command_receipt(&intent.command_id).await?;
+        return Ok(conflicted_outcome(
+            stored.as_ref().unwrap_or(&intent),
+            receipt,
+        ));
+    }
     let envelope = intent.envelope();
     envelope.validate()?;
-    let reply = transport.send(&envelope).await;
     if intent.sent_at.is_none() {
         intent.sent_at = Some(now);
     }
     repository.save_command_intent(&intent).await?;
+    let stored = repository.load_command_intent(&intent.command_id).await?;
+    if !stored
+        .as_ref()
+        .is_some_and(|row| intent_identity_matches(row, &intent))
+    {
+        let receipt = repository.load_command_receipt(&intent.command_id).await?;
+        return Ok(conflicted_outcome(
+            stored.as_ref().unwrap_or(&intent),
+            receipt,
+        ));
+    }
+    let reply = transport.send(&envelope).await;
     match reply {
-        Err(_) | Ok(TransportReply::Unknown) => Ok(CommandTransportOutcome {
-            command_id: intent.command_id.clone(),
-            status: intent.status_without_receipt(),
-            payload_hash: intent.payload_hash.clone(),
-            receipt: None,
-        }),
+        Err(_) | Ok(TransportReply::Unknown) => {
+            let stored = repository.load_command_intent(&intent.command_id).await?;
+            if stored
+                .as_ref()
+                .is_some_and(|row| intent_identity_matches(row, &intent))
+            {
+                Ok(CommandTransportOutcome {
+                    command_id: intent.command_id.clone(),
+                    status: intent.status_without_receipt(),
+                    payload_hash: intent.payload_hash.clone(),
+                    receipt: None,
+                })
+            } else {
+                Ok(conflicted_outcome(stored.as_ref().unwrap_or(&intent), None))
+            }
+        }
         Ok(TransportReply::Receipt(receipt)) => {
             if !receipt_matches(&intent, &receipt) {
                 Ok(conflicted_outcome(&intent, Some(receipt)))
             } else {
-                repository.save_command_receipt(&receipt).await?;
-                Ok(receipt_outcome(&intent, receipt))
+                let stored = repository.load_command_intent(&intent.command_id).await?;
+                if stored
+                    .as_ref()
+                    .is_some_and(|row| intent_identity_matches(row, &intent))
+                {
+                    repository.save_command_receipt(&receipt).await?;
+                    Ok(receipt_outcome(&intent, receipt))
+                } else {
+                    Ok(conflicted_outcome(
+                        stored.as_ref().unwrap_or(&intent),
+                        Some(receipt),
+                    ))
+                }
             }
         }
     }
@@ -708,12 +794,20 @@ where
             if !receipt_matches(&intent, &receipt) {
                 Ok(conflicted_outcome(&intent, Some(receipt)))
             } else {
-                if receipt.checked_at < now {
-                    receipt.checked_at = now;
+                let stored = repository.load_command_intent(command_id).await?;
+                if !stored
+                    .as_ref()
+                    .is_some_and(|row| intent_identity_matches(row, &intent))
+                {
+                    Ok(conflicted_outcome(&intent, Some(receipt)))
+                } else {
+                    if receipt.checked_at < now {
+                        receipt.checked_at = now;
+                    }
+                    repository.save_command_receipt(&receipt).await?;
+                    revoked?;
+                    Ok(receipt_outcome(&intent, receipt))
                 }
-                repository.save_command_receipt(&receipt).await?;
-                revoked?;
-                Ok(receipt_outcome(&intent, receipt))
             }
         }
         Ok(None) | Err(_) => {
@@ -767,6 +861,19 @@ fn receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
         && receipt.package_id == intent.package_id
         && receipt.kind == intent.kind
         && receipt.payload_hash == intent.payload_hash
+}
+
+fn intent_identity_matches(left: &CommandIntent, right: &CommandIntent) -> bool {
+    left.command_id == right.command_id
+        && left.pair_id == right.pair_id
+        && left.company_id == right.company_id
+        && left.package_id == right.package_id
+        && left.kind == right.kind
+        && left.purpose == right.purpose
+        && left.payload_hash == right.payload_hash
+        && left.grant_revision == right.grant_revision
+        && left.prepared_at == right.prepared_at
+        && left.fields == right.fields
 }
 
 fn revalidate_queued_intent(
@@ -968,12 +1075,32 @@ where
         outcome.status = CommandStatus::Conflicted;
         return Ok(outcome);
     }
+    let stored = repository.load_command_intent(command_id).await?;
+    if !stored
+        .as_ref()
+        .is_some_and(|row| intent_identity_matches(row, &intent))
+    {
+        let mut outcome =
+            held_outcome(stored.as_ref().unwrap_or(&intent), transport_invalid().code);
+        outcome.status = CommandStatus::Conflicted;
+        return Ok(outcome);
+    }
     let mut sent_intent = intent.clone();
     if sent_intent.sent_at.is_none() {
         sent_intent.sent_at = Some(now);
     }
-    let reply = transport.send(&envelope).await;
     repository.save_command_intent(&sent_intent).await?;
+    let stored = repository.load_command_intent(command_id).await?;
+    if !stored
+        .as_ref()
+        .is_some_and(|row| intent_identity_matches(row, &intent))
+    {
+        let mut outcome =
+            held_outcome(stored.as_ref().unwrap_or(&intent), transport_invalid().code);
+        outcome.status = CommandStatus::Conflicted;
+        return Ok(outcome);
+    }
+    let reply = transport.send(&envelope).await;
     match reply {
         Err(_) | Ok(TransportReply::Unknown) => Ok(QueuedReplayOutcome {
             command_id: sent_intent.command_id.clone(),
@@ -995,16 +1122,32 @@ where
                     resent: true,
                 })
             } else {
-                repository.save_command_receipt(&receipt).await?;
-                let outcome = receipt_outcome(&intent, receipt);
-                Ok(QueuedReplayOutcome {
-                    command_id: outcome.command_id,
-                    status: outcome.status,
-                    payload_hash: outcome.payload_hash,
-                    receipt: outcome.receipt,
-                    held: None,
-                    resent: true,
-                })
+                let stored = repository.load_command_intent(command_id).await?;
+                if !stored
+                    .as_ref()
+                    .is_some_and(|row| intent_identity_matches(row, &sent_intent))
+                {
+                    let outcome = conflicted_outcome(&intent, Some(receipt));
+                    Ok(QueuedReplayOutcome {
+                        command_id: outcome.command_id,
+                        status: outcome.status,
+                        payload_hash: outcome.payload_hash,
+                        receipt: outcome.receipt,
+                        held: Some(transport_invalid().code.to_owned()),
+                        resent: true,
+                    })
+                } else {
+                    repository.save_command_receipt(&receipt).await?;
+                    let outcome = receipt_outcome(&intent, receipt);
+                    Ok(QueuedReplayOutcome {
+                        command_id: outcome.command_id,
+                        status: outcome.status,
+                        payload_hash: outcome.payload_hash,
+                        receipt: outcome.receipt,
+                        held: None,
+                        resent: true,
+                    })
+                }
             }
         }
     }
@@ -1625,8 +1768,11 @@ mod tests {
         pair: Option<InstallationPair>,
         grants: Vec<PairAppGrant>,
         receipts: Vec<AppGrantBatchReceipt>,
+        tombstones: Vec<FieldRevocationTombstone>,
+        fail_tombstones: bool,
         grant_saves: usize,
         receipt_saves: usize,
+        skip_receipt_save: bool,
     }
 
     impl PairAppGrantRepository for FakeGrants {
@@ -1677,8 +1823,23 @@ mod tests {
         ) -> PairFuture<'a, (), Self::Error> {
             Box::pin(async move {
                 self.receipt_saves += 1;
-                self.receipts.push(receipt.clone());
+                if !self.skip_receipt_save {
+                    self.receipts.push(receipt.clone());
+                }
                 Ok(())
+            })
+        }
+
+        fn load_revocation_tombstones<'a>(
+            &'a mut self,
+            _pair_id: &'a str,
+        ) -> PairFuture<'a, Vec<FieldRevocationTombstone>, Self::Error> {
+            Box::pin(async move {
+                if self.fail_tombstones {
+                    Err(revocation_register_unsupported())
+                } else {
+                    Ok(self.tombstones.clone())
+                }
             })
         }
     }
@@ -1717,6 +1878,126 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "PAIR_APP_GRANT_NOT_FOUND");
+    }
+
+    fn admitted_grants(version: i64) -> Vec<PairAppGrant> {
+        vec![PairAppGrant {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "crm".to_owned(),
+            directions: vec![PairDirection::Send],
+            permission_ids: vec!["crm.read".to_owned()],
+            grant_revision: revision(),
+            state: crate::domain::field_sharing::PairAppGrantState::Active,
+            version,
+        }]
+    }
+
+    fn app_scope_tombstone(app_id: &str, field_version: i64) -> FieldRevocationTombstone {
+        FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::App {
+                app_id: app_id.to_owned(),
+            },
+            grant_revision: revision(),
+            field_version: Some(field_version),
+            revoked_at: 300,
+            approver_person_id: "person-approver".to_owned(),
+            reason: "agreement-ended".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn app_tombstone_denies_pair_app_traffic() {
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            grants: admitted_grants(1),
+            tombstones: vec![app_scope_tombstone("crm", 1)],
+            ..FakeGrants::default()
+        };
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+    }
+
+    #[tokio::test]
+    async fn pair_tombstone_denies_pair_app_traffic() {
+        let tombstone = FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Pair,
+            grant_revision: revision(),
+            field_version: None,
+            revoked_at: 300,
+            approver_person_id: "person-approver".to_owned(),
+            reason: "agreement-ended".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: false,
+        };
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            grants: admitted_grants(1),
+            tombstones: vec![tombstone],
+            ..FakeGrants::default()
+        };
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+    }
+
+    #[tokio::test]
+    async fn successor_grant_above_app_tombstone_admits_traffic() {
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            grants: admitted_grants(2),
+            tombstones: vec![app_scope_tombstone("crm", 1)],
+            ..FakeGrants::default()
+        };
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn field_tombstone_does_not_deny_app_traffic() {
+        let tombstone = FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Field {
+                key: cmd_key("room_charge.amount"),
+            },
+            grant_revision: revision(),
+            field_version: Some(1),
+            revoked_at: 300,
+            approver_person_id: "person-approver".to_owned(),
+            reason: "agreement-ended".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: false,
+        };
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            grants: admitted_grants(1),
+            tombstones: vec![tombstone],
+            ..FakeGrants::default()
+        };
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn admit_fails_closed_when_tombstone_register_unavailable() {
+        let mut repo = FakeGrants {
+            pair: Some(active_pair()),
+            grants: admitted_grants(1),
+            fail_tombstones: true,
+            ..FakeGrants::default()
+        };
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_REVOCATION_UNSUPPORTED");
     }
 
     #[tokio::test]
@@ -1925,6 +2206,7 @@ mod tests {
         access: Vec<FieldAccessGrant>,
         intents: Vec<CommandIntent>,
         receipts: Vec<CommandReceipt>,
+        race_intent: Option<CommandIntent>,
     }
 
     fn cmd_repo() -> FakeCommands {
@@ -2008,6 +2290,17 @@ mod tests {
             intent: &'a CommandIntent,
         ) -> PairFuture<'a, (), Self::Error> {
             Box::pin(async move {
+                if let Some(race) = self.race_intent.take() {
+                    match self
+                        .intents
+                        .iter_mut()
+                        .find(|row| row.command_id == race.command_id)
+                    {
+                        Some(row) => *row = race,
+                        None => self.intents.push(race),
+                    }
+                    return Ok(());
+                }
                 match self
                     .intents
                     .iter_mut()
@@ -3273,5 +3566,71 @@ mod tests {
         assert!(!report.outcomes[0].resent);
         assert_eq!(transport.sent.len(), 0);
         assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prepare_readback_collision_is_conflicted_before_send() {
+        let mut repo = cmd_repo();
+        repo.race_intent = Some(cmd_intent(1600, None));
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+                .await
+                .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_ne!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.payload_hash, cmd_intent(1600, None).payload_hash);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(transport.dest.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_replay_readback_collision_is_held_before_send() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.race_intent = Some(cmd_intent(1600, None));
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::Conflicted);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(
+            report.outcomes[0].payload_hash,
+            cmd_intent(1600, None).payload_hash
+        );
+        assert_eq!(transport.sent.len(), 0);
+        assert!(transport.dest.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn app_grant_batch_receipt_readback_mismatch_conflicts() {
+        let pair = active_pair();
+        let empty = pair_app_grant_revision(&pair.id, &[]).unwrap();
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            skip_receipt_save: true,
+            ..FakeGrants::default()
+        };
+        let error = apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch(empty, PairDirection::Send),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_APP_GRANT_IDEMPOTENCY_CONFLICT");
     }
 }
