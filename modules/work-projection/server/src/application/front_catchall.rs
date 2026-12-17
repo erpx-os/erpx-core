@@ -248,6 +248,50 @@ fn error(kind: FailureKind, code: &'static str, message: &'static str) -> Busine
     BusinessError::new(kind, code, message)
 }
 
+fn zod_message(message: &str) -> &'static str {
+    const MESSAGES: &[&str] = &[
+        "Invalid input: expected object, received undefined",
+        "Invalid input: expected object, received null",
+        "Invalid input: expected object, received boolean",
+        "Invalid input: expected object, received number",
+        "Invalid input: expected object, received string",
+        "Invalid input: expected object, received array",
+        "Invalid input: expected object, received object",
+        "Invalid input: expected array, received undefined",
+        "Invalid input: expected array, received null",
+        "Invalid input: expected array, received boolean",
+        "Invalid input: expected array, received number",
+        "Invalid input: expected array, received string",
+        "Invalid input: expected array, received array",
+        "Invalid input: expected array, received object",
+        "Invalid input: expected string, received undefined",
+        "Invalid input: expected string, received null",
+        "Invalid input: expected string, received boolean",
+        "Invalid input: expected string, received number",
+        "Invalid input: expected string, received string",
+        "Invalid input: expected string, received array",
+        "Invalid input: expected string, received object",
+        "Invalid input: expected number, received undefined",
+        "Invalid input: expected number, received null",
+        "Invalid input: expected number, received boolean",
+        "Invalid input: expected number, received number",
+        "Invalid input: expected number, received string",
+        "Invalid input: expected number, received array",
+        "Invalid input: expected number, received object",
+        "Invalid input: expected int, received number",
+        "Too small: expected string to have >=1 characters",
+        "Too big: expected string to have <=256 characters",
+        "Too big: expected string to have <=128 characters",
+        "Too big: expected array to have <=6 items",
+        "Too small: expected number to be >=0",
+    ];
+    MESSAGES
+        .iter()
+        .find(|candidate| **candidate == message)
+        .copied()
+        .unwrap_or("Request validation failed.")
+}
+
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     error(FailureKind::Unavailable, code, message)
 }
@@ -909,11 +953,11 @@ fn parse_quick_access_body(
         ));
     }
     let value: Value = serde_json::from_slice(&request.body).map_err(|_| invalid_json())?;
-    let (pinned_ids, expected_version) = parse_quick_access_change(&value).map_err(|_| {
+    let (pinned_ids, expected_version) = parse_quick_access_change(&value).map_err(|message| {
         error(
             FailureKind::InvalidInput,
             "VALIDATION_FAILED",
-            "Request validation failed.",
+            zod_message(&message),
         )
     })?;
     let request_key = command_key(request)?;
@@ -1352,11 +1396,11 @@ async fn roles_post<B: FrontCatchAllBackend + ?Sized>(
 ) -> Result<FrontCatchAllResponse, BusinessError> {
     let brand = brand_or_404(backend, request).await?;
     let value = json_or_internal(&request.body)?;
-    let (location, assignment_id, revision) = parse_roles_input(&value).map_err(|_| {
+    let (location, assignment_id, revision) = parse_roles_input(&value).map_err(|message| {
         error(
             FailureKind::InvalidInput,
             "VALIDATION_FAILED",
-            "Request validation failed.",
+            zod_message(&message),
         )
     })?;
     let state = backend

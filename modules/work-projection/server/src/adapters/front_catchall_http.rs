@@ -114,7 +114,7 @@ fn registered_origin_ok(origin: &str, host: &str) -> bool {
         return true;
     }
     rest.strip_prefix(host).is_some_and(|port| {
-        port.len() > 1
+        port.chars().count() > 1
             && port.starts_with(':')
             && port[1..].bytes().all(|byte| byte.is_ascii_digit())
     })

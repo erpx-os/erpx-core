@@ -71,7 +71,7 @@ impl SaveWorkCardPreferences {
             if ids.len() > MAX_PINNED
                 || ids.iter().any(|id| {
                     id.is_empty()
-                        || id.len() > MAX_CARD_ID
+                        || id.chars().count() > MAX_CARD_ID
                         || id.chars().any(char::is_control)
                         || !known_card(id)
                         || !seen.insert(id.as_str())

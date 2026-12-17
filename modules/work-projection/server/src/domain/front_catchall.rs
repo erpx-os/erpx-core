@@ -230,7 +230,7 @@ pub fn parse_handover_version(header: Option<&str>) -> Option<Option<i64>> {
         return Some(None);
     };
     let valid_shape = !value.is_empty()
-        && value.len() <= 16
+        && value.chars().count() <= 16
         && value.as_bytes()[0] != b'0'
         && value.bytes().all(|byte| byte.is_ascii_digit());
     if !valid_shape {
@@ -308,7 +308,7 @@ pub fn parse_money_preference(value: &Value) -> Result<String, String> {
             zod_received(Some(raw))
         ));
     };
-    let shaped = currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
+    let shaped = currency.chars().count() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
     if !shaped {
         return Err("Invalid string: must match pattern /^[A-Z]{3}$/".to_owned());
     }

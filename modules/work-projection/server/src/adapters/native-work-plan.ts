@@ -1,10 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import {
-  executeNativeAll,
-  executeNativeFirst,
-  nativeStatement,
-} from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeOwnerWriteRow } from './native-owner-write';
@@ -82,14 +78,34 @@ async function plan(
   return { sql: result.sql, values: result.values };
 }
 
-/** Plan one fixed owner read and execute it on the caller's open unit. */
+async function executedRows(
+  kind: string,
+  values: readonly unknown[],
+  companyId?: string,
+): Promise<unknown[]> {
+  if (!/^wp_(?:rd|lock)_[a-z0-9_]{1,100}$/.test(kind) || values.length > 64) return unavailable();
+  const result = await nativeOwnerWriteRow<{ rows?: unknown }>(
+    kind,
+    values,
+    `wp-plan:${kind}:${randomUUID()}`,
+    companyId ? { companyId } : {},
+  );
+  if (!result || !Array.isArray(result.rows)) return unavailable();
+  return result.rows;
+}
+
+function sqlResult<T>(rows: unknown[]): SqlResult<T> {
+  return { results: rows as T[], success: true, meta: { changes: 0, duration: 0 } };
+}
+
+/** Execute one fixed owner read in Rust and return its full rows. */
 export async function nativeWorkAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
 ): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, await plan(kind, values, companyId));
+  return sqlResult<T>(await executedRows(kind, values, companyId));
 }
 
 /** Byte bound for a list-page inner fragment; mirrors
@@ -116,42 +132,34 @@ export function validListPageFragment(fragment: string): boolean {
   );
 }
 
-async function fragmentPlan(
-  kind: string,
-  values: readonly unknown[],
-  fragment: string,
-  companyId?: string,
-): Promise<NativeWorkPlan> {
-  if (!validListPageFragment(fragment)) return unavailable();
-  // The fragment rides in the established values channel as values[0]; the
-  // Rust planner strips and revalidates it before splicing, so no transport,
-  // http-resolver or composition change is needed. Returned values exclude it.
-  return plan(kind, [fragment, ...values], companyId);
-}
-
-/** Plan one fragment read and execute it on the caller's open unit. The Rust
- * owner splices the validated fragment into its fixed template at the
- * registered marker; binds stay in caller order (inner binds, cursor binds,
- * limit). Follows the Operations `nativeOperationsFragmentReadAll` shape. */
+/** Execute one fragment read in Rust. The Rust owner splices the validated
+ * fragment into its fixed template at the registered marker, executes the
+ * assembled statement and returns its full rows; binds stay in caller order
+ * (inner binds, cursor binds, limit). */
 export async function nativeWorkFragmentAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
   fragment: string,
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
 ): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, await fragmentPlan(kind, values, fragment, companyId));
+  if (!validListPageFragment(fragment)) return unavailable();
+  return sqlResult<T>(await executedRows(kind, [fragment, ...values], companyId));
 }
 
-/** Plan one fixed owner read and take the first row on the caller's open unit. */
+/** Execute one fixed owner read in Rust and take the first row or column. */
 export async function nativeWorkFirst<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
   column?: string,
 ): Promise<T | null> {
-  return executeNativeFirst<T>(db, await plan(kind, values, companyId), column);
+  const rows = await executedRows(kind, values, companyId);
+  const row = rows[0] ?? null;
+  if (row === null || column === undefined) return row as T | null;
+  const value = (row as Record<string, unknown>)[column];
+  return (value === undefined ? null : value) as T | null;
 }
 
 /** Plan one fixed caller-unit lock statement for the caller to batch in order. */

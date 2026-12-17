@@ -378,7 +378,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get("cookie")?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let (key, value) = part.trim().split_once('=')?;
-        (key == name && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
+        (key == name && !value.is_empty() && value.chars().count() <= 128).then(|| value.to_owned())
     })
 }
 

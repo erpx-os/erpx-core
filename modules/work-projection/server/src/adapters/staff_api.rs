@@ -325,7 +325,7 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -333,7 +333,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -395,7 +395,7 @@ fn target_for<'a>(
     slug: &str,
 ) -> Result<&'a StaffApiTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -515,7 +515,7 @@ fn register_targets(
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured

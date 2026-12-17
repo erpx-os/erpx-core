@@ -200,6 +200,17 @@ fn bind_all<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q
     query
 }
 
+fn lock_plan(kind: &str) -> bool {
+    kind.starts_with("wp_lock_")
+}
+
+fn executed_read_sql(plan_sql: &str) -> String {
+    format!(
+        "SELECT to_jsonb(_r) AS j FROM ({}) _r",
+        super::account_switcher_launcher::positional_sql(plan_sql)
+    )
+}
+
 /// Command-level receipt/audit/outbox for a native calendar command. The owner
 /// adapter writes the same `command_receipts` shape the retired TypeScript
 /// `executeCommand` produced, keyed by the caller's Idempotency-Key. The fixed
@@ -234,7 +245,7 @@ async fn command_receipt(
         .and_then(Value::as_i64)
         .ok_or_else(missing)?;
     let assignment_id = text(7)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(missing());
     }
     if serde_json::from_str::<Value>(authority_json).is_err()
@@ -499,7 +510,18 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         }
         if let Some(plan) = crate::domain::native_read_registry::plan(command.kind, command.values)
         {
-            return Ok(json!({"sql": plan.sql, "values": plan.values}));
+            if lock_plan(command.kind) {
+                return Ok(json!({"sql": plan.sql, "values": plan.values}));
+            }
+            let sql = executed_read_sql(&plan.sql);
+            let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &plan.values)
+                .fetch_all(&mut *self.connection)
+                .await?;
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|row| row.try_get::<Value, _>("j").unwrap_or(Value::Null))
+                .collect();
+            return Ok(json!({"rows": rows}));
         }
         let sql = Self::sql(command.kind).map_err(OwnerWriteError::from)?;
         let result = if reading(command.kind) {
@@ -642,6 +664,27 @@ mod tests {
         assert_eq!(parsed.now, 100);
         assert_eq!(parsed.recipients, ["u-1", "u-2"]);
         assert_eq!(parsed.delivery_ids, ["d-1", "d-2"]);
+    }
+
+    #[test]
+    fn executed_read_sql_wraps_plan_and_numbers_binds() {
+        assert_eq!(
+            executed_read_sql("SELECT version FROM calendar_appointments WHERE id=? AND company_id=?"),
+            "SELECT to_jsonb(_r) AS j FROM (SELECT version FROM calendar_appointments WHERE id=$1 AND company_id=$2) _r"
+        );
+        assert_eq!(
+            executed_read_sql("SELECT table_name,revision FROM work_cache_revisions ORDER BY table_name"),
+            "SELECT to_jsonb(_r) AS j FROM (SELECT table_name,revision FROM work_cache_revisions ORDER BY table_name) _r"
+        );
+    }
+
+    #[test]
+    fn only_lock_kinds_stay_caller_unit_plans() {
+        assert!(lock_plan("wp_lock_calendar_manual_sources"));
+        assert!(lock_plan("wp_lock_page_layout"));
+        assert!(!lock_plan("wp_rd_calendar_appointment_version"));
+        assert!(!lock_plan("wp_rd_work_cache_fence"));
+        assert!(!lock_plan("wp_rd_list_page_cursor_asc"));
     }
 
     #[test]

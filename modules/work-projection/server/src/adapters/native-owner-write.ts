@@ -225,7 +225,7 @@ export async function nativeOwnerWriteRow<T = Record<string, unknown>>(
     const response = await directHttp(url, headers, body, controller.signal);
     if (response.redirected || response.status !== 200 || !response.body) return fail(response.status);
     const text = await response.text();
-    if (text.length > 16 * 1024) return fail();
+    if (text.length > 1024 * 1024) return fail();
     const payload = JSON.parse(text) as { data?: unknown };
     if (!record(payload) || !record(payload.data) || payload.data.ok !== true || payload.data.kind !== kind) return fail();
     return (payload.data.result ?? null) as T | null;
