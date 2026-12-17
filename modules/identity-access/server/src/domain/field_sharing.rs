@@ -422,6 +422,231 @@ pub fn decide_field_sharing(
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldClass {
+    Normal,
+    Core,
+    Private,
+}
+
+impl FieldClass {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Core => "core",
+            Self::Private => "private",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(Self::Normal),
+            "core" => Some(Self::Core),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
+
+    pub fn is_publishable(&self) -> bool {
+        matches!(self, Self::Normal)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotFreshness {
+    pub source_installation_id: InstallationId,
+    pub version: i64,
+    pub captured_at: i64,
+    pub fresh_until: i64,
+    pub digest: String,
+}
+
+impl SnapshotFreshness {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if self.version <= 0
+            || self.captured_at <= 0
+            || self.fresh_until <= self.captured_at
+            || !hex64(&self.digest)
+        {
+            return Err(snapshot_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshnessDecision {
+    Accept,
+    AcceptDuplicate,
+}
+
+pub fn assess_freshness(
+    pair: &InstallationPair,
+    current: Option<&SnapshotFreshness>,
+    incoming: &SnapshotFreshness,
+    now: i64,
+) -> Result<FreshnessDecision, BusinessError> {
+    pair.require_active()?;
+    incoming.validate()?;
+    if incoming.source_installation_id != pair.initiator_installation_id
+        && incoming.source_installation_id != pair.peer_installation_id
+    {
+        return Err(snapshot_source_mismatch());
+    }
+    if now >= incoming.fresh_until {
+        return Err(snapshot_stale());
+    }
+    let Some(current) = current else {
+        return Ok(FreshnessDecision::Accept);
+    };
+    current.validate()?;
+    if current.source_installation_id != incoming.source_installation_id {
+        return Err(snapshot_source_mismatch());
+    }
+    if incoming.version < current.version || incoming.captured_at < current.captured_at {
+        return Err(snapshot_regressed());
+    }
+    if incoming.version == current.version {
+        if incoming.digest == current.digest {
+            return Ok(FreshnessDecision::AcceptDuplicate);
+        }
+        return Err(snapshot_conflict());
+    }
+    Ok(FreshnessDecision::Accept)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedField {
+    pub key: FieldSharingKey,
+    pub sharing: SharingDisposition,
+    pub purpose: String,
+    pub kind: FieldClass,
+    pub effective_at: i64,
+}
+
+impl PublishedField {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.key.app_id)
+            || self.key.module_id.len() > 200
+            || self.key.module_id.chars().any(char::is_control)
+            || !valid_text(&self.key.record_type)
+            || !valid_text(&self.key.field_id)
+            || !valid_text(&self.purpose)
+            || self.effective_at <= 0
+            || !self.kind.is_publishable()
+            || self.sharing == SharingDisposition::NotShareable
+        {
+            return Err(field_publication_invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationRegistry {
+    pub pair_id: RecordId,
+    pub company_id: CompanyId,
+    pub source_installation_id: InstallationId,
+    pub target_installation_id: InstallationId,
+    pub grant_revision: String,
+    pub freshness: SnapshotFreshness,
+    pub fields: Vec<PublishedField>,
+}
+
+impl PublicationRegistry {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !hex64(&self.grant_revision)
+            || self.source_installation_id == self.target_installation_id
+        {
+            return Err(field_publication_invalid());
+        }
+        self.freshness.validate()?;
+        if self.freshness.source_installation_id != self.source_installation_id {
+            return Err(publication_binding_invalid());
+        }
+        let mut seen = Vec::with_capacity(self.fields.len());
+        for field in &self.fields {
+            field.validate()?;
+            if seen.contains(&field.key) {
+                return Err(field_publication_invalid());
+            }
+            seen.push(field.key.clone());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectedField<V> {
+    pub key: FieldSharingKey,
+    pub value: V,
+    pub masked: bool,
+}
+
+pub fn project_publication<V: Clone>(
+    pair: &InstallationPair,
+    registry: &PublicationRegistry,
+    purpose: &str,
+    now: i64,
+    fields: &[(FieldSharingKey, V)],
+) -> Result<Vec<ProjectedField<V>>, BusinessError> {
+    pair.require_active()?;
+    if pair.initiator_company_id != pair.company_id
+        || pair.peer_company_id != pair.company_id
+        || registry.company_id != pair.company_id
+    {
+        return Err(cross_company_forbidden());
+    }
+    let forward = registry.source_installation_id == pair.initiator_installation_id
+        && registry.target_installation_id == pair.peer_installation_id;
+    let reverse = registry.source_installation_id == pair.peer_installation_id
+        && registry.target_installation_id == pair.initiator_installation_id;
+    if registry.pair_id != pair.id || !(forward || reverse) {
+        return Err(publication_binding_invalid());
+    }
+    if registry.grant_revision != pair.grant_revision {
+        return Err(field_policy_stale());
+    }
+    registry.freshness.validate()?;
+    if registry.freshness.source_installation_id != registry.source_installation_id {
+        return Err(publication_binding_invalid());
+    }
+    if now >= registry.freshness.fresh_until {
+        return Err(snapshot_stale());
+    }
+    let mut projected = Vec::new();
+    for (key, value) in fields {
+        let mut matched: Option<&PublishedField> = None;
+        let mut ambiguous = false;
+        for entry in &registry.fields {
+            if entry.key == *key {
+                if matched.is_some() {
+                    ambiguous = true;
+                }
+                matched = Some(entry);
+            }
+        }
+        let Some(entry) = matched.filter(|_| !ambiguous) else {
+            continue;
+        };
+        if !entry.kind.is_publishable()
+            || entry.sharing == SharingDisposition::NotShareable
+            || entry.purpose != purpose
+            || entry.effective_at > now
+        {
+            continue;
+        }
+        projected.push(ProjectedField {
+            key: key.clone(),
+            value: value.clone(),
+            masked: entry.sharing == SharingDisposition::ShareableMasked,
+        });
+    }
+    Ok(projected)
+}
+
 fn valid_text(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
@@ -591,6 +816,60 @@ pub fn field_policy_invalid() -> BusinessError {
     BusinessError::invalid(
         "FIELD_SHARING_POLICY_INVALID",
         "Review the field sharing policy and try again.",
+    )
+}
+
+pub fn field_publication_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FIELD_PUBLICATION_INVALID",
+        "Review the field publication registry and try again.",
+    )
+}
+
+pub fn publication_binding_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FIELD_PUBLICATION_BINDING_INVALID",
+        "This field publication is not bound to the installation pair.",
+    )
+}
+
+pub fn snapshot_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "SNAPSHOT_FRESHNESS_INVALID",
+        "Review the snapshot freshness value and try again.",
+    )
+}
+
+pub fn snapshot_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "SNAPSHOT_STALE",
+        "This snapshot is no longer fresh. Request a newer snapshot.",
+    )
+}
+
+pub fn snapshot_regressed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "SNAPSHOT_REGRESSED",
+        "This snapshot regresses behind the current snapshot.",
+    )
+}
+
+pub fn snapshot_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "SNAPSHOT_CONFLICT",
+        "This snapshot version already exists with different content.",
+    )
+}
+
+pub fn snapshot_source_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "SNAPSHOT_SOURCE_MISMATCH",
+        "This snapshot did not come from the paired installation.",
     )
 }
 
@@ -1042,5 +1321,413 @@ mod tests {
                 Some(disposition)
             );
         }
+    }
+
+    fn snap(
+        source: &str,
+        version: i64,
+        captured_at: i64,
+        fresh_until: i64,
+        digest: char,
+    ) -> SnapshotFreshness {
+        SnapshotFreshness {
+            source_installation_id: InstallationId::new(source).unwrap(),
+            version,
+            captured_at,
+            fresh_until,
+            digest: digest.to_string().repeat(64),
+        }
+    }
+
+    fn entry(field_id: &str, sharing: SharingDisposition, kind: FieldClass) -> PublishedField {
+        PublishedField {
+            key: key(field_id),
+            sharing,
+            purpose: "contact".to_owned(),
+            kind,
+            effective_at: 150,
+        }
+    }
+
+    fn publication(fields: Vec<PublishedField>) -> PublicationRegistry {
+        PublicationRegistry {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            source_installation_id: InstallationId::new("install-a").unwrap(),
+            target_installation_id: InstallationId::new("install-b").unwrap(),
+            grant_revision: revision(),
+            freshness: snap("install-a", 1, 100, 1_000, 'a'),
+            fields,
+        }
+    }
+
+    fn record() -> Vec<(FieldSharingKey, &'static str)> {
+        vec![
+            (key("customer.phone"), "555-0100"),
+            (key("customer.email"), "a@example.com"),
+            (key("customer.date_of_birth"), "1990-01-01"),
+        ]
+    }
+
+    fn ids<'a>(projected: &'a [ProjectedField<&str>]) -> Vec<&'a str> {
+        projected
+            .iter()
+            .map(|field| field.key.field_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn empty_registry_publishes_nothing() {
+        let pair = active();
+        let registry = publication(vec![]);
+        registry.validate().unwrap();
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+    }
+
+    #[test]
+    fn projection_passes_only_published_fields_and_drops_the_rest_silently() {
+        let pair = active();
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        registry.validate().unwrap();
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.phone"]);
+        assert_eq!(projected[0].value, "555-0100");
+        assert!(!projected[0].masked);
+    }
+
+    #[test]
+    fn masked_publication_is_flagged() {
+        let pair = active();
+        let registry = publication(vec![entry(
+            "customer.date_of_birth",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        )]);
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.date_of_birth"]);
+        assert!(projected[0].masked);
+    }
+
+    #[test]
+    fn core_and_private_publications_fail_validation_and_never_project() {
+        let pair = active();
+        for kind in [FieldClass::Core, FieldClass::Private] {
+            let registry = publication(vec![
+                entry(
+                    "customer.phone",
+                    SharingDisposition::Shareable,
+                    FieldClass::Normal,
+                ),
+                entry("customer.email", SharingDisposition::Shareable, kind),
+            ]);
+            assert_eq!(
+                code(&registry.validate().unwrap_err()),
+                "FIELD_PUBLICATION_INVALID"
+            );
+            let projected =
+                project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+            assert_eq!(ids(&projected), ["customer.phone"]);
+        }
+        assert!(!FieldClass::Core.is_publishable());
+        assert!(!FieldClass::Private.is_publishable());
+        assert!(FieldClass::Normal.is_publishable());
+        assert_eq!(FieldClass::parse("normal"), Some(FieldClass::Normal));
+        assert_eq!(
+            FieldClass::parse(FieldClass::Core.as_str()),
+            Some(FieldClass::Core)
+        );
+        assert_eq!(FieldClass::parse("unknown"), None);
+    }
+
+    #[test]
+    fn not_shareable_and_duplicate_publications_fail_closed() {
+        let pair = active();
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::NotShareable,
+            FieldClass::Normal,
+        )]);
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+
+        let registry = publication(vec![
+            entry(
+                "customer.phone",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "customer.phone",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "customer.email",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.email"]);
+
+        let mut registry = publication(vec![]);
+        registry.target_installation_id = InstallationId::new("install-a").unwrap();
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn cross_company_publication_and_pair_are_refused() {
+        let pair = active();
+        let mut registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        registry.company_id = CompanyId::new("company-2").unwrap();
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "CROSS_COMPANY_PAIRING_FORBIDDEN");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+
+        let mut pair = active();
+        pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "CROSS_COMPANY_PAIRING_FORBIDDEN");
+    }
+
+    #[test]
+    fn publication_bound_to_another_pair_or_installations_is_refused() {
+        let pair = active();
+        let fields = || {
+            vec![entry(
+                "customer.phone",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            )]
+        };
+        let mut registry = publication(fields());
+        registry.pair_id = RecordId::new("pair-2").unwrap();
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "FIELD_PUBLICATION_BINDING_INVALID");
+
+        let mut registry = publication(fields());
+        registry.target_installation_id = InstallationId::new("install-c").unwrap();
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "FIELD_PUBLICATION_BINDING_INVALID");
+
+        let mut registry = publication(fields());
+        registry.freshness.source_installation_id = InstallationId::new("install-b").unwrap();
+        assert_eq!(
+            code(&registry.validate().unwrap_err()),
+            "FIELD_PUBLICATION_BINDING_INVALID"
+        );
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "FIELD_PUBLICATION_BINDING_INVALID");
+
+        let mut registry = publication(fields());
+        registry.source_installation_id = InstallationId::new("install-b").unwrap();
+        registry.target_installation_id = InstallationId::new("install-a").unwrap();
+        registry.freshness.source_installation_id = InstallationId::new("install-b").unwrap();
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.phone"]);
+    }
+
+    #[test]
+    fn stale_revision_and_expired_freshness_are_refused_in_projection() {
+        let pair = active();
+        let mut registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        registry.grant_revision = "d".repeat(64);
+        let error = project_publication(&pair, &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "FIELD_SHARING_POLICY_STALE");
+
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error = project_publication(&pair, &registry, "contact", 1_000, &record()).unwrap_err();
+        assert_eq!(code(&error), "SNAPSHOT_STALE");
+        let projected = project_publication(&pair, &registry, "contact", 999, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.phone"]);
+    }
+
+    #[test]
+    fn purpose_mismatch_and_future_publication_drop_silently() {
+        let pair = active();
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let projected = project_publication(&pair, &registry, "marketing", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+
+        let mut future = entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        );
+        future.effective_at = 300;
+        let registry = publication(vec![future]);
+        let projected = project_publication(&pair, &registry, "contact", 200, &record()).unwrap();
+        assert!(projected.is_empty());
+        let projected = project_publication(&pair, &registry, "contact", 300, &record()).unwrap();
+        assert_eq!(ids(&projected), ["customer.phone"]);
+    }
+
+    #[test]
+    fn projection_requires_an_active_pair() {
+        let registry = publication(vec![entry(
+            "customer.phone",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error =
+            project_publication(&proposed(), &registry, "contact", 200, &record()).unwrap_err();
+        assert_eq!(code(&error), "INSTALLATION_PAIR_NOT_ACTIVE");
+
+        let mut pair = active();
+        pair.detach(2, 500).unwrap();
+        let error = project_publication(&pair, &registry, "contact", 600, &record()).unwrap_err();
+        assert_eq!(code(&error), "INSTALLATION_PAIR_DETACHED");
+    }
+
+    #[test]
+    fn fresh_snapshot_without_current_is_accepted_until_fresh_until() {
+        let pair = active();
+        let incoming = snap("install-b", 1, 100, 1_000, 'a');
+        assert_eq!(
+            assess_freshness(&pair, None, &incoming, 999).unwrap(),
+            FreshnessDecision::Accept
+        );
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &incoming, 1_000).unwrap_err()),
+            "SNAPSHOT_STALE"
+        );
+    }
+
+    #[test]
+    fn newer_snapshot_is_accepted_and_regressed_snapshot_is_refused() {
+        let pair = active();
+        let current = snap("install-b", 2, 500, 2_000, 'a');
+        let newer = snap("install-b", 3, 600, 2_000, 'b');
+        assert_eq!(
+            assess_freshness(&pair, Some(&current), &newer, 700).unwrap(),
+            FreshnessDecision::Accept
+        );
+        let regressed_version = snap("install-b", 1, 600, 2_000, 'b');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &regressed_version, 700).unwrap_err()),
+            "SNAPSHOT_REGRESSED"
+        );
+        let regressed_capture = snap("install-b", 3, 400, 2_000, 'b');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &regressed_capture, 700).unwrap_err()),
+            "SNAPSHOT_REGRESSED"
+        );
+    }
+
+    #[test]
+    fn equal_version_duplicate_is_accepted_and_conflicting_digest_is_refused() {
+        let pair = active();
+        let current = snap("install-b", 2, 500, 2_000, 'a');
+        let duplicate = snap("install-b", 2, 500, 2_000, 'a');
+        assert_eq!(
+            assess_freshness(&pair, Some(&current), &duplicate, 700).unwrap(),
+            FreshnessDecision::AcceptDuplicate
+        );
+        let conflict = snap("install-b", 2, 500, 2_000, 'b');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &conflict, 700).unwrap_err()),
+            "SNAPSHOT_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn mismatched_snapshot_source_is_refused() {
+        let pair = active();
+        let foreign = snap("install-c", 1, 100, 1_000, 'a');
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &foreign, 200).unwrap_err()),
+            "SNAPSHOT_SOURCE_MISMATCH"
+        );
+        let current = snap("install-a", 1, 100, 1_000, 'a');
+        let incoming = snap("install-b", 2, 200, 1_000, 'b');
+        assert_eq!(
+            code(&assess_freshness(&pair, Some(&current), &incoming, 300).unwrap_err()),
+            "SNAPSHOT_SOURCE_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn invalid_snapshot_is_refused() {
+        let pair = active();
+        for incoming in [
+            snap("install-b", 0, 100, 1_000, 'a'),
+            snap("install-b", 1, 1_000, 1_000, 'a'),
+            SnapshotFreshness {
+                digest: "not-hex".to_owned(),
+                ..snap("install-b", 1, 100, 1_000, 'a')
+            },
+        ] {
+            assert_eq!(
+                code(&assess_freshness(&pair, None, &incoming, 200).unwrap_err()),
+                "SNAPSHOT_FRESHNESS_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_pair_rejects_every_snapshot() {
+        let incoming = snap("install-b", 1, 100, 1_000, 'a');
+        let mut pair = active();
+        pair.detach(2, 500).unwrap();
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &incoming, 600).unwrap_err()),
+            "INSTALLATION_PAIR_DETACHED"
+        );
+
+        let mut pair = active();
+        pair.revoke(2, 500).unwrap();
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &incoming, 600).unwrap_err()),
+            "INSTALLATION_PAIR_REVOKED"
+        );
+
+        let mut pair = active();
+        pair.suspend(2).unwrap();
+        assert_eq!(
+            code(&assess_freshness(&pair, None, &incoming, 600).unwrap_err()),
+            "INSTALLATION_PAIR_SUSPENDED"
+        );
+
+        assert_eq!(
+            code(&assess_freshness(&proposed(), None, &incoming, 200).unwrap_err()),
+            "INSTALLATION_PAIR_NOT_ACTIVE"
+        );
     }
 }
