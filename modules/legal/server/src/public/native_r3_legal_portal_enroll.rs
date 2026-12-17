@@ -8,11 +8,9 @@
 //! enrollment-continuation recheck read.
 
 pub use crate::adapters::native_r3_legal_portal_enroll::{
-    ENROLL_ATTEMPT_SQL, ENROLL_RECEIPT_INSERT_SQL, ENROLL_RECEIPT_READ_SQL, ENROLL_RECEIPT_RESULT,
-    ENROLL_SHARE_SQL, ENROLLMENT_CONTINUATION_SQL, PgPortalEnrollAccess, PgPortalEnrollAttempt,
-    PgPortalEnrollReceipt, PgPortalEnrollmentRecheck, PortalEnrollClaims,
+    ENROLL_ATTEMPT_SQL, ENROLL_SHARE_SQL, ENROLLMENT_CONTINUATION_SQL, PgPortalEnrollAccess,
+    PgPortalEnrollAttempt, PgPortalEnrollmentRecheck, PortalEnrollClaims,
     PortalEnrollHoldingResolve, PortalEnrollPoolKeys, PortalEnrollTokenVerify,
     PortalEnrollmentRecheck, enroll_share_sql, enrollment_continuation_sql,
-    enrollment_recheck_target, portal_enroll_ports, portal_enroll_ports_with_receipt,
-    portal_enrollment_recheck,
+    enrollment_recheck_target, portal_enroll_ports, portal_enrollment_recheck,
 };

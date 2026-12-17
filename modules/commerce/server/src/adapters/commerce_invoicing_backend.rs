@@ -8,7 +8,7 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 

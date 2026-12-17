@@ -3452,10 +3452,15 @@ pub fn WorkRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_work(&want).await }
+        async move { p.get_work_detail(&want).await }
     });
+    let assign_port = port.clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
@@ -3467,7 +3472,15 @@ pub fn WorkRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(work)) => work_detail(work),
+                    View::Ready(Some(detail)) => rsx! {
+                        {work_detail_view(detail)}
+                        WorkActionPanel {
+                            key: "work-actions-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(assign_port.clone()),
+                            view: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                    },
                     View::Ready(None) => not_found("Work not found"),
                 }
             }

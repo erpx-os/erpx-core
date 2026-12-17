@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::domain::{
     BODY_LIMIT, COMMAND_BODY_LIMIT, ENROLL_ATTEMPT_WINDOW_MS, ENROLL_BODY_LIMIT,
-    ENROLL_MAX_ATTEMPTS, ENROLL_OPERATION, MAX_BILLING_MINUTES, MAX_BILLING_TEXT_UNITS,
-    MAX_COMMAND_BODY_UNITS,
+    ENROLL_MAX_ATTEMPTS, MAX_BILLING_MINUTES, MAX_BILLING_TEXT_UNITS, MAX_COMMAND_BODY_UNITS,
     MAX_UPLOAD_NAME_UNITS, PORTAL_COMPANY_EXPR, PORTAL_ITEM_ALIAS, PORTAL_PURCHASE_CLOCK_EXPR,
     PortalDetailWire, PortalDocumentWire, PortalEnforcementMode, PortalEnrollBody,
     PortalPurchaseFragments, PortalRecoveryStageWire, PortalShareFactsWire, PortalShareFullWire,
@@ -1913,45 +1912,6 @@ impl PortalEnrollEmail for UnavailablePortalEnrollEmail {
     }
 }
 
-pub trait PortalEnrollReceipt: Send + Sync {
-    fn lookup<'a>(
-        &'a self,
-        key: &'a str,
-        fingerprint: &'a str,
-        share_id: &'a str,
-    ) -> PortalFuture<'a, Option<String>>;
-
-    fn commit<'a>(
-        &'a self,
-        key: &'a str,
-        fingerprint: &'a str,
-        share_id: &'a str,
-        at_ms: i64,
-    ) -> PortalFuture<'a, ()>;
-}
-
-pub struct UnavailablePortalEnrollReceipt;
-
-impl PortalEnrollReceipt for UnavailablePortalEnrollReceipt {
-    fn lookup<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
-    ) -> PortalFuture<'a, Option<String>> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-
-    fn commit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: i64) -> PortalFuture<'a, ()> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-}
-
-pub fn enroll_fingerprint(token: &str, name: &str, password: &str) -> String {
-    let source = serde_json::json!([ENROLL_OPERATION, token, name, password]).to_string();
-    format!("{:x}", Sha256::digest(source.as_bytes()))
-}
-
 pub struct PortalEnrollRequest<'a> {
     pub body: &'a [u8],
     /// The `requestPublicOrigin` for this mount (composition-resolved).
@@ -1997,66 +1957,6 @@ where
     C: PortalEnrollAccount + ?Sized,
     E: PortalEnrollEmail + ?Sized,
 {
-    portal_enroll_inner(
-        access,
-        attempt,
-        account,
-        email,
-        None::<&UnavailablePortalEnrollReceipt>,
-        None,
-        request,
-        now_ms,
-    )
-    .await
-}
-
-pub async fn portal_enroll_with_receipt<A, T, C, E, R>(
-    access: &A,
-    attempt: &T,
-    account: &C,
-    email: &E,
-    receipt: &R,
-    idempotency_key: Option<&str>,
-    request: PortalEnrollRequest<'_>,
-    now_ms: i64,
-) -> Result<PortalEnrollOutcome, BusinessError>
-where
-    A: PortalEnrollAccess + ?Sized,
-    T: PortalEnrollAttempt + ?Sized,
-    C: PortalEnrollAccount + ?Sized,
-    E: PortalEnrollEmail + ?Sized,
-    R: PortalEnrollReceipt + ?Sized,
-{
-    portal_enroll_inner(
-        access,
-        attempt,
-        account,
-        email,
-        Some(receipt),
-        idempotency_key,
-        request,
-        now_ms,
-    )
-    .await
-}
-
-async fn portal_enroll_inner<A, T, C, E, R>(
-    access: &A,
-    attempt: &T,
-    account: &C,
-    email: &E,
-    receipt: Option<&R>,
-    idempotency_key: Option<&str>,
-    request: PortalEnrollRequest<'_>,
-    now_ms: i64,
-) -> Result<PortalEnrollOutcome, BusinessError>
-where
-    A: PortalEnrollAccess + ?Sized,
-    T: PortalEnrollAttempt + ?Sized,
-    C: PortalEnrollAccount + ?Sized,
-    E: PortalEnrollEmail + ?Sized,
-    R: PortalEnrollReceipt + ?Sized,
-{
     if request.body.len() > ENROLL_BODY_LIMIT {
         return Err(invalid("BODY_TOO_LARGE", "Request exceeds 16 KB."));
     }
@@ -2065,11 +1965,6 @@ where
         return Err(invalid_enroll());
     }
     let name = body.name.trim().to_owned();
-    if idempotency_key.is_some() && receipt.is_none() {
-        return Err(unavailable());
-    }
-    let fingerprint =
-        idempotency_key.map(|_| enroll_fingerprint(&body.token, &name, &body.password));
     let invite = access.access(&body.token).await?;
     if !invite.email_configured {
         return Err(BusinessError::new(
@@ -2077,15 +1972,6 @@ where
             "EMAIL_NOT_CONFIGURED",
             "Invitation account verification is not configured.",
         ));
-    }
-    if let (Some(key), Some(store), Some(fingerprint)) =
-        (idempotency_key, receipt, fingerprint.as_deref())
-        && store
-            .lookup(key, fingerprint, &invite.share_id)
-            .await?
-            .is_some()
-    {
-        return Ok(PortalEnrollOutcome::Enrolled);
     }
     let window = now_ms - ENROLL_ATTEMPT_WINDOW_MS;
     let attempts = attempt
@@ -2147,13 +2033,6 @@ where
                     delivery_key: &delivery_key,
                 })
                 .await?;
-            if let (Some(key), Some(store), Some(fingerprint)) =
-                (idempotency_key, receipt, fingerprint.as_deref())
-            {
-                store
-                    .commit(key, fingerprint, &invite.share_id, now_ms)
-                    .await?;
-            }
             Ok(PortalEnrollOutcome::Enrolled)
         }
     }
@@ -4107,65 +3986,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct EnrollReceipt {
-        stored: Mutex<Option<(String, String, String)>>,
-        lookups: Mutex<Vec<(String, String, String)>>,
-        commits: Mutex<Vec<(String, String, String, i64)>>,
-    }
-
-    impl PortalEnrollReceipt for EnrollReceipt {
-        fn lookup<'a>(
-            &'a self,
-            key: &'a str,
-            fingerprint: &'a str,
-            share_id: &'a str,
-        ) -> PortalFuture<'a, Option<String>> {
-            self.lookups.lock().unwrap().push((
-                key.to_owned(),
-                fingerprint.to_owned(),
-                share_id.to_owned(),
-            ));
-            let stored = self.stored.lock().unwrap().clone();
-            Box::pin(async move {
-                match stored {
-                    Some((saved_key, saved_fingerprint, result)) if saved_key == key => {
-                        if saved_fingerprint != fingerprint {
-                            return Err(BusinessError::new(
-                                FailureKind::Conflict,
-                                "IDEMPOTENCY_CONFLICT",
-                                "This command key belongs to a different request.",
-                            ));
-                        }
-                        Ok(Some(result))
-                    }
-                    _ => Ok(None),
-                }
-            })
-        }
-
-        fn commit<'a>(
-            &'a self,
-            key: &'a str,
-            fingerprint: &'a str,
-            share_id: &'a str,
-            at_ms: i64,
-        ) -> PortalFuture<'a, ()> {
-            self.commits.lock().unwrap().push((
-                key.to_owned(),
-                fingerprint.to_owned(),
-                share_id.to_owned(),
-                at_ms,
-            ));
-            *self.stored.lock().unwrap() = Some((
-                key.to_owned(),
-                fingerprint.to_owned(),
-                "{\"enrolled\":true}".to_owned(),
-            ));
-            Box::pin(async move { Ok(()) })
-        }
-    }
-
     fn enroll_invite(email_configured: bool) -> PortalEnrollInvite {
         PortalEnrollInvite {
             slug: "acme".into(),
@@ -4448,232 +4268,6 @@ mod tests {
             .code,
             "LEGAL_PORTAL_UNAVAILABLE"
         );
-    }
-
-    fn enroll_request<'a>(body: &'a [u8]) -> PortalEnrollRequest<'a> {
-        PortalEnrollRequest {
-            body,
-            public_origin: "https://account.example.test",
-            account_origin: Some("https://account.example.test"),
-        }
-    }
-
-    fn enroll_created_account() -> EnrollAccount {
-        EnrollAccount {
-            outcome: PortalEnrollAccountOutcome::Created {
-                verification_token: "verify-token-0123456789abcdef".into(),
-                callback_url: "/legal-portal/continue?holding=acme&share=share-1".into(),
-            },
-            seen: Mutex::new(Vec::new()),
-        }
-    }
-
-    #[test]
-    fn enroll_fingerprint_is_stable_and_payload_sensitive() {
-        let digest = enroll_fingerprint("token-1", "Invited Reader", "correct-password-1");
-        assert_eq!(digest.len(), 64);
-        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(
-            digest,
-            enroll_fingerprint("token-1", "Invited Reader", "correct-password-1")
-        );
-        assert_ne!(
-            digest,
-            enroll_fingerprint("token-2", "Invited Reader", "correct-password-1")
-        );
-        assert_ne!(
-            digest,
-            enroll_fingerprint("token-1", "Other Reader", "correct-password-1")
-        );
-        assert_ne!(
-            digest,
-            enroll_fingerprint("token-1", "Invited Reader", "correct-password-2")
-        );
-    }
-
-    #[tokio::test]
-    async fn enroll_exact_retry_replays_without_repeating_effects() {
-        let attempt = EnrollAttempt {
-            result: Some(1),
-            seen: Mutex::new(Vec::new()),
-        };
-        let account = enroll_created_account();
-        let email = EnrollEmail::default();
-        let receipt = EnrollReceipt::default();
-        let body = enroll_body();
-        for _ in 0..2 {
-            assert_eq!(
-                portal_enroll_with_receipt(
-                    &EnrollAccess(enroll_invite(true)),
-                    &attempt,
-                    &account,
-                    &email,
-                    &receipt,
-                    Some("enroll-key-0001"),
-                    enroll_request(&body),
-                    10_000_000,
-                )
-                .await
-                .unwrap(),
-                PortalEnrollOutcome::Enrolled
-            );
-        }
-        assert_eq!(attempt.seen.lock().unwrap().len(), 1);
-        assert_eq!(account.seen.lock().unwrap().len(), 1);
-        assert_eq!(email.sent.lock().unwrap().len(), 1);
-        assert_eq!(receipt.lookups.lock().unwrap().len(), 2);
-        let commits = receipt.commits.lock().unwrap();
-        assert_eq!(commits.len(), 1);
-        assert_eq!(commits[0].0, "enroll-key-0001");
-        assert_eq!(
-            commits[0].1,
-            enroll_fingerprint("signed.token.value", "Invited Reader", "correct-password-1")
-        );
-        assert_eq!(commits[0].2, "share-1");
-        assert_eq!(commits[0].3, 10_000_000);
-    }
-
-    #[tokio::test]
-    async fn enroll_key_reuse_with_a_different_password_conflicts() {
-        let attempt = EnrollAttempt {
-            result: Some(1),
-            seen: Mutex::new(Vec::new()),
-        };
-        let account = enroll_created_account();
-        let email = EnrollEmail::default();
-        let receipt = EnrollReceipt::default();
-        assert_eq!(
-            portal_enroll_with_receipt(
-                &EnrollAccess(enroll_invite(true)),
-                &attempt,
-                &account,
-                &email,
-                &receipt,
-                Some("enroll-key-0001"),
-                enroll_request(&enroll_body()),
-                10_000_000,
-            )
-            .await
-            .unwrap(),
-            PortalEnrollOutcome::Enrolled
-        );
-        let error = portal_enroll_with_receipt(
-            &EnrollAccess(enroll_invite(true)),
-            &attempt,
-            &account,
-            &email,
-            &receipt,
-            Some("enroll-key-0001"),
-            enroll_request(
-                br#"{"token":"signed.token.value","name":"Invited Reader","password":"correct-password-2"}"#,
-            ),
-            10_000_001,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
-        assert_eq!(error.kind, FailureKind::Conflict);
-        assert_eq!(attempt.seen.lock().unwrap().len(), 1);
-        assert_eq!(account.seen.lock().unwrap().len(), 1);
-        assert_eq!(email.sent.lock().unwrap().len(), 1);
-        assert_eq!(receipt.commits.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn enroll_without_a_key_skips_the_receipt_and_a_key_fails_closed_without_one() {
-        let attempt = EnrollAttempt {
-            result: Some(1),
-            seen: Mutex::new(Vec::new()),
-        };
-        let account = enroll_created_account();
-        let email = EnrollEmail::default();
-        let body = enroll_body();
-        let make_request = || PortalEnrollRequest {
-            body: &body,
-            public_origin: "https://account.example.test",
-            account_origin: Some("https://account.example.test"),
-        };
-        assert_eq!(
-            portal_enroll_with_receipt(
-                &EnrollAccess(enroll_invite(true)),
-                &attempt,
-                &account,
-                &email,
-                &UnavailablePortalEnrollReceipt,
-                None,
-                make_request(),
-                10_000_000,
-            )
-            .await
-            .unwrap(),
-            PortalEnrollOutcome::Enrolled
-        );
-        let refused = EnrollAttempt {
-            result: Some(1),
-            seen: Mutex::new(Vec::new()),
-        };
-        let refused_account = enroll_created_account();
-        let error = portal_enroll_with_receipt(
-            &EnrollAccess(enroll_invite(true)),
-            &refused,
-            &refused_account,
-            &email,
-            &UnavailablePortalEnrollReceipt,
-            Some("enroll-key-0001"),
-            make_request(),
-            10_000_000,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, "LEGAL_PORTAL_UNAVAILABLE");
-        assert!(refused.seen.lock().unwrap().is_empty());
-        assert!(refused_account.seen.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn enroll_account_rejection_is_not_stored_as_a_receipt() {
-        let attempt = EnrollAttempt {
-            result: Some(1),
-            seen: Mutex::new(Vec::new()),
-        };
-        let account = EnrollAccount {
-            outcome: PortalEnrollAccountOutcome::Rejected {
-                status: 409,
-                body: "{\"error\":{}}".into(),
-            },
-            seen: Mutex::new(Vec::new()),
-        };
-        let email = EnrollEmail::default();
-        let receipt = EnrollReceipt::default();
-        let body = enroll_body();
-        for _ in 0..2 {
-            assert_eq!(
-                portal_enroll_with_receipt(
-                    &EnrollAccess(enroll_invite(true)),
-                    &attempt,
-                    &account,
-                    &email,
-                    &receipt,
-                    Some("enroll-key-0001"),
-                    PortalEnrollRequest {
-                        body: &body,
-                        public_origin: "https://account.example.test",
-                        account_origin: Some("https://account.example.test"),
-                    },
-                    10_000_000,
-                )
-                .await
-                .unwrap(),
-                PortalEnrollOutcome::AccountRejected {
-                    status: 409,
-                    body: "{\"error\":{}}".into()
-                }
-            );
-        }
-        assert!(receipt.commits.lock().unwrap().is_empty());
-        assert_eq!(receipt.lookups.lock().unwrap().len(), 2);
-        assert_eq!(account.seen.lock().unwrap().len(), 2);
-        assert!(email.sent.lock().unwrap().is_empty());
     }
 
     #[derive(Default)]

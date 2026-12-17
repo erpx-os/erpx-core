@@ -5,9 +5,11 @@ use dioxus::prelude::*;
 use crate::port::{
     Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountStockOption,
     Movement, PromiseDetail, PromiseLine, PromiseReceipt, PromiseRecordInput, PromiseRecordLine,
-    Rfq, RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail, StockCountLine,
-    StockCountOptions, StockCountPage, StockCountSaveAllocation, StockCountSaveInput,
-    StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput, SupplyError, SupplyPort,
+    Rfq, RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
+    RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
+    StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
+    StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
+    SupplyError, SupplyPort,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -1162,6 +1164,207 @@ fn movement_rows_view(items: Vec<Movement>) -> Element {
     }
 }
 
+pub fn rfq_actions(detail: &RfqDetail) -> Vec<(String, String)> {
+    let mut actions: Vec<(String, String)> = Vec::new();
+    let status = detail.rfq.status.as_str();
+    if status == "collecting" && detail.can_prepare && !detail.current.is_empty() {
+        actions.push(("submit".to_owned(), "Submit award for independent review".to_owned()));
+    }
+    if status == "review" && detail.can_approve {
+        actions.push(("approve".to_owned(), "Approve supplier award".to_owned()));
+    }
+    if matches!(status, "review" | "approved") && detail.can_approve {
+        actions.push(("return".to_owned(), "Return to collect revised offers".to_owned()));
+    }
+    if matches!(status, "collecting" | "review" | "approved") && detail.can_cancel != Some(false) {
+        actions.push(("cancel".to_owned(), "Cancel quotation request".to_owned()));
+    }
+    actions
+}
+
+pub fn rfq_offer_ready(detail: &RfqDetail) -> bool {
+    detail.can_prepare
+        && detail.rfq.status == "collecting"
+        && detail.version >= 1
+        && !detail.source_blocked
+        && !detail.lines.is_empty()
+}
+
+pub fn rfq_act_replay_held(
+    held_id: Option<&str>,
+    rfq_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(rfq_id) && error.is_some_and(retryable)
+}
+
+pub fn tax_bps_of(percent: &str) -> Option<i64> {
+    let trimmed = percent.trim();
+    if !money_ok(trimmed) {
+        return None;
+    }
+    parse_minor(trimmed).filter(|bps| (0..=10_000).contains(bps))
+}
+
+pub fn supplier_options(items: &[RfqSupplierOption]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|item| {
+            let label = if item.name.trim().is_empty() {
+                item.id.clone()
+            } else {
+                item.name.clone()
+            };
+            (item.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn current_offer_options(detail: &RfqDetail) -> Vec<(String, String)> {
+    detail
+        .current
+        .iter()
+        .map(|offer| {
+            let label = join_bits(&[&offer.supplier_name, &offer.reference]);
+            let label = if label.is_empty() {
+                offer.id.clone()
+            } else {
+                label
+            };
+            (offer.id.clone(), label)
+        })
+        .collect()
+}
+
+pub fn rfq_offer_line_label(line: &RfqDetailLine) -> String {
+    let title = if !line.description.trim().is_empty() {
+        line.description.clone()
+    } else if !line.product_id.trim().is_empty() {
+        line.product_id.clone()
+    } else {
+        line.id.clone()
+    };
+    format!("{title} · {}", qty_text(line.quantity_milli, &line.unit))
+}
+
+pub fn rfq_transition_problems(
+    detail: &RfqDetail,
+    action: &str,
+    offer_id: &str,
+    reason: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let allowed = rfq_actions(detail)
+        .iter()
+        .any(|(value, _)| value == action.trim());
+    if !allowed {
+        problems.push("Choose an available action.".to_owned());
+    }
+    if detail.version < 1 {
+        problems.push("Refresh the request before deciding.".to_owned());
+    }
+    if action.trim() == "submit"
+        && !detail
+            .current
+            .iter()
+            .any(|offer| offer.id == offer_id.trim())
+    {
+        problems.push("Select a current supplier offer.".to_owned());
+    }
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
+        problems.push("Reason needs at least 3 characters.".to_owned());
+    }
+    problems
+}
+
+pub fn rfq_transition_input(
+    action: &str,
+    version: i64,
+    offer_id: &str,
+    reason: &str,
+) -> RfqTransitionInput {
+    let offer = offer_id.trim();
+    RfqTransitionInput {
+        action: action.trim().to_owned(),
+        expected_version: version,
+        offer_id: if offer.is_empty() { None } else { Some(offer.to_owned()) },
+        reason: reason.trim().to_owned(),
+    }
+}
+
+pub fn rfq_offer_problems(
+    detail: &RfqDetail,
+    supplier_id: &str,
+    reference: &str,
+    evidence: &str,
+    arrival_date: &str,
+    valid_until: &str,
+    lines: &[(String, String, i64)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if detail.version < 1 {
+        problems.push("Refresh the request before recording an offer.".to_owned());
+    }
+    if supplier_id.trim().is_empty() {
+        problems.push("Choose a supplier.".to_owned());
+    }
+    if !(3..=2000).contains(&reference.trim().chars().count()) {
+        problems.push("Reference needs at least 3 characters.".to_owned());
+    }
+    if !(3..=2000).contains(&evidence.trim().chars().count()) {
+        problems.push("Evidence needs at least 3 characters.".to_owned());
+    }
+    if !date_ok(arrival_date.trim()) {
+        problems.push("Choose a valid arrival date.".to_owned());
+    }
+    if !date_ok(valid_until.trim()) {
+        problems.push("Choose a valid quote expiry date.".to_owned());
+    }
+    let mut wanted: Vec<&str> = detail.lines.iter().map(|line| line.id.as_str()).collect();
+    let mut quoted: Vec<&str> = lines.iter().map(|(line_id, _, _)| line_id.trim()).collect();
+    wanted.sort_unstable();
+    quoted.sort_unstable();
+    if quoted != wanted {
+        problems.push("Quote every demand line exactly once.".to_owned());
+    }
+    for (_, price, tax_bps) in lines {
+        if !money_ok(price.trim()) {
+            problems.push("Offer price must be an amount with up to 2 decimal places.".to_owned());
+        }
+        if !(0..=10_000).contains(tax_bps) {
+            problems.push("Offer tax must be between 0 and 100 percent.".to_owned());
+        }
+    }
+    problems
+}
+
+pub fn rfq_offer_input(
+    version: i64,
+    supplier_id: &str,
+    reference: &str,
+    evidence: &str,
+    arrival_date: &str,
+    valid_until: &str,
+    lines: &[(String, String, i64)],
+) -> RfqOfferInput {
+    RfqOfferInput {
+        expected_version: version,
+        supplier_id: supplier_id.trim().to_owned(),
+        reference: reference.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+        arrival_date: arrival_date.trim().to_owned(),
+        valid_until: valid_until.trim().to_owned(),
+        lines: lines
+            .iter()
+            .map(|(line_id, price, tax_bps)| RfqOfferLineInput {
+                line_id: line_id.trim().to_owned(),
+                price: price.trim().to_owned(),
+                tax_bps: *tax_bps,
+            })
+            .collect(),
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
@@ -1664,7 +1867,7 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_rfq(&id).await,
+                Some(id) => p.get_rfq_detail(&id).await,
                 None => Ok(None),
             }
         }
@@ -1690,6 +1893,12 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         picked.set(Some(id));
         let mut l = list;
         l.restart();
+    });
+    let on_acted = Callback::new(move |_: String| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
     });
     rsx! {
         div { class: "sup-root",
@@ -1765,6 +1974,461 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(rfq)) => rfq_detail(rfq),
                     View::Ready(None) => not_found("Request not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RfqActJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: RfqDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let first = port.clone();
+    let suppliers_src = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_rfq_suppliers().await }
+    });
+    let mut draft = use_signal(|| None::<(String, RfqActInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((rfq_id, input, key)) => p.act_rfq(&rfq_id, &input, &key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut announced = use_signal(|| None::<String>);
+    let mut offer_problems = use_signal(Vec::<String>::new);
+    let mut transition_problems = use_signal(Vec::<String>::new);
+    let mut supplier = use_signal(String::new);
+    let mut reference = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut arrival = use_signal(String::new);
+    let mut valid_until = use_signal(String::new);
+    let line_count = detail.lines.len();
+    let mut offer_lines =
+        use_signal(move || vec![(String::new(), "0".to_owned()); line_count]);
+    let first_action = rfq_actions(&detail)
+        .first()
+        .map(|(value, _)| value.clone())
+        .unwrap_or_else(|| "cancel".to_owned());
+    let mut t_action = use_signal(move || first_action.clone());
+    let first_offer = detail
+        .current
+        .first()
+        .map(|offer| offer.id.clone())
+        .unwrap_or_default();
+    let mut t_offer = use_signal(move || first_offer.clone());
+    let mut t_reason = use_signal(String::new);
+    let rfq_id_now = detail.rfq.id.clone();
+    let got_suppliers = suppliers_src.read();
+    let got_made = made.read();
+    let acted = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if receipt.id == rfq_id_now => Some(receipt.clone()),
+        _ => None,
+    };
+    let held_id = draft.read().as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_rfq = held_id.as_deref() == Some(rfq_id_now.as_str());
+    let act_error = if held_for_rfq {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_rfq && (*got_made).is_none() && acted.is_none();
+    let replay_held = rfq_act_replay_held(
+        held_id.as_deref(),
+        &rfq_id_now,
+        act_error.as_ref(),
+    );
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            if announced.read().as_deref() != Some(tag.as_str()) {
+                announced.set(Some(tag));
+                on_acted.call(receipt.id.clone());
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let retry_suppliers = Callback::new(move |_: ()| {
+        let mut r = suppliers_src;
+        r.restart();
+    });
+    let detail_now = detail.clone();
+    let submit_offer = Callback::new(move |_: ()| {
+        if replay_held {
+            offer_problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !rfq_offer_ready(&detail_now) {
+            offer_problems.set(vec![
+                "This request is not collecting supplier offers from your current access."
+                    .to_owned(),
+            ]);
+            return;
+        }
+        let raw_lines = offer_lines.read().clone();
+        let mut tuples: Vec<(String, String, i64)> = Vec::with_capacity(detail_now.lines.len());
+        for (index, line) in detail_now.lines.iter().enumerate() {
+            let (price, tax) = raw_lines
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), String::new()));
+            match tax_bps_of(&tax) {
+                Some(bps) => tuples.push((line.id.clone(), price, bps)),
+                None => {
+                    offer_problems.set(vec![
+                        "Offer tax must be between 0 and 100 percent.".to_owned(),
+                    ]);
+                    return;
+                }
+            }
+        }
+        let found = rfq_offer_problems(
+            &detail_now,
+            &supplier.read().clone(),
+            &reference.read().clone(),
+            &evidence.read().clone(),
+            &arrival.read().clone(),
+            &valid_until.read().clone(),
+            &tuples,
+        );
+        if !found.is_empty() {
+            offer_problems.set(found);
+            return;
+        }
+        offer_problems.set(Vec::new());
+        let input = RfqActInput::Offer(rfq_offer_input(
+            detail_now.version,
+            &supplier.read().clone(),
+            &reference.read().clone(),
+            &evidence.read().clone(),
+            &arrival.read().clone(),
+            &valid_until.read().clone(),
+            &tuples,
+        ));
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail_now.rfq.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_key(next) else {
+            offer_problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.rfq.id.clone(), input, key)));
+    });
+    let detail_then = detail.clone();
+    let submit_transition = Callback::new(move |_: ()| {
+        if replay_held {
+            transition_problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let action_now = t_action.read().clone();
+        let offer_now = if action_now.trim() == "submit" {
+            t_offer.read().clone()
+        } else {
+            String::new()
+        };
+        let found = rfq_transition_problems(
+            &detail_then,
+            &action_now,
+            &offer_now,
+            &t_reason.read().clone(),
+        );
+        if !found.is_empty() {
+            transition_problems.set(found);
+            return;
+        }
+        transition_problems.set(Vec::new());
+        let input = RfqActInput::Transition(rfq_transition_input(
+            &action_now,
+            detail_then.version,
+            &offer_now,
+            &t_reason.read().clone(),
+        ));
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail_then.rfq.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_key(next) else {
+            transition_problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_then.rfq.id.clone(), input, key)));
+    });
+    let (suppliers_list, suppliers_error, suppliers_waiting) = match view((*got_suppliers).as_ref()) {
+        View::Ready(options) => (supplier_options(&options.items), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let actions_now = rfq_actions(&detail);
+    let offer_ready_now = rfq_offer_ready(&detail);
+    let current_options = current_offer_options(&detail);
+    let supplier_now = supplier.read().clone();
+    let reference_now = reference.read().clone();
+    let evidence_now = evidence.read().clone();
+    let arrival_now = arrival.read().clone();
+    let valid_now = valid_until.read().clone();
+    let offer_lines_now = offer_lines.read().clone();
+    let t_action_now = t_action.read().clone();
+    let t_offer_now = t_offer.read().clone();
+    let t_reason_now = t_reason.read().clone();
+    let offer_problems_now = offer_problems.read().clone();
+    let transition_problems_now = transition_problems.read().clone();
+    let status_now = detail.rfq.status.clone();
+    rsx! {
+        div {
+            if let Some(receipt) = &acted {
+                div { class: "sup-created", role: "status",
+                    p { "Request updated — {receipt.status} (version {receipt.version})." }
+                }
+            } else {
+                if offer_ready_now {
+                    div {
+                        h3 { class: "sup-h3", "Record supplier offer" }
+                        if suppliers_waiting {
+                            p { class: "sup-muted", "Loading suppliers…" }
+                        }
+                        if let Some(error) = &suppliers_error {
+                            {fail_block(error, retry_suppliers)}
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-offer-supplier", "Supplier" }
+                            select {
+                                id: "sup-rfq-offer-supplier",
+                                class: "sup-search-input",
+                                value: "{supplier_now}",
+                                disabled: saving || suppliers_waiting || suppliers_error.is_some(),
+                                onchange: move |evt| supplier.set(evt.value()),
+                                option { value: "", "Select supplier" }
+                                for (id, label) in suppliers_list.clone() {
+                                    option { key: "{id}", value: "{id}", "{label}" }
+                                }
+                            }
+                        }
+                        if !suppliers_waiting && suppliers_error.is_none() && suppliers_list.is_empty() {
+                            p { class: "sup-muted", "No active suppliers are available for offers." }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-offer-reference", "Quotation reference" }
+                            input {
+                                id: "sup-rfq-offer-reference",
+                                class: "sup-search-input",
+                                r#type: "text",
+                                value: "{reference_now}",
+                                disabled: saving,
+                                placeholder: "Supplier quote number or reference",
+                                oninput: move |evt| reference.set(evt.value()),
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-offer-evidence", "Quotation evidence and terms" }
+                            textarea {
+                                id: "sup-rfq-offer-evidence",
+                                class: "sup-search-input",
+                                rows: "3",
+                                value: "{evidence_now}",
+                                disabled: saving,
+                                placeholder: "Terms, delivery conditions and evidence notes",
+                                oninput: move |evt| evidence.set(evt.value()),
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-offer-arrival", "Quoted arrival" }
+                            input {
+                                id: "sup-rfq-offer-arrival",
+                                class: "sup-search-input",
+                                r#type: "date",
+                                value: "{arrival_now}",
+                                disabled: saving,
+                                onchange: move |evt| arrival.set(evt.value()),
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-offer-valid", "Quote valid through" }
+                            input {
+                                id: "sup-rfq-offer-valid",
+                                class: "sup-search-input",
+                                r#type: "date",
+                                value: "{valid_now}",
+                                disabled: saving,
+                                onchange: move |evt| valid_until.set(evt.value()),
+                            }
+                        }
+                        for (index, line) in detail.lines.iter().enumerate() {
+                            {
+                                let label = rfq_offer_line_label(line);
+                                let price_now = offer_lines_now.get(index).map(|(price, _)| price.clone()).unwrap_or_default();
+                                let tax_now = offer_lines_now.get(index).map(|(_, tax)| tax.clone()).unwrap_or_default();
+                                rsx! {
+                                    div { class: "sup-form-field", key: "{line.id}",
+                                        p { class: "sup-muted", "{label}" }
+                                        label { class: "sup-search-label", r#for: "sup-rfq-offer-price-{index}", "Offer unit price" }
+                                        input {
+                                            id: "sup-rfq-offer-price-{index}",
+                                            class: "sup-search-input",
+                                            r#type: "text",
+                                            value: "{price_now}",
+                                            disabled: saving,
+                                            placeholder: "0.00",
+                                            oninput: move |evt| {
+                                                let mut lines = offer_lines.read().clone();
+                                                if let Some(slot) = lines.get_mut(index) {
+                                                    slot.0 = evt.value();
+                                                }
+                                                offer_lines.set(lines);
+                                            },
+                                        }
+                                        label { class: "sup-search-label", r#for: "sup-rfq-offer-tax-{index}", "Offer tax (%)" }
+                                        input {
+                                            id: "sup-rfq-offer-tax-{index}",
+                                            class: "sup-search-input",
+                                            r#type: "text",
+                                            value: "{tax_now}",
+                                            disabled: saving,
+                                            placeholder: "0",
+                                            oninput: move |evt| {
+                                                let mut lines = offer_lines.read().clone();
+                                                if let Some(slot) = lines.get_mut(index) {
+                                                    slot.1 = evt.value();
+                                                }
+                                                offer_lines.set(lines);
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "sup-actions",
+                            button {
+                                class: "sup-btn",
+                                disabled: saving,
+                                onclick: move |_| submit_offer.call(()),
+                                if saving { "Recording…" } else { "Record quotation" }
+                            }
+                        }
+                        if !offer_problems_now.is_empty() {
+                            div { class: "sup-problems", role: "alert",
+                                for problem in offer_problems_now.clone() {
+                                    p { class: "sup-error", "{problem}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !actions_now.is_empty() {
+                    div {
+                        h3 { class: "sup-h3", "Award review" }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-act-action", "Action" }
+                            select {
+                                id: "sup-rfq-act-action",
+                                class: "sup-search-input",
+                                value: "{t_action_now}",
+                                disabled: saving,
+                                onchange: move |evt| t_action.set(evt.value()),
+                                for (value, label) in actions_now.clone() {
+                                    option { key: "{value}", value: "{value}", "{label}" }
+                                }
+                            }
+                        }
+                        if status_now == "collecting" && !current_options.is_empty() {
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-rfq-act-offer", "Proposed offer" }
+                                select {
+                                    id: "sup-rfq-act-offer",
+                                    class: "sup-search-input",
+                                    value: "{t_offer_now}",
+                                    disabled: saving,
+                                    onchange: move |evt| t_offer.set(evt.value()),
+                                    for (id, label) in current_options.clone() {
+                                        option { key: "{id}", value: "{id}", "{label}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "sup-form-field",
+                            label { class: "sup-search-label", r#for: "sup-rfq-act-reason", "Decision and delivery exception reason" }
+                            textarea {
+                                id: "sup-rfq-act-reason",
+                                class: "sup-search-input",
+                                rows: "3",
+                                value: "{t_reason_now}",
+                                disabled: saving,
+                                placeholder: "Why is this decision being recorded?",
+                                oninput: move |evt| t_reason.set(evt.value()),
+                            }
+                        }
+                        if status_now == "review" && !detail.can_approve {
+                            p { class: "sup-muted", "A different purchasing manager must approve the creator, proposer and selected offer recorder." }
+                        }
+                        div { class: "sup-actions",
+                            button {
+                                class: "sup-btn",
+                                disabled: saving,
+                                onclick: move |_| submit_transition.call(()),
+                                if saving { "Recording…" } else { "Record decision" }
+                            }
+                        }
+                        if !transition_problems_now.is_empty() {
+                            div { class: "sup-problems", role: "alert",
+                                for problem in transition_problems_now.clone() {
+                                    p { class: "sup-error", "{problem}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !offer_ready_now && actions_now.is_empty() {
+                    if detail.source_blocked {
+                        p { class: "sup-muted", "The assigned requisition changed. Resolve the source or cancel this request." }
+                    } else if matches!(status_now.as_str(), "ordered" | "cancelled") {
+                        p { class: "sup-muted", "This request is {status_now} and cannot change." }
+                    } else {
+                        p { class: "sup-muted", "No actions are available for this request from your current access." }
+                    }
+                }
+                if saving {
+                    p { class: "sup-muted", "Recording your change…" }
+                }
+                if let Some(error) = &act_error {
+                    {fail_block(error, retry_made)}
                 }
             }
         }

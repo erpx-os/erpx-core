@@ -886,6 +886,6 @@ fn css_fallbacks_are_canonical_horizon_pulse_values() {
     ] {
         assert!(!css.contains(legacy), "{legacy}");
     }
-    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
     assert!(css.contains(":focus-visible"));
 }

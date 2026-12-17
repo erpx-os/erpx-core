@@ -4,17 +4,22 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_assets_product_ui::port::{
     Asset, AssetDetailView, AssetPage, AssetWorkspaceView, AssetsError, AssetsPort,
-    ConditionRequest, CreateRequest, FinanceOption, Fut, HttpAssetsPort, LinkFinanceRequest,
-    NodeOption, PersonOption, PlaceRequest, RetireRequest, Work, WorkPage,
+    CompleteRequest, ConditionRequest, CreateRequest, CreateWorkRequest, FinanceOption, Fut,
+    HttpAssetsPort, LinkFinanceRequest, NodeOption, PersonOption, PlaceRequest, RetireRequest,
+    ScheduleRequest, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
+    WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
-    approve_blocker, asset_rows, condition_blocker, condition_input_error, condition_key,
-    create_blocker, create_branches, create_departments, create_finance_options,
-    create_input_error, create_key, custody_assets, custody_counts, custody_label, error_line,
+    WorkIntent, approve_blocker, asset_rows, complete_input_error, condition_blocker,
+    condition_input_error, condition_key, create_blocker, create_branches, create_departments,
+    create_finance_options, create_input_error, create_key, create_work_blocker,
+    create_work_input_error, custody_assets, custody_counts, custody_label, error_line,
     finance_candidate, link_blocker, link_candidates, link_input_error, link_key, money,
     named_detail, place_blocker, place_input_error, place_intent_error, place_key, retire_blocker,
-    retire_input_error, retire_key, retire_renewable,
-    retryable, scheduled_label, work_rows, Custody,
+    retire_input_error, retire_key, retire_renewable, retryable, same_create_work,
+    same_work_intent, schedule_input_error, scheduled_label, scheduled_text, work_action_blocker,
+    work_after_status, work_allowed_actions, work_blocker, work_can_act, work_datetime_ms,
+    work_key, work_reason_error, work_rows, Custody,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -1718,4 +1723,749 @@ fn scheduled_label_formats_epoch_ms_and_unscheduled() {
     assert_eq!(scheduled_label(&work), "2025-01-01 13:05 UTC");
     work.scheduled_at = None;
     assert_eq!(scheduled_label(&work), "Not scheduled");
+}
+
+fn work_detail_body(owner_eligible: i64) -> String {
+    format!(
+        r#"{{"data":{{"items":[],"assets":[{{"id":"ast1","code":"AST-1","name":"Pump","version":4,"condition":"good","lifecycle_status":"in_service"}}],"people":[{{"id":"u1","name":"Nok"}}],"nodes":[],"canCreate":true,"work":{{"id":"w1","company_id":"co1","branch_id":"br1","department_id":null,"asset_id":"ast1","title":"Fix pump","priority":"high","status":"in_progress","owner_id":"u1","scheduled_at":1735689600000,"downtime_started_at":1735689600000,"downtime_ended_at":null,"blocked_reason":null,"completion_evidence":null,"resulting_condition":null,"version":3,"created_by":"u1","created_at":1735680000000,"updated_at":1735689600000,"asset_code":"AST-1","asset_name":"Pump","owner_name":"Nok","owner_eligible":{owner_eligible},"can_review":0}},"history":[{{"id":"e1","work_order_id":"w1","version":1,"action":"create","actor_id":"u1","reason":"Pump failed","status":"open","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680000000}}],"consumptions":[],"spares":{{"stock":[],"lots":[]}}}},"context":{{"userId":"u1"}}}}"#
+    )
+}
+
+#[test]
+fn http_get_work_detail_parses_server_view() {
+    let rec = Rec::new(200, &work_detail_body(1));
+    let port = http(rec.clone());
+    let got = run(port.get_work_detail("w1")).expect("work detail");
+    let detail = got.expect("some work detail");
+    assert_eq!(detail.actor_id, "u1");
+    assert!(detail.can_create);
+    assert_eq!(detail.work.id, "w1");
+    assert_eq!(detail.work.title, "Fix pump");
+    assert_eq!(detail.work.asset_id, "ast1");
+    assert_eq!(detail.work.asset_code, "AST-1");
+    assert_eq!(detail.work.asset_name, "Pump");
+    assert_eq!(detail.work.priority, "high");
+    assert_eq!(detail.work.state, "in_progress");
+    assert_eq!(detail.work.owner, "Nok");
+    assert_eq!(detail.work.owner_id, "u1");
+    assert_eq!(detail.work.scheduled_at, Some(1_735_689_600_000));
+    assert_eq!(detail.work.version, 3);
+    assert!(detail.work.owner_eligible);
+    assert!(!detail.work.can_review);
+    assert_eq!(detail.people.len(), 1);
+    assert_eq!(detail.people[0].name, "Nok");
+    assert_eq!(detail.assets.len(), 1);
+    assert_eq!(detail.assets[0].id, "ast1");
+    assert_eq!(detail.assets[0].version, 4);
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].action, "create");
+    assert_eq!(detail.history[0].status, "open");
+    assert_eq!(detail.history[0].actor_id, "u1");
+    assert_eq!(detail.history[0].reason, "Pump failed");
+    assert_eq!(detail.history[0].version, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?id=w1"
+    );
+}
+
+#[test]
+fn http_get_work_detail_not_found_is_none_and_bad_flag_fails() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Maintenance work order not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_work_detail("w9")).expect("read"), None);
+    let port = http(Rec::new(200, &work_detail_body(2)));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("flag 2 must fail"),
+        AssetsError::Unavailable("malformed work row".to_owned())
+    );
+    let port = http(Rec::new(200, "{}"));
+    assert_eq!(
+        run(port.get_work_detail("w1")).expect_err("empty envelope must fail"),
+        AssetsError::Unavailable("missing data envelope".to_owned())
+    );
+}
+
+#[test]
+fn http_get_work_workspace_parses_options() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"assets":[{"id":"ast1","code":"AST-1","name":"Pump","version":4,"condition":"good","lifecycle_status":"registered"}],"people":[{"id":"u1","name":"Nok"},{"id":"u2","name":"Sam"}],"nodes":[],"canCreate":true},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let view = run(port.get_work_workspace()).expect("workspace");
+    assert!(view.can_create);
+    assert_eq!(view.assets.len(), 1);
+    assert_eq!(view.assets[0].code, "AST-1");
+    assert_eq!(view.assets[0].version, 4);
+    assert_eq!(view.people.len(), 2);
+    assert_eq!(view.people[1].name, "Sam");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance"
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[],"assets":[],"people":[],"nodes":[]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_work_workspace()).expect_err("missing canCreate must fail"),
+        AssetsError::Unavailable("malformed work row".to_owned())
+    );
+}
+
+fn change_request() -> WorkChangeRequest {
+    WorkChangeRequest {
+        expected_version: 3,
+        reason: "Starting the pump repair".to_owned(),
+        idempotency_key: ok_key(),
+    }
+}
+
+#[test]
+fn http_work_lifecycle_posts_real_commands() {
+    let cases: [(&str, &str); 4] = [
+        ("start", "in_progress"),
+        ("block", "blocked"),
+        ("resume", "in_progress"),
+        ("cancel", "cancelled"),
+    ];
+    for (action, status) in cases {
+        let rec = CmdRec::new(
+            200,
+            &format!(
+                r#"{{"data":{{"id":"w1","version":4,"status":"{status}"}},"context":{{}}}}"#
+            ),
+        );
+        let port = cmd_http(rec.clone());
+        let request = change_request();
+        let outcome = match action {
+            "start" => run(port.start_work("w1", &request)),
+            "block" => run(port.block_work("w1", &request)),
+            "resume" => run(port.resume_work("w1", &request)),
+            _ => run(port.cancel_work("w1", &request)),
+        }
+        .expect("work outcome");
+        assert_eq!(outcome.id, "w1");
+        assert_eq!(outcome.version, 4);
+        assert_eq!(outcome.status, status);
+        assert_eq!(work_after_status(action), status);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("assets-test-key-0001")
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(&calls[0].3).expect("command body must be json");
+        assert_eq!(body["id"], "w1");
+        assert_eq!(body["action"], action);
+        assert_eq!(body["expectedVersion"], 3);
+        assert_eq!(body["reason"], "Starting the pump repair");
+    }
+}
+
+#[test]
+fn http_schedule_and_complete_post_their_fields() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"scheduled"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = ScheduleRequest {
+        expected_version: 3,
+        owner_id: "u2".to_owned(),
+        scheduled_at: 1_735_689_600_000,
+        reason: "Reassign to Sam for Tuesday".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.schedule_work("w1", &request)).expect("schedule outcome");
+    assert_eq!(outcome.status, "scheduled");
+    let calls = rec.calls();
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["action"], "schedule");
+    assert_eq!(body["ownerId"], "u2");
+    assert_eq!(body["scheduledAt"], 1_735_689_600_000_i64);
+    assert_eq!(body["reason"], "Reassign to Sam for Tuesday");
+
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"completed"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = CompleteRequest {
+        expected_version: 3,
+        resulting_condition: "good".to_owned(),
+        evidence: "Pump runs quiet after seal swap".to_owned(),
+        reason: "Repair verified on site".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.complete_work("w1", &request)).expect("complete outcome");
+    assert_eq!(outcome.status, "completed");
+    let calls = rec.calls();
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["action"], "complete");
+    assert_eq!(body["resultingCondition"], "good");
+    assert_eq!(body["evidence"], "Pump runs quiet after seal swap");
+    assert_eq!(body["reason"], "Repair verified on site");
+}
+
+#[test]
+fn http_create_work_posts_open_and_scheduled() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"maintenance-assets-test-key-0001","version":1,"status":"open"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = CreateWorkRequest {
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Fix pump seal".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "u1".to_owned(),
+        scheduled_at: None,
+        reason: "Seal is leaking oil".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let outcome = run(port.create_work(&request)).expect("create outcome");
+    assert_eq!(outcome.id, "maintenance-assets-test-key-0001");
+    assert_eq!(outcome.version, 1);
+    assert_eq!(outcome.status, "open");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["assetId"], "ast1");
+    assert_eq!(body["assetVersion"], 4);
+    assert_eq!(body["title"], "Fix pump seal");
+    assert_eq!(body["priority"], "high");
+    assert_eq!(body["ownerId"], "u1");
+    assert_eq!(body["reason"], "Seal is leaking oil");
+    assert!(body.get("scheduledAt").is_none());
+
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"maintenance-assets-test-key-0001","version":1,"status":"scheduled"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let request = CreateWorkRequest {
+        scheduled_at: Some(1_735_689_600_000),
+        ..CreateWorkRequest {
+            asset_id: "ast1".to_owned(),
+            asset_version: 4,
+            title: "Fix pump seal".to_owned(),
+            priority: "high".to_owned(),
+            owner_id: "u1".to_owned(),
+            scheduled_at: None,
+            reason: "Seal is leaking oil".to_owned(),
+            idempotency_key: ok_key(),
+        }
+    };
+    let outcome = run(port.create_work(&request)).expect("scheduled create outcome");
+    assert_eq!(outcome.status, "scheduled");
+    let calls = rec.calls();
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["scheduledAt"], 1_735_689_600_000_i64);
+}
+
+#[test]
+fn http_work_validation_stays_local() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"in_progress"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let short_reason = WorkChangeRequest {
+        reason: "no".to_owned(),
+        ..change_request()
+    };
+    assert_eq!(
+        run(port.start_work("w1", &short_reason)).expect_err("reason length"),
+        AssetsError::Invalid("Enter a reason between 3 and 2000 characters.".to_owned())
+    );
+    let bad_key = WorkChangeRequest {
+        idempotency_key: "no".to_owned(),
+        ..change_request()
+    };
+    assert_eq!(
+        run(port.start_work("w1", &bad_key)).expect_err("key shape"),
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
+    );
+    let bad_version = WorkChangeRequest {
+        expected_version: 0,
+        ..change_request()
+    };
+    assert_eq!(
+        run(port.start_work("w1", &bad_version)).expect_err("version required"),
+        AssetsError::Invalid("Refresh to load the current work version.".to_owned())
+    );
+    assert!(matches!(
+        run(port.start_work("", &change_request())).expect_err("id required"),
+        AssetsError::Invalid(message) if message.contains("work id")
+    ));
+    let no_owner = ScheduleRequest {
+        owner_id: String::new(),
+        scheduled_at: 1_735_689_600_000,
+        ..ScheduleRequest {
+            expected_version: 3,
+            owner_id: "u2".to_owned(),
+            scheduled_at: 1_735_689_600_000,
+            reason: "Reassign to Sam for Tuesday".to_owned(),
+            idempotency_key: ok_key(),
+        }
+    };
+    assert_eq!(
+        run(port.schedule_work("w1", &no_owner)).expect_err("owner required"),
+        AssetsError::Invalid("Choose an owner.".to_owned())
+    );
+    let no_time = ScheduleRequest {
+        scheduled_at: 0,
+        ..ScheduleRequest {
+            expected_version: 3,
+            owner_id: "u2".to_owned(),
+            scheduled_at: 1_735_689_600_000,
+            reason: "Reassign to Sam for Tuesday".to_owned(),
+            idempotency_key: ok_key(),
+        }
+    };
+    assert_eq!(
+        run(port.schedule_work("w1", &no_time)).expect_err("time required"),
+        AssetsError::Invalid("Enter a valid scheduled time.".to_owned())
+    );
+    let bad_condition = CompleteRequest {
+        resulting_condition: "broken".to_owned(),
+        evidence: "Pump runs quiet after seal swap".to_owned(),
+        reason: "Repair verified on site".to_owned(),
+        expected_version: 3,
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.complete_work("w1", &bad_condition)).expect_err("condition enum"),
+        AssetsError::Invalid("Choose a resulting condition.".to_owned())
+    );
+    let short_evidence = CompleteRequest {
+        evidence: "ok".to_owned(),
+        ..CompleteRequest {
+            resulting_condition: "good".to_owned(),
+            evidence: "Pump runs quiet after seal swap".to_owned(),
+            reason: "Repair verified on site".to_owned(),
+            expected_version: 3,
+            idempotency_key: ok_key(),
+        }
+    };
+    assert!(matches!(
+        run(port.complete_work("w1", &short_evidence)).expect_err("evidence length"),
+        AssetsError::Invalid(message) if message.contains("evidence")
+    ));
+    let base_create = CreateWorkRequest {
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Fix pump seal".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "u1".to_owned(),
+        scheduled_at: None,
+        reason: "Seal is leaking oil".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.create_work(&CreateWorkRequest {
+            title: "no".to_owned(),
+            ..base_create.clone()
+        }))
+        .expect_err("title length"),
+        AssetsError::Invalid("Enter a title between 3 and 160 characters.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_work(&CreateWorkRequest {
+            priority: "urgent".to_owned(),
+            ..base_create.clone()
+        }))
+        .expect_err("priority enum"),
+        AssetsError::Invalid("Choose a priority.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_work(&CreateWorkRequest {
+            asset_id: String::new(),
+            ..base_create.clone()
+        }))
+        .expect_err("asset required"),
+        AssetsError::Invalid("Choose an asset.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_work(&CreateWorkRequest {
+            scheduled_at: Some(0),
+            ..base_create
+        }))
+        .expect_err("scheduled positive"),
+        AssetsError::Invalid("Enter a valid scheduled time.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_work_receipt_mismatch_and_conflict_map() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"w1","version":4,"status":"blocked"},"context":{}}"#,
+    );
+    let port = cmd_http(rec);
+    assert_eq!(
+        run(port.start_work("w1", &change_request())).expect_err("status mismatch"),
+        AssetsError::Unavailable("work command receipt mismatch".to_owned())
+    );
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"maintenance-other","version":1,"status":"open"},"context":{}}"#,
+    );
+    let port = cmd_http(rec);
+    let create = CreateWorkRequest {
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Fix pump seal".to_owned(),
+        priority: "normal".to_owned(),
+        owner_id: "u1".to_owned(),
+        scheduled_at: None,
+        reason: "Seal is leaking oil".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert_eq!(
+        run(port.create_work(&create)).expect_err("id mismatch"),
+        AssetsError::Unavailable("work command receipt mismatch".to_owned())
+    );
+    let port = cmd_http(CmdRec::new(
+        409,
+        r#"{"error":{"code":"CONFLICT","message":"The record changed."}}"#,
+    ));
+    assert_eq!(
+        run(port.start_work("w1", &change_request())).expect_err("conflict"),
+        AssetsError::Invalid(
+            "The record changed. Refresh to load the current record, then try again.".to_owned()
+        )
+    );
+    let port = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.cancel_work("w1", &change_request())).expect_err("forbidden"),
+        AssetsError::Forbidden
+    );
+}
+
+fn work_view(
+    state: &str,
+    actor: &str,
+    owner_eligible: bool,
+    can_review: bool,
+    can_create: bool,
+) -> WorkDetailView {
+    WorkDetailView {
+        work: WorkDetail {
+            id: "w1".to_owned(),
+            title: "Fix pump".to_owned(),
+            asset_id: "ast1".to_owned(),
+            asset_code: "AST-1".to_owned(),
+            asset_name: "Pump".to_owned(),
+            priority: "high".to_owned(),
+            state: state.to_owned(),
+            owner: "Nok".to_owned(),
+            owner_id: "u1".to_owned(),
+            scheduled_at: Some(1_735_689_600_000),
+            version: 3,
+            owner_eligible,
+            can_review,
+        },
+        can_create,
+        people: Vec::new(),
+        assets: Vec::new(),
+        actor_id: actor.to_owned(),
+        history: Vec::new(),
+    }
+}
+
+#[test]
+fn work_role_blockers_match_owner_and_reviewer_policy() {
+    let owner = work_view("open", "u1", true, false, true);
+    assert!(work_can_act(&owner));
+    assert_eq!(work_blocker(&owner), None);
+    assert_eq!(work_action_blocker(&owner, "start"), None);
+    assert_eq!(work_action_blocker(&owner, "schedule"), None);
+    assert_eq!(work_action_blocker(&owner, "cancel"), None);
+    assert!(work_action_blocker(&owner, "complete")
+        .expect("wrong-state blocker")
+        .contains("cannot be complete"));
+
+    let reviewer = work_view("in_progress", "u9", false, true, true);
+    assert!(work_can_act(&reviewer));
+    assert_eq!(work_action_blocker(&reviewer, "block"), None);
+    assert_eq!(work_action_blocker(&reviewer, "complete"), None);
+    assert!(work_action_blocker(&reviewer, "start")
+        .expect("wrong-state blocker")
+        .contains("in_progress"));
+
+    let blocked = work_view("blocked", "u9", false, true, true);
+    assert_eq!(work_action_blocker(&blocked, "resume"), None);
+    assert!(work_action_blocker(&blocked, "start").is_some());
+
+    let stranger = work_view("open", "u9", false, false, true);
+    assert!(!work_can_act(&stranger));
+    assert!(work_blocker(&stranger)
+        .expect("owner blocker")
+        .contains("current owner or an eligible reviewer"));
+    assert!(work_action_blocker(&stranger, "start")
+        .expect("owner blocker")
+        .contains("current owner or an eligible reviewer"));
+
+    let lapsed_owner = work_view("open", "u1", false, false, true);
+    assert!(!work_can_act(&lapsed_owner));
+
+    let read_only = work_view("open", "u9", false, true, false);
+    assert!(!work_can_act(&read_only));
+    assert!(work_blocker(&read_only)
+        .expect("permission blocker")
+        .contains("permission to change work"));
+
+    let done = work_view("completed", "u9", false, true, true);
+    assert!(work_blocker(&done)
+        .expect("terminal blocker")
+        .contains("cannot change further"));
+    assert!(work_allowed_actions("completed").is_empty());
+    assert!(work_allowed_actions("cancelled").is_empty());
+    assert_eq!(work_allowed_actions("open"), ["schedule", "start", "cancel"]);
+    assert_eq!(work_allowed_actions("scheduled"), ["schedule", "start", "cancel"]);
+    assert_eq!(work_allowed_actions("in_progress"), ["block", "complete", "cancel"]);
+    assert_eq!(work_allowed_actions("blocked"), ["resume", "cancel"]);
+}
+
+#[test]
+fn work_input_errors_hold_server_boundaries() {
+    assert_eq!(work_reason_error("Valid reason here"), None);
+    assert_eq!(
+        work_reason_error("no"),
+        Some("Enter a reason between 3 and 2000 characters.")
+    );
+    assert_eq!(schedule_input_error("u2", 1_735_689_600_000, "Valid reason"), None);
+    assert_eq!(
+        schedule_input_error("", 1_735_689_600_000, "Valid reason"),
+        Some("Choose an owner.")
+    );
+    assert_eq!(
+        schedule_input_error("u2", 0, "Valid reason"),
+        Some("Enter a valid scheduled time.")
+    );
+    assert_eq!(complete_input_error("good", "Verified on site", "Repair done"), None);
+    assert_eq!(
+        complete_input_error("broken", "Verified on site", "Repair done"),
+        Some("Choose a resulting condition.")
+    );
+    assert!(complete_input_error("good", "ok", "Repair done")
+        .expect("evidence error")
+        .contains("evidence"));
+    assert!(complete_input_error("good", "Verified on site", "no")
+        .expect("reason error")
+        .contains("reason"));
+
+    assert_eq!(
+        create_work_input_error("ast1", 4, "Fix pump seal", "high", "u1", "", "Seal is leaking"),
+        None
+    );
+    assert_eq!(
+        create_work_input_error(
+            "ast1",
+            4,
+            "Fix pump seal",
+            "normal",
+            "u1",
+            "2025-01-01T09:30",
+            "Seal is leaking"
+        ),
+        None
+    );
+    assert_eq!(
+        create_work_input_error("", 4, "Fix pump seal", "high", "u1", "", "Seal is leaking"),
+        Some("Choose an asset.")
+    );
+    assert_eq!(
+        create_work_input_error("ast1", 0, "Fix pump seal", "high", "u1", "", "Seal is leaking"),
+        Some("Choose an asset.")
+    );
+    assert!(create_work_input_error("ast1", 4, "no", "high", "u1", "", "Seal is leaking")
+        .expect("title error")
+        .contains("title"));
+    assert_eq!(
+        create_work_input_error("ast1", 4, "Fix pump seal", "urgent", "u1", "", "Seal is leaking"),
+        Some("Choose a priority.")
+    );
+    assert_eq!(
+        create_work_input_error("ast1", 4, "Fix pump seal", "high", "", "", "Seal is leaking"),
+        Some("Choose an owner.")
+    );
+    assert!(create_work_input_error(
+        "ast1",
+        4,
+        "Fix pump seal",
+        "high",
+        "u1",
+        "not a time",
+        "Seal is leaking"
+    )
+    .expect("scheduled error")
+    .contains("scheduled time"));
+}
+
+#[test]
+fn work_datetime_ms_converts_utc_wall_time() {
+    assert_eq!(work_datetime_ms("1970-01-01T00:01"), Some(60_000));
+    assert_eq!(work_datetime_ms("1970-01-02T00:00"), Some(86_400_000));
+    assert_eq!(work_datetime_ms("2025-01-01T00:00"), Some(1_735_689_600_000));
+    assert_eq!(
+        work_datetime_ms("2025-01-01T00:00:30"),
+        Some(1_735_689_600_000 + 30_000)
+    );
+    assert_eq!(work_datetime_ms("2026-11-06T09:30"), Some(1_793_957_400_000));
+    assert_eq!(work_datetime_ms("1970-01-01T00:00"), None);
+    assert_eq!(work_datetime_ms("1969-12-31T23:59"), None);
+    assert_eq!(work_datetime_ms("2025-02-30T10:00"), None);
+    assert_eq!(work_datetime_ms("2025-01-01 10:00"), None);
+    assert_eq!(work_datetime_ms("2025-01-01T24:00"), None);
+    assert_eq!(work_datetime_ms("2025-01-01T10:60"), None);
+    assert_eq!(work_datetime_ms(""), None);
+    assert_eq!(work_datetime_ms("2025-01-01"), None);
+    assert_eq!(scheduled_text(Some(1_735_689_600_000)), "2025-01-01 00:00 UTC");
+    assert_eq!(scheduled_text(None), "Not scheduled");
+}
+
+#[test]
+fn work_intent_guards_block_changed_retry() {
+    let held = WorkIntent::Change(
+        "start",
+        WorkChangeRequest {
+            expected_version: 3,
+            reason: "Starting the pump repair".to_owned(),
+            idempotency_key: "assets-work-start-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        },
+    );
+    let same = WorkIntent::Change(
+        "start",
+        WorkChangeRequest {
+            expected_version: 3,
+            reason: " Starting the pump repair ".to_owned(),
+            idempotency_key: "assets-work-start-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+        },
+    );
+    assert!(same_work_intent(&held, &same));
+    assert_eq!(held.action(), "start");
+    assert_eq!(held.expected_version(), 3);
+    let changed_reason = WorkIntent::Change(
+        "start",
+        WorkChangeRequest {
+            reason: "A different reason now".to_owned(),
+            ..WorkChangeRequest {
+                expected_version: 3,
+                reason: "Starting the pump repair".to_owned(),
+                idempotency_key: ok_key(),
+            }
+        },
+    );
+    assert!(!same_work_intent(&held, &changed_reason));
+    let scheduled = WorkIntent::Schedule(ScheduleRequest {
+        expected_version: 3,
+        owner_id: "u2".to_owned(),
+        scheduled_at: 1_735_689_600_000,
+        reason: "Starting the pump repair".to_owned(),
+        idempotency_key: ok_key(),
+    });
+    assert!(!same_work_intent(&held, &scheduled));
+
+    let create = CreateWorkRequest {
+        asset_id: "ast1".to_owned(),
+        asset_version: 4,
+        title: "Fix pump seal".to_owned(),
+        priority: "high".to_owned(),
+        owner_id: "u1".to_owned(),
+        scheduled_at: None,
+        reason: "Seal is leaking oil".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    assert!(same_create_work(
+        &create,
+        &CreateWorkRequest {
+            idempotency_key: "assets-work-create-cccccccccccccccccccccccccccccccc".to_owned(),
+            ..create.clone()
+        }
+    ));
+    assert!(!same_create_work(
+        &create,
+        &CreateWorkRequest {
+            title: "Another title".to_owned(),
+            ..create
+        }
+    ));
+}
+
+#[test]
+fn create_work_blocker_gates_on_options() {
+    let people = vec![PersonOption {
+        id: "u1".to_owned(),
+        name: "Nok".to_owned(),
+    }];
+    let assets = vec![WorkAssetOption {
+        id: "ast1".to_owned(),
+        code: "AST-1".to_owned(),
+        name: "Pump".to_owned(),
+        version: 4,
+    }];
+    let ready = WorkWorkspaceView {
+        can_create: true,
+        people: people.clone(),
+        assets: assets.clone(),
+    };
+    assert_eq!(create_work_blocker(&ready), None);
+    let denied = WorkWorkspaceView {
+        can_create: false,
+        ..ready.clone()
+    };
+    assert!(create_work_blocker(&denied)
+        .expect("permission blocker")
+        .contains("permission to open work"));
+    let occupied = WorkWorkspaceView {
+        can_create: true,
+        people,
+        assets: Vec::new(),
+    };
+    assert!(create_work_blocker(&occupied)
+        .expect("asset blocker")
+        .contains("No available asset"));
+    let unstaffed = WorkWorkspaceView {
+        can_create: true,
+        people: Vec::new(),
+        assets,
+    };
+    assert!(create_work_blocker(&unstaffed)
+        .expect("people blocker")
+        .contains("No active people"));
+}
+
+#[test]
+fn work_key_shape_is_action_prefixed_nonce() {
+    let key = work_key("complete").expect("command key");
+    assert!(key.starts_with("assets-work-complete-"));
+    let nonce = key.strip_prefix("assets-work-complete-").expect("nonce part");
+    assert_eq!(nonce.len(), 32);
+    assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
