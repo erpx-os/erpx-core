@@ -122,7 +122,7 @@ impl EligibilityConsumptionRow {
             || self.election_id.is_empty()
             || self.source_assignment_version != certificate.source_assignment_version
             || self.eligibility_code != certificate.eligibility_code
-            || self.source_digest.len() != 64
+            || self.source_digest.chars().count() != 64
             || !self
                 .source_digest
                 .bytes()
@@ -473,7 +473,7 @@ impl BenefitConsumptionReceipt {
             || self.source_assignment_version < 1
             || self.eligibility_code.is_empty()
             || !valid_content(&self.eligibility_code, MAX_REQUIRED_FOR)
-            || self.source_digest.len() != MAX_BENEFIT_DIGEST
+            || self.source_digest.chars().count() != MAX_BENEFIT_DIGEST
             || !self
                 .source_digest
                 .bytes()
@@ -657,7 +657,7 @@ pub fn benefit_consumption_plan(
         || certificate.person_id != request.person_id
         || certificate.eligibility_code != request.required_code
         || certificate.revocation_id.is_some()
-        || digest.len() != MAX_BENEFIT_DIGEST
+        || digest.chars().count() != MAX_BENEFIT_DIGEST
         || !digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

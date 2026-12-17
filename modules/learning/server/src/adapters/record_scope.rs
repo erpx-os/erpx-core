@@ -131,7 +131,7 @@ fn scheduled_segment(scheduled: &str) -> &str {
         return scheduled;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
-    if scheduled.is_empty() || scheduled.len() > 32768 || scheduled.matches(FENCE).count() > 1 {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 || scheduled.matches(FENCE).count() > 1 {
         return "FALSE";
     }
     let checked = scheduled.replace(FENCE, "");

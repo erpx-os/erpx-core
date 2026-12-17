@@ -25,7 +25,13 @@ record-read scope, attachment purchase/read/sensitive facts, people-evaluation
 facts, package obligations, benefit-source facts, metric history/source) are
 not HTTP routes: their SQL statements are registered in `native_plan_sql`
 (`LEARNING_RD_*`/`LEARNING_LOCK_*`/`LEARNING_GUARD_*` kinds) and executed by
-callers on their own transaction. Composition still owns target registration,
+callers on their own transaction. The `command-plan` route now also executes
+registered `learning_rd_*` reads in Rust when composition mounts
+`PgLearningPlanExecutor` (`learning_http_router_with_plan_executor`), returning
+the executed `rows` alongside the exact `statements` payload; lock, guard and
+write kinds and the `sourceScope` fragment stay statement-only for the
+caller's unit, and unknown Holding targets refuse with `404` before any
+execution. Composition still owns target registration,
 session/scope and mounting; root-read purchase preflight is fused in the
 owner reads (below) and command purchase admission stays backend-side.
 

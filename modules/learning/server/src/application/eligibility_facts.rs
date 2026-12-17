@@ -334,7 +334,7 @@ pub async fn consume_benefit<R: BenefitConsumptionRepository>(
     .validate()?;
     let identity = benefit_consume_identity(actor, key.as_str(), &request);
     let request_hash = repository.digest(&identity).await?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = repository.command_receipt(key.as_str()).await? {

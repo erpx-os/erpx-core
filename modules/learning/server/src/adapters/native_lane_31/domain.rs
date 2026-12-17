@@ -177,10 +177,10 @@ use erpx_platform_shared_server::public::FailureKind;
 /// owner clock. Company scope is always required and bounded.
 pub fn validate(query: &EvidenceQuery, company: &str) -> Result<EvidenceKind, BusinessError> {
     let kind = EvidenceKind::parse(&query.kind).ok_or_else(invalid)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
-    if query.id.is_empty() || query.id.len() > 200 {
+    if query.id.is_empty() || query.id.chars().count() > 200 {
         return Err(invalid());
     }
     match kind {
@@ -228,7 +228,7 @@ pub struct EvidenceSearchQuery {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -245,10 +245,10 @@ pub fn validate_search(
     company: &str,
 ) -> Result<EvidenceKind, BusinessError> {
     let kind = EvidenceKind::parse(&query.kind).ok_or_else(invalid)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
-    if query.query.len() > 100 || !(1..=50).contains(&query.limit) {
+    if query.query.chars().count() > 100 || !(1..=50).contains(&query.limit) {
         return Err(invalid());
     }
     match kind {
@@ -263,7 +263,7 @@ pub fn validate_search(
                     if cursor.created_at.is_some()
                         && cursor.due_date.is_none()
                         && !cursor.id.is_empty()
-                        && cursor.id.len() <= 200 =>
+                        && cursor.id.chars().count() <= 200 =>
                 {
                     Ok(kind)
                 }
@@ -280,7 +280,7 @@ pub fn validate_search(
                     if cursor.due_date.as_deref().is_some_and(valid_date)
                         && cursor.created_at.is_none()
                         && !cursor.id.is_empty()
-                        && cursor.id.len() <= 200 =>
+                        && cursor.id.chars().count() <= 200 =>
                 {
                     Ok(kind)
                 }

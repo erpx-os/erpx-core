@@ -547,7 +547,7 @@ impl PreparedLearningEvidence {
                 || item.purpose_key != request.purpose_key
                 || item.component_kind != request.component_kind
                 || item.component_ref != request.component_ref
-                || item.checksum_sha256.len() != 64
+                || item.checksum_sha256.chars().count() != 64
                 || !item
                     .checksum_sha256
                     .bytes()
