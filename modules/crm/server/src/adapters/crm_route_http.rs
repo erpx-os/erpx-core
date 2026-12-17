@@ -212,7 +212,7 @@ fn percent_decode(value: &str, guest: bool) -> Result<String, BusinessError> {
 /// never ignored.
 pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError> {
     let raw = request.uri().query().unwrap_or("");
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(workspace_malformed());
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
@@ -230,7 +230,7 @@ pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError
         pairs.push((name, value));
     }
     if guest {
-        if raw.len() > GUEST_QUERY_LIMIT {
+        if raw.chars().count() > GUEST_QUERY_LIMIT {
             return Err(guest_malformed());
         }
         let mut contact_id: Option<String> = None;

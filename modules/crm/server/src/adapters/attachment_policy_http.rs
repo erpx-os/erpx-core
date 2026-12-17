@@ -247,7 +247,7 @@ fn account_query(request: &Request) -> Result<AccountQuery, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut target_id: Option<String> = None;
@@ -290,7 +290,7 @@ fn opportunity_query(request: &Request) -> Result<OpportunityQuery, BusinessErro
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut target_id: Option<String> = None;

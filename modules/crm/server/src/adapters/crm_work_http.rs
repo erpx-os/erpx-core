@@ -182,7 +182,7 @@ fn work_query(request: &Request) -> Result<(), BusinessError> {
     if request
         .uri()
         .query()
-        .is_some_and(|raw| raw.len() > QUERY_LIMIT || !raw.is_empty())
+        .is_some_and(|raw| raw.chars().count() > QUERY_LIMIT || !raw.is_empty())
     {
         return Err(malformed());
     }

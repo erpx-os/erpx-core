@@ -214,7 +214,7 @@ fn guest_history_query(request: &Request) -> Result<String, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut view: Option<String> = None;

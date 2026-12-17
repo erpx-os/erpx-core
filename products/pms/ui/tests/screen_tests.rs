@@ -4,14 +4,25 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    Folio, Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomFilter, RoomPage, Stay,
-    StayAction, StayFilter, StayIntent, StayPage, build_stay_command, can_assign_room, can_cancel,
-    can_change_guest, can_check_in, can_checkout, can_frontdesk, can_move_room, can_no_show,
-    page_no, parse_minor, prev_cursor,
+    AccountFilter, Folio, Fut, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestOption,
+    HousekeepingPage, HttpPmsPort, MaintenanceBlock, Night, NightAuditPage, PmsError, PmsPort,
+    RateOption, Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
+    ReservationLineInput, ReservationPage, Room, RoomFilter, RoomPage, RoomTypeOption,
+    SectionAction, SectionIntent, StaffOption, Stay, StayAction, StayFilter, StayIntent, StayPage,
+    Task, TodayView, build_section_command, build_stay_command, can_assign_room,
+    can_charge_add, can_housekeeping, can_inspect, can_maintenance, can_maintenance_close,
+    can_night_resume, can_reservation_cancel, can_reservation_no_show, can_reservations,
+    can_task_assign, can_task_complete, can_task_inspect, can_task_start, can_audit,
+    can_cancel, can_cashier, can_change_guest, can_check_in, can_checkout, can_financial,
+    can_frontdesk, can_move_room, can_no_show, page_no, parse_minor, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
-    Pick, error_line, find_room, find_stay, folio_due_line, money, next_intent, pick_room, pick_stay,
-    retryable, room_rows, stay_rows, terms_changed,
+    Pick, account_due_line, active_maintenance, can_start_night, error_line, filter_tasks,
+    find_account, find_night, find_reservation, find_room, find_stay, find_task, folio_due_line,
+    linked_stays, money, next_intent, next_section_intent, night_rows, pick_account, pick_night,
+    pick_reservation, pick_room, pick_stay, pick_task, rates_for_type, reservation_rows,
+    retryable, room_label, room_rows, section_terms_changed, staff_label, stay_rows, task_kind_label,
+    task_rows, task_state_label, terms_changed, today_counts, today_stays,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -86,6 +97,13 @@ impl Transport for Rec {
 struct Mock {
     rooms: Vec<Room>,
     stays: Vec<Stay>,
+    tasks: Vec<Task>,
+    blocks: Vec<MaintenanceBlock>,
+    staff: Vec<StaffOption>,
+    nights: Vec<Night>,
+    accounts: Vec<GuestAccount>,
+    reservations: Vec<Reservation>,
+    guests: Vec<GuestOption>,
     fail: Option<PmsError>,
 }
 
@@ -116,6 +134,7 @@ impl Mock {
                 id: "s1".to_owned(),
                 state: "in_house".to_owned(),
                 guest_id: "g1".to_owned(),
+                reservation_id: "res1".to_owned(),
                 room_id: "r1".to_owned(),
                 arrival: "2026-01-01".to_owned(),
                 departure: "2026-01-03".to_owned(),
@@ -123,6 +142,66 @@ impl Mock {
                 total_minor: 397_800,
                 currency: "THB".to_owned(),
                 permissions: vec!["pms.frontdesk".to_owned()],
+            }],
+            tasks: vec![Task {
+                id: "t1".to_owned(),
+                room_id: "r1".to_owned(),
+                kind: "departure".to_owned(),
+                date: "2026-01-01".to_owned(),
+                state: "pending".to_owned(),
+                priority: "urgent".to_owned(),
+                assignee_id: "u2".to_owned(),
+                checklist: vec!["Bathroom".to_owned()],
+                checked: Vec::new(),
+                notes: String::new(),
+                completed_by: String::new(),
+            }],
+            blocks: vec![MaintenanceBlock {
+                id: "b1".to_owned(),
+                name: "Repair".to_owned(),
+                room_id: "r2".to_owned(),
+                from: "2026-01-01".to_owned(),
+                to: "2026-01-02".to_owned(),
+                kind: "maintenance".to_owned(),
+                state: "active".to_owned(),
+            }],
+            staff: vec![StaffOption {
+                id: "u2".to_owned(),
+                name: "Bea".to_owned(),
+            }],
+            nights: vec![Night {
+                id: "n1".to_owned(),
+                date: "2025-12-31".to_owned(),
+                state: "completed".to_owned(),
+                message: String::new(),
+            }],
+            accounts: vec![GuestAccount {
+                id: "ga1".to_owned(),
+                name: "Ada bill".to_owned(),
+                guest_id: "g1".to_owned(),
+                reservation_id: "res1".to_owned(),
+                state: "open".to_owned(),
+                due_minor: Some(1_500),
+                advance_minor: Some(0),
+                deposit_minor: Some(0),
+                currency: "THB".to_owned(),
+            }],
+            reservations: vec![Reservation {
+                id: "res1".to_owned(),
+                number: "R-1".to_owned(),
+                guest_id: "g1".to_owned(),
+                guest_name: "Ada".to_owned(),
+                source: "direct".to_owned(),
+                state: "confirmed".to_owned(),
+                external_ref: String::new(),
+                group_name: String::new(),
+                campaign_code: String::new(),
+                notes: String::new(),
+                has_booking_policy: false,
+            }],
+            guests: vec![GuestOption {
+                id: "g1".to_owned(),
+                name: "Ada".to_owned(),
             }],
             fail: None,
         }
@@ -171,6 +250,188 @@ impl PmsPort for Mock {
 
     fn get_stay<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Stay>> {
         let found = self.stays.iter().find(|stay| stay.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_tasks_in<'a>(
+        &'a self,
+        _filter: &'a RoomFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, HousekeepingPage> {
+        let page = HousekeepingPage {
+            items: self.tasks.clone(),
+            next_cursor: None,
+            rooms: self.rooms.clone(),
+            blocks: self.blocks.clone(),
+            staff: self.staff.clone(),
+            permissions: vec!["pms.housekeeping".to_owned(), "pms.inspect".to_owned()],
+            user_id: "u1".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_task<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Task>> {
+        let found = self.tasks.iter().find(|task| task.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_night_audits<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, NightAuditPage> {
+        let page = NightAuditPage {
+            items: self.nights.clone(),
+            next_cursor: None,
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+            permissions: vec!["pms.audit".to_owned()],
+            day_controls: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_night<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Night>> {
+        let found = self.nights.iter().find(|night| night.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn today<'a>(&'a self) -> Fut<'a, TodayView> {
+        let view = TodayView {
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+            permissions: vec!["pms.cashier".to_owned()],
+            rooms: self.rooms.clone(),
+            stays: self.stays.clone(),
+            tasks: self.tasks.clone(),
+            accounts: self.accounts.clone(),
+            guests: self.guests.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(view),
+            }
+        })
+    }
+
+    fn list_reservations_in<'a>(
+        &'a self,
+        _filter: &'a ReservationFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, ReservationPage> {
+        let page = ReservationPage {
+            items: self.reservations.clone(),
+            next_cursor: None,
+            stays: self.stays.clone(),
+            guests: self.guests.clone(),
+            room_types: vec![RoomTypeOption {
+                id: "deluxe".to_owned(),
+                name: "Deluxe".to_owned(),
+                capacity: 2,
+            }],
+            rates: vec![RateOption {
+                id: "rate1".to_owned(),
+                name: "Standard nightly".to_owned(),
+                type_id: "deluxe".to_owned(),
+                active: true,
+            }],
+            permissions: vec!["pms.reservations".to_owned()],
+            business_date: "2026-01-01".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_reservation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ReservationDetail>> {
+        let found = self
+            .reservations
+            .iter()
+            .find(|item| item.id == id)
+            .map(|reservation| ReservationDetail {
+                reservation: reservation.clone(),
+                stays: self
+                    .stays
+                    .iter()
+                    .filter(|stay| stay.reservation_id == id)
+                    .cloned()
+                    .collect(),
+                rooms: self.rooms.clone(),
+                permissions: vec!["pms.reservations".to_owned()],
+            });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_guest_accounts_in<'a>(
+        &'a self,
+        _filter: &'a AccountFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, GuestAccountPage> {
+        let page = GuestAccountPage {
+            items: self.accounts.clone(),
+            next_cursor: None,
+            permissions: vec!["pms.cashier".to_owned()],
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_guest_account<'a>(&'a self, id: &'a str) -> Fut<'a, Option<GuestAccountDetail>> {
+        let found = self
+            .accounts
+            .iter()
+            .find(|account| account.id == id)
+            .map(|account| GuestAccountDetail {
+                account: account.clone(),
+                entries: Vec::new(),
+            });
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -1536,4 +1797,623 @@ fn folio_lines_by_role_hold() {
 fn screens_lock_every_action_while_result_unknown() {
     let src = include_str!("../src/screens.rs");
     assert_eq!(src.matches("disabled: submitting || uncertain").count(), 7);
+    assert_eq!(
+        src.matches("disabled: state.submitting || state.uncertain").count(),
+        13
+    );
+}
+
+fn section_body(records: &str, meta: &str, data_extra: &str) -> String {
+    format!(
+        r##"{{"data":{{"properties":[],"snapshot":{{"property":{{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{{"currency":"THB"}}}} ,"records":{records},"listMeta":{meta}}},"defaultDate":"2026-01-01"{data_extra}}},"context":{{}}}}"##
+    )
+}
+
+fn task_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"task","version":1,"updatedAt":100,"data":{{"roomId":"r1","type":"departure","date":"2026-01-01","state":"pending","priority":"urgent","assigneeId":"u2","checklist":["Bathroom"],"checked":[],"notes":"","completedBy":""}}}}"##
+    )
+}
+
+fn night_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"night","version":1,"updatedAt":100,"data":{{"date":"2025-12-31","state":"completed","message":""}}}}"##
+    )
+}
+
+fn reservation_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"reservation","version":3,"updatedAt":100,"data":{{"number":"R-1","guestId":"g1","source":"direct","state":"confirmed"}}}}"##
+    )
+}
+
+fn entry_json(id: &str) -> String {
+    format!(
+        r##"{{"id":"{id}","kind":"entry","version":1,"updatedAt":100,"data":{{"guestAccountId":"ga1","kind":"charge","date":"2026-01-01","description":"Minibar","reference":"ref1","net":900,"service":90,"tax":63,"total":1053}}}}}"##
+    )
+}
+
+#[test]
+fn mock_new_sections_list_then_pick() {
+    let mock = Mock::sample();
+    let hk = run(mock.list_tasks_in(&RoomFilter::default(), None)).expect("tasks");
+    assert_eq!(hk.items.len(), 1);
+    assert_eq!(hk.rooms.len(), 2);
+    assert_eq!(hk.staff.len(), 1);
+    assert_eq!(hk.business_date, "2026-01-01");
+    assert_eq!(pick_task(&hk, "t1"), Pick::Show("t1".to_owned()));
+    assert_eq!(pick_task(&hk, "gone"), Pick::Missing("gone".to_owned()));
+    let rows = task_rows(&hk);
+    assert_eq!(rows[0].title, "Room 101 · After check-out");
+    assert_eq!(rows[0].amount, "Urgent");
+    assert_eq!(active_maintenance(&hk.blocks).len(), 1);
+    let nights = run(mock.list_night_audits(None)).expect("nights");
+    assert_eq!(pick_night(&nights, "n1"), Pick::Show("n1".to_owned()));
+    assert!(can_start_night(&nights));
+    let accounts = run(mock.list_guest_accounts_in(&AccountFilter::default(), None)).expect("accounts");
+    assert_eq!(pick_account(&accounts, "ga1"), Pick::Show("ga1".to_owned()));
+    assert!(account_due_line(&accounts.items[0]).contains("15.00 THB"));
+    let reservations = run(mock.list_reservations_in(&ReservationFilter::default(), None)).expect("reservations");
+    assert_eq!(pick_reservation(&reservations, "res1"), Pick::Show("res1".to_owned()));
+    let rows = reservation_rows(&reservations);
+    assert_eq!(rows[0].title, "R-1");
+    assert!(rows[0].amount.contains("2026-01-03"), "{}", rows[0].amount);
+}
+
+#[test]
+fn section_gates_match_server() {
+    assert!(can_task_start("pending"));
+    assert!(!can_task_start("working"));
+    assert!(can_task_complete("working"));
+    assert!(!can_task_complete("clean"));
+    assert!(can_task_assign("clean"));
+    assert!(!can_task_assign("done"));
+    assert!(can_task_inspect("clean", "u2", "u1"));
+    assert!(!can_task_inspect("clean", "u1", "u1"));
+    assert!(!can_task_inspect("clean", "u2", ""));
+    assert!(can_maintenance_close("maintenance", "active"));
+    assert!(!can_maintenance_close("group", "active"));
+    assert!(can_night_resume("blocked"));
+    assert!(can_reservation_cancel("confirmed", false));
+    assert!(!can_reservation_cancel("confirmed", true));
+    assert!(can_reservation_no_show("confirmed"));
+    assert!(!can_reservation_no_show("cancelled"));
+    assert!(can_charge_add("open"));
+    assert!(can_charge_add("credit"));
+    assert!(!can_charge_add("closed"));
+    assert!(can_housekeeping(&["pms.housekeeping".to_owned()]));
+    assert!(can_inspect(&["pms.inspect".to_owned()]));
+    assert!(can_maintenance(&["pms.maintenance".to_owned()]));
+    assert!(can_audit(&["pms.audit".to_owned()]));
+    assert!(can_cashier(&["pms.cashier".to_owned()]));
+    assert!(can_reservations(&["pms.reservations".to_owned()]));
+    assert!(can_financial(&["pms.reports".to_owned()]));
+    assert!(!can_financial(&["pms.frontdesk".to_owned()]));
+    assert_eq!(task_kind_label("arrival"), "Before arrival");
+    assert_eq!(task_state_label("clean"), "Needs inspection");
+}
+
+#[test]
+fn section_filter_validation_holds() {
+    let res = ReservationFilter::new(
+        "confirmed".to_owned(),
+        " R-1 ".to_owned(),
+        Some("2026-01-01".to_owned()),
+        Some("2026-01-31".to_owned()),
+    )
+    .expect("reservation filter");
+    assert_eq!(res.q, "R-1");
+    assert!(ReservationFilter::new("open".to_owned(), String::new(), None, None).is_err());
+    assert!(ReservationFilter::new(
+        String::new(),
+        String::new(),
+        Some("2026-01-02".to_owned()),
+        Some("2026-01-01".to_owned())
+    )
+    .is_err());
+    let acct = AccountFilter::new("open".to_owned(), String::new(), None, None).expect("account filter");
+    assert!(!acct.is_default());
+    assert!(AccountFilter::new("credit".to_owned(), String::new(), None, None).is_err());
+}
+
+#[test]
+fn section_intent_reuse_rules_hold() {
+    let prev = SectionIntent {
+        target_id: "t1".to_owned(),
+        action: SectionAction::TaskStart {
+            task_id: "t1".to_owned(),
+            checked: Vec::new(),
+            notes: String::new(),
+        },
+        key: "key-12345678".to_owned(),
+    };
+    let same = prev.action.clone();
+    assert_eq!(
+        next_section_intent(Some(prev.clone()), "t1", same.clone(), true),
+        Some(prev.clone())
+    );
+    let changed = SectionAction::TaskStart {
+        task_id: "t1".to_owned(),
+        checked: vec!["Bathroom".to_owned()],
+        notes: String::new(),
+    };
+    assert_eq!(next_section_intent(Some(prev.clone()), "t1", changed.clone(), true), None);
+    let fresh = next_section_intent(Some(prev.clone()), "t1", changed.clone(), false)
+        .expect("certain change mints");
+    assert_ne!(fresh.key, prev.key);
+    assert!(section_terms_changed(Some(&prev), "t1", &changed, true));
+    assert!(section_terms_changed(Some(&prev), "t2", &same, true));
+    assert!(!section_terms_changed(Some(&prev), "t1", &same, true));
+    assert!(!section_terms_changed(Some(&prev), "t1", &changed, false));
+}
+
+fn section_intent(target: &str, action: SectionAction) -> SectionIntent {
+    SectionIntent {
+        target_id: target.to_owned(),
+        action,
+        key: "key-12345678".to_owned(),
+    }
+}
+
+#[test]
+fn section_command_envelope_and_validation_hold() {
+    let create = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "r1",
+            SectionAction::TaskCreate {
+                room_id: "r1".to_owned(),
+                kind: "departure".to_owned(),
+                date: "2026-01-01".to_owned(),
+            },
+        ),
+    )
+    .expect("task create");
+    assert_eq!(create["operation"], "task.create");
+    assert_eq!(create["input"]["roomId"], "r1");
+    assert_eq!(create["input"]["type"], "departure");
+    let start = build_section_command(
+        "prop1",
+        3,
+        Some(2),
+        &section_intent(
+            "t1",
+            SectionAction::TaskStart {
+                task_id: "t1".to_owned(),
+                checked: vec!["Bathroom".to_owned()],
+                notes: " ok ".to_owned(),
+            },
+        ),
+    )
+    .expect("task start");
+    assert_eq!(start["input"]["checked"][0], "Bathroom");
+    assert_eq!(start["input"]["notes"], "ok");
+    let night = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent("", SectionAction::NightStart),
+    )
+    .expect("night start");
+    assert_eq!(night["operation"], "night.start");
+    assert!(night["input"].as_object().expect("input object").is_empty());
+    let cancel = build_section_command(
+        "prop1",
+        3,
+        Some(4),
+        &section_intent(
+            "res1",
+            SectionAction::ReservationCancel {
+                reservation_id: "res1".to_owned(),
+                reason: " guest asked ".to_owned(),
+            },
+        ),
+    )
+    .expect("reservation cancel");
+    assert_eq!(cancel["input"]["fee"], 0);
+    assert_eq!(cancel["input"]["expectedReservationVersion"], 4);
+    let charge = build_section_command(
+        "prop1",
+        3,
+        Some(1),
+        &section_intent(
+            "ga1",
+            SectionAction::ChargeAdd {
+                account_id: "ga1".to_owned(),
+                price_minor: 25_050,
+                description: " Minibar ".to_owned(),
+            },
+        ),
+    )
+    .expect("charge add");
+    assert_eq!(charge["input"]["guestAccountId"], "ga1");
+    assert_eq!(charge["input"]["price"], 25_050);
+    assert_eq!(charge["input"]["description"], "Minibar");
+    let created = build_section_command(
+        "prop1",
+        3,
+        None,
+        &section_intent(
+            "",
+            SectionAction::ReservationCreate {
+                guest_id: None,
+                guest: Some(ReservationGuestInput {
+                    name: "Ada".to_owned(),
+                    email: "ada@example.com".to_owned(),
+                    phone: "0812345678".to_owned(),
+                }),
+                source: "direct".to_owned(),
+                rooms: vec![ReservationLineInput {
+                    type_id: "deluxe".to_owned(),
+                    rate_id: "rate1".to_owned(),
+                    arrival: "2026-01-10".to_owned(),
+                    departure: "2026-01-12".to_owned(),
+                    adults: 2,
+                    quantity: 1,
+                }],
+            },
+        ),
+    )
+    .expect("reservation create");
+    assert_eq!(created["operation"], "reservation.create");
+    assert_eq!(created["input"]["guest"]["name"], "Ada");
+    assert_eq!(created["input"]["rooms"][0]["rateId"], "rate1");
+}
+
+#[test]
+fn section_command_rejects_bad_terms() {
+    let bad: Vec<(Option<i64>, SectionIntent)> = vec![
+        (None, section_intent("r1", SectionAction::TaskCreate { room_id: "r1".to_owned(), kind: "bogus".to_owned(), date: "2026-01-01".to_owned() })),
+        (None, section_intent("r1", SectionAction::TaskCreate { room_id: "r1".to_owned(), kind: "arrival".to_owned(), date: "2026-02-30".to_owned() })),
+        (Some(1), section_intent("t1", SectionAction::TaskAssign { task_id: "t1".to_owned(), assignee_id: String::new(), priority: "normal".to_owned() })),
+        (Some(1), section_intent("t1", SectionAction::TaskAssign { task_id: "t1".to_owned(), assignee_id: "u2".to_owned(), priority: "high".to_owned() })),
+        (Some(1), section_intent("tX", SectionAction::TaskInspect { task_id: "t1".to_owned() })),
+        (None, section_intent("r1", SectionAction::MaintenanceOpen { room_id: "r1".to_owned(), from: "2026-01-10".to_owned(), to: "2026-01-01".to_owned(), reason: "leak".to_owned() })),
+        (Some(1), section_intent("res1", SectionAction::ReservationCancel { reservation_id: "res1".to_owned(), reason: "no".to_owned() })),
+        (Some(1), section_intent("res1", SectionAction::ReservationNoShow { reservation_id: "res1".to_owned(), reason: " ".to_owned() })),
+        (Some(1), section_intent("ga1", SectionAction::ChargeAdd { account_id: "ga1".to_owned(), price_minor: 0, description: "Minibar".to_owned() })),
+        (None, section_intent("", SectionAction::ReservationCreate { guest_id: None, guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+        (None, section_intent("", SectionAction::ReservationCreate { guest_id: Some("g1".to_owned()), guest: None, source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-12".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+        (None, section_intent("", SectionAction::ReservationCreate { guest_id: None, guest: Some(ReservationGuestInput { name: "Ada".to_owned(), email: "not-an-email".to_owned(), phone: "081".to_owned() }), source: "direct".to_owned(), rooms: vec![ReservationLineInput { type_id: "deluxe".to_owned(), rate_id: "rate1".to_owned(), arrival: "2026-01-10".to_owned(), departure: "2026-01-12".to_owned(), adults: 2, quantity: 1 }] })),
+    ];
+    for (version, intent) in bad {
+        assert!(
+            matches!(
+                build_section_command("prop1", 3, version, &intent),
+                Err(PmsError::Invalid(_))
+            ),
+            "must be invalid: {intent:?}"
+        );
+    }
+    let mut wrong_target = section_intent("t1", SectionAction::NightStart);
+    wrong_target.target_id = "x".to_owned();
+    assert!(matches!(
+        build_section_command("prop1", 3, None, &wrong_target),
+        Err(PmsError::Invalid(_))
+    ));
+}
+
+#[test]
+fn today_helpers_count_and_filter() {
+    let mock = Mock::sample();
+    let view = run(mock.today()).expect("today view");
+    let counts = today_counts(&view);
+    assert_eq!(counts.guests_in_house, 1);
+    assert_eq!(counts.arriving_today, 0);
+    assert_eq!(counts.departing_today, 0);
+    assert_eq!(counts.arrivals_queue, 0);
+    assert_eq!(counts.open_tasks, 1);
+    assert_eq!(counts.balances_due, Some(1));
+    assert!(today_stays(&view).is_empty());
+    assert_eq!(room_label(&view.rooms, "r1"), "101");
+    assert_eq!(room_label(&view.rooms, "gone"), "gone");
+    assert_eq!(staff_label(&mock.staff, ""), "Unassigned");
+    let filtered = filter_tasks(&view.tasks, "pending", "");
+    assert_eq!(filtered.len(), 1);
+    assert!(filter_tasks(&view.tasks, "done", "").is_empty());
+    assert!(filter_tasks(&view.tasks, "", "u1").is_empty());
+    let linked = linked_stays("res1", &mock.stays);
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].id, "s1");
+    let rates = vec![
+        RateOption { id: "rate1".to_owned(), name: "A".to_owned(), type_id: "deluxe".to_owned(), active: true },
+        RateOption { id: "rate2".to_owned(), name: "B".to_owned(), type_id: "standard".to_owned(), active: true },
+        RateOption { id: "rate3".to_owned(), name: "C".to_owned(), type_id: "deluxe".to_owned(), active: false },
+    ];
+    assert_eq!(rates_for_type(&rates, "deluxe").len(), 1);
+    assert_eq!(rates_for_type(&rates, "").len(), 2);
+}
+
+#[test]
+fn http_list_tasks_parse_page() {
+    let records = format!(
+        "[{},{},{}]",
+        task_json("t1"),
+        room_row("r1", room_data()),
+        r#"{"id":"b1","kind":"block","version":1,"updatedAt":100,"data":{"name":"Repair","roomId":"r1","from":"2026-01-01","to":"2026-01-02","kind":"maintenance","state":"active"}}"#
+    );
+    let body = section_body(
+        &records,
+        &meta(r#"["t1"]"#, false),
+        r#","permissions":["pms.housekeeping","pms.inspect"],"userId":"u1","staff":[{"id":"u2","name":"Bea"}]"#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_tasks_in(&RoomFilter::default(), None)).expect("tasks");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].kind, "departure");
+    assert_eq!(page.items[0].priority, "urgent");
+    assert_eq!(page.items[0].assignee_id, "u2");
+    assert_eq!(page.rooms.len(), 1);
+    assert_eq!(page.blocks.len(), 1);
+    assert_eq!(page.staff[0].name, "Bea");
+    assert_eq!(page.user_id, "u1");
+    assert_eq!(page.business_date, "2026-01-01");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=housekeeping"
+    );
+    let bad_task = format!(
+        r##"{{"id":"t1","kind":"task","version":1,"updatedAt":100,"data":{{"type":"departure","date":"2026-01-01","state":"pending"}}}}"##
+    );
+    let body = section_body(
+        &format!("[{bad_task}]"),
+        &meta(r#"["t1"]"#, false),
+        r#","permissions":[],"userId":"u1","staff":[]"#,
+    );
+    let port = http(Rec::new(200, &body));
+    assert!(matches!(
+        run(port.list_tasks_in(&RoomFilter::default(), None)),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_list_nights_parse_page_and_day_controls() {
+    let controls = r#","dayControls":{"businessDate":"2026-01-01","blockers":[],"openBills":2,"pendingPayments":1,"openShifts":0,"directSalesMinor":1000,"roomChargesMinor":2000,"cashReceivedMinor":3000,"verifiedTransferMinor":0,"stockValueMinor":500,"stockLedgerMinor":500},"permissions":["pms.audit"]"#;
+    let body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        controls,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_night_audits(None)).expect("nights");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].state, "completed");
+    let day = page.day_controls.expect("controls");
+    assert_eq!(day.open_bills, 2);
+    assert_eq!(day.room_charges_minor, 2000);
+    assert!(day.blockers.is_empty());
+    assert!(can_start_night(&page));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=night-audit&dayControls=1"
+    );
+    let broken = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","dayControls":{"businessDate":"2026-01-01","openBills":2},"permissions":["pms.audit"]"#,
+    );
+    let port = http(Rec::new(200, &broken));
+    assert!(matches!(
+        run(port.list_night_audits(None)),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn http_today_parse_dashboard() {
+    let records = format!(
+        "[{},{},{},{}]",
+        room_row("r1", room_data()),
+        stay_row("s1", stay_data()),
+        task_json("t1"),
+        account_row(
+            "ga1",
+            r#"{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":0,"deposit":0}"#
+        )
+    );
+    let body = section_body(
+        &records,
+        "null",
+        r#","permissions":["pms.cashier"],"userId":"u1""#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let view = run(port.today()).expect("today");
+    assert_eq!(view.business_date, "2026-01-01");
+    assert_eq!(view.rooms.len(), 1);
+    assert_eq!(view.stays.len(), 1);
+    assert_eq!(view.tasks.len(), 1);
+    assert_eq!(view.accounts[0].due_minor, Some(1500));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=dashboard"
+    );
+    let counts = today_counts(&view);
+    assert_eq!(counts.guests_in_house, 1);
+    assert_eq!(counts.balances_due, Some(1));
+}
+
+#[test]
+fn http_list_reservations_parse_page() {
+    let records = format!(
+        "[{},{},{},{}]",
+        reservation_json("res1"),
+        stay_row(
+            "s1",
+            r#"{"reservationId":"res1","guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"reserved","prices":[{"date":"2026-01-01","net":100,"service":10,"tax":7,"total":117}]}"#
+        ),
+        guest_row("g1", "Ada"),
+        r#"{"id":"deluxe","kind":"room_type","version":1,"updatedAt":100,"data":{"name":"Deluxe","capacity":2,"amenities":""}},{"id":"rate1","kind":"rate","version":1,"updatedAt":100,"data":{"name":"Standard nightly","typeId":"deluxe","active":true}}"#
+    );
+    let body = section_body(
+        &records,
+        &meta(r#"["res1"]"#, true),
+        r#","permissions":["pms.reservations"],"userId":"u1""#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let filter = ReservationFilter::new("confirmed".to_owned(), "R-1".to_owned(), None, None)
+        .expect("filter");
+    let page = run(port.list_reservations_in(&filter, Some("1"))).expect("reservations");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].number, "R-1");
+    assert_eq!(page.items[0].guest_name, "Ada");
+    assert!(!page.items[0].has_booking_policy);
+    assert_eq!(page.stays.len(), 1);
+    assert_eq!(page.stays[0].reservation_id, "res1");
+    assert_eq!(page.room_types[0].name, "Deluxe");
+    assert_eq!(page.rates[0].type_id, "deluxe");
+    assert_eq!(page.next_cursor.as_deref(), Some("2"));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=reservations&status=confirmed&q=R-1&page=1"
+    );
+}
+
+#[test]
+fn http_get_reservation_and_account_details() {
+    let records = format!(
+        "[{},{},{},{}]",
+        reservation_json("res1"),
+        stay_row(
+            "s1",
+            r#"{"reservationId":"res1","guestId":"g1","roomId":"r1","arrival":"2026-01-01","departure":"2026-01-03","adults":2,"state":"reserved","prices":[]}"#
+        ),
+        guest_row("g1", "Ada"),
+        room_row("r1", room_data())
+    );
+    let body = detail_body(&records, r#"["pms.reservations"]"#);
+    let port = http(Rec::new(200, &body));
+    let detail = run(port.get_reservation("res1"))
+        .expect("reservation")
+        .expect("some reservation");
+    assert_eq!(detail.reservation.guest_name, "Ada");
+    assert_eq!(detail.stays.len(), 1);
+    assert_eq!(detail.rooms.len(), 1);
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_reservation("s1")).expect("wrong kind"), None);
+    let account_records = format!(
+        "[{},{}]",
+        account_row(
+            "ga1",
+            r#"{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}"#
+        ),
+        entry_json("e1")
+    );
+    let body = detail_body(&account_records, r#"["pms.cashier"]"#);
+    let port = http(Rec::new(200, &body));
+    let detail = run(port.get_guest_account("ga1"))
+        .expect("account")
+        .expect("some account");
+    assert_eq!(detail.account.due_minor, Some(1500));
+    assert_eq!(detail.entries.len(), 1);
+    assert_eq!(detail.entries[0].total_minor, 1053);
+    assert_eq!(detail.entries[0].description, "Minibar");
+    let body = detail_body(&account_records, r#"["pms.frontdesk"]"#);
+    let port = http(Rec::new(200, &body));
+    let detail = run(port.get_guest_account("ga1"))
+        .expect("account")
+        .expect("some account");
+    assert_eq!(detail.account.due_minor, None);
+    assert!(account_due_line(&detail.account).contains("hidden"));
+}
+
+#[test]
+fn http_list_accounts_parse_by_role() {
+    let records = format!(
+        "[{}]",
+        account_row(
+            "ga1",
+            r#"{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}"#
+        )
+    );
+    let body = section_body(
+        &records,
+        &meta(r#"["ga1"]"#, false),
+        r#","permissions":["pms.cashier"],"userId":"u1""#,
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let page = run(port.list_guest_accounts_in(&AccountFilter::default(), None)).expect("accounts");
+    assert_eq!(page.items[0].due_minor, Some(1500));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=list&section=guest-accounts"
+    );
+}
+
+#[test]
+fn http_section_action_task_uses_detail_facts() {
+    let detail = detail_body(&format!("[{}]", task_json("t1")), "[]");
+    let rec = RouteRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = section_intent(
+        "t1",
+        SectionAction::TaskStart {
+            task_id: "t1".to_owned(),
+            checked: Vec::new(),
+            notes: String::new(),
+        },
+    );
+    let data = run(port.section_action(&intent)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=t1"
+    );
+    assert!(calls[1].0.contains(r#""operation":"task.start""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""propertyId":"prop1""#));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_night_start_uses_list_facts() {
+    let list_body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","permissions":["pms.audit"],"userId":"u1""#,
+    );
+    let rec = RouteRec::new(
+        vec![("section=night-audit".to_owned(), ok(200, &list_body))],
+        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+    );
+    let port = route_http(rec.clone());
+    let intent = section_intent("", SectionAction::NightStart);
+    let data = run(port.section_action(&intent)).expect("action");
+    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("section=night-audit"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"night.start""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""input":{}"#), "{}", calls[1].0);
+}
+
+#[test]
+fn http_get_task_and_night_details() {
+    let body = detail_body(&format!("[{}]", task_json("t1")), "[]");
+    let port = http(Rec::new(200, &body));
+    let task = run(port.get_task("t1")).expect("task").expect("some task");
+    assert_eq!(task.state, "pending");
+    let port = http(Rec::new(200, &body));
+    assert_eq!(run(port.get_night("t1")).expect("wrong kind"), None);
+    let body = detail_body(&format!("[{}]", night_json("n1")), "[]");
+    let port = http(Rec::new(200, &body));
+    let night = run(port.get_night("n1")).expect("night").expect("some night");
+    assert_eq!(night.date, "2025-12-31");
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.get_task("gone")).expect("missing"), None);
 }

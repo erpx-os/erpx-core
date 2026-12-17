@@ -216,7 +216,7 @@ fn workspace_query(request: &Request) -> Result<String, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut lead_id: Option<String> = None;
@@ -239,7 +239,7 @@ fn work_query(request: &Request) -> Result<(), BusinessError> {
     if request
         .uri()
         .query()
-        .is_some_and(|raw| raw.len() > QUERY_LIMIT || !raw.is_empty())
+        .is_some_and(|raw| raw.chars().count() > QUERY_LIMIT || !raw.is_empty())
     {
         return Err(malformed());
     }

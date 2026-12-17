@@ -59,7 +59,7 @@ fn positive(input: &Map<String, Value>, key: &str) -> Result<i64, BusinessError>
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     let digits = |range: std::ops::Range<usize>| {

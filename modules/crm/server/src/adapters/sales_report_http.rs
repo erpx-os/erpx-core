@@ -101,8 +101,9 @@ async fn read(
 ) -> Response {
     let result = async move {
         let target = find_target(&targets, request.headers(), slug)?;
-        let bytes = request.uri().query().unwrap_or("").as_bytes();
-        if bytes.len() > 4096
+        let raw = request.uri().query().unwrap_or("");
+        let bytes = raw.as_bytes();
+        if raw.chars().count() > 4096
             || bytes.iter().enumerate().any(|(i, byte)| {
                 *byte == b'%'
                     && !bytes

@@ -209,7 +209,7 @@ fn include_support(request: &Request, detail: bool) -> Result<bool, BusinessErro
     let Some(raw) = request.uri().query() else {
         return Ok(true);
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut include = true;

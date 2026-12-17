@@ -26,7 +26,7 @@ fn valid_text(value: &str, min: usize, max: usize) -> bool {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if bytes
@@ -55,7 +55,7 @@ fn valid_date(value: &str) -> bool {
 
 fn valid_expected_value(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 15 {
+    if bytes.is_empty() || value.chars().count() > 15 {
         return false;
     }
     let mut seen_dot = false;

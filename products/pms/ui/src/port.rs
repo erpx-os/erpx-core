@@ -22,6 +22,7 @@ pub struct Stay {
     pub id: String,
     pub state: String,
     pub guest_id: String,
+    pub reservation_id: String,
     pub room_id: String,
     pub arrival: String,
     pub departure: String,
@@ -57,6 +58,186 @@ pub struct RoomPage {
 pub struct StayPage {
     pub items: Vec<Stay>,
     pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub id: String,
+    pub room_id: String,
+    pub kind: String,
+    pub date: String,
+    pub state: String,
+    pub priority: String,
+    pub assignee_id: String,
+    pub checklist: Vec<String>,
+    pub checked: Vec<String>,
+    pub notes: String,
+    pub completed_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaintenanceBlock {
+    pub id: String,
+    pub name: String,
+    pub room_id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HousekeepingPage {
+    pub items: Vec<Task>,
+    pub next_cursor: Option<String>,
+    pub rooms: Vec<Room>,
+    pub blocks: Vec<MaintenanceBlock>,
+    pub staff: Vec<StaffOption>,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub business_date: String,
+    pub property_state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Night {
+    pub id: String,
+    pub date: String,
+    pub state: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayControls {
+    pub business_date: String,
+    pub open_bills: i64,
+    pub pending_payments: i64,
+    pub open_shifts: i64,
+    pub direct_sales_minor: i64,
+    pub room_charges_minor: i64,
+    pub cash_received_minor: i64,
+    pub verified_transfer_minor: i64,
+    pub stock_value_minor: i64,
+    pub stock_ledger_minor: i64,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NightAuditPage {
+    pub items: Vec<Night>,
+    pub next_cursor: Option<String>,
+    pub business_date: String,
+    pub property_state: String,
+    pub currency: String,
+    pub permissions: Vec<String>,
+    pub day_controls: Option<DayControls>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestAccount {
+    pub id: String,
+    pub name: String,
+    pub guest_id: String,
+    pub reservation_id: String,
+    pub state: String,
+    pub due_minor: Option<i64>,
+    pub advance_minor: Option<i64>,
+    pub deposit_minor: Option<i64>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub account_id: String,
+    pub date: String,
+    pub description: String,
+    pub kind: String,
+    pub reference: String,
+    pub total_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestAccountPage {
+    pub items: Vec<GuestAccount>,
+    pub next_cursor: Option<String>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestAccountDetail {
+    pub account: GuestAccount,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    pub id: String,
+    pub number: String,
+    pub guest_id: String,
+    pub guest_name: String,
+    pub source: String,
+    pub state: String,
+    pub external_ref: String,
+    pub group_name: String,
+    pub campaign_code: String,
+    pub notes: String,
+    pub has_booking_policy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomTypeOption {
+    pub id: String,
+    pub name: String,
+    pub capacity: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateOption {
+    pub id: String,
+    pub name: String,
+    pub type_id: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationPage {
+    pub items: Vec<Reservation>,
+    pub next_cursor: Option<String>,
+    pub stays: Vec<Stay>,
+    pub guests: Vec<GuestOption>,
+    pub room_types: Vec<RoomTypeOption>,
+    pub rates: Vec<RateOption>,
+    pub permissions: Vec<String>,
+    pub business_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationDetail {
+    pub reservation: Reservation,
+    pub stays: Vec<Stay>,
+    pub rooms: Vec<Room>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayView {
+    pub business_date: String,
+    pub property_state: String,
+    pub currency: String,
+    pub permissions: Vec<String>,
+    pub rooms: Vec<Room>,
+    pub stays: Vec<Stay>,
+    pub tasks: Vec<Task>,
+    pub accounts: Vec<GuestAccount>,
+    pub guests: Vec<GuestOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +431,85 @@ impl RoomFilter {
     }
 }
 
+pub const RESERVATION_STATUSES: &[&str] = &[
+    "",
+    "confirmed",
+    "payment_pending",
+    "cancelled",
+    "no_show",
+    "completed",
+];
+
+pub const ACCOUNT_STATUSES: &[&str] = &["", "open", "closed"];
+
+pub const TASK_KINDS: &[&str] = &["arrival", "stayover", "departure"];
+
+pub const TASK_PRIORITIES: &[&str] = &["normal", "urgent"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReservationFilter {
+    pub status: String,
+    pub q: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl ReservationFilter {
+    pub fn new(
+        status: String,
+        q: String,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self, PmsError> {
+        if !RESERVATION_STATUSES.contains(&status.as_str()) {
+            return Err(PmsError::Invalid("unknown reservation status".to_owned()));
+        }
+        let q = q.trim().to_owned();
+        check_len(&q, 200)?;
+        check_range(&from, &to)?;
+        Ok(Self { status, q, from, to })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.status.is_empty()
+            && self.q.is_empty()
+            && self.from.is_none()
+            && self.to.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountFilter {
+    pub status: String,
+    pub q: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl AccountFilter {
+    pub fn new(
+        status: String,
+        q: String,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self, PmsError> {
+        if !ACCOUNT_STATUSES.contains(&status.as_str()) {
+            return Err(PmsError::Invalid("unknown guest account status".to_owned()));
+        }
+        let q = q.trim().to_owned();
+        check_len(&q, 200)?;
+        check_range(&from, &to)?;
+        Ok(Self { status, q, from, to })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.status.is_empty()
+            && self.q.is_empty()
+            && self.from.is_none()
+            && self.to.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StayAction {
     CheckIn,
@@ -326,6 +586,74 @@ pub fn can_change_guest(state: &str) -> bool {
 
 pub fn can_frontdesk(permissions: &[String]) -> bool {
     permissions.iter().any(|permission| permission == "pms.frontdesk")
+}
+
+pub fn has_perm(permissions: &[String], name: &str) -> bool {
+    permissions.iter().any(|permission| permission == name)
+}
+
+pub fn can_housekeeping(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.housekeeping")
+}
+
+pub fn can_inspect(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.inspect")
+}
+
+pub fn can_maintenance(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.maintenance")
+}
+
+pub fn can_audit(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.audit")
+}
+
+pub fn can_cashier(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.cashier")
+}
+
+pub fn can_financial(permissions: &[String]) -> bool {
+    can_cashier(permissions) || has_perm(permissions, "pms.reports")
+}
+
+pub fn can_reservations(permissions: &[String]) -> bool {
+    has_perm(permissions, "pms.reservations")
+}
+
+pub fn can_task_start(state: &str) -> bool {
+    state == "pending"
+}
+
+pub fn can_task_complete(state: &str) -> bool {
+    state == "pending" || state == "working"
+}
+
+pub fn can_task_assign(state: &str) -> bool {
+    matches!(state, "pending" | "working" | "clean")
+}
+
+pub fn can_task_inspect(state: &str, completed_by: &str, user_id: &str) -> bool {
+    state == "clean" && !user_id.is_empty() && completed_by != user_id
+}
+
+pub fn can_maintenance_close(kind: &str, state: &str) -> bool {
+    kind == "maintenance" && state == "active"
+}
+
+pub fn can_night_resume(state: &str) -> bool {
+    state == "blocked"
+}
+
+pub fn can_reservation_cancel(state: &str, has_booking_policy: bool) -> bool {
+    state == "confirmed" && !has_booking_policy
+}
+
+pub fn can_reservation_no_show(state: &str) -> bool {
+    state == "confirmed"
+}
+
+pub fn can_charge_add(state: &str) -> bool {
+    state == "open" || state == "credit"
 }
 
 pub fn parse_minor(value: &str) -> Option<i64> {
@@ -483,6 +811,351 @@ pub fn build_stay_command(
     }))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationGuestInput {
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservationLineInput {
+    pub type_id: String,
+    pub rate_id: String,
+    pub arrival: String,
+    pub departure: String,
+    pub adults: i64,
+    pub quantity: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectionAction {
+    TaskCreate { room_id: String, kind: String, date: String },
+    TaskAssign { task_id: String, assignee_id: String, priority: String },
+    TaskStart { task_id: String, checked: Vec<String>, notes: String },
+    TaskComplete { task_id: String, checked: Vec<String>, notes: String },
+    TaskInspect { task_id: String },
+    MaintenanceOpen { room_id: String, from: String, to: String, reason: String },
+    MaintenanceClose { block_id: String },
+    NightStart,
+    NightResume { night_id: String },
+    ReservationCreate {
+        guest_id: Option<String>,
+        guest: Option<ReservationGuestInput>,
+        source: String,
+        rooms: Vec<ReservationLineInput>,
+    },
+    ReservationCancel { reservation_id: String, reason: String },
+    ReservationNoShow { reservation_id: String, reason: String },
+    ChargeAdd { account_id: String, price_minor: i64, description: String },
+}
+
+impl SectionAction {
+    pub fn operation(&self) -> &'static str {
+        match self {
+            SectionAction::TaskCreate { .. } => "task.create",
+            SectionAction::TaskAssign { .. } => "task.assign",
+            SectionAction::TaskStart { .. } => "task.start",
+            SectionAction::TaskComplete { .. } => "task.complete",
+            SectionAction::TaskInspect { .. } => "task.inspect",
+            SectionAction::MaintenanceOpen { .. } => "maintenance.open",
+            SectionAction::MaintenanceClose { .. } => "maintenance.close",
+            SectionAction::NightStart => "night.start",
+            SectionAction::NightResume { .. } => "night.resume",
+            SectionAction::ReservationCreate { .. } => "reservation.create",
+            SectionAction::ReservationCancel { .. } => "reservation.cancel",
+            SectionAction::ReservationNoShow { .. } => "reservation.no_show",
+            SectionAction::ChargeAdd { .. } => "charge.add",
+        }
+    }
+
+    pub fn target_id(&self) -> Option<&str> {
+        match self {
+            SectionAction::TaskCreate { room_id, .. }
+            | SectionAction::MaintenanceOpen { room_id, .. } => Some(room_id),
+            SectionAction::TaskAssign { task_id, .. }
+            | SectionAction::TaskStart { task_id, .. }
+            | SectionAction::TaskComplete { task_id, .. }
+            | SectionAction::TaskInspect { task_id } => Some(task_id),
+            SectionAction::MaintenanceClose { block_id } => Some(block_id),
+            SectionAction::NightResume { night_id } => Some(night_id),
+            SectionAction::ReservationCancel { reservation_id, .. }
+            | SectionAction::ReservationNoShow { reservation_id, .. } => Some(reservation_id),
+            SectionAction::ChargeAdd { account_id, .. } => Some(account_id),
+            SectionAction::NightStart | SectionAction::ReservationCreate { .. } => None,
+        }
+    }
+
+    pub fn target_kind(&self) -> Option<&'static str> {
+        match self {
+            SectionAction::TaskCreate { .. } | SectionAction::MaintenanceOpen { .. } => {
+                Some("room")
+            }
+            SectionAction::TaskAssign { .. }
+            | SectionAction::TaskStart { .. }
+            | SectionAction::TaskComplete { .. }
+            | SectionAction::TaskInspect { .. } => Some("task"),
+            SectionAction::MaintenanceClose { .. } => Some("block"),
+            SectionAction::NightResume { .. } => Some("night"),
+            SectionAction::ReservationCancel { .. }
+            | SectionAction::ReservationNoShow { .. } => Some("reservation"),
+            SectionAction::ChargeAdd { .. } => Some("guest_account"),
+            SectionAction::NightStart | SectionAction::ReservationCreate { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionIntent {
+    pub target_id: String,
+    pub action: SectionAction,
+    pub key: String,
+}
+
+fn req_reason(reason: &str, min: usize, message: &str) -> Result<String, PmsError> {
+    let reason = reason.trim();
+    let len = reason.chars().count();
+    if len < min || len > 2000 {
+        return Err(PmsError::Invalid(message.into()));
+    }
+    Ok(reason.to_owned())
+}
+
+fn opt_notes(notes: &str) -> Result<String, PmsError> {
+    let notes = notes.trim();
+    if notes.chars().count() > 2000 {
+        return Err(PmsError::Invalid(
+            "notes are too long (up to 2000 characters)".into(),
+        ));
+    }
+    Ok(notes.to_owned())
+}
+
+fn checked_list(checked: &[String]) -> Result<Vec<String>, PmsError> {
+    if checked.len() > 200 {
+        return Err(PmsError::Invalid("checklist is too long".into()));
+    }
+    let mut out = Vec::with_capacity(checked.len());
+    for item in checked {
+        let item = item.trim();
+        if item.chars().count() > 2000 {
+            return Err(PmsError::Invalid(
+                "a checklist entry is too long (up to 2000 characters)".into(),
+            ));
+        }
+        out.push(item.to_owned());
+    }
+    Ok(out)
+}
+
+fn valid_email_ui(value: &str) -> bool {
+    let mut parts = value.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+pub fn build_section_command(
+    property_id: &str,
+    property_version: i64,
+    record_version: Option<i64>,
+    intent: &SectionIntent,
+) -> Result<Value, PmsError> {
+    if !valid_id(property_id) || property_version < 1 {
+        return Err(bad("missing hotel version in PMS response"));
+    }
+    if record_version.is_some_and(|version| version < 1) {
+        return Err(bad("missing record version in PMS response"));
+    }
+    if !valid_command_key(&intent.key) {
+        return Err(PmsError::Invalid(
+            "this action could not start safely".into(),
+        ));
+    }
+    if let Some(target) = intent.action.target_id() {
+        if intent.target_id != target || !valid_id(target) {
+            return Err(PmsError::Invalid("this action targets the wrong record".into()));
+        }
+    } else if !intent.target_id.is_empty() {
+        return Err(PmsError::Invalid("this action targets the wrong record".into()));
+    }
+    let input = match &intent.action {
+        SectionAction::TaskCreate { room_id, kind, date } => {
+            if !TASK_KINDS.contains(&kind.as_str())
+                && kind != "discrepancy"
+            {
+                return Err(PmsError::Invalid("choose a task type".into()));
+            }
+            if parse_day(date).is_none() {
+                return Err(PmsError::Invalid("choose a valid work date".into()));
+            }
+            serde_json::json!({"roomId": room_id, "type": kind, "date": date})
+        }
+        SectionAction::TaskAssign { task_id, assignee_id, priority } => {
+            if !valid_id(assignee_id) {
+                return Err(PmsError::Invalid("choose a staff member".into()));
+            }
+            if !TASK_PRIORITIES.contains(&priority.as_str()) {
+                return Err(PmsError::Invalid("choose a priority".into()));
+            }
+            serde_json::json!({"id": task_id, "assigneeId": assignee_id, "priority": priority})
+        }
+        SectionAction::TaskStart { task_id, checked, notes } => {
+            serde_json::json!({
+                "id": task_id,
+                "checked": checked_list(checked)?,
+                "notes": opt_notes(notes)?,
+            })
+        }
+        SectionAction::TaskComplete { task_id, checked, notes } => {
+            serde_json::json!({
+                "id": task_id,
+                "checked": checked_list(checked)?,
+                "notes": opt_notes(notes)?,
+            })
+        }
+        SectionAction::TaskInspect { task_id } => {
+            serde_json::json!({"id": task_id})
+        }
+        SectionAction::MaintenanceOpen { room_id, from, to, reason } => {
+            let reason = req_reason(reason, 1, "give a maintenance reason (up to 2000 characters)")?;
+            let (Some(from_days), Some(to_days)) = (parse_day(from), parse_day(to)) else {
+                return Err(PmsError::Invalid("choose valid maintenance dates".into()));
+            };
+            if from_days > to_days || to_days - from_days > 730 {
+                return Err(PmsError::Invalid(
+                    "maintenance dates must run forward for at most 730 days".into(),
+                ));
+            }
+            serde_json::json!({"roomId": room_id, "from": from, "to": to, "reason": reason})
+        }
+        SectionAction::MaintenanceClose { block_id } => {
+            serde_json::json!({"id": block_id})
+        }
+        SectionAction::NightStart => serde_json::json!({}),
+        SectionAction::NightResume { night_id } => {
+            serde_json::json!({"id": night_id})
+        }
+        SectionAction::ReservationCreate { guest_id, guest, source, rooms } => {
+            let source = req_reason(source, 1, "choose a booking source")?;
+            match (guest_id, guest) {
+                (Some(id), None) => {
+                    if !valid_id(id) {
+                        return Err(PmsError::Invalid("choose a guest for this reservation".into()));
+                    }
+                }
+                (None, Some(guest)) => {
+                    let name = guest.name.trim();
+                    let email = guest.email.trim();
+                    let phone = guest.phone.trim();
+                    if name.is_empty()
+                        || name.chars().count() > 200
+                        || email.chars().count() > 254
+                        || !valid_email_ui(email)
+                        || phone.is_empty()
+                        || phone.chars().count() > 80
+                    {
+                        return Err(PmsError::Invalid(
+                            "enter the new guest name, a valid email and a phone number".into(),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(PmsError::Invalid(
+                        "choose an existing guest or enter a new guest".into(),
+                    ));
+                }
+            }
+            if rooms.is_empty() || rooms.len() > 50 {
+                return Err(PmsError::Invalid("add at least one room to this reservation".into()));
+            }
+            let mut lines = Vec::with_capacity(rooms.len());
+            for line in rooms {
+                if !valid_id(&line.type_id) || !valid_id(&line.rate_id) {
+                    return Err(PmsError::Invalid("choose a room type and rate".into()));
+                }
+                let (Some(arrival), Some(departure)) =
+                    (parse_day(&line.arrival), parse_day(&line.departure))
+                else {
+                    return Err(PmsError::Invalid("choose valid arrival and departure dates".into()));
+                };
+                if departure <= arrival || departure - arrival > 730 {
+                    return Err(PmsError::Invalid(
+                        "departure must be after arrival, within 730 nights".into(),
+                    ));
+                }
+                if !(1..=50).contains(&line.adults) || !(1..=200).contains(&line.quantity) {
+                    return Err(PmsError::Invalid("adults must be 1 to 50 and quantity 1 to 200".into()));
+                }
+                lines.push(serde_json::json!({
+                    "typeId": line.type_id,
+                    "rateId": line.rate_id,
+                    "arrival": line.arrival,
+                    "departure": line.departure,
+                    "adults": line.adults,
+                    "quantity": line.quantity,
+                }));
+            }
+            let mut input = serde_json::json!({"source": source, "rooms": lines});
+            if let Some(id) = guest_id {
+                input["guestId"] = Value::from(id.as_str());
+            }
+            if let Some(guest) = guest {
+                input["guest"] = serde_json::json!({
+                    "name": guest.name.trim(),
+                    "email": guest.email.trim(),
+                    "phone": guest.phone.trim(),
+                });
+            }
+            input
+        }
+        SectionAction::ReservationCancel { reservation_id, reason } => {
+            let reason = req_reason(
+                reason,
+                3,
+                "give a cancellation reason of at least 3 characters (up to 2000)",
+            )?;
+            let mut input = serde_json::json!({"id": reservation_id, "reason": reason, "fee": 0});
+            if let Some(version) = record_version {
+                input["expectedReservationVersion"] = Value::from(version);
+            }
+            input
+        }
+        SectionAction::ReservationNoShow { reservation_id, reason } => {
+            let reason = req_reason(reason, 1, "give a no-show reason (up to 2000 characters)")?;
+            let mut input = serde_json::json!({"id": reservation_id, "reason": reason, "fee": 0});
+            if let Some(version) = record_version {
+                input["expectedVersion"] = Value::from(version);
+            }
+            input
+        }
+        SectionAction::ChargeAdd { account_id, price_minor, description } => {
+            if !(1..=MAX_LATE_FEE_MINOR).contains(price_minor) {
+                return Err(PmsError::Invalid("enter a charge amount above zero".into()));
+            }
+            let description =
+                req_reason(description, 1, "describe this charge (up to 2000 characters)")?;
+            serde_json::json!({
+                "guestAccountId": account_id,
+                "price": price_minor,
+                "description": description,
+            })
+        }
+    };
+    Ok(serde_json::json!({
+        "operation": intent.action.operation(),
+        "propertyId": property_id,
+        "expectedVersion": property_version,
+        "input": input,
+    }))
+}
+
 pub trait PmsPort: Send + Sync {
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage>;
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>>;
@@ -540,6 +1213,88 @@ pub trait PmsPort: Send + Sync {
                     "room filters are not supported by this port".to_owned(),
                 ))
             }
+        })
+    }
+    fn list_tasks_in<'a>(
+        &'a self,
+        _filter: &'a RoomFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, HousekeepingPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "housekeeping is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_task<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Task>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "housekeeping is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_night_audits<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, NightAuditPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "night audit is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_night<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Night>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "night audit is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn today<'a>(&'a self) -> Fut<'a, TodayView> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "today view is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_reservations_in<'a>(
+        &'a self,
+        _filter: &'a ReservationFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, ReservationPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "reservations are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_reservation<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<ReservationDetail>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "reservations are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_guest_accounts_in<'a>(
+        &'a self,
+        _filter: &'a AccountFilter,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, GuestAccountPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "guest accounts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_guest_account<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<GuestAccountDetail>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "guest accounts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn section_action<'a>(&'a self, _intent: &'a SectionIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "section actions are not supported by this port".to_owned(),
+            ))
         })
     }
 }
@@ -720,38 +1475,46 @@ impl<T: Transport> HttpPmsPort<T> {
     }
 
     fn stay_facts(&self, id: &str) -> Result<(String, i64, i64), PmsError> {
+        let (property_id, property_version, record_version) =
+            self.record_facts(id, "stay")?;
+        let Some(stay_version) = record_version else {
+            return Err(bad("missing stay version in PMS response"));
+        };
+        Ok((property_id, property_version, stay_version))
+    }
+
+    fn record_facts(
+        &self,
+        id: &str,
+        kind: &str,
+    ) -> Result<(String, i64, Option<i64>), PmsError> {
         let data = self.detail_body(id)?;
         let Some(snapshot) = snapshot_of(&data)? else {
             return Err(bad("missing snapshot in PMS response"));
         };
-        let property = snapshot
-            .get("property")
-            .filter(|value| value.is_object())
-            .ok_or_else(|| bad("missing property in PMS response"))?;
-        let property_id = property
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| bad("missing property id in PMS response"))?
-            .to_owned();
-        let property_version = property
-            .get("version")
-            .and_then(Value::as_i64)
-            .filter(|version| *version >= 1)
-            .ok_or_else(|| bad("missing property version in PMS response"))?;
+        let (property_id, property_version) = property_id_version(snapshot)?;
         let row = records_of(snapshot)?
             .iter()
             .find(|row| {
-                row.get("kind").and_then(Value::as_str) == Some("stay")
+                row.get("kind").and_then(Value::as_str) == Some(kind)
                     && row.get("id").and_then(Value::as_str) == Some(id)
             })
-            .ok_or_else(|| bad("selected stay missing from PMS response"))?;
-        let stay_version = row
+            .ok_or_else(|| bad("selected record missing from PMS response"))?;
+        let record_version = row
             .get("version")
             .and_then(Value::as_i64)
             .filter(|version| *version >= 1)
-            .ok_or_else(|| bad("missing stay version in PMS response"))?;
-        Ok((property_id, property_version, stay_version))
+            .ok_or_else(|| bad("missing record version in PMS response"))?;
+        Ok((property_id, property_version, Some(record_version)))
+    }
+
+    fn property_facts(&self, suffix: &str) -> Result<(String, i64), PmsError> {
+        let reply = self.get(suffix)?;
+        let data = data_of(&reply.body)?;
+        let Some(snapshot) = snapshot_of(&data)? else {
+            return Err(bad("missing snapshot in PMS response"));
+        };
+        property_id_version(snapshot)
     }
 }
 
@@ -1029,6 +1792,7 @@ fn stay_of(row: &Value, currency: &str, permissions: &[String]) -> Result<Stay, 
         id,
         state: req_text(data, &["state", "status"], true, "stay state")?.to_owned(),
         guest_id: req_text(data, &["guestId"], true, "guest")?.to_owned(),
+        reservation_id: opt_text_of(data, "reservationId", "stay reservation")?,
         room_id: req_text(data, &["roomId"], false, "room")?.to_owned(),
         arrival: req_text(data, &["arrival"], true, "arrival")?.to_owned(),
         departure: req_text(data, &["departure"], true, "departure")?.to_owned(),
@@ -1244,6 +2008,389 @@ fn room_suffix(filter: &RoomFilter, cursor: Option<&str>) -> Result<String, PmsE
     Ok(suffix("/rooms", params))
 }
 
+fn property_id_version(snapshot: &Value) -> Result<(String, i64), PmsError> {
+    let property = snapshot
+        .get("property")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing property in PMS response"))?;
+    let property_id = property
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("missing property id in PMS response"))?
+        .to_owned();
+    let property_version = property
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|version| *version >= 1)
+        .ok_or_else(|| bad("missing property version in PMS response"))?;
+    Ok((property_id, property_version))
+}
+
+fn property_view_of(snapshot: &Value) -> Result<(String, String), PmsError> {
+    let property = snapshot
+        .get("property")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing property in PMS response"))?;
+    let business_date = req_text(property, &["businessDate"], true, "business date")?.to_owned();
+    let state = req_text(property, &["state"], false, "property state")?.to_owned();
+    Ok((business_date, state))
+}
+
+fn user_id_of(data: &Value) -> Result<String, PmsError> {
+    let user = req_text(data, &["userId"], true, "user")?;
+    Ok(user.to_owned())
+}
+
+fn opt_text_of(data: &Value, key: &str, what: &str) -> Result<String, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(value) => value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn str_list_of(data: &Value, key: &str, what: &str) -> Result<Vec<String>, PmsError> {
+    match data.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for value in list {
+                out.push(
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| bad(&format!("malformed {what} in PMS response")))?,
+                );
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad(&format!("malformed {what} in PMS response"))),
+    }
+}
+
+fn staff_of(data: &Value) -> Result<Vec<StaffOption>, PmsError> {
+    match data.get("staff") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                if !row.is_object() {
+                    return Err(bad("malformed staff in PMS response"));
+                }
+                let id = req_text(row, &["id"], true, "staff id")?.to_owned();
+                let name = opt_text_of(row, "name", "staff name")?;
+                out.push(StaffOption {
+                    name: if name.trim().is_empty() { id.clone() } else { name },
+                    id,
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed staff in PMS response")),
+    }
+}
+
+fn task_of(row: &Value) -> Result<Task, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Task {
+        id,
+        room_id: req_text(data, &["roomId"], true, "task room")?.to_owned(),
+        kind: req_text(data, &["type"], true, "task type")?.to_owned(),
+        date: req_text(data, &["date"], true, "task date")?.to_owned(),
+        state: req_text(data, &["state"], true, "task state")?.to_owned(),
+        priority: opt_text_of(data, "priority", "task priority")?,
+        assignee_id: opt_text_of(data, "assigneeId", "task assignee")?,
+        checklist: str_list_of(data, "checklist", "task checklist")?,
+        checked: str_list_of(data, "checked", "task checked")?,
+        notes: opt_text_of(data, "notes", "task notes")?,
+        completed_by: opt_text_of(data, "completedBy", "task completer")?,
+    })
+}
+
+fn tasks_of(snapshot: &Value) -> Result<Vec<Task>, PmsError> {
+    let mut tasks = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "task" {
+            tasks.push(task_of(row)?);
+        }
+    }
+    Ok(tasks)
+}
+
+fn block_of(row: &Value) -> Result<MaintenanceBlock, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(MaintenanceBlock {
+        id,
+        name: opt_text_of(data, "name", "block name")?,
+        room_id: opt_text_of(data, "roomId", "block room")?,
+        from: opt_text_of(data, "from", "block start")?,
+        to: opt_text_of(data, "to", "block end")?,
+        kind: req_text(data, &["kind"], true, "block kind")?.to_owned(),
+        state: req_text(data, &["state"], true, "block state")?.to_owned(),
+    })
+}
+
+fn blocks_of(snapshot: &Value) -> Result<Vec<MaintenanceBlock>, PmsError> {
+    let mut blocks = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "block" {
+            blocks.push(block_of(row)?);
+        }
+    }
+    Ok(blocks)
+}
+
+fn night_of(row: &Value) -> Result<Night, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Night {
+        id,
+        date: req_text(data, &["date"], true, "night date")?.to_owned(),
+        state: req_text(data, &["state"], true, "night state")?.to_owned(),
+        message: opt_text_of(data, "message", "night message")?,
+    })
+}
+
+fn nights_of(snapshot: &Value) -> Result<Vec<Night>, PmsError> {
+    let mut nights = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "night" {
+            nights.push(night_of(row)?);
+        }
+    }
+    Ok(nights)
+}
+
+fn req_int_of(data: &Value, key: &str, what: &str) -> Result<i64, PmsError> {
+    data.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad(&format!("missing {what} in PMS response")))
+}
+
+fn day_controls_of(data: &Value) -> Result<Option<DayControls>, PmsError> {
+    match data.get("dayControls") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) if !value.is_object() => {
+            Err(bad("malformed day controls in PMS response"))
+        }
+        Some(value) => Ok(Some(DayControls {
+            business_date: req_text(value, &["businessDate"], true, "day controls date")?
+                .to_owned(),
+            open_bills: req_int_of(value, "openBills", "open bills")?,
+            pending_payments: req_int_of(value, "pendingPayments", "pending payments")?,
+            open_shifts: req_int_of(value, "openShifts", "open shifts")?,
+            direct_sales_minor: req_int_of(value, "directSalesMinor", "direct sales")?,
+            room_charges_minor: req_int_of(value, "roomChargesMinor", "room charges")?,
+            cash_received_minor: req_int_of(value, "cashReceivedMinor", "cash received")?,
+            verified_transfer_minor: req_int_of(
+                value,
+                "verifiedTransferMinor",
+                "verified transfers",
+            )?,
+            stock_value_minor: req_int_of(value, "stockValueMinor", "stock value")?,
+            stock_ledger_minor: req_int_of(value, "stockLedgerMinor", "stock ledger")?,
+            blockers: str_list_of(value, "blockers", "day controls blockers")?,
+        })),
+    }
+}
+
+fn account_of(
+    row: &Value,
+    currency: &str,
+    financial: bool,
+) -> Result<GuestAccount, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    let (due_minor, advance_minor, deposit_minor) = if financial {
+        (
+            Some(folio_amount(data, "due")?),
+            Some(folio_amount(data, "advance")?),
+            Some(folio_amount(data, "deposit")?),
+        )
+    } else {
+        (None, None, None)
+    };
+    Ok(GuestAccount {
+        id,
+        name: req_text(data, &["name"], false, "guest account name")?.to_owned(),
+        guest_id: req_text(data, &["guestId"], false, "guest account guest")?.to_owned(),
+        reservation_id: opt_text_of(data, "reservationId", "guest account reservation")?,
+        state: req_text(data, &["state"], true, "guest account state")?.to_owned(),
+        due_minor,
+        advance_minor,
+        deposit_minor,
+        currency: currency.to_owned(),
+    })
+}
+
+fn accounts_of(
+    snapshot: &Value,
+    financial: bool,
+) -> Result<Vec<GuestAccount>, PmsError> {
+    let mut accounts = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "guest_account" {
+            let currency = currency_of(snapshot)
+                .ok_or_else(|| bad("missing currency in PMS response"))?;
+            accounts.push(account_of(row, &currency, financial)?);
+        }
+    }
+    Ok(accounts)
+}
+
+fn entry_of(row: &Value, currency: &str) -> Result<Entry, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    let net = req_int_of(data, "net", "entry net")?;
+    let service = req_int_of(data, "service", "entry service")?;
+    let tax = req_int_of(data, "tax", "entry tax")?;
+    let total = req_int_of(data, "total", "entry total")?;
+    if net
+        .checked_add(service)
+        .and_then(|sum| sum.checked_add(tax))
+        != Some(total)
+    {
+        return Err(bad("malformed entry total in PMS response"));
+    }
+    Ok(Entry {
+        id,
+        account_id: req_text(data, &["guestAccountId"], true, "entry account")?.to_owned(),
+        date: opt_text_of(data, "date", "entry date")?,
+        description: opt_text_of(data, "description", "entry description")?,
+        kind: req_text(data, &["kind"], true, "entry kind")?.to_owned(),
+        reference: opt_text_of(data, "reference", "entry reference")?,
+        total_minor: total,
+        currency: currency.to_owned(),
+    })
+}
+
+fn entries_of(snapshot: &Value) -> Result<Vec<Entry>, PmsError> {
+    let mut entries = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "entry" {
+            let currency = currency_of(snapshot)
+                .ok_or_else(|| bad("missing currency in PMS response"))?;
+            entries.push(entry_of(row, &currency)?);
+        }
+    }
+    Ok(entries)
+}
+
+fn guest_name_of(guests: &[GuestOption], guest_id: &str) -> String {
+    guests
+        .iter()
+        .find(|guest| guest.id == guest_id)
+        .map(|guest| guest.name.clone())
+        .unwrap_or_else(|| guest_id.to_owned())
+}
+
+fn reservation_of(
+    row: &Value,
+    guests: &[GuestOption],
+) -> Result<Reservation, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    let guest_id = req_text(data, &["guestId"], true, "reservation guest")?.to_owned();
+    Ok(Reservation {
+        guest_name: guest_name_of(guests, &guest_id),
+        id,
+        number: req_text(data, &["number"], true, "reservation number")?.to_owned(),
+        guest_id,
+        source: opt_text_of(data, "source", "reservation source")?,
+        state: req_text(data, &["state"], true, "reservation state")?.to_owned(),
+        external_ref: opt_text_of(data, "externalRef", "reservation reference")?,
+        group_name: opt_text_of(data, "groupName", "reservation group")?,
+        campaign_code: opt_text_of(data, "campaignCode", "reservation campaign")?,
+        notes: opt_text_of(data, "notes", "reservation notes")?,
+        has_booking_policy: !matches!(data.get("bookingPolicy"), None | Some(Value::Null)),
+    })
+}
+
+fn reservations_of(
+    snapshot: &Value,
+    guests: &[GuestOption],
+) -> Result<Vec<Reservation>, PmsError> {
+    let mut reservations = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "reservation" {
+            reservations.push(reservation_of(row, guests)?);
+        }
+    }
+    Ok(reservations)
+}
+
+fn room_type_of(row: &Value) -> Result<RoomTypeOption, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(RoomTypeOption {
+        id,
+        name: req_text(data, &["name"], true, "room type name")?.to_owned(),
+        capacity: data.get("capacity").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+fn room_types_of(snapshot: &Value) -> Result<Vec<RoomTypeOption>, PmsError> {
+    let mut types = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "room_type" {
+            types.push(room_type_of(row)?);
+        }
+    }
+    Ok(types)
+}
+
+fn rate_of(row: &Value) -> Result<RateOption, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    let active = match data.get("active") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad("malformed rate active in PMS response")),
+    };
+    Ok(RateOption {
+        id,
+        name: req_text(data, &["name"], true, "rate name")?.to_owned(),
+        type_id: req_text(data, &["typeId"], true, "rate room type")?.to_owned(),
+        active,
+    })
+}
+
+fn rates_of(snapshot: &Value) -> Result<Vec<RateOption>, PmsError> {
+    let mut rates = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "rate" {
+            rates.push(rate_of(row)?);
+        }
+    }
+    Ok(rates)
+}
+
+fn stays_for_reservation(
+    snapshot: &Value,
+    reservation_id: &str,
+    permissions: &[String],
+) -> Result<Vec<Stay>, PmsError> {
+    let mut stays = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? != "stay" {
+            continue;
+        }
+        let data = req_data(row)?;
+        if opt_text_of(data, "reservationId", "stay reservation")? != reservation_id {
+            continue;
+        }
+        let currency =
+            currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
+        stays.push(stay_of(row, &currency, permissions)?);
+    }
+    Ok(stays)
+}
+
 fn rooms_page_of(body: &str) -> Result<RoomPage, PmsError> {
     let data = data_of(body)?;
     let Some(snapshot) = snapshot_of(&data)? else {
@@ -1274,6 +2421,216 @@ fn stays_page_of(body: &str) -> Result<StayPage, PmsError> {
     Ok(StayPage {
         items,
         next_cursor: next_cursor_of(&meta)?,
+    })
+}
+
+fn housekeeping_suffix(filter: &RoomFilter, cursor: Option<&str>) -> Result<String, PmsError> {
+    let mut params = vec![
+        "view=list".to_owned(),
+        "section=housekeeping".to_owned(),
+    ];
+    if !filter.status.is_empty() {
+        params.push(format!("status={}", escape(&filter.status)));
+    }
+    if !filter.q.is_empty() {
+        params.push(format!("q={}", escape(&filter.q)));
+    }
+    if !filter.building.is_empty() {
+        params.push(format!("building={}", escape(&filter.building)));
+    }
+    if !filter.floor.is_empty() {
+        params.push(format!("floor={}", escape(&filter.floor)));
+    }
+    if let Some(type_id) = &filter.type_id {
+        params.push(format!("typeId={}", escape(type_id)));
+    }
+    if let Some(from) = &filter.from {
+        params.push(format!("from={}", escape(from)));
+    }
+    if let Some(to) = &filter.to {
+        params.push(format!("to={}", escape(to)));
+    }
+    if let Some(page) = page_param(cursor)? {
+        params.push(format!("page={page}"));
+    }
+    Ok(format!("?{}", params.join("&")))
+}
+
+fn list_suffix(section: &str, status: &str, q: &str, from: &Option<String>, to: &Option<String>, cursor: Option<&str>, extra: &[&str]) -> Result<String, PmsError> {
+    let mut params = vec![
+        "view=list".to_owned(),
+        format!("section={section}"),
+    ];
+    for item in extra {
+        params.push((*item).to_owned());
+    }
+    if !status.is_empty() {
+        params.push(format!("status={}", escape(status)));
+    }
+    if !q.is_empty() {
+        params.push(format!("q={}", escape(q)));
+    }
+    if let Some(from) = from {
+        params.push(format!("from={}", escape(from)));
+    }
+    if let Some(to) = to {
+        params.push(format!("to={}", escape(to)));
+    }
+    if let Some(page) = page_param(cursor)? {
+        params.push(format!("page={page}"));
+    }
+    Ok(format!("?{}", params.join("&")))
+}
+
+fn section_suffix(section: &str, cursor: Option<&str>, extra: &[&str]) -> Result<String, PmsError> {
+    list_suffix(section, "", "", &None, &None, cursor, extra)
+}
+
+fn housekeeping_page_of(body: &str) -> Result<HousekeepingPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(HousekeepingPage {
+            items: Vec::new(),
+            next_cursor: None,
+            rooms: Vec::new(),
+            blocks: Vec::new(),
+            staff: Vec::new(),
+            permissions: Vec::new(),
+            user_id: String::new(),
+            business_date: String::new(),
+            property_state: String::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let items = page_of(tasks_of(snapshot)?, &meta, |task| task.id.as_str())?;
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    Ok(HousekeepingPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        rooms: rooms_of(snapshot)?,
+        blocks: blocks_of(snapshot)?,
+        staff: staff_of(&data)?,
+        permissions: permissions_of(&data)?,
+        user_id: user_id_of(&data)?,
+        business_date,
+        property_state,
+    })
+}
+
+fn night_page_of(body: &str) -> Result<NightAuditPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(NightAuditPage {
+            items: Vec::new(),
+            next_cursor: None,
+            business_date: String::new(),
+            property_state: String::new(),
+            currency: String::new(),
+            permissions: Vec::new(),
+            day_controls: None,
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let items = page_of(nights_of(snapshot)?, &meta, |night| night.id.as_str())?;
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    Ok(NightAuditPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        business_date,
+        property_state,
+        currency: currency_of(snapshot).unwrap_or_default(),
+        permissions: permissions_of(&data)?,
+        day_controls: day_controls_of(&data)?,
+    })
+}
+
+fn today_of(body: &str) -> Result<TodayView, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        let business_date = req_text(&data, &["defaultDate"], false, "business date")?.to_owned();
+        return Ok(TodayView {
+            business_date,
+            property_state: String::new(),
+            currency: String::new(),
+            permissions: permissions_of(&data)?,
+            rooms: Vec::new(),
+            stays: Vec::new(),
+            tasks: Vec::new(),
+            accounts: Vec::new(),
+            guests: Vec::new(),
+        });
+    };
+    let (business_date, property_state) = property_view_of(snapshot)?;
+    let permissions = permissions_of(&data)?;
+    let currency = currency_of(snapshot).unwrap_or_default();
+    Ok(TodayView {
+        business_date,
+        property_state,
+        currency,
+        rooms: rooms_of(snapshot)?,
+        stays: stays_of(snapshot, &permissions)?,
+        tasks: tasks_of(snapshot)?,
+        accounts: accounts_of(snapshot, can_financial(&permissions))?,
+        guests: guests_of(snapshot)?,
+        permissions,
+    })
+}
+
+fn reservations_page_of(body: &str) -> Result<ReservationPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(ReservationPage {
+            items: Vec::new(),
+            next_cursor: None,
+            stays: Vec::new(),
+            guests: Vec::new(),
+            room_types: Vec::new(),
+            rates: Vec::new(),
+            permissions: Vec::new(),
+            business_date: String::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let guests = guests_of(snapshot)?;
+    let permissions = permissions_of(&data)?;
+    let items = page_of(
+        reservations_of(snapshot, &guests)?,
+        &meta,
+        |reservation| reservation.id.as_str(),
+    )?;
+    let (business_date, _) = property_view_of(snapshot)?;
+    Ok(ReservationPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        stays: stays_of(snapshot, &permissions)?,
+        guests,
+        room_types: room_types_of(snapshot)?,
+        rates: rates_of(snapshot)?,
+        permissions,
+        business_date,
+    })
+}
+
+fn accounts_page_of(body: &str) -> Result<GuestAccountPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(GuestAccountPage {
+            items: Vec::new(),
+            next_cursor: None,
+            permissions: Vec::new(),
+        });
+    };
+    let meta = meta_of(snapshot)?;
+    let permissions = permissions_of(&data)?;
+    let items = page_of(
+        accounts_of(snapshot, can_financial(&permissions))?,
+        &meta,
+        |account| account.id.as_str(),
+    )?;
+    Ok(GuestAccountPage {
+        items,
+        next_cursor: next_cursor_of(&meta)?,
+        permissions,
     })
 }
 
@@ -1422,6 +2779,203 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 self.stay_facts(&intent.stay_id)?;
             let command =
                 build_stay_command(&property_id, property_version, Some(stay_version), intent)?;
+            let reply = self.post("", &command.to_string(), &intent.key)?;
+            data_of(&reply.body)
+        })
+    }
+
+    fn list_tasks_in<'a>(
+        &'a self,
+        filter: &'a RoomFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, HousekeepingPage> {
+        Box::pin(async move {
+            let suffix = housekeeping_suffix(filter, cursor)?;
+            let reply = self.get(&suffix)?;
+            housekeeping_page_of(&reply.body)
+        })
+    }
+
+    fn get_task<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Task>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("task id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected task missing from PMS response"));
+            };
+            if row_kind(row)? != "task" {
+                return Ok(None);
+            }
+            Ok(Some(task_of(row)?))
+        })
+    }
+
+    fn list_night_audits<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, NightAuditPage> {
+        Box::pin(async move {
+            let suffix = section_suffix("night-audit", cursor, &["dayControls=1"])?;
+            let reply = self.get(&suffix)?;
+            night_page_of(&reply.body)
+        })
+    }
+
+    fn get_night<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Night>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("night audit id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected night audit missing from PMS response"));
+            };
+            if row_kind(row)? != "night" {
+                return Ok(None);
+            }
+            Ok(Some(night_of(row)?))
+        })
+    }
+
+    fn today<'a>(&'a self) -> Fut<'a, TodayView> {
+        Box::pin(async move {
+            let reply = self.get("?view=dashboard")?;
+            today_of(&reply.body)
+        })
+    }
+
+    fn list_reservations_in<'a>(
+        &'a self,
+        filter: &'a ReservationFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, ReservationPage> {
+        Box::pin(async move {
+            let suffix = list_suffix(
+                "reservations",
+                &filter.status,
+                &filter.q,
+                &filter.from,
+                &filter.to,
+                cursor,
+                &[],
+            )?;
+            let reply = self.get(&suffix)?;
+            reservations_page_of(&reply.body)
+        })
+    }
+
+    fn get_reservation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ReservationDetail>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("reservation id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected reservation missing from PMS response"));
+            };
+            if row_kind(row)? != "reservation" {
+                return Ok(None);
+            }
+            let permissions = permissions_of(&data)?;
+            let guests = guests_of(snapshot)?;
+            Ok(Some(ReservationDetail {
+                reservation: reservation_of(row, &guests)?,
+                stays: stays_for_reservation(snapshot, id, &permissions)?,
+                rooms: rooms_of(snapshot)?,
+                permissions,
+            }))
+        })
+    }
+
+    fn list_guest_accounts_in<'a>(
+        &'a self,
+        filter: &'a AccountFilter,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, GuestAccountPage> {
+        Box::pin(async move {
+            let suffix = list_suffix(
+                "guest-accounts",
+                &filter.status,
+                &filter.q,
+                &filter.from,
+                &filter.to,
+                cursor,
+                &[],
+            )?;
+            let reply = self.get(&suffix)?;
+            accounts_page_of(&reply.body)
+        })
+    }
+
+    fn get_guest_account<'a>(&'a self, id: &'a str) -> Fut<'a, Option<GuestAccountDetail>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(PmsError::Invalid("guest account id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            let Some(row) = row_by_id(snapshot, id)? else {
+                return Err(bad("selected guest account missing from PMS response"));
+            };
+            if row_kind(row)? != "guest_account" {
+                return Ok(None);
+            }
+            let permissions = permissions_of(&data)?;
+            let currency = currency_of(snapshot)
+                .ok_or_else(|| bad("missing currency in PMS response"))?;
+            let account = account_of(row, &currency, can_financial(&permissions))?;
+            let entries: Vec<Entry> = entries_of(snapshot)?
+                .into_iter()
+                .filter(|entry| entry.account_id == id)
+                .collect();
+            Ok(Some(GuestAccountDetail { account, entries }))
+        })
+    }
+
+    fn section_action<'a>(&'a self, intent: &'a SectionIntent) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let (property_id, property_version, record_version) =
+                match intent.action.target_kind() {
+                    Some(kind) => {
+                        let target = intent.action.target_id().unwrap_or_default();
+                        self.record_facts(target, kind)?
+                    }
+                    None => {
+                        let suffix = match &intent.action {
+                            SectionAction::NightStart => {
+                                section_suffix("night-audit", None, &["dayControls=1"])?
+                            }
+                            _ => section_suffix("reservations", None, &[])?,
+                        };
+                        let (property_id, property_version) =
+                            self.property_facts(&suffix)?;
+                        (property_id, property_version, None)
+                    }
+                };
+            let command = build_section_command(
+                &property_id,
+                property_version,
+                record_version,
+                intent,
+            )?;
             let reply = self.post("", &command.to_string(), &intent.key)?;
             data_of(&reply.body)
         })

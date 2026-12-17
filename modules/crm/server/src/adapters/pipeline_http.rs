@@ -184,7 +184,7 @@ fn query(request: &Request) -> Result<CrmPipelineQuery, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Ok(CrmPipelineQuery::default());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut parsed = CrmPipelineQuery::default();

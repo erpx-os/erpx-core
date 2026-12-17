@@ -58,6 +58,9 @@ impl NativeCommand {
         if statement.kind != self.kind || self.values.len() != statement.bind_count {
             return Err(invalid());
         }
+        if self.values.iter().any(|value| serialized_len(value) > MAX_VALUE_SCALARS) {
+            return Err(invalid());
+        }
         Ok(CommandPlan {
             kind: statement.kind,
             sql: statement.sql,
@@ -115,6 +118,14 @@ mod tests {
         assert_eq!(parsed.values.len(), 1);
         let over_limit = "\u{00e9}".repeat(MAX_VALUE_SCALARS - 1);
         assert!(NativeCommand::parse(&json!({"kind":"x","values":[over_limit]})).is_err());
+    }
+    #[test]
+    fn plan_rejects_oversized_text_values_in_scalars() {
+        let statement = crate::adapters::native_command_sql::statement("crm_stmt_6").unwrap();
+        let at_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{1f600}".repeat(MAX_VALUE_SCALARS - 2)), json!(1), json!(2)], now: 0 };
+        assert!(at_limit.plan(statement).is_ok());
+        let over_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{00e9}".repeat(MAX_VALUE_SCALARS - 1)), json!(1), json!(2)], now: 0 };
+        assert_eq!(over_limit.plan(statement).unwrap_err().code, "CRM_NATIVE_COMMAND_INVALID");
     }
     #[test]
     fn rejects_bad_envelope() {

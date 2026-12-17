@@ -162,12 +162,20 @@ fn target<'a>(
     }
     Ok(t)
 }
+fn values_bounded(values: &[Value]) -> bool {
+    values.iter().all(|value| match value {
+        Value::String(text) => text.chars().count() + 2 <= crate::domain::native_command::MAX_VALUE_SCALARS,
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        other => other.to_string().chars().count() <= crate::domain::native_command::MAX_VALUE_SCALARS,
+    })
+}
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
         || c.kind.chars().count() > 120
         || c.values.is_empty()
         || c.values.len() > 64
+        || !values_bounded(&c.values)
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {
         return Err(invalid());
@@ -252,7 +260,12 @@ async fn company_write(
 /// read registry, never the write statement registry, and carry no ledger key.
 fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(value).map_err(|_| invalid())?;
-    if c.kind.is_empty() || c.kind.chars().count() > 120 || c.values.is_empty() || c.values.len() > 64 {
+    if c.kind.is_empty()
+        || c.kind.chars().count() > 120
+        || c.values.is_empty()
+        || c.values.len() > 64
+        || !values_bounded(&c.values)
+    {
         return Err(invalid());
     }
     Ok(c)
@@ -275,23 +288,28 @@ async fn plan_read(
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let command = read_command(value)?;
         let (sql, values) = planned_read(&command.kind, &command.values).ok_or_else(invalid)?;
-        let mut data = serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        });
-        if let Some(executor) = &state.plan_executor {
-            if crate::adapters::crm_plan_execute::executes_plan(&command.kind) {
-                let executed = executor
-                    .execute_plan(CrmPlanExecuteRequest {
-                        host: &t.host,
-                        holding_slug: &t.holding_slug,
-                        headers: &headers,
-                        kind: &command.kind,
-                        values: &command.values,
-                    })
-                    .await?;
-                data = with_executed(data, executed)?;
-            }
+        if !crate::adapters::crm_plan_execute::executes_plan(&command.kind) {
+            return Err(invalid());
         }
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
+        let executed = executor
+            .execute_plan(CrmPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        let data = with_executed(
+            serde_json::json!({
+                "statements": [{ "sql": sql, "values": values }]
+            }),
+            executed,
+        )?;
         Ok(data)
     }
     .await;
@@ -319,6 +337,7 @@ async fn plan_lock(
         if !command.kind.starts_with("crm_lock_")
             || command.kind.chars().count() > 120
             || command.values.len() > 64
+            || !values_bounded(&command.values)
         {
             return Err(invalid());
         }
@@ -327,21 +346,25 @@ async fn plan_lock(
         if command.values.len() != lock.bind_count {
             return Err(invalid());
         }
-        let mut data = serde_json::json!({
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        });
-        if let Some(executor) = &state.plan_executor {
-            let executed = executor
-                .execute_plan(CrmPlanExecuteRequest {
-                    host: &t.host,
-                    holding_slug: &t.holding_slug,
-                    headers: &headers,
-                    kind: &command.kind,
-                    values: &command.values,
-                })
-                .await?;
-            data = with_executed(data, executed)?;
-        }
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
+        let executed = executor
+            .execute_plan(CrmPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        let data = with_executed(
+            serde_json::json!({
+                "statements": [{ "sql": lock.sql, "values": command.values }]
+            }),
+            executed,
+        )?;
         Ok(data)
     }
     .await;
@@ -768,17 +791,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_executor_plan_payload_stays_planned() {
+    async fn without_executor_plan_routes_fail_closed() {
         let (state, _) = plan_state(None);
         let body = r#"{"kind":"crm_rd_collab_notification_lead","values":["a","c"]}"#;
         let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
-        assert_eq!(status, 200, "{payload}");
-        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
-        assert!(payload["data"].get("rows").is_none());
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
         let lock_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
         let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), lock_body)).await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
+    }
+
+    #[tokio::test]
+    async fn oversized_text_values_rejected_in_scalars_before_execution() {
+        let (executor, seen) = make_executor(json!({"rows": []}), false);
+        let (state, _) = plan_state(Some(executor));
+        let limit = crate::domain::native_command::MAX_VALUE_SCALARS;
+        let at_limit = serde_json::json!({"kind": "crm_rd_collab_notification_lead", "values": ["\u{1f600}".repeat(limit - 2), "company-1"]}).to_string();
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &at_limit)).await;
         assert_eq!(status, 200, "{payload}");
-        assert!(payload["data"].get("affected").is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let over_limit = serde_json::json!({"kind": "crm_rd_collab_notification_lead", "values": ["\u{00e9}".repeat(limit - 1), "company-1"]}).to_string();
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &over_limit)).await;
+        assert_eq!(status, 422, "{payload}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
