@@ -94,7 +94,7 @@ fn valid_slug(value: &str) -> bool {
         return false;
     }
     let tail = &bytes[1..];
-    (SLUG_TAIL_MINIMUM..=SLUG_TAIL_MAXIMUM).contains(&tail.len())
+    (SLUG_TAIL_MINIMUM..=SLUG_TAIL_MAXIMUM).contains(&value[1..].chars().count())
         && tail
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
@@ -183,7 +183,7 @@ fn source_invalid() -> BusinessError {
 }
 
 fn valid_holding_id(value: &str) -> bool {
-    (HOLDING_ID_MINIMUM..=HOLDING_ID_MAXIMUM).contains(&value.len())
+    (HOLDING_ID_MINIMUM..=HOLDING_ID_MAXIMUM).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
@@ -219,7 +219,7 @@ fn valid_binding(value: &str) -> bool {
         return false;
     };
     first.is_ascii_uppercase()
-        && (BINDING_MINIMUM - 1..=BINDING_MAXIMUM - 1).contains(&bytes[1..].len())
+        && (BINDING_MINIMUM - 1..=BINDING_MAXIMUM - 1).contains(&value[1..].chars().count())
         && bytes[1..]
             .iter()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')

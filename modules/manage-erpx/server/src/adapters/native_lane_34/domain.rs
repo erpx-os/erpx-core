@@ -94,7 +94,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// Company ids are opaque but bounded identifiers used as a SQL bind only.
 pub fn valid_company_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -103,7 +103,7 @@ pub fn valid_company_id(value: &str) -> bool {
 /// Registered Holding slugs resolve one exact front origin and host.
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -243,14 +243,14 @@ impl From<Option<EmailReceipt>> for EmailReceiptResponse {
 /// Delivery keys are opaque but bounded identifiers used as a SQL bind only.
 pub fn valid_delivery_key(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
 fn valid_provider_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_PROVIDER
+        && value.chars().count() <= MAX_PROVIDER
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -284,6 +284,21 @@ mod tests {
         assert!(!valid_slug("Acme"));
         assert!(!valid_slug(""));
         assert!(!valid_slug(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn identifier_bounds_count_unicode_scalars() {
+        assert!(valid_company_id(&"x".repeat(MAX_ID)));
+        assert!(!valid_company_id(&"x".repeat(MAX_ID + 1)));
+        assert!(!valid_company_id(&"ก".repeat(MAX_ID)));
+        assert!(!valid_company_id(&"😀".repeat(MAX_ID)));
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"ก".repeat(128)));
+        assert!(valid_delivery_key(&"k".repeat(200)));
+        assert!(!valid_delivery_key(&"k".repeat(201)));
+        assert!(!valid_delivery_key(&"ก".repeat(200)));
+        assert!(!valid_delivery_key(&"😀".repeat(200)));
     }
 
     #[test]

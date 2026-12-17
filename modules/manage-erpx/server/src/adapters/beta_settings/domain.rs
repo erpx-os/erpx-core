@@ -127,7 +127,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// projection `clock.now().toISOString().slice(0, 7)`.
 pub fn valid_month(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 7 || bytes[4] != b'-' {
+    if value.chars().count() != 7 || bytes[4] != b'-' {
         return false;
     }
     if !bytes[..4].iter().all(u8::is_ascii_digit) || !bytes[5..].iter().all(u8::is_ascii_digit) {
@@ -270,6 +270,9 @@ mod tests {
         assert!(!valid_month("26-01"));
         assert!(!valid_month("2026/01"));
         assert!(!valid_month("abcd-ef"));
+        assert!(!valid_month(&"ก".repeat(7)));
+        assert!(!valid_month(&"😀".repeat(7)));
+        assert!(!valid_month("2026-0ก"));
         assert!(!valid_month(""));
     }
 }

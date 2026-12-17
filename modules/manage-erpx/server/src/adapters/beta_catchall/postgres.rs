@@ -344,7 +344,7 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
             };
             let material = mail.join_material(&holding_id, &holding_slug, &key).await?;
             if material.token_hash.is_empty()
-                || material.token_hash.len() > 128
+                || material.token_hash.chars().count() > 128
                 || !material.url.starts_with("https://")
             {
                 return Err(unavailable());

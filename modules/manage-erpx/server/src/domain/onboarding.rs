@@ -73,7 +73,7 @@ impl CompanySlot {
         state: &str,
     ) -> Result<Self, BusinessError> {
         let valid_slug = !slug.is_empty()
-            && slug.len() <= SLUG_MAXIMUM
+            && slug.chars().count() <= SLUG_MAXIMUM
             && slug.as_bytes()[0].is_ascii_lowercase()
             && slug
                 .bytes()

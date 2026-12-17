@@ -252,7 +252,7 @@ async fn write_command_receipt(
     let operation = text(0, 180)?;
     let record_id = text(1, 200)?;
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(BusinessError::invalid(
             "MANAGE_ERPX_OWNER_WRITE_INVALID",
             "Invalid replay fingerprint.",
