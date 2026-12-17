@@ -64,6 +64,10 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &SupplyError) -> String {
     match error {
         SupplyError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        SupplyError::Forbidden => {
+            "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
         SupplyError::NotFound => "That record was not found.".to_owned(),
         SupplyError::Unavailable(message) => message.clone(),
         SupplyError::Invalid(message) => message.clone(),
@@ -73,7 +77,7 @@ pub fn error_line(error: &SupplyError) -> String {
 pub fn retryable(error: &SupplyError) -> bool {
     matches!(
         error,
-        SupplyError::Unauthorized | SupplyError::Unavailable(_)
+        SupplyError::Unauthorized | SupplyError::Forbidden | SupplyError::Unavailable(_)
     )
 }
 
@@ -1063,7 +1067,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &SupplyError, retry: Callback<()>) -> Element {
-    if *error == SupplyError::Unauthorized {
+    if *error == SupplyError::Forbidden {
+        rsx! {
+            div { class: "sup-signin", role: "alert",
+                p { class: "sup-signin-title", "No permission" }
+                p { class: "sup-muted", "{error_line(error)}" }
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == SupplyError::Unauthorized {
         rsx! {
             div { class: "sup-signin", role: "alert",
                 p { class: "sup-signin-title", "Sign-in required" }

@@ -335,6 +335,7 @@ pub struct PromiseReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SupplyError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -344,6 +345,7 @@ impl fmt::Display for SupplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SupplyError::Unauthorized => write!(f, "unauthorized"),
+            SupplyError::Forbidden => write!(f, "forbidden"),
             SupplyError::NotFound => write!(f, "not found"),
             SupplyError::Unavailable(message) => write!(f, "unavailable: {message}"),
             SupplyError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -647,7 +649,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => SupplyError::Unauthorized,
+                401 => SupplyError::Unauthorized,
+                403 => SupplyError::Forbidden,
                 404 => SupplyError::NotFound,
                 400 | 409 | 422 => SupplyError::Invalid(message),
                 _ => SupplyError::Unavailable(message),

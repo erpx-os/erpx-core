@@ -215,6 +215,9 @@ fn money_formats_minor_units() {
 fn error_lines_and_retry_flags() {
     assert!(error_line(&SupplyError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&SupplyError::Unauthorized));
+    assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    assert!(!error_line(&SupplyError::Forbidden).contains("Sign-in required"));
+    assert!(retryable(&SupplyError::Forbidden));
     assert_eq!(
         error_line(&SupplyError::NotFound),
         "That record was not found."
@@ -371,7 +374,7 @@ fn http_get_bill_parse_detail() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_unauthorized_and_forbidden_map_distinctly() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -382,8 +385,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant Finance read access."}}"#,
     ));
-    let err = run(port.get_bill("bill1")).expect_err("must be unauthorized");
-    assert_eq!(err, SupplyError::Unauthorized);
+    let err = run(port.get_bill("bill1")).expect_err("must be forbidden");
+    assert_eq!(err, SupplyError::Forbidden);
 }
 
 #[test]
@@ -460,7 +463,7 @@ fn http_denied_and_invalid_details_stay_errors() {
     ));
     assert_eq!(
         run(port.get_rfq("rfq1")).expect_err("denied rfq must fail"),
-        SupplyError::Unauthorized
+        SupplyError::Forbidden
     );
     let port = http(Rec::new(
         422,
@@ -775,7 +778,7 @@ fn http_record_kind_transport_and_server_errors_stay_errors() {
     ));
     assert_eq!(
         run(port.get_promise_detail("ord1")).expect_err("denied must fail"),
-        SupplyError::Unauthorized
+        SupplyError::Forbidden
     );
 }
 
@@ -911,12 +914,12 @@ fn http_stock_lists_denied_transport_and_not_found_stay_errors() {
     let port = http(Rec::new(403, denied));
     assert_eq!(
         run(port.list_availability()).expect_err("denied availability must fail"),
-        SupplyError::Unauthorized
+        SupplyError::Forbidden
     );
     let port = http(Rec::new(403, denied));
     assert_eq!(
         run(port.list_movements(None)).expect_err("denied movements must fail"),
-        SupplyError::Unauthorized
+        SupplyError::Forbidden
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
