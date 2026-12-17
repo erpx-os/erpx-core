@@ -78,7 +78,7 @@ pub fn valid_slug(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && !value.contains('\0')
         && !value.bytes().any(|byte| byte.is_ascii_control())
 }
@@ -219,6 +219,10 @@ mod tests {
         assert!(SearchQuery::new("").is_err());
         assert!(SearchQuery::new("\0").is_err());
         assert!(SearchQuery::new(&"x".repeat(201)).is_err());
+        assert!(SearchQuery::new(&"ก".repeat(200)).is_ok());
+        assert!(SearchQuery::new(&"😀".repeat(201)).is_err());
+        assert!(valid_id(&"ก".repeat(MAX_ID)));
+        assert!(!valid_id(&"😀".repeat(MAX_ID + 1)));
     }
 
     #[test]

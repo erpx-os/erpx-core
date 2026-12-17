@@ -185,7 +185,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn bounded(value: &str, max: usize) -> bool {
-    value.encode_utf16().count() <= max
+    value.chars().count() <= max
 }
 
 fn valid_quantity(value: &str) -> bool {
@@ -303,7 +303,7 @@ pub fn validate(input: SaveEmployeeRequestInput) -> Result<ValidatedSave, Busine
             return Err(invalid("REQUEST_INVALID", "Shorten an item description."));
         }
         let unit = item.unit.trim().to_owned();
-        if unit.is_empty() || unit.encode_utf16().count() > 30 {
+        if unit.is_empty() || unit.chars().count() > 30 {
             return Err(invalid("REQUEST_INVALID", "Use a valid item unit."));
         }
         let quantity = item.quantity.trim().to_owned();
@@ -422,6 +422,20 @@ mod tests {
         let mut item = input("purchase");
         item.needed_date = "30-02-2026".into();
         assert!(validate(item).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut at_limit = input("service");
+        at_limit.title = "ก".repeat(200);
+        at_limit.description = "😀".repeat(10_000);
+        assert!(validate(at_limit).is_ok());
+        let mut long_title = input("service");
+        long_title.title = "😀".repeat(201);
+        assert!(validate(long_title).is_err());
+        let mut long_description = input("service");
+        long_description.description = "ก".repeat(10_001);
+        assert!(validate(long_description).is_err());
     }
 
     #[test]

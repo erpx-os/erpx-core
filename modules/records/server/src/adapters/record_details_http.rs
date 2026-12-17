@@ -262,7 +262,7 @@ fn legacy_target(query: Option<&str>) -> Result<(String, String, Option<String>)
         (Some(kind), Some(id)) => (kind, id),
         _ => return Err(record_target_required()),
     };
-    if !is_record_kind(&kind) || id.is_empty() || id.len() > MAX_RECORD_ID {
+    if !is_record_kind(&kind) || id.is_empty() || id.chars().count() > MAX_RECORD_ID {
         return Err(record_target_required());
     }
     Ok((kind, id, page))
