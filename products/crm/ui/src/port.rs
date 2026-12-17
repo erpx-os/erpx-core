@@ -583,7 +583,7 @@ fn validate_change(change: &OpportunityChange) -> Result<(), CrmError> {
     let need_id = |value: &Option<String>| {
         value
             .as_ref()
-            .map(|text| !text.trim().is_empty() && text.len() <= 200)
+            .map(|text| !text.trim().is_empty() && text.chars().count() <= 200)
             .unwrap_or(false)
     };
     match change.action.as_str() {
@@ -719,8 +719,8 @@ pub fn activity_key(create: &ActivityCreate) -> String {
             &expected,
             &create.owner_id,
             &create.due_date,
-            &create.subject,
-            &create.details,
+            create.subject.trim(),
+            create.details.trim(),
             &create.intent,
         ],
     )
@@ -1464,5 +1464,46 @@ mod tests {
         assert_eq!(context.can_complete, Some(false));
         assert_eq!(context.can_change, Some(true));
         assert_eq!(context.can_manage, Some(false));
+    }
+
+    #[test]
+    fn act_key_uses_trimmed_subject_and_details_sent_in_body() {
+        let trimmed = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let mut padded = trimmed.clone();
+        padded.subject = "  subject  ".to_owned();
+        padded.details = "\tdetails\n".to_owned();
+        assert_eq!(activity_key(&padded), activity_key(&trimmed));
+        let receipt = ActivityReceipt {
+            id: format!("crm-activity-{}", activity_key(&trimmed)),
+            version: 1,
+            status: "open".to_owned(),
+        };
+        assert!(activity_create_receipt_matches(&receipt, &padded));
+        let mut other = trimmed.clone();
+        other.subject = "other subject".to_owned();
+        assert_ne!(activity_key(&padded), activity_key(&other));
+        let mut other_details = trimmed.clone();
+        other_details.details = "other details".to_owned();
+        assert_ne!(activity_key(&padded), activity_key(&other_details));
+    }
+
+    #[test]
+    fn validate_change_counts_ids_in_unicode_scalars_not_bytes() {
+        let mut win = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        win.action = "win".to_owned();
+        win.sales_id = Some("é".repeat(150));
+        win.sales_version = Some(1);
+        assert!(validate_change(&win).is_ok());
+        win.sales_id = Some("😀".repeat(200));
+        assert!(validate_change(&win).is_ok());
+        win.sales_id = Some("é".repeat(201));
+        assert!(validate_change(&win).is_err());
+        let mut pms = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        pms.action = "win-pms".to_owned();
+        pms.reservation_id = Some("é".repeat(150));
+        pms.property_id = Some("😀".repeat(150));
+        assert!(validate_change(&pms).is_ok());
+        pms.property_id = Some("😀".repeat(201));
+        assert!(validate_change(&pms).is_err());
     }
 }

@@ -8,6 +8,7 @@ use erpx_crm_product_ui::port::{
 };
 use erpx_crm_product_ui::screens::{
     activities_lead, activity_rows, error_line, lead_rows, money, qualified_count, retryable,
+    valid_close_reference,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1208,4 +1209,50 @@ fn http_rows_never_show_ids_as_names() {
     let port = http(rec);
     let page = run(port.list_activities("lead1")).expect("page");
     assert_eq!(page.items[0].owner_name, "");
+}
+
+#[test]
+fn css_fallbacks_are_canonical_horizon_pulse_values() {
+    let css = include_str!("../src/crm.css");
+    for want in [
+        "var(--ui-ink-strong,#182534)",
+        "var(--ui-muted,#586577)",
+        "var(--ui-card,#fff)",
+        "var(--ui-card-2,#e9eef4)",
+        "var(--ui-line,#dce2e9)",
+        "var(--ui-line-strong,#b9c4d1)",
+        "var(--ui-brand,#2f69f5)",
+        "var(--ui-blue-soft,#edf2fb)",
+        "var(--ui-on-brand,#fff)",
+        "var(--ui-red,#a43f39)",
+        "var(--ui-green,#306746)",
+        "var(--ui-control-height,44px)",
+        "var(--ui-motion-fast,140ms)",
+        "var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))",
+    ] {
+        assert!(css.contains(want), "{want}");
+    }
+    for legacy in [
+        "#1d5fb8", "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#eef4fc", "#b3261e",
+        "#137333", "#f7f9fc", "var(--ui-ease-standard,ease)",
+    ] {
+        assert!(!css.contains(legacy), "{legacy}");
+    }
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains(":focus-visible"));
+}
+
+#[test]
+fn valid_close_reference_counts_unicode_scalars_not_bytes() {
+    assert!(valid_close_reference(&"a".repeat(200)));
+    assert!(!valid_close_reference(&"a".repeat(201)));
+    assert!(valid_close_reference(&"é".repeat(150)));
+    assert!(valid_close_reference(&"é".repeat(200)));
+    assert!(!valid_close_reference(&"é".repeat(201)));
+    assert!(valid_close_reference(&"😀".repeat(150)));
+    assert!(!valid_close_reference(&"😀".repeat(201)));
+    assert!(valid_close_reference(&format!("  {}  ", "é".repeat(150))));
+    assert!(!valid_close_reference(""));
+    assert!(!valid_close_reference("   "));
+    assert!(!valid_close_reference("bad\u{0007}id"));
 }

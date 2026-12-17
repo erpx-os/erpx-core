@@ -325,7 +325,7 @@ pub fn sale_label(sale: &LinkedSales) -> String {
 pub fn valid_close_reference(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()
-        && trimmed.len() <= 200
+        && trimmed.chars().count() <= 200
         && !trimmed.chars().any(char::is_control)
 }
 
@@ -1355,6 +1355,28 @@ fn LeadActivityChange(port: ActPort, holding_slug: String, activity_id: String) 
     ActivityChangePanel(port.0, holding_slug, activity_id)
 }
 
+fn change_context_state(
+    result: Option<&Result<Option<ActivityChangeContext>, CrmError>>,
+    activity_id: &str,
+) -> (Option<ActivityChangeContext>, Option<CrmError>, bool) {
+    match result {
+        None => (None, None, false),
+        Some(Ok(Some(found))) if found.activity_id == activity_id => {
+            (Some(found.clone()), None, false)
+        }
+        Some(Ok(Some(_))) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The activity response did not match this activity. Reload the activity."
+                    .to_owned(),
+            )),
+            false,
+        ),
+        Some(Ok(None)) => (None, None, true),
+        Some(Err(error)) => (None, Some(error.clone()), false),
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ActivityChangePanel(
     port: Arc<dyn CrmPort>,
@@ -1387,15 +1409,8 @@ pub fn ActivityChangePanel(
     });
     let got_ctx = ctx_res.read();
     let ctx_waiting = (*got_ctx).is_none();
-    let (context, ctx_error, ctx_missing) = match (*got_ctx).as_ref() {
-        None => (None, None, false),
-        Some(Ok(Some(found))) if found.activity_id == activity_id => {
-            (Some(found.clone()), None, false)
-        }
-        Some(Ok(Some(_))) => (None, None, false),
-        Some(Ok(None)) => (None, None, true),
-        Some(Err(error)) => (None, Some(error.clone()), false),
-    };
+    let (context, ctx_error, ctx_missing) =
+        change_context_state((*got_ctx).as_ref(), &activity_id);
     let got_submit = submit.read();
     let held_change = intent.read().clone();
     let held_for = intent_for.read().clone();
@@ -2203,9 +2218,9 @@ pub fn ActivityRecord(
 mod tests {
     use super::{
         CANCEL_BLOCKED, COMPLETE_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN, StageAction,
-        activity_change_actions, build_close_change, stage_actions,
+        activity_change_actions, build_close_change, change_context_state, stage_actions,
     };
-    use crate::port::{ActivityChangeContext, Opportunity};
+    use crate::port::{ActivityChangeContext, CrmError, Opportunity};
 
     fn ctx(
         can_complete: Option<bool>,
@@ -2362,5 +2377,39 @@ mod tests {
         )
         .expect_err("unknown owner must fail closed");
         assert_eq!(err, OWNER_UNKNOWN);
+    }
+
+    #[test]
+    fn change_context_mismatched_id_is_unavailable_not_blank() {
+        let matched = Ok(Some(ctx(Some(true), Some(true), Some(true))));
+        let (context, error, missing) = change_context_state(Some(&matched), "act-1");
+        assert_eq!(context.map(|found| found.activity_id), Some("act-1".to_owned()));
+        assert_eq!(error, None);
+        assert!(!missing);
+        let mismatched = Ok(Some(ctx(Some(true), Some(true), Some(true))));
+        let (context, error, missing) = change_context_state(Some(&mismatched), "act-2");
+        assert_eq!(context, None);
+        assert_eq!(
+            error,
+            Some(CrmError::Unavailable(
+                "The activity response did not match this activity. Reload the activity."
+                    .to_owned()
+            ))
+        );
+        assert!(!missing);
+        let absent = Ok(None);
+        let (context, error, missing) = change_context_state(Some(&absent), "act-1");
+        assert_eq!(context, None);
+        assert_eq!(error, None);
+        assert!(missing);
+        let failed = Err(CrmError::Unavailable("down".to_owned()));
+        let (context, error, missing) = change_context_state(Some(&failed), "act-1");
+        assert_eq!(context, None);
+        assert_eq!(error, Some(CrmError::Unavailable("down".to_owned())));
+        assert!(!missing);
+        let (context, error, missing) = change_context_state(None, "act-1");
+        assert_eq!(context, None);
+        assert_eq!(error, None);
+        assert!(!missing);
     }
 }

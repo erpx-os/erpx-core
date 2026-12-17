@@ -158,6 +158,7 @@ pub struct OrderCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManufacturingError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -168,6 +169,7 @@ impl fmt::Display for ManufacturingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ManufacturingError::Unauthorized => write!(f, "unauthorized"),
+            ManufacturingError::Forbidden => write!(f, "forbidden"),
             ManufacturingError::NotFound => write!(f, "not found"),
             ManufacturingError::Unavailable(message) => write!(f, "unavailable: {message}"),
             ManufacturingError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -473,7 +475,8 @@ fn check_key(key: &str) -> Result<(), ManufacturingError> {
 fn map_status(status: u16, body: &str) -> ManufacturingError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => ManufacturingError::Unauthorized,
+        401 => ManufacturingError::Unauthorized,
+        403 => ManufacturingError::Forbidden,
         404 => ManufacturingError::NotFound,
         409 => ManufacturingError::Conflict(message),
         400 | 422 => ManufacturingError::Invalid(message),
@@ -1142,6 +1145,11 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 .as_array()
                 .ok_or_else(|| ManufacturingError::Unavailable("missing events list".to_owned()))?;
             let items = order_events_of(rows)?;
+            if items.iter().any(|event| event.order_id != order_id) {
+                return Err(ManufacturingError::Unavailable(
+                    "production event order mismatch".to_owned(),
+                ));
+            }
             Ok(OrderEventPage { items })
         })
     }

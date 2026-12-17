@@ -58,6 +58,10 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &ManufacturingError) -> String {
     match error {
         ManufacturingError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        ManufacturingError::Forbidden => {
+            "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
         ManufacturingError::NotFound => "That record was not found.".to_owned(),
         ManufacturingError::Unavailable(message) => message.clone(),
         ManufacturingError::Invalid(message) => message.clone(),
@@ -101,12 +105,14 @@ pub fn scenario_totals(page: &ScenarioPage) -> (i64, usize) {
 
 pub fn qty_text_ok(text: &str) -> bool {
     let trimmed = text.trim();
+    let dotted = trimmed.contains('.');
     let (whole, fraction) = match trimmed.split_once('.') {
         Some((whole, fraction)) => (whole, fraction),
         None => (trimmed, ""),
     };
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!dotted || !fraction.is_empty())
         && fraction.len() <= 3
         && fraction.bytes().all(|byte| byte.is_ascii_digit())
         && trimmed.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
@@ -395,7 +401,9 @@ pub fn order_event_rows(page: &OrderEventPage) -> Vec<Row> {
 pub fn retryable(error: &ManufacturingError) -> bool {
     matches!(
         error,
-        ManufacturingError::Unauthorized | ManufacturingError::Unavailable(_)
+        ManufacturingError::Unauthorized
+            | ManufacturingError::Forbidden
+            | ManufacturingError::Unavailable(_)
     )
 }
 
@@ -511,7 +519,19 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &ManufacturingError, retry: Callback<()>) -> Element {
-    if *error == ManufacturingError::Unauthorized {
+    if *error == ManufacturingError::Forbidden {
+        rsx! {
+            div { class: "mfg-signin", role: "alert",
+                p { class: "mfg-signin-title", "No permission" }
+                p { class: "mfg-muted", "{error_line(error)}" }
+                button {
+                    class: "mfg-btn mfg-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == ManufacturingError::Unauthorized {
         rsx! {
             div { class: "mfg-signin", role: "alert",
                 p { class: "mfg-signin-title", "Sign-in required" }
@@ -984,11 +1004,39 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
         current.set(next);
     });
     let got_review = review_done.read();
-    let (review_receipt, review_error) = match ((*got_review).as_ref(), review_intent.read().clone())
-    {
-        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let review_intent_now = review_intent.read().clone();
+    let review_mine = review_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (review_receipt, review_error) = if review_mine {
+        match (*got_review).as_ref() {
+            Some(Some(Ok(done)))
+                if review_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                "retire" => "retired",
+                                _ => "",
+                            }
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
     };
     let review_busy = review_intent.read().is_some() && (*got_review).is_none();
     let got_create = create_done.read();
@@ -1195,16 +1243,31 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                 }
             }
             if form_now {
-                div {
+                button {
                     class: "mfg-scrim",
-                    aria_hidden: "true",
+                    type: "button",
+                    aria_label: "Close new specification",
                     onclick: move |_| {
                         form_open.set(false);
                         create_intent.set(None);
                         create_problem.set(None);
                     },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            create_intent.set(None);
+                            create_problem.set(None);
+                        }
+                    },
                 }
-                section { class: "mfg-drawer", aria_label: "New specification",
+                section { class: "mfg-drawer", role: "dialog", aria_modal: "true", aria_label: "New specification",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            create_intent.set(None);
+                            create_problem.set(None);
+                        }
+                    },
                     div { class: "mfg-drawer-head",
                         h2 { class: "mfg-h2", "New specification" }
                         button {
@@ -1816,12 +1879,35 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         current.set(next);
     });
     let got_cancel = cancel_done.read();
-    let (cancel_receipt, cancel_error) =
-        match ((*got_cancel).as_ref(), cancel_intent.read().clone()) {
-            (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
-            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+    let cancel_intent_now = cancel_intent.read().clone();
+    let cancel_mine = cancel_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (cancel_receipt, cancel_error) = if cancel_mine {
+        match (*got_cancel).as_ref() {
+            Some(Some(Ok(done)))
+                if cancel_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning scenario command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
             _ => (None, None),
-        };
+        }
+    } else {
+        (None, None)
+    };
     let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
     let got_calc = calc_done.read();
     let (calc_receipt, calc_error) = match ((*got_calc).as_ref(), calc_intent.read().clone()) {
@@ -1865,10 +1951,39 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     });
     let got_recs = recs.read();
     let got_rec_done = rec_done.read();
-    let (rec_receipt, rec_error) = match ((*got_rec_done).as_ref(), rec_intent.read().clone()) {
-        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let rec_intent_now = rec_intent.read().clone();
+    let rec_mine = rec_intent_now.as_ref().is_some_and(|intent| {
+        want.as_ref().is_some_and(|selected| {
+            matches!(view((*got_recs).as_ref()), View::Ready(page) if page.items.iter().any(|rec| rec.id == intent.id && rec.scenario_id == *selected))
+        })
+    });
+    let (rec_receipt, rec_error) = if rec_mine {
+        match (*got_rec_done).as_ref() {
+            Some(Some(Ok(done)))
+                if rec_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                _ => "",
+                            }
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
     };
     let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
     let retry_recs = Callback::new(move |_: ()| {
@@ -2500,16 +2615,31 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                 }
             }
             if form_now {
-                div {
+                button {
                     class: "mfg-scrim",
-                    aria_hidden: "true",
+                    type: "button",
+                    aria_label: "Close new planning scenario",
                     onclick: move |_| {
                         form_open.set(false);
                         calc_intent.set(None);
                         calc_problem.set(None);
                     },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            calc_intent.set(None);
+                            calc_problem.set(None);
+                        }
+                    },
                 }
-                section { class: "mfg-drawer", aria_label: "New planning scenario",
+                section { class: "mfg-drawer", role: "dialog", aria_modal: "true", aria_label: "New planning scenario",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            calc_intent.set(None);
+                            calc_problem.set(None);
+                        }
+                    },
                     div { class: "mfg-drawer-head",
                         h2 { class: "mfg-h2", "New planning scenario" }
                         button {

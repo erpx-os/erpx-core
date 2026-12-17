@@ -348,6 +348,9 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&ManufacturingError::Unavailable("down".to_owned())));
     assert!(!retryable(&ManufacturingError::Invalid("bad".to_owned())));
+    assert!(error_line(&ManufacturingError::Forbidden).contains("permission"));
+    assert!(!error_line(&ManufacturingError::Forbidden).contains("Sign-in required"));
+    assert!(retryable(&ManufacturingError::Forbidden));
 }
 
 #[test]
@@ -652,7 +655,7 @@ fn http_get_records_transport_failure_is_error() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_unauthorized_and_forbidden_map_distinctly() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -663,8 +666,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.list_scenarios()).expect_err("must be unauthorized");
-    assert_eq!(err, ManufacturingError::Unauthorized);
+    let err = run(port.list_scenarios()).expect_err("must be forbidden");
+    assert_eq!(err, ManufacturingError::Forbidden);
 }
 
 #[test]
@@ -836,13 +839,13 @@ fn http_get_records_denied_is_error_not_none() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_scenario("scn1")).expect_err("denied scenario read must fail");
-    assert_eq!(err, ManufacturingError::Unauthorized);
+    assert_eq!(err, ManufacturingError::Forbidden);
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_recommendation("rec1")).expect_err("denied recommendation read must fail");
-    assert_eq!(err, ManufacturingError::Unauthorized);
+    assert_eq!(err, ManufacturingError::Forbidden);
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -899,6 +902,26 @@ fn http_record_reads_reject_mismatched_or_wrong_count_records() {
     assert_eq!(
         err,
         ManufacturingError::Unavailable("recommendation scenario mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_list_order_events_rejects_foreign_order_rows() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":[{"id":"e1","order_id":"ord1","version":1,"action":"create","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
+    ));
+    let page = run(port.list_order_events("ord1")).expect("matching order events");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].order_id, "ord1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":[{"id":"e1","order_id":"ord2","version":1,"action":"create","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
+    ));
+    let err = run(port.list_order_events("ord1")).expect_err("foreign order event must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("production event order mismatch".to_owned())
     );
 }
 
@@ -998,6 +1021,28 @@ fn draft_calculate_validates_dates_quantities_and_capacity() {
             "calculate draft must fail for {case:?}"
         );
     }
+}
+
+#[test]
+fn qty_text_rejects_trailing_dot_quantities() {
+    assert!(!qty_text_ok("12."));
+    assert!(!qty_text_ok("1."));
+    assert!(!qty_text_ok("0."));
+    assert!(!qty_text_ok(".5"));
+    assert!(qty_text_ok("12"));
+    assert!(qty_text_ok("12.5"));
+    assert!(qty_text_ok("12.500"));
+    assert!(draft_spec(
+        "Widget A", "bom", "prod1", "12.", "9500", "prod2", "2.25", "", "", "", "", "",
+    )
+    .is_err());
+    assert!(draft_spec(
+        "Widget A", "bom", "prod1", "12.5", "9500", "prod2", "2.", "", "", "", "", "",
+    )
+    .is_err());
+    assert!(
+        draft_calculate("wh1", "spec1", 3, "25.", "2026-09-01", "", "").is_err()
+    );
 }
 
 #[test]
@@ -1303,6 +1348,26 @@ fn css_uses_horizon_pulse_tokens_and_reduced_motion() {
     assert!(!css.contains(".mfg-tile{cursor:pointer"));
     assert!(css.contains("button.mfg-row{cursor:pointer}"));
     assert!(css.contains("div.mfg-row{cursor:default}"));
+    assert!(css.contains("var(--ui-radius-lg,12px)"));
+    assert!(css.contains("var(--ui-radius-md,8px)"));
+    assert!(css.contains("var(--ui-scrim,rgba(23,32,43,.45))"));
+    assert!(css.contains("var(--ui-shadow-drawer,-8px 0 24px rgba(23,32,43,.25))"));
+    assert!(!css.contains("border-radius:12px;"));
+    assert!(!css.contains("border-radius:8px;"));
+    assert!(!css.contains("background:rgba(23,32,43,.45);z-index:40"));
+    assert!(!css.contains("box-shadow:-8px 0 24px rgba(23,32,43,.25);"));
+}
+
+#[test]
+fn drawer_markup_is_modal_and_keyboard_operable() {
+    let src = include_str!("../src/screens.rs");
+    assert_eq!(src.matches("role: \"dialog\"").count(), 2);
+    assert_eq!(src.matches("aria_modal: \"true\"").count(), 2);
+    assert_eq!(src.matches("Key::Named(NamedKey::Escape)").count(), 4);
+    assert_eq!(src.matches("class: \"mfg-scrim\"").count(), 2);
+    assert!(src.contains("aria_label: \"Close new specification\""));
+    assert!(src.contains("aria_label: \"Close new planning scenario\""));
+    assert!(!src.contains("aria_hidden: \"true\""));
 }
 
 #[test]
