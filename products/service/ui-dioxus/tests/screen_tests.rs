@@ -5,10 +5,13 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_service_product_ui::port::{
-    DispatchRoster, Exception, ExceptionDetail, ExceptionPage, Fut, HttpServicePort, Job,
-    JobDetail, JobPage, OpenContext, Person, Policy, ServiceError, ServicePort,
+    DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
+    Fut, HttpServicePort, Job, JobDetail, JobPage, OpenContext, Person, Policy, ServiceError,
+    ServicePort,
 };
-use erpx_service_product_ui::screens::{error_line, exception_rows, job_rows, retryable, stamp};
+use erpx_service_product_ui::screens::{
+    actions_for, error_line, exception_actions_for, exception_rows, job_rows, retryable, stamp,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -101,6 +104,7 @@ impl Mock {
                     scheduled_at: Some(1_700_003_600_000),
                     version: 3,
                     exception_reason: String::new(),
+                    can_work: true,
                 },
                 Job {
                     id: "job2".to_owned(),
@@ -111,6 +115,7 @@ impl Mock {
                     scheduled_at: None,
                     version: 1,
                     exception_reason: "late".to_owned(),
+                    can_work: false,
                 },
             ],
             exceptions: vec![Exception {
@@ -122,6 +127,7 @@ impl Mock {
                 area: "field_service".to_owned(),
                 source_id: "job1".to_owned(),
                 version: 2,
+                resolved_by: None,
             }],
             people: vec![Person {
                 id: "tech1".to_owned(),
@@ -237,6 +243,7 @@ impl ServicePort for Mock {
                         exception,
                         owner_id: None,
                         policy_id: None,
+                        actor_id: None,
                         can_write: false,
                         can_review: false,
                         history: Vec::new(),
@@ -328,8 +335,9 @@ fn empty_pages_have_no_rows() {
 
 #[test]
 fn stamp_formats_schedule() {
-    assert_eq!(stamp(&Some(1_700_003_600_000)), "1700003600000");
+    assert_eq!(stamp(&Some(1_700_003_600_000)), "2023-11-14T23:13:20");
     assert_eq!(stamp(&None), "—");
+    assert_eq!(stamp(&Some(0)), "—");
 }
 
 #[test]
@@ -431,6 +439,35 @@ fn http_list_jobs_parse_page() {
     assert_eq!(job.scheduled_at, Some(1_700_003_600_000));
     assert_eq!(job.version, 3);
     assert_eq!(job.exception_reason, "");
+    assert!(job.can_work);
+}
+
+#[test]
+fn http_list_jobs_can_work_defaults_fail_closed() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"No flag","site":"Plant 2","scheduled_at":null,"exception_reason":null},{"id":"job2","version":1,"status":"open","technician_id":"tech2","issue":"Zero flag","site":"Depot","scheduled_at":null,"exception_reason":null,"can_work":0}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_jobs()).expect("page");
+    assert_eq!(page.items.len(), 2);
+    assert!(!page.items[0].can_work);
+    assert!(!page.items[1].can_work);
+}
+
+#[test]
+fn http_exception_detail_actor_and_resolver() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"awaiting_review","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1","resolved_by":"user2"},"source":{"kind":"field_service_order","id":"job1"},"history":[],"canWrite":true,"canReview":true,"actorId":"user2"},"context":{}}"#,
+    );
+    let port = http(rec);
+    let detail = run(port.get_exception_detail("exc1"))
+        .expect("detail")
+        .expect("some detail");
+    assert_eq!(detail.actor_id.as_deref(), Some("user2"));
+    assert_eq!(detail.exception.resolved_by.as_deref(), Some("user2"));
+    assert_eq!(detail.owner_id.as_deref(), Some("user1"));
 }
 
 #[test]
@@ -830,7 +867,7 @@ fn http_get_job_detail_full_fidelity() {
 fn http_get_exception_detail_full_fidelity() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"acknowledged","source_id":"job1","version":3,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"hist1","action":"acknowledge","version":2}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault"},"canWrite":true,"canReview":true},"context":{}}"#,
+        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"acknowledged","source_id":"job1","version":3,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"hist1","action":"acknowledge","version":2}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault"},"canWrite":true,"canReview":true,"actorId":"user1"},"context":{}}"#,
     );
     let port = http(rec.clone());
     let detail = run(port.get_exception_detail("exc1"))
@@ -841,6 +878,7 @@ fn http_get_exception_detail_full_fidelity() {
     assert_eq!(detail.exception.version, 3);
     assert_eq!(detail.owner_id.as_deref(), Some("user1"));
     assert_eq!(detail.policy_id.as_deref(), Some("pol1"));
+    assert_eq!(detail.actor_id.as_deref(), Some("user1"));
     assert!(detail.can_write);
     assert!(detail.can_review);
     assert_eq!(detail.history.len(), 1);
@@ -1169,7 +1207,7 @@ fn api(suffix: &str) -> String {
 const JOB_DETAIL: &str = r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
 const JOB_LIST: &str = r#"{"data":{"orders":[{"id":"job-other","version":1,"status":"open","technician_id":"tech9","scheduled_at":null,"issue":"یخچال خراب","site":"Depot","exception_reason":null}]},"context":{}}"#;
 const EXC_DETAIL: &str = r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1"},"canWrite":true,"canReview":false},"context":{}}"#;
-const EXC_LIST: &str = r#"{"data":{"exceptions":[{"id":"exc-other","title":"Other visit","issue":"Other issue","area":"field_service","priority":"normal","status":"open","source_id":"job9","version":1}]},"context":{}}"#;
+const EXC_LIST: &str = r#"{"data":{"exceptions":[{"id":"exc-other","title":"Other visit","issue":"Other issue","area":"field_service","priority":"normal","status":"open","source_id":"job9","version":1}],"actorId":"user1"},"context":{}}"#;
 
 fn job_read(port: &HttpServicePort<Map>, detail: bool) -> Result<Option<String>, ServiceError> {
     if detail {
@@ -1241,11 +1279,14 @@ fn http_by_id_exception_detail_is_not_bounded_list() {
     assert_eq!(detail.exception.id, "exc1");
     assert_eq!(detail.owner_id.as_deref(), Some("user1"));
     assert_eq!(detail.policy_id.as_deref(), Some("pol1"));
+    assert_eq!(detail.actor_id.as_deref(), Some("user1"));
     let calls = map.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].1, list_url);
     assert_eq!(calls[1].0, "GET");
     assert_eq!(calls[1].1, detail_url);
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(calls[2].1, list_url);
     for detail in [true, false] {
         let solo = Map::new(&[(detail_url.as_str(), 200, EXC_DETAIL)]);
         let port = http_map(solo.clone());
@@ -1254,9 +1295,11 @@ fn http_by_id_exception_detail_is_not_bounded_list() {
             Some("exc1".to_owned())
         );
         let calls = solo.calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].0, "GET");
         assert_eq!(calls[0].1, detail_url);
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(calls[1].1, list_url);
     }
 }
 
@@ -1378,4 +1421,404 @@ fn http_get_exception_missing_owner_or_policy_is_unavailable() {
             "{body} gave {err:?}"
         );
     }
+}
+
+#[derive(Clone)]
+struct Seq {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    replies: Arc<Mutex<Vec<(u16, String)>>>,
+}
+
+impl Seq {
+    fn new(replies: &[(u16, &str)]) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                replies
+                    .iter()
+                    .map(|(status, body)| (*status, (*body).to_owned()))
+                    .collect(),
+            )),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            method.to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        let mut queue = self.replies.lock().expect("replies lock");
+        match queue.first() {
+            Some((status, reply)) => {
+                let out = TransportResponse {
+                    status: *status,
+                    body: reply.clone(),
+                };
+                queue.remove(0);
+                Ok(out)
+            }
+            None => Err("no reply queued".to_owned()),
+        }
+    }
+}
+
+impl Transport for Seq {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.next("GET", url, headers, "")
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.next("POST", url, headers, body)
+    }
+}
+
+#[test]
+fn standalone_no_context_sends_no_context_headers() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"job1","version":3,"status":"open","technician_id":"tech1","created_by":"u1","updated_at":1700000000000,"scheduled_at":1700003600000,"technician_eligible":1,"can_review":0,"can_work":1,"can_release_billing":0,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}]},"context":{}}"#,
+    );
+    let port = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("cookie".to_owned(), "session=abc".to_owned()),
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale-co".to_owned(),
+            ),
+            (
+                "x-erpx-context-assignment".to_owned(),
+                "stale-asg".to_owned(),
+            ),
+            ("x-erpx-context-revision".to_owned(), "99".to_owned()),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "99".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "stale-dept".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    );
+    let page = run(port.list_jobs()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].issue, "Compressor fault");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ] {
+        assert_eq!(
+            header(&calls[0].2, name),
+            None,
+            "{name} must not be sent without a context"
+        );
+    }
+}
+
+#[test]
+fn empty_slug_fails_closed_without_transport() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpServicePort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    assert!(matches!(
+        run(port.list_jobs()).expect_err("list must fail"),
+        ServiceError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.get_job("job1")).expect_err("read must fail"),
+        ServiceError::Invalid(_)
+    ));
+    assert!(matches!(
+        run(port.visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            1,
+            None,
+            None,
+            "Ready now",
+            "key-1",
+        ))
+        .expect_err("post must fail"),
+        ServiceError::Invalid(_)
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn context_department_without_branch_headers() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#,
+    );
+    let context = Context::new(
+        "co1",
+        "asg1",
+        7,
+        3,
+        None,
+        Some("field_ops".to_owned()),
+    )
+    .expect("context");
+    let port =
+        HttpServicePort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone())
+            .with_context(context);
+    let page = run(port.list_jobs()).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("field_ops")
+    );
+}
+
+#[test]
+fn window_contexts_stay_independent() {
+    let body = r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#;
+    let rec_a = Rec::new(200, body);
+    let rec_b = Rec::new(200, body);
+    let port_a = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![],
+        rec_a.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-a",
+            "asg-a",
+            1,
+            1,
+            Some("bkk".to_owned()),
+            None,
+        )
+        .expect("context a"),
+    );
+    let port_b = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![],
+        rec_b.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-b",
+            "asg-b",
+            2,
+            5,
+            Some("cnx".to_owned()),
+            Some("field_ops".to_owned()),
+        )
+        .expect("context b"),
+    );
+    run(port_a.list_jobs()).expect("page a");
+    run(port_b.list_jobs()).expect("page b");
+    let calls_a = rec_a.calls();
+    let calls_b = rec_b.calls();
+    assert_eq!(calls_a.len(), 1);
+    assert_eq!(calls_b.len(), 1);
+    assert_eq!(
+        calls_a[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+    );
+    assert_eq!(
+        calls_b[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/field-service/workspace"
+    );
+    assert_eq!(header(&calls_a[0].2, "x-erpx-context-company"), Some("co-a"));
+    assert_eq!(
+        header(&calls_a[0].2, "x-erpx-workspace-branch"),
+        Some("bkk")
+    );
+    assert_eq!(header(&calls_a[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(header(&calls_b[0].2, "x-erpx-context-company"), Some("co-b"));
+    assert_eq!(header(&calls_b[0].2, "x-erpx-context-revision"), Some("2"));
+    assert_eq!(
+        header(&calls_b[0].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(
+        header(&calls_b[0].2, "x-erpx-workspace-branch"),
+        Some("cnx")
+    );
+    assert_eq!(
+        header(&calls_b[0].2, "x-erpx-workspace-department"),
+        Some("field_ops")
+    );
+}
+
+#[test]
+fn post_carries_context_headers_and_idempotency_key() {
+    let seq = Seq::new(&[
+        (200, r#"{"data":{},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#,
+        ),
+    ]);
+    let context = Context::new(
+        "co1",
+        "asg1",
+        7,
+        3,
+        Some("bkk".to_owned()),
+        Some("field_ops".to_owned()),
+    )
+    .expect("context");
+    let port = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-company".to_owned(), "stale".to_owned())],
+        seq.clone(),
+    )
+    .with_context(context);
+    let job = run(port.visit_action(
+        "job1",
+        DispatchAction::Dispatch,
+        3,
+        None,
+        None,
+        "Ready now",
+        "key-9",
+    ))
+    .expect("job");
+    assert_eq!(job.status, "dispatched");
+    assert_eq!(job.version, 4);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-branch"),
+        Some("bkk")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("field_ops")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-9"));
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+}
+
+fn job_with_status(status: &str) -> Job {
+    Job {
+        id: "job1".to_owned(),
+        issue: "Compressor fault".to_owned(),
+        site: "Plant 2".to_owned(),
+        status: status.to_owned(),
+        technician: "tech1".to_owned(),
+        scheduled_at: None,
+        version: 1,
+        exception_reason: String::new(),
+        can_work: true,
+    }
+}
+
+#[test]
+fn role_gated_action_sets_follow_status_and_rights() {
+    assert_eq!(
+        actions_for(&job_with_status("open")),
+        vec![DispatchAction::Schedule]
+    );
+    assert_eq!(
+        actions_for(&job_with_status("scheduled")),
+        vec![DispatchAction::Schedule, DispatchAction::Dispatch]
+    );
+    assert_eq!(
+        actions_for(&job_with_status("dispatched")),
+        vec![DispatchAction::Start]
+    );
+    assert!(actions_for(&job_with_status("in_visit")).is_empty());
+    assert!(actions_for(&job_with_status("exception")).is_empty());
+    let denied = exception_actions_for("awaiting_review", false, None, None, None);
+    assert!(!denied.contains(&ExceptionAction::Approve));
+    assert!(!denied.contains(&ExceptionAction::Reject));
+    let allowed =
+        exception_actions_for("awaiting_review", true, Some("u2"), Some("u1"), None);
+    assert!(allowed.contains(&ExceptionAction::Approve));
+    assert!(allowed.contains(&ExceptionAction::Reject));
+    let self_review =
+        exception_actions_for("awaiting_review", true, Some("u1"), Some("u1"), None);
+    assert!(!self_review.contains(&ExceptionAction::Approve));
+    assert!(!self_review.contains(&ExceptionAction::Reject));
+    let resolver_review = exception_actions_for(
+        "awaiting_review",
+        true,
+        Some("u2"),
+        Some("u1"),
+        Some("u2"),
+    );
+    assert!(!resolver_review.contains(&ExceptionAction::Approve));
+    assert!(!resolver_review.contains(&ExceptionAction::Reject));
+    let stranger = exception_actions_for("open", true, Some("u2"), Some("u1"), None);
+    assert!(!stranger.contains(&ExceptionAction::Acknowledge));
+    let owner = exception_actions_for("open", true, Some("u1"), Some("u1"), None);
+    assert!(owner.contains(&ExceptionAction::Acknowledge));
 }

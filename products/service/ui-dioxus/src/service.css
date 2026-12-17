@@ -46,3 +46,4 @@
 .svc-notice-title{font-weight:650;margin:0 0 4px}
 .svc-root button:focus-visible,.svc-root input:focus-visible,.svc-root select:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
 @media (max-width:640px){.svc-filters,.svc-form{flex-direction:column;align-items:stretch}.svc-field{flex-direction:column;gap:2px}.svc-field dd{text-align:left}.svc-row-tag{white-space:normal;text-align:right}}
+@media (prefers-reduced-motion:reduce){.svc-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

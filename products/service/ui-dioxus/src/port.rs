@@ -16,6 +16,7 @@ pub struct Job {
     pub scheduled_at: Option<i64>,
     pub version: i64,
     pub exception_reason: String,
+    pub can_work: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub struct Exception {
     pub area: String,
     pub source_id: String,
     pub version: i64,
+    pub resolved_by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +123,7 @@ pub struct ExceptionDetail {
     pub exception: Exception,
     pub owner_id: Option<String>,
     pub policy_id: Option<String>,
+    pub actor_id: Option<String>,
     pub can_write: bool,
     pub can_review: bool,
     pub history: Vec<Value>,
@@ -585,15 +588,31 @@ impl<T: Transport> HttpServicePort<T> {
         let policy_id = req_text(raw, "policy_id")
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
+        let actor_id = data
+            .get("actorId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.actor_id_now());
         Ok(Some(ExceptionDetail {
             exception,
             owner_id: Some(owner_id),
             policy_id: Some(policy_id),
+            actor_id,
             can_write,
             can_review,
             history: rows_of(&data, "history")?,
             source,
         }))
+    }
+
+    fn actor_id_now(&self) -> Option<String> {
+        let reply = self.get("/operations").ok()?;
+        let data = data_of(&reply.body).ok()?;
+        data.get("actorId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
     }
 
     fn open_context_now(&self) -> Result<OpenContext, ServiceError> {
@@ -833,7 +852,7 @@ fn visit_body(
     if id.is_empty() {
         return Err(ServiceError::Invalid("job id is required".into()));
     }
-    if expected_version < 1 {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
         return Err(ServiceError::Invalid(
             "Refresh the job before continuing.".into(),
         ));
@@ -1030,6 +1049,19 @@ fn opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
     }
 }
 
+fn flag_of(row: &Value, key: &str) -> Option<bool> {
+    match row.get(key) {
+        Some(Value::Bool(value)) => Some(*value),
+        Some(Value::Number(number)) => number.as_i64().and_then(|value| match value {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }),
+        Some(Value::Null) | None => Some(false),
+        _ => None,
+    }
+}
+
 fn job_of(row: &Value) -> Option<Job> {
     let id = req_text(row, "id")?;
     let issue = req_text(row, "issue")?;
@@ -1045,6 +1077,7 @@ fn job_of(row: &Value) -> Option<Job> {
         scheduled_at: opt_int(row, "scheduled_at")?,
         version: req_int(row, "version")?,
         exception_reason: opt_text(row, "exception_reason")?,
+        can_work: flag_of(row, "can_work")?,
     })
 }
 
@@ -1063,6 +1096,12 @@ fn exception_of(row: &Value) -> Option<Exception> {
         area: req_text(row, "area")?,
         source_id: req_text(row, "source_id")?,
         version: req_int(row, "version")?,
+        resolved_by: match row.get("resolved_by") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+            Some(Value::String(_)) => None,
+            _ => return None,
+        },
     })
 }
 
@@ -1569,6 +1608,17 @@ mod tests {
             Err(ServiceError::Invalid(_))
         ));
         assert!(matches!(
+            visit_body(
+                "job1",
+                DispatchAction::Start,
+                9_007_199_254_740_992,
+                None,
+                None,
+                "Go now"
+            ),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
             visit_body("job1", DispatchAction::Start, 1, None, None, "no"),
             Err(ServiceError::Invalid(_))
         ));
@@ -1907,6 +1957,34 @@ mod tests {
     }
 
     #[test]
+    fn exception_detail_actor_falls_back_to_operations_list() {
+        let stub = StubSeq::new(&[
+            (200, exception_body_text()),
+            (
+                200,
+                r#"{"data":{"exceptions":[],"actorId":"user9","canWrite":true,"canReview":false},"context":{}}"#,
+            ),
+        ]);
+        let detail = run(seq_port(stub.clone()).get_exception_detail("exc1"))
+            .expect("detail")
+            .expect("some");
+        assert_eq!(detail.actor_id.as_deref(), Some("user9"));
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.ends_with("/operations/exc1"));
+        assert!(calls[1].1.ends_with("/field-service/operations"));
+    }
+
+    #[test]
+    fn exception_detail_actor_missing_stays_unknown() {
+        let stub = Stub::new(200, exception_body_text());
+        let detail = run(port(stub).get_exception_detail("exc1"))
+            .expect("detail")
+            .expect("some");
+        assert_eq!(detail.actor_id, None);
+    }
+
+    #[test]
     fn exception_action_posts_then_rereads() {
         let stub = Stub::new(200, exception_body_text());
         let exc = run(port(stub.clone()).exception_action(
@@ -1922,7 +2000,7 @@ mod tests {
         .expect("exc");
         assert_eq!(exc.id, "exc1");
         let calls = stub.calls();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         assert_eq!(calls[0].0, "POST");
         assert!(calls[0].1.ends_with("/operations/exc1"));
         assert!(calls[0]
@@ -1933,6 +2011,9 @@ mod tests {
         assert_eq!(sent["action"], "acknowledge");
         assert_eq!(sent["expectedVersion"], 3);
         assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.ends_with("/operations/exc1"));
+        assert_eq!(calls[2].0, "GET");
+        assert!(calls[2].1.ends_with("/field-service/operations"));
     }
 
     #[test]
@@ -2408,7 +2489,7 @@ mod tests {
     }
 
     fn open_detail_text() -> &'static str {
-        r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#
+        r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"}}"#
     }
 
     #[test]

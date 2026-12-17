@@ -54,8 +54,8 @@ pub fn retryable(error: &ServiceError) -> bool {
 
 pub fn stamp(at: &Option<i64>) -> String {
     match at {
-        Some(value) => value.to_string(),
-        None => "—".to_owned(),
+        Some(value) if *value >= 1 => stamp_at(at),
+        _ => "—".to_owned(),
     }
 }
 
@@ -267,10 +267,49 @@ pub struct ExceptionDraft {
 }
 
 pub fn exception_actions(status: &str, can_review: bool) -> Vec<ExceptionAction> {
+    exception_actions_for(status, can_review, None, None, None)
+}
+
+pub fn exception_actions_for(
+    status: &str,
+    can_review: bool,
+    actor_id: Option<&str>,
+    owner_id: Option<&str>,
+    resolved_by: Option<&str>,
+) -> Vec<ExceptionAction> {
+    let actor = actor_id.filter(|value| !value.is_empty());
+    let owner = owner_id.filter(|value| !value.is_empty());
     ExceptionAction::ALL
         .iter()
         .copied()
-        .filter(|action| action.allows(status) && (!action.manages() || can_review))
+        .filter(|action| {
+            if !action.allows(status) {
+                return false;
+            }
+            if action.manages() {
+                if !can_review {
+                    return false;
+                }
+                if matches!(action, ExceptionAction::Approve | ExceptionAction::Reject)
+                    && actor.is_some()
+                    && owner.is_some()
+                    && actor == owner
+                {
+                    return false;
+                }
+                if matches!(action, ExceptionAction::Approve | ExceptionAction::Reject)
+                    && actor.is_some()
+                    && resolved_by == actor
+                {
+                    return false;
+                }
+                true
+            } else if actor.is_some() && owner.is_some() {
+                actor == owner
+            } else {
+                true
+            }
+        })
         .collect()
 }
 
@@ -654,6 +693,13 @@ fn dispatch_view(
                                 p { class: "svc-muted", "You do not have write access in this workspace, so this job cannot be dispatched here. You can still view the job." }
                             }
                         }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so this job cannot be dispatched here. You can still view the job." }
+                            }
+                        }
                     } else if actions.is_empty() {
                         rsx! { p { class: "svc-muted", "No dispatch actions are available while this job is {job.status}." } }
                     } else {
@@ -805,6 +851,13 @@ fn completion_view(
                                 p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be completed here. You can still view the job." }
                             }
                         }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so this visit cannot be completed here. You can still view the job." }
+                            }
+                        }
                     } else if saved.is_some() {
                         rsx! { p { class: "svc-muted", "This visit has been completed. Refresh to reload parts, history and billing." } }
                     } else if !completion_open(job) {
@@ -944,6 +997,13 @@ fn resume_view(
                                 p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be resumed here. You can still view the job." }
                             }
                         }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so this visit cannot be resumed here. You can still view the job." }
+                            }
+                        }
                     } else if saved.is_some() {
                         rsx! { p { class: "svc-muted", "This visit has been resumed. Refresh to reload parts, history and billing." } }
                     } else if !resume_open(job) {
@@ -1042,6 +1102,13 @@ fn visit_exception_view(
                             div { class: "svc-notice",
                                 p { class: "svc-notice-title", "View only" }
                                 p { class: "svc-muted", "You do not have write access in this workspace, so this visit cannot be reported as an exception here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_none() && !job.can_work {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "Your selected role cannot work on this job, so this visit cannot be reported as an exception here. You can still view the job." }
                             }
                         }
                     } else if saved.is_some() {
@@ -1319,6 +1386,7 @@ fn exception_action_view(
     shown: &Exception,
     can_write: bool,
     can_review: bool,
+    actor_id: Option<&str>,
     owner_id: Option<&str>,
     roster: View<DispatchRoster>,
     owner: &str,
@@ -1331,7 +1399,13 @@ fn exception_action_view(
     error: Option<&ServiceError>,
     h: ExceptionHandlers,
 ) -> Element {
-    let actions = exception_actions(&shown.status, can_review);
+    let actions = exception_actions_for(
+        &shown.status,
+        can_review,
+        actor_id,
+        owner_id,
+        shown.resolved_by.as_deref(),
+    );
     let state_count = ExceptionAction::ALL
         .iter()
         .filter(|act| act.allows(&shown.status))
@@ -1374,7 +1448,7 @@ fn exception_action_view(
                 }
             } else if actions.is_empty() {
                 if state_count > 0 {
-                    p { class: "svc-muted", "The actions available for this exception need the review permission, which your role does not grant." }
+                    p { class: "svc-muted", "Your selected role cannot perform the actions available for this exception. The assigned owner or an independent reviewer can." }
                 } else {
                     p { class: "svc-muted", "No actions are available while this exception is {shown.status}." }
                 }
@@ -2867,6 +2941,14 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         View::Ready(Some(detail)) => detail.can_review,
         _ => false,
     };
+    let detail_actor = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => detail.actor_id.clone(),
+        _ => None,
+    };
+    let detail_owner = match view((*got_record).as_ref()) {
+        View::Ready(Some(detail)) => detail.owner_id.clone(),
+        _ => None,
+    };
     let saved_exc = match view((*got_act).as_ref()) {
         View::Ready(Some(exc)) => Some(exc.clone()),
         _ => None,
@@ -2899,7 +2981,15 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         let held = action_pick.read().clone();
         let allowed = shown_exc
             .as_ref()
-            .map(|exc| exception_actions(&exc.status, detail_review));
+            .map(|exc| {
+                exception_actions_for(
+                    &exc.status,
+                    detail_review,
+                    detail_actor.as_deref(),
+                    detail_owner.as_deref(),
+                    exc.resolved_by.as_deref(),
+                )
+            });
         match allowed {
             Some(list) if list.contains(&held) => held,
             Some(mut list) if !list.is_empty() => list.remove(0),
@@ -3040,7 +3130,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                             div {
                                 {exception_detail(detail)}
                                 if let Some(shown) = &shown_exc {
-                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
                                 }
                             }
                         },
@@ -3107,6 +3197,14 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
         View::Ready(Some(detail)) => detail.can_review,
         _ => false,
     };
+    let detail_actor = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => detail.actor_id.clone(),
+        _ => None,
+    };
+    let detail_owner = match view((*got).as_ref()) {
+        View::Ready(Some(detail)) => detail.owner_id.clone(),
+        _ => None,
+    };
     let saved_exc = match view((*got_act).as_ref()) {
         View::Ready(Some(exc)) => Some(exc.clone()),
         _ => None,
@@ -3139,7 +3237,15 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
         let held = action_pick.read().clone();
         let allowed = shown_exc
             .as_ref()
-            .map(|exc| exception_actions(&exc.status, detail_review));
+            .map(|exc| {
+                exception_actions_for(
+                    &exc.status,
+                    detail_review,
+                    detail_actor.as_deref(),
+                    detail_owner.as_deref(),
+                    exc.resolved_by.as_deref(),
+                )
+            });
         match allowed {
             Some(list) if list.contains(&held) => held,
             Some(mut list) if !list.is_empty() => list.remove(0),
@@ -3235,7 +3341,7 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                         div {
                             {exception_detail(detail)}
                             if let Some(shown) = &shown_exc {
-                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
+                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), handlers)}
                             }
                         }
                     },
@@ -3261,6 +3367,7 @@ mod tests {
             scheduled_at: Some(1_700_003_600_000),
             version: 3,
             exception_reason: String::new(),
+            can_work: true,
         }
     }
 
@@ -3371,6 +3478,7 @@ mod tests {
             area: "field".to_owned(),
             source_id: "job1".to_owned(),
             version: 3,
+            resolved_by: None,
         }
     }
 
@@ -3418,6 +3526,62 @@ mod tests {
         );
         assert!(exception_actions("cancelled", true).is_empty());
         assert_eq!(exc("open").status, "open");
+    }
+
+    #[test]
+    fn exception_actions_for_owner_and_independent_review() {
+        assert_eq!(
+            exception_actions_for("open", false, Some("user1"), Some("user1"), None),
+            vec![ExceptionAction::Acknowledge, ExceptionAction::Escalate]
+        );
+        assert!(
+            exception_actions_for("open", false, Some("user2"), Some("user1"), None).is_empty()
+        );
+        assert_eq!(
+            exception_actions_for("awaiting_review", true, Some("user2"), Some("user1"), None),
+            vec![
+                ExceptionAction::Approve,
+                ExceptionAction::Reject,
+                ExceptionAction::Assign,
+                ExceptionAction::Cancel
+            ]
+        );
+        assert_eq!(
+            exception_actions_for("awaiting_review", true, Some("user1"), Some("user1"), None),
+            vec![ExceptionAction::Assign, ExceptionAction::Cancel]
+        );
+        assert_eq!(
+            exception_actions_for(
+                "awaiting_review",
+                true,
+                Some("user2"),
+                Some("user1"),
+                Some("user2")
+            ),
+            vec![ExceptionAction::Assign, ExceptionAction::Cancel]
+        );
+        assert_eq!(
+            exception_actions_for("resolved", true, Some("user1"), Some("user1"), None),
+            vec![ExceptionAction::Close]
+        );
+        assert!(
+            exception_actions_for("resolved", true, Some("user2"), Some("user1"), None).is_empty()
+        );
+        assert_eq!(
+            exception_actions_for("open", true, Some("user2"), Some("user1"), None),
+            vec![
+                ExceptionAction::Assign,
+                ExceptionAction::Prioritize,
+                ExceptionAction::Cancel
+            ]
+        );
+    }
+
+    #[test]
+    fn stamp_formats_utc_datetime() {
+        assert_eq!(stamp(&Some(1_700_003_600_000)), "2023-11-14T23:13:20");
+        assert_eq!(stamp(&None), "—");
+        assert_eq!(stamp(&Some(0)), "—");
     }
 
     #[test]
