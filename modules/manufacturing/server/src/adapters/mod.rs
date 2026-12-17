@@ -18,6 +18,7 @@ pub mod order_events_postgres;
 pub mod owner_write_wave3_http;
 pub mod owner_write_wave3_postgres;
 pub mod planning_http;
+pub mod posting_setup_family_postgres;
 pub(crate) mod planning_read;
 pub mod production_order_command_executor;
 pub mod production_order_command_http;

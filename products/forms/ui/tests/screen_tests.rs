@@ -5,7 +5,7 @@ use erpx_client::{Transport, TransportResponse};
 use erpx_forms_product_ui::port::{Config, Field, FormError, FormPort, HttpFormPort, Submission};
 use erpx_forms_product_ui::screens::{
     Attempt, EntryView, Invalid, View, entry_text, entry_view, intro_text, invalid_fields,
-    media_url, show_approved, view_for,
+    media_url, route_config, show_approved, view_for,
 };
 use serde_json::{Value, json};
 
@@ -610,4 +610,152 @@ fn entry_screen_renders_from_the_gate_without_a_port() {
     assert!(!entry.contains("transport"));
     assert!(!entry.contains("<form"));
     assert!(!entry.contains("form {"));
+}
+
+#[test]
+fn route_config_builds_the_public_form_config_on_the_forms_host() {
+    let derived = route_config(
+        "https://acme.example.test",
+        Some("forms"),
+        "acme",
+        "form-1",
+        Some("https://acme.example.test"),
+        Some("Spring campaign"),
+        Some("camp-1"),
+    )
+    .unwrap();
+    assert_eq!(
+        derived,
+        Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test")
+            .with_tracking(Some("Spring campaign"), Some("camp-1"))
+    );
+    assert_eq!(derived.source.as_deref(), Some("Spring campaign"));
+    assert_eq!(derived.campaign_id.as_deref(), Some("camp-1"));
+
+    let bare = route_config("", Some("forms"), "acme", "form-1", None, None, None).unwrap();
+    assert_eq!(bare.base_url, "");
+    assert_eq!(bare.origin, None);
+    assert_eq!(bare.source, None);
+    assert_eq!(bare.campaign_id, None);
+}
+
+#[test]
+fn route_config_rejects_other_hosts_and_invalid_ids() {
+    for host in [None, Some(""), Some("portal"), Some("FORMS"), Some("forms ")] {
+        assert_eq!(
+            route_config(
+                "https://acme.example.test",
+                host,
+                "acme",
+                "form-1",
+                Some("https://acme.example.test"),
+                None,
+                None,
+            ),
+            None,
+            "{host:?}"
+        );
+    }
+    for (slug, form) in [("Acme", "form-1"), ("", "form-1"), ("acme", "bad id"), ("acme", "")] {
+        assert_eq!(
+            route_config(
+                "https://acme.example.test",
+                Some("forms"),
+                slug,
+                form,
+                Some("https://acme.example.test"),
+                None,
+                None,
+            ),
+            None,
+            "{slug} {form}"
+        );
+    }
+    let wide_slug = "a".repeat(129);
+    assert_eq!(
+        route_config(
+            "https://acme.example.test",
+            Some("forms"),
+            &wide_slug,
+            "form-1",
+            None,
+            None,
+            None,
+        ),
+        None
+    );
+}
+
+#[test]
+fn tracking_truncates_source_by_scalar_and_drops_empty_values() {
+    let wide = "é".repeat(121);
+    let derived = config().with_tracking(Some(&wide), Some("camp-1"));
+    let source = derived.source.unwrap();
+    assert_eq!(source.chars().count(), 120);
+    assert_eq!(source, "é".repeat(120));
+
+    let boundary = format!("{}😀b", "a".repeat(119));
+    let derived = config().with_tracking(Some(&boundary), None);
+    let source = derived.source.unwrap();
+    assert_eq!(source.chars().count(), 120);
+    assert!(source.ends_with('😀'));
+
+    let derived = config().with_tracking(Some(""), Some(""));
+    assert_eq!(derived.source, None);
+    assert_eq!(derived.campaign_id, None);
+
+    let derived = config()
+        .with_source("Partner referral")
+        .with_campaign_id("camp-9")
+        .with_tracking(None, None);
+    assert_eq!(derived.source, None);
+    assert_eq!(derived.campaign_id, None);
+}
+
+#[test]
+fn submit_uses_the_truncated_tracking_source() {
+    let derived = route_config(
+        "https://acme.example.test",
+        Some("forms"),
+        "acme",
+        "form-1",
+        Some("https://acme.example.test"),
+        Some(&"é".repeat(121)),
+        Some("camp-1"),
+    )
+    .unwrap();
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-4","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let mut draft = submission();
+    draft.source = derived.source.clone().unwrap();
+    port.submit(
+        &derived,
+        2,
+        &draft,
+        "pubform-0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let calls = rec.calls();
+    let body: Value = serde_json::from_str(&calls[0].body).unwrap();
+    assert_eq!(body.get("source"), Some(&json!("é".repeat(120))));
+    assert_eq!(body.get("campaignId"), Some(&json!("camp-1")));
+}
+
+#[test]
+fn route_screen_gates_before_constructing_the_real_port() {
+    let src = include_str!("../src/screens.rs");
+    let route = &src[src.find("pub fn PublicFormRoute").unwrap()..src.find("fn unavailable_key").unwrap()];
+    assert!(route.contains("route_config("));
+    assert!(route.contains("HttpFormPort::new(transport)"));
+    assert!(route.contains("PublicForm(port, config)"));
+    assert!(route.contains("not_found_element()"));
+    assert!(
+        route.find("route_config(").unwrap() < route.find("HttpFormPort::new(transport)").unwrap()
+    );
+    assert!(!route.contains("Mock"));
+    assert!(!route.contains("mock"));
 }

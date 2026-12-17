@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(value["data"]["statements"][0]["values"][1], true);
         assert_eq!(value["data"]["rows"][0]["id"], "plan-row");
         let step =
-            br#"{"kind":"attachments.planning-scenario-version-step","values":["now-1","scenario-1",2]}"#;
+            br#"{"kind":"attachments.planning-scenario-version-step","values":["now-1","scenario-1","company-1",2]}"#;
         let response = state.read_plan(&headers("company-1"), "acme", step).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(

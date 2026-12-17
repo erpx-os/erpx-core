@@ -83,6 +83,14 @@ impl Config {
         self
     }
 
+    pub fn with_tracking(mut self, utm_source: Option<&str>, campaign_id: Option<&str>) -> Self {
+        self.source = utm_source
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(120).collect());
+        self.campaign_id = campaign_id.filter(|value| !value.is_empty()).map(|value| value.to_owned());
+        self
+    }
+
     fn base(&self) -> String {
         self.base_url.trim_end_matches('/').to_owned()
     }

@@ -6,6 +6,9 @@
 .lp-card { border: 1px solid var(--ui-line, #dce2e9); background: var(--ui-card, #fff); border-radius: var(--ui-radius-lg, 12px); padding: 16px; display: grid; gap: 12px; }
 .lp-list { display: grid; gap: 8px; }
 .lp-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; width: 100%; text-align: left; }
+.lp-rowbox { display: flex; gap: 8px; align-items: center; }
+.lp-rowbox .lp-row { flex: 1; width: auto; }
+.lp-pin[aria-pressed="true"] { background: var(--ui-brand-soft, #eaf0ff); border-color: var(--ui-brand, #2f69f5); color: var(--ui-brand, #2f69f5); font-weight: 600; }
 .lp-btn { font: inherit; border: 1px solid var(--ui-line-strong, #b9c4d1); background: var(--ui-card, #fff); color: inherit; border-radius: var(--ui-radius-md, 9px); padding: 6px 12px; cursor: pointer; }
 .lp-btn-ghost { background: transparent; }
 .lp-error { color: var(--ui-red, #a43f39); margin: 0; }

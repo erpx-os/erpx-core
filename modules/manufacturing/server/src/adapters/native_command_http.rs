@@ -426,6 +426,13 @@ async fn read_plan(
         if let Some(data) = target.backend.execute_plan(request).await? {
             return Ok(data);
         }
+        let request = NativeReadPlanRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &envelope.kind,
+            scope: &envelope.scope,
+        };
         target.backend.plan(request).await
     }
     .await;

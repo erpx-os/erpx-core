@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
+use erpx_client::Transport;
 use erpx_client::wire::{escape, valid_command_key};
 
-use crate::port::{Config, Field, FormError, FormPort, Presentation, Receipt, Submission};
+use crate::port::{
+    Config, Field, FormError, FormPort, HttpFormPort, Presentation, Receipt, Submission, valid_id,
+    valid_slug,
+};
 
 const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
 .frm-card{max-width:680px;margin:3rem auto;padding:var(--ui-space-4,1rem)}\
@@ -129,6 +133,42 @@ pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
     }
 }
 
+pub fn route_config(
+    base_url: &str,
+    host_key: Option<&str>,
+    holding_slug: &str,
+    form_id: &str,
+    origin: Option<&str>,
+    utm_source: Option<&str>,
+    campaign_id: Option<&str>,
+) -> Option<Config> {
+    if entry_view(host_key) != EntryView::Guidance {
+        return None;
+    }
+    if !valid_slug(holding_slug) || !valid_id(form_id) {
+        return None;
+    }
+    let mut config =
+        Config::new(base_url.to_owned(), holding_slug.to_owned(), form_id.to_owned())
+            .with_tracking(utm_source, campaign_id);
+    if let Some(origin) = origin {
+        config = config.with_origin(origin.to_owned());
+    }
+    Some(config)
+}
+
+fn not_found_element() -> Element {
+    rsx! {
+        div { class: "frm-root",
+            style { "{CSS}" }
+            main { class: "frm-card", aria_label: "Forms", role: "alert",
+                h1 { class: "frm-title", "Not found" }
+                p { class: "frm-muted", "This page is not available." }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn FormsEntry(host_key: Option<String>) -> Element {
     match entry_text(entry_view(host_key.as_deref())) {
@@ -141,15 +181,7 @@ pub fn FormsEntry(host_key: Option<String>) -> Element {
                 }
             }
         },
-        None => rsx! {
-            div { class: "frm-root",
-                style { "{CSS}" }
-                main { class: "frm-card", aria_label: "Forms", role: "alert",
-                    h1 { class: "frm-title", "Not found" }
-                    p { class: "frm-muted", "This page is not available." }
-                }
-            }
-        },
+        None => not_found_element(),
     }
 }
 
@@ -325,6 +357,34 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 edits,
             )
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
+    transport: T,
+    host_key: Option<String>,
+    base_url: String,
+    holding_slug: String,
+    form_id: String,
+    origin: Option<String>,
+    utm_source: Option<String>,
+    campaign_id: Option<String>,
+) -> Element {
+    match route_config(
+        &base_url,
+        host_key.as_deref(),
+        &holding_slug,
+        &form_id,
+        origin.as_deref(),
+        utm_source.as_deref(),
+        campaign_id.as_deref(),
+    ) {
+        Some(config) => {
+            let port: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+            PublicForm(port, config)
+        }
+        None => not_found_element(),
     }
 }
 

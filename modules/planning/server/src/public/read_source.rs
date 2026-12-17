@@ -573,7 +573,7 @@ const SQL_PACKAGE_OBLIGATIONS: &str = concat!(
 );
 const SQL_WRITE_ATTACHMENT_SCENARIO_VERSION_STEP: &str = concat!(
     "UPDATE planning_scenarios SET version=version+1,updated_at=? ",
-    "WHERE id=? AND version=?"
+    "WHERE id=? AND company_id=? AND version=?"
 );
 const SQL_GUARD_ATTACHMENT_SCENARIO_VERSION: &str =
     "EXISTS(SELECT 1 FROM planning_scenarios WHERE id=? AND company_id=? AND version=?)";
@@ -2121,7 +2121,12 @@ pub const WRITE_PLANS: &[ReadPlan] = &[plan!(
     CATEGORY_ATTACHMENTS,
     "attachmentServicePlanningFacts.versionStep",
     SQL_WRITE_ATTACHMENT_SCENARIO_VERSION_STEP,
-    [BindField::Now, BindField::RecordId, BindField::Version],
+    [
+        BindField::Now,
+        BindField::RecordId,
+        BindField::CompanyId,
+        BindField::Version
+    ],
     RESOURCE_WRITE_READ,
     []
 )];
@@ -2338,11 +2343,16 @@ mod tests {
         let step = plan(WR_ATTACHMENT_SCENARIO_VERSION_STEP).expect("version step");
         assert_eq!(
             step.sql,
-            "UPDATE planning_scenarios SET version=version+1,updated_at=? WHERE id=? AND version=?"
+            "UPDATE planning_scenarios SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
         );
         assert_eq!(
             step.binds,
-            &[BindField::Now, BindField::RecordId, BindField::Version]
+            &[
+                BindField::Now,
+                BindField::RecordId,
+                BindField::CompanyId,
+                BindField::Version
+            ]
         );
         assert!(!is_owner_read(WR_ATTACHMENT_SCENARIO_VERSION_STEP));
         let guard = plan(RD_GUARD_ATTACHMENT_SCENARIO_VERSION).expect("version guard");

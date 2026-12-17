@@ -294,8 +294,7 @@ impl NativeReadPlanBackend for PgNativePlanExecutor {
                     let sql = sql.clone();
                     let arguments = arguments.clone();
                     Box::pin(async move {
-                        let result = sqlx::query(AssertSqlSafe(sql))
-                            .arguments(arguments)
+                        let result = sqlx::query_with(AssertSqlSafe(sql), arguments)
                             .execute(&mut *connection)
                             .await
                             .map_err(|_| PgTransactionError::from(unavailable()))?;

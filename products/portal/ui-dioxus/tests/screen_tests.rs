@@ -10,7 +10,7 @@ use erpx_portal_product_ui::port::{
 use erpx_portal_product_ui::screens::{
     action_done, error_line, find_ticket, name_ok, note_ok, password_ok, quick_access_key,
     record_action_key, record_open, record_rows, retryable, signup_ok, thread_rows,
-    ticket_ack_key, ticket_ack_ready, ticket_rows,
+    ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows, verification_delivery_failed,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -793,6 +793,97 @@ fn http_empty_binding_id_is_invalid_without_call() {
     let err = run(port.list_support_threads("")).expect_err("empty id");
     assert!(matches!(err, PortalError::Invalid(_)));
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_record_receipt_requires_recorded_status_and_safe_instant() {
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"x1","bindingId":"binding-1","orderId":"order-1","action":"acknowledge_delivery","status":"pending","createdAt":1}}"#,
+    ));
+    let err = run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "portal-key-0001"))
+        .expect_err("unrecorded status");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"x1","bindingId":"binding-1","orderId":"order-1","action":"acknowledge_delivery","status":"recorded","createdAt":9007199254740992}}"#,
+    ));
+    let err = run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "portal-key-0001"))
+        .expect_err("unsafe instant");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"id":"support-portal-ack-ack-key-0001","bindingId":"tb1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":9007199254740992}}"#,
+    ));
+    let err = run(port.acknowledge_ticket("tb1", 2, "resp-1", 1, "", "ack-key-0001"))
+        .expect_err("unsafe ack instant");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+}
+
+#[test]
+fn ticket_ack_mark_binds_exact_response_revision() {
+    let item = TicketItem {
+        id: "tb1".to_owned(),
+        ticket_id: "t1".to_owned(),
+        subject: "Help".to_owned(),
+        summary: "Need help".to_owned(),
+        customer_name: "Ann".to_owned(),
+        version: 2,
+        expires_at: 999,
+        response: Some(TicketResponse {
+            id: "resp-1".to_owned(),
+            version: 1,
+            message: "on it".to_owned(),
+            published_at: 110,
+        }),
+        acknowledged_at: None,
+        shared_files: Vec::new(),
+    };
+    let mark = Some(("tb1".to_owned(), "resp-1".to_owned(), 1));
+    assert!(ticket_acked(&item, mark.as_ref()));
+    assert!(!ticket_acked(&item, None));
+    let mut newer = item.clone();
+    newer.response = Some(TicketResponse {
+        id: "resp-2".to_owned(),
+        version: 2,
+        message: "updated".to_owned(),
+        published_at: 120,
+    });
+    assert!(!ticket_acked(&newer, mark.as_ref()));
+    assert!(ticket_ack_ready(true, &newer));
+    let other = Some(("tb2".to_owned(), "resp-1".to_owned(), 1));
+    assert!(!ticket_acked(&item, other.as_ref()));
+    let mut acked = item;
+    acked.acknowledged_at = Some(130);
+    assert!(ticket_acked(&acked, None));
+}
+
+#[test]
+fn http_enroll_verification_delivery_failure_keeps_code() {
+    let port = http(Rec::posting(
+        503,
+        r#"{"error":{"code":"VERIFICATION_EMAIL_DELIVERY_FAILED","message":"Account created. Verify your email."}}"#,
+    ));
+    let err = run(port.enroll_signup("invite-token", "Ada", "correct-horse-12"))
+        .expect_err("delivery failed");
+    assert_eq!(
+        err,
+        PortalError::VerificationDeliveryFailed("Account created. Verify your email.".to_owned())
+    );
+    assert!(verification_delivery_failed(&err));
+    assert!(retryable(&err));
+    assert_eq!(
+        error_line(&err),
+        "Account created. Verify your email."
+    );
+    let port = http(Rec::posting(
+        503,
+        r#"{"error":{"code":"NATIVE_PORTAL_ENROLLMENT_UNAVAILABLE","message":"down"}}"#,
+    ));
+    let err = run(port.enroll_signup("invite-token", "Ada", "correct-horse-12"))
+        .expect_err("plain unavailable");
+    assert_eq!(err, PortalError::Unavailable("down".to_owned()));
+    assert!(!verification_delivery_failed(&err));
 }
 
 #[test]

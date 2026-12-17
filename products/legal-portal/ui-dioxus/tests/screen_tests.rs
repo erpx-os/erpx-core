@@ -7,12 +7,12 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_portal_product_ui::port::{
     BillingInput, BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnvelopeRow,
     Fut, HttpLegalPortalPort, LegalPortalError, LegalPortalPort, PendingAction, PendingKind,
-    PortalCommandInput, PortalPreference, PortalPurchase, Share, ShareDetail, Snapshot,
-    UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint, valid_uuid,
+    PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share, ShareDetail,
+    Snapshot, UploadFile, UploadTransport, sha256_hex, upload_request_fingerprint, valid_uuid,
 };
 use erpx_legal_portal_product_ui::screens::{
-    can_recover, can_submit, continue_ready, detail_matches, error_line, expiry_text,
-    pinned_first, quick_items, retryable, share_rows,
+    can_recover, can_submit, continue_ready, detail_matches, error_line, expiry_text, pin_id,
+    pinned_first, quick_items, retryable, share_rows, toggle_pin,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -154,6 +154,23 @@ impl LegalPortalPort for Mock {
                 None => Ok(PortalPreference {
                     pinned_ids: Some(vec!["share:s1".to_owned()]),
                     version: 3,
+                }),
+            }
+        })
+    }
+
+    fn save_preferences<'a>(
+        &'a self,
+        input: &'a PreferenceInput,
+    ) -> Fut<'a, PortalPreference> {
+        let fail = self.fail.clone();
+        let input = input.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PortalPreference {
+                    pinned_ids: input.pinned_ids.clone(),
+                    version: input.expected_version + 1,
                 }),
             }
         })
@@ -1450,4 +1467,220 @@ fn http_download_url_and_purchase_gates() {
     };
     assert!(can_submit(&Some(open.clone())));
     assert!(can_recover(&Some(open)));
+}
+
+#[test]
+fn toggle_pin_adds_removes_and_caps_at_six() {
+    assert_eq!(pin_id("s1"), "share:s1");
+    assert_eq!(toggle_pin(&None, "s1"), Some(vec!["share:s1".to_owned()]));
+    let one = Some(vec!["share:s1".to_owned()]);
+    assert_eq!(
+        toggle_pin(&one, "s2"),
+        Some(vec!["share:s1".to_owned(), "share:s2".to_owned()])
+    );
+    assert_eq!(toggle_pin(&one, "s1"), Some(Vec::new()));
+    let full: Vec<String> = (1..=6).map(|n| format!("share:s{n}")).collect();
+    assert_eq!(toggle_pin(&Some(full.clone()), "s9"), None);
+    assert_eq!(
+        toggle_pin(&Some(full.clone()), "s3"),
+        Some(
+            full.iter()
+                .filter(|pin| *pin != "share:s3")
+                .cloned()
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+#[test]
+fn mock_save_preferences_echoes_pins_and_bumps_version() {
+    let mock = Mock::sample();
+    let saved = run(mock.save_preferences(&PreferenceInput {
+        pinned_ids: Some(vec!["share:s2".to_owned()]),
+        expected_version: 4,
+    }))
+    .expect("save preferences");
+    assert_eq!(saved.pinned_ids, Some(vec!["share:s2".to_owned()]));
+    assert_eq!(saved.version, 5);
+    let cleared = run(mock.save_preferences(&PreferenceInput {
+        pinned_ids: None,
+        expected_version: 5,
+    }))
+    .expect("clear preferences");
+    assert_eq!(cleared.pinned_ids, None);
+    assert_eq!(cleared.version, 6);
+}
+
+fn pin_input(pins: Option<Vec<String>>, version: i64) -> PreferenceInput {
+    PreferenceInput {
+        pinned_ids: pins,
+        expected_version: version,
+    }
+}
+
+#[test]
+fn http_save_preferences_posts_exact_body_key_and_saved_value() {
+    let url = format!("{BASE}/quick-access");
+    let map = Map::posting(
+        &[(&url, 200, r#"{"data":{"pinnedIds":["share:s2"],"version":5}}"#)],
+        false,
+    );
+    let port = http_map(map.clone());
+    let saved = run(port.save_preferences(&pin_input(
+        Some(vec!["share:s2".to_owned()]),
+        4,
+    )))
+    .expect("save preferences");
+    assert_eq!(saved.pinned_ids, Some(vec!["share:s2".to_owned()]));
+    assert_eq!(saved.version, 5);
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, url);
+    let body = String::from_utf8_lossy(&posts[0].2);
+    assert!(body.contains(r#""expectedVersion":4"#), "{body}");
+    assert!(body.contains(r#""pinnedIds":["share:s2"]"#), "{body}");
+    let key = header_value(&posts[0].1, "idempotency-key").expect("key header");
+    assert!(valid_uuid(key), "{key}");
+    assert_eq!(
+        header_value(&posts[0].1, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "x-erpx-context-company"),
+        Some("company-1")
+    );
+    let cleared = run(port.save_preferences(&pin_input(None, 5))).expect("clear pins");
+    assert_eq!(cleared.version, 5);
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 2);
+    let body = String::from_utf8_lossy(&posts[1].2);
+    assert!(body.contains(r#""pinnedIds":null"#), "{body}");
+    assert!(body.contains(r#""expectedVersion":5"#), "{body}");
+}
+
+#[test]
+fn http_save_preferences_validation_never_reaches_transport() {
+    let map = Map::posting(&[], false);
+    let port = http_map(map.clone());
+    let invalid = LegalPortalError::Invalid("Choose up to six unique shortcuts.".into());
+    let seven: Vec<String> = (1..=7).map(|n| format!("share:s{n}")).collect();
+    for input in [
+        pin_input(Some(seven), 1),
+        pin_input(
+            Some(vec!["share:s1".to_owned(), "share:s1".to_owned()]),
+            1,
+        ),
+        pin_input(Some(vec![String::new()]), 1),
+        pin_input(Some(vec!["x".repeat(241)]), 1),
+        pin_input(Some(vec!["share:s1".to_owned()]), -1),
+    ] {
+        assert_eq!(
+            run(port.save_preferences(&input)),
+            Err(invalid.clone()),
+            "{input:?}"
+        );
+    }
+    let wide: Vec<String> = (1..=6)
+        .map(|n| format!("{n}{}", "€".repeat(239)))
+        .collect();
+    assert_eq!(
+        run(port.save_preferences(&pin_input(Some(wide), 1))),
+        Err(LegalPortalError::Invalid("Request exceeds 4 KB.".into()))
+    );
+    assert!(map.post_calls().is_empty());
+}
+
+#[test]
+fn http_save_preferences_retry_reuses_key_until_a_reply_arrives() {
+    let url = format!("{BASE}/quick-access");
+    let map = Map::posting(
+        &[(&url, 200, r#"{"data":{"pinnedIds":["share:s1"],"version":2}}"#)],
+        true,
+    );
+    let port = http_map(map.clone());
+    let input = pin_input(Some(vec!["share:s1".to_owned()]), 1);
+    assert_eq!(
+        run(port.save_preferences(&input)),
+        Err(LegalPortalError::Unavailable(
+            "connection refused".to_owned()
+        ))
+    );
+    let saved = run(port.save_preferences(&input)).expect("retry save");
+    assert_eq!(saved.version, 2);
+    let again = run(port.save_preferences(&input)).expect("save after reply");
+    assert_eq!(again.version, 2);
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 3);
+    let key = |index: usize| {
+        header_value(&posts[index].1, "idempotency-key")
+            .expect("key header")
+            .to_owned()
+    };
+    assert_eq!(key(0), key(1));
+    assert_ne!(key(1), key(2));
+    assert_eq!(posts[0].2, posts[1].2);
+}
+
+#[test]
+fn http_save_preferences_conflict_denied_and_malformed_stay_errors() {
+    let url = format!("{BASE}/quick-access");
+    let conflicted = Map::posting(
+        &[(
+            &url,
+            409,
+            r#"{"error":{"code":"VERSION_CONFLICT","message":"The saved shortcuts changed."}}"#,
+        )],
+        false,
+    );
+    let port = http_map(conflicted.clone());
+    let input = pin_input(Some(vec!["share:s1".to_owned()]), 1);
+    assert_eq!(
+        run(port.save_preferences(&input)),
+        Err(LegalPortalError::Conflict(
+            "The saved shortcuts changed.".to_owned()
+        ))
+    );
+    assert!(run(port.save_preferences(&input)).is_err());
+    let posts = conflicted.post_calls();
+    assert_eq!(posts.len(), 2);
+    assert_ne!(
+        header_value(&posts[0].1, "idempotency-key"),
+        header_value(&posts[1].1, "idempotency-key")
+    );
+    let denied = Map::posting(
+        &[(
+            &url,
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access."}}"#,
+        )],
+        false,
+    );
+    assert_eq!(
+        run(http_map(denied).save_preferences(&input)),
+        Err(LegalPortalError::Forbidden("No access.".to_owned()))
+    );
+    let unauthenticated = Map::posting(
+        &[(
+            &url,
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
+        )],
+        false,
+    );
+    assert_eq!(
+        run(http_map(unauthenticated).save_preferences(&input)),
+        Err(LegalPortalError::Unauthorized)
+    );
+    let malformed = Map::posting(
+        &[(
+            &url,
+            200,
+            r#"{"data":{"pinnedIds":null,"version":2,"extra":1}}"#,
+        )],
+        false,
+    );
+    assert!(matches!(
+        run(http_map(malformed).save_preferences(&input)),
+        Err(LegalPortalError::Unavailable(_))
+    ));
 }

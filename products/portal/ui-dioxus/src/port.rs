@@ -167,6 +167,7 @@ pub enum PortalError {
     Conflict(String),
     Unavailable(String),
     Invalid(String),
+    VerificationDeliveryFailed(String),
 }
 
 impl fmt::Display for PortalError {
@@ -177,6 +178,9 @@ impl fmt::Display for PortalError {
             PortalError::Conflict(message) => write!(f, "conflict: {message}"),
             PortalError::Unavailable(message) => write!(f, "unavailable: {message}"),
             PortalError::Invalid(message) => write!(f, "invalid request: {message}"),
+            PortalError::VerificationDeliveryFailed(message) => {
+                write!(f, "verification delivery failed: {message}")
+            }
         }
     }
 }
@@ -424,6 +428,13 @@ impl FetchError {
         match self {
             FetchError::Transport(message) => PortalError::Unavailable(message),
             FetchError::Invalid(message) => PortalError::Invalid(message),
+            FetchError::Http {
+                status: _,
+                code,
+                message,
+            } if code.as_deref() == Some("VERIFICATION_EMAIL_DELIVERY_FAILED") => {
+                PortalError::VerificationDeliveryFailed(message)
+            }
             FetchError::Http {
                 status, message, ..
             } => match status {
@@ -828,9 +839,12 @@ fn record_receipt_of(
         order_id: req_text(data, "orderId").filter(|value| valid_id(value)).ok_or_else(malformed)?,
         action: req_text(data, "action").ok_or_else(malformed)?,
         status: req_text(data, "status").filter(|value| bounded(value, 64)).ok_or_else(malformed)?,
-        created_at: req_int(data, "createdAt").filter(|value| *value >= 0).ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
     };
-    if receipt.binding_id != binding_id || receipt.action != action {
+    if receipt.binding_id != binding_id || receipt.action != action || receipt.status != "recorded"
+    {
         return Err(malformed());
     }
     Ok(receipt)
@@ -850,7 +864,9 @@ fn ticket_ack_of(
         response_id: req_text(data, "responseId").ok_or_else(malformed)?,
         response_version: req_int(data, "responseVersion").ok_or_else(malformed)?,
         status: req_text(data, "status").ok_or_else(malformed)?,
-        created_at: req_int(data, "createdAt").filter(|value| *value >= 0).ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
     };
     if receipt.id != format!("support-portal-ack-{key}")
         || receipt.binding_id != binding_id

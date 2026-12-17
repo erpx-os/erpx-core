@@ -68,13 +68,20 @@ pub fn error_line(error: &PortalError) -> String {
         PortalError::Conflict(message) => message.clone(),
         PortalError::Unavailable(message) => message.clone(),
         PortalError::Invalid(message) => message.clone(),
+        PortalError::VerificationDeliveryFailed(message) => message.clone(),
     }
+}
+
+pub fn verification_delivery_failed(error: &PortalError) -> bool {
+    matches!(error, PortalError::VerificationDeliveryFailed(_))
 }
 
 pub fn retryable(error: &PortalError) -> bool {
     matches!(
         error,
-        PortalError::Unauthorized | PortalError::Unavailable(_)
+        PortalError::Unauthorized
+            | PortalError::Unavailable(_)
+            | PortalError::VerificationDeliveryFailed(_)
     )
 }
 
@@ -113,6 +120,20 @@ pub fn find_ticket<'a>(projection: &'a TicketProjection, id: &str) -> Option<&'a
 
 pub fn ticket_ack_ready(schema_available: bool, item: &TicketItem) -> bool {
     schema_available && item.response.is_some() && item.acknowledged_at.is_none()
+}
+
+pub type TicketAckMark = (String, String, i64);
+
+pub fn ticket_acked(item: &TicketItem, mark: Option<&TicketAckMark>) -> bool {
+    if item.acknowledged_at.is_some() {
+        return true;
+    }
+    match (mark, &item.response) {
+        (Some((item_id, response_id, version)), Some(response)) => {
+            item_id == &item.id && response_id == &response.id && *version == response.version
+        }
+        _ => false,
+    }
 }
 
 pub fn thread_row(thread: &Thread) -> Row {
@@ -823,7 +844,7 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let attempt = use_signal(|| None::<TicketAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let failed_for = use_signal(|| None::<String>);
-    let notice_for = use_signal(|| None::<String>);
+    let notice_for = use_signal(|| None::<TicketAckMark>);
     let notes = use_signal(HashMap::<String, String>::new);
     let second = port.clone();
     let run = use_resource(move || {
@@ -850,7 +871,7 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             return;
         }
         match result {
-            Ok(_) => {
+            Ok(receipt) => {
                 let mut a = attempt;
                 a.set(None);
                 let mut f = failed;
@@ -858,7 +879,11 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                 let mut ff = failed_for;
                 ff.set(None);
                 let mut n = notice_for;
-                n.set(Some(current.item_id.clone()));
+                n.set(Some((
+                    current.item_id.clone(),
+                    receipt.response_id.clone(),
+                    receipt.response_version,
+                )));
                 let mut notes_now = notes;
                 let mut next = (*notes_now.read()).clone();
                 next.remove(&current.item_id);
@@ -936,7 +961,7 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
     let attempt = use_signal(|| None::<TicketAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let failed_for = use_signal(|| None::<String>);
-    let notice_for = use_signal(|| None::<String>);
+    let notice_for = use_signal(|| None::<TicketAckMark>);
     let notes = use_signal(HashMap::<String, String>::new);
     let third = port.clone();
     let run = use_resource(move || {
@@ -963,7 +988,7 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
             return;
         }
         match result {
-            Ok(_) => {
+            Ok(receipt) => {
                 let mut a = attempt;
                 a.set(None);
                 let mut f = failed;
@@ -971,7 +996,11 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
                 let mut ff = failed_for;
                 ff.set(None);
                 let mut n = notice_for;
-                n.set(Some(current.item_id.clone()));
+                n.set(Some((
+                    current.item_id.clone(),
+                    receipt.response_id.clone(),
+                    receipt.response_version,
+                )));
                 let mut notes_now = notes;
                 let mut next = (*notes_now.read()).clone();
                 next.remove(&current.item_id);
@@ -1050,11 +1079,18 @@ fn ticket_card(
     mut attempt: Signal<Option<TicketAttempt>>,
     failed: Option<PortalError>,
     failed_for: Option<String>,
-    notice_for: Option<String>,
+    notice_for: Option<TicketAckMark>,
     busy: bool,
     schema_available: bool,
 ) -> Element {
-    let acknowledged = item.acknowledged_at.is_some() || notice_for.as_deref() == Some(item.id.as_str());
+    let acknowledged = ticket_acked(item, notice_for.as_ref());
+    let marked = notice_for.as_ref().is_some_and(|(item_id, response_id, version)| {
+        item_id == &item.id
+            && item
+                .response
+                .as_ref()
+                .is_some_and(|response| &response.id == response_id && response.version == *version)
+    });
     let item_id = item.id.clone();
     let note_value = notes.read().get(&item_id).cloned().unwrap_or_default();
     let note_valid = note_ok(&note_value);
@@ -1147,7 +1183,7 @@ fn ticket_card(
                 },
                 None => rsx! { p { class: "ptl-muted", "The company has not published a response yet." } },
             }
-            if acknowledged && notice_for.as_deref() == Some(item.id.as_str()) {
+            if marked {
                 p { class: "ptl-notice", role: "status", "Your acknowledgement was recorded." }
             }
             if show_error {
@@ -1301,6 +1337,13 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                         }
                         if let EnrollView::Failed(error) = &view {
                             {fail_block(error, retry)}
+                            if verification_delivery_failed(error) {
+                                p { class: "ptl-muted", role: "status",
+                                    "If an account was created, request a fresh verification email for the invited address from "
+                                    a { href: "/verify-email", "Resend verification email" }
+                                    "."
+                                }
+                            }
                         }
                         if let EnrollView::SignedUp = &view {
                             p { class: "ptl-notice", role: "status", "Check the invited email address and verify your account. Then reopen this invitation link and sign in to accept it." }

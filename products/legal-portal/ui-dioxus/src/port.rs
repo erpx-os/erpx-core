@@ -27,6 +27,12 @@ pub struct PortalPreference {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreferenceInput {
+    pub pinned_ids: Option<Vec<String>>,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocSummary {
     pub name: String,
     pub body: String,
@@ -219,6 +225,11 @@ pub trait LegalPortalPort: Send + Sync {
 
     fn preferences<'a>(&'a self) -> Fut<'a, PortalPreference>;
 
+    fn save_preferences<'a>(
+        &'a self,
+        input: &'a PreferenceInput,
+    ) -> Fut<'a, PortalPreference>;
+
     fn continue_target<'a>(&'a self, share_id: &'a str) -> Fut<'a, String>;
 
     fn pending(&self, scope: &str) -> Option<PendingAction>;
@@ -273,6 +284,9 @@ const MAX_UPLOAD_NAME_UNITS: usize = 200;
 const UPLOAD_PDF_MEDIA: &str = "application/pdf";
 const UPLOAD_DOCX_MEDIA: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const MAX_PINS: usize = 6;
+const MAX_PIN_UNITS: usize = 240;
+const MAX_PREFERENCE_BODY: usize = 4096;
 const MAX_SHARES: usize = 100;
 const MAX_COMMENTS: usize = 100;
 const MAX_BILLING: usize = 100;
@@ -288,6 +302,7 @@ pub struct HttpLegalPortalPort<T: Transport> {
     context: Option<Context>,
     transport: T,
     held: Mutex<Option<HeldAttempt>>,
+    pin_key: Mutex<Option<(String, String)>>,
     in_flight: Mutex<bool>,
     file_cache: Mutex<Option<Arc<UploadFile>>>,
 }
@@ -306,6 +321,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             context: None,
             transport,
             held: Mutex::new(None),
+            pin_key: Mutex::new(None),
             in_flight: Mutex::new(false),
             file_cache: Mutex::new(None),
         }
@@ -435,6 +451,45 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         let reply = self.get("/quick-access")?;
         let data = data_of(&reply.body)?;
         preference_of(&data)
+    }
+
+    fn fetch_save_preferences(
+        &self,
+        input: &PreferenceInput,
+    ) -> Result<PortalPreference, LegalPortalError> {
+        valid_slug(&self.slug).map_err(FetchError::into_error)?;
+        let body = preference_body(input)?;
+        let mut retained = self.pin_key.lock().unwrap_or_else(|p| p.into_inner());
+        let key = match retained.as_ref() {
+            Some((saved, key)) if *saved == body => key.clone(),
+            _ => {
+                let key = mint_uuid().ok_or_else(|| {
+                    LegalPortalError::Invalid(
+                        "Secure request key is unavailable. Reload the page, then try again."
+                            .into(),
+                    )
+                })?;
+                *retained = Some((body.clone(), key.clone()));
+                key
+            }
+        };
+        drop(retained);
+        let headers = self.write_headers(&key, "application/json", None);
+        let reply = match self.transport.post(&self.url("/quick-access"), &headers, &body) {
+            Ok(reply) => reply,
+            Err(message) => return Err(LegalPortalError::Unavailable(message)),
+        };
+        *self.pin_key.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if (200..300).contains(&reply.status) {
+            let data = data_of(&reply.body)?;
+            return preference_of(&data);
+        }
+        Err(FetchError::Http {
+            status: reply.status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status)),
+        }
+        .into_error())
     }
 
     fn fetch_continue(&self, share_id: &str) -> Result<String, LegalPortalError> {
@@ -909,6 +964,18 @@ impl<T: Transport + UploadTransport + Send + Sync> LegalPortalPort
         Box::pin(async move { self.fetch_preferences() })
     }
 
+    fn save_preferences<'a>(
+        &'a self,
+        input: &'a PreferenceInput,
+    ) -> Fut<'a, PortalPreference> {
+        Box::pin(async move {
+            self.begin()?;
+            let result = self.fetch_save_preferences(input);
+            self.end();
+            result
+        })
+    }
+
     fn continue_target<'a>(&'a self, share_id: &'a str) -> Fut<'a, String> {
         Box::pin(async move { self.fetch_continue(share_id) })
     }
@@ -1125,7 +1192,7 @@ fn preference_of(data: &Value) -> Result<PortalPreference, LegalPortalError> {
     let pinned_ids = match data.get("pinnedIds") {
         Some(Value::Null) => None,
         Some(Value::Array(rows)) => {
-            if rows.len() > 6 {
+            if rows.len() > MAX_PINS {
                 return Err(malformed());
             }
             let mut seen = BTreeSet::new();
@@ -1135,7 +1202,7 @@ fn preference_of(data: &Value) -> Result<PortalPreference, LegalPortalError> {
                     return Err(malformed());
                 };
                 let units = id.encode_utf16().count();
-                if units == 0 || units > 240 || !seen.insert(id.to_owned()) {
+                if units == 0 || units > MAX_PIN_UNITS || !seen.insert(id.to_owned()) {
                     return Err(malformed());
                 }
                 ids.push(id.to_owned());
@@ -1465,6 +1532,38 @@ fn validate_source(source: &CommandSource) -> Result<(), LegalPortalError> {
         ));
     }
     Ok(())
+}
+
+fn preference_body(input: &PreferenceInput) -> Result<String, LegalPortalError> {
+    let invalid = || LegalPortalError::Invalid("Choose up to six unique shortcuts.".into());
+    if !(0..=SAFE_INT).contains(&input.expected_version) {
+        return Err(invalid());
+    }
+    if let Some(pins) = &input.pinned_ids {
+        let mut seen = BTreeSet::new();
+        if pins.len() > MAX_PINS
+            || pins.iter().any(|pin| {
+                let units = pin.encode_utf16().count();
+                units == 0 || units > MAX_PIN_UNITS || !seen.insert(pin.as_str())
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    let mut object = Map::new();
+    object.insert(
+        "expectedVersion".to_owned(),
+        serde_json::json!(input.expected_version),
+    );
+    object.insert(
+        "pinnedIds".to_owned(),
+        serde_json::to_value(&input.pinned_ids).map_err(|_| invalid())?,
+    );
+    let body = Value::Object(object).to_string();
+    if body.len() > MAX_PREFERENCE_BODY {
+        return Err(LegalPortalError::Invalid("Request exceeds 4 KB.".into()));
+    }
+    Ok(body)
 }
 
 fn invalid_billing() -> LegalPortalError {

@@ -5,9 +5,11 @@ use erpx_client::wire::escape;
 
 use crate::port::{
     BillingInput, CommandSource, EnvelopeRow, LegalPortalError, LegalPortalPort,
-    PortalCommandInput, PortalPreference, PortalPurchase, Share, ShareDetail, Snapshot,
-    UploadFile, upload_media_type,
+    PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share, ShareDetail,
+    Snapshot, UploadFile, upload_media_type,
 };
+
+const MAX_PINS: usize = 6;
 
 const CSS: &str = include_str!("legal-portal.css");
 const SIGN_IN_TEXT: &str =
@@ -74,11 +76,31 @@ pub fn share_rows(shares: &[Share]) -> Vec<ShareRow> {
     shares.iter().map(share_row).collect()
 }
 
+pub fn pin_id(share_id: &str) -> String {
+    format!("share:{share_id}")
+}
+
+pub fn toggle_pin(pinned: &Option<Vec<String>>, share_id: &str) -> Option<Vec<String>> {
+    let pin = pin_id(share_id);
+    match pinned {
+        None => Some(vec![pin]),
+        Some(list) if list.iter().any(|seen| seen == &pin) => {
+            Some(list.iter().filter(|seen| *seen != &pin).cloned().collect())
+        }
+        Some(list) if list.len() < MAX_PINS => {
+            let mut next = list.clone();
+            next.push(pin);
+            Some(next)
+        }
+        Some(_) => None,
+    }
+}
+
 pub fn quick_items(slug: &str, shares: &[Share]) -> Vec<QuickItem> {
     shares
         .iter()
         .map(|share| QuickItem {
-            id: format!("share:{}", share.id),
+            id: pin_id(&share.id),
             title: if share.name.is_empty() {
                 "Shared document".to_owned()
             } else {
@@ -836,6 +858,78 @@ fn portal_home(
             }
         }
     });
+    let mut pref = use_signal(|| None::<PortalPreference>);
+    let mut pin_intent = use_signal(|| None::<PreferenceInput>);
+    let mut pin_notice = use_signal(String::new);
+    let mut pin_error = use_signal(String::new);
+    let third = port.clone();
+    let saved = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match pin_intent.read().clone() {
+                Some(input) => p.save_preferences(&input).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let fresh = match &*home.read() {
+            Some(Ok(snapshot)) => Some(snapshot.preferences.clone()),
+            _ => None,
+        };
+        if let Some(fresh) = fresh {
+            let cur_version = pref.read().as_ref().map(|cur| cur.version);
+            if cur_version.is_none_or(|version| fresh.version > version) {
+                pref.set(Some(fresh));
+            }
+        }
+    });
+    use_effect(move || {
+        match &*saved.read() {
+            Some(Ok(Some(done))) => {
+                pref.set(Some(done.clone()));
+                pin_notice.set("Shortcuts saved.".to_owned());
+                pin_error.set(String::new());
+                pin_intent.set(None);
+            }
+            Some(Ok(None)) => {
+                pin_intent.set(None);
+            }
+            Some(Err(LegalPortalError::Conflict(_))) => {
+                pin_intent.set(None);
+                pin_notice
+                    .set("Your shortcuts changed elsewhere. Review the latest order.".to_owned());
+                pin_error.set(String::new());
+                let mut h = home;
+                h.restart();
+            }
+            Some(Err(error)) => {
+                pin_error.set(error_line(error));
+                pin_intent.set(None);
+            }
+            None => {}
+        }
+    });
+    let toggle = Callback::new(move |id: String| {
+        if pin_intent.read().is_some() {
+            return;
+        }
+        let Some(cur) = pref.read().clone() else {
+            return;
+        };
+        let Some(next) = toggle_pin(&cur.pinned_ids, &id) else {
+            return;
+        };
+        pin_error.set(String::new());
+        pin_notice.set(String::new());
+        pin_intent.set(Some(PreferenceInput {
+            pinned_ids: Some(next),
+            expected_version: cur.version,
+        }));
+        let mut s = saved;
+        s.restart();
+    });
+    let pin_saving = pin_intent.read().is_some() && (*saved.read()).is_none();
     let got = home.read();
     let retry_home = Callback::new(move |_: ()| {
         let mut h = home;
@@ -854,6 +948,9 @@ fn portal_home(
         r.restart();
     });
     let slug_now = holding_slug.clone();
+    let pref_now = pref.read().clone();
+    let pin_notice_now = pin_notice.read().clone();
+    let pin_error_now = pin_error.read().clone();
     rsx! {
         div { class: "lp-root",
             style { "{CSS}" }
@@ -863,7 +960,7 @@ fn portal_home(
                 View::Wait => rsx! { p { class: "lp-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_home),
                 View::Ready(snapshot) => rsx! {
-                    {home_block(snapshot, &slug_now, want.clone(), picked)}
+                    {home_block(snapshot, &slug_now, want.clone(), picked, pref_now.as_ref().unwrap_or(&snapshot.preferences), pin_saving, pin_notice_now, pin_error_now, toggle)}
                     match (&want, (*got_record).as_ref()) {
                         (Some(id), Some(Ok(Some(detail))))
                             if picked_is(&want, id) && detail_matches(detail, id) =>
@@ -889,27 +986,64 @@ fn home_block(
     slug: &str,
     _want: Option<String>,
     mut picked: Signal<Option<String>>,
+    preference: &PortalPreference,
+    saving: bool,
+    notice: String,
+    error: String,
+    toggle: Callback<String>,
 ) -> Element {
     let rows = share_rows(&snapshot.shares);
-    let rail = pinned_first(&snapshot.shares, &snapshot.preferences);
+    let rail = pinned_first(&snapshot.shares, preference);
     let items = quick_items(slug, &rail);
     rsx! {
         section { class: "lp-card", aria_label: "Shared documents",
+            if !error.is_empty() {
+                p { class: "lp-error", role: "alert", "{error}" }
+            }
+            if !notice.is_empty() {
+                p { class: "lp-meta", role: "status", "{notice}" }
+            }
             if rows.is_empty() {
                 p { class: "lp-muted", "No documents have been shared with this verified account." }
             }
             div { class: "lp-list",
                 for row in rows {
-                    button {
-                        class: "lp-btn lp-row",
-                        onclick: move |_| {
-                            let id = row.id.clone();
-                            picked.set(Some(id));
-                        },
-                        span { "{row.title} · {row.sub}" }
-                        span { class: "lp-meta", "Access expires {expiry_text(row.expires_at)}" }
+                    {
+                        let open_id = row.id.clone();
+                        let pin_share = row.id.clone();
+                        let pressed = preference
+                            .pinned_ids
+                            .as_ref()
+                            .is_some_and(|list| list.contains(&pin_id(&row.id)));
+                        let can_toggle = toggle_pin(&preference.pinned_ids, &row.id).is_some();
+                        let pin_label = if pressed {
+                            format!("Unpin {}", row.title)
+                        } else {
+                            format!("Pin {}", row.title)
+                        };
+                        rsx! {
+                            div { class: "lp-rowbox",
+                                button {
+                                    class: "lp-btn lp-row",
+                                    onclick: move |_| picked.set(Some(open_id.clone())),
+                                    span { "{row.title} · {row.sub}" }
+                                    span { class: "lp-meta", "Access expires {expiry_text(row.expires_at)}" }
+                                }
+                                button {
+                                    class: "lp-btn lp-btn-ghost lp-pin",
+                                    disabled: saving || !can_toggle,
+                                    aria_pressed: if pressed { "true" } else { "false" },
+                                    aria_label: "{pin_label}",
+                                    onclick: move |_| toggle.call(pin_share.clone()),
+                                    if pressed { "Unpin" } else { "Pin" }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if !snapshot.shares.is_empty() {
+                p { class: "lp-meta", "Pin a document to keep it first in quick access." }
             }
             if !items.is_empty() {
                 div { class: "lp-list", aria_label: "Quick access",

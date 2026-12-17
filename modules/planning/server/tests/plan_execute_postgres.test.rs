@@ -143,10 +143,30 @@ async fn executed_plans_run_full_payload_against_postgres() {
         .unwrap();
         assert_eq!(guard_foreign["value"], json!(false));
 
+        let step_foreign = execute(
+            &reader,
+            plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP,
+            &[json!(400), json!("scenario"), json!("foreign"), json!(3)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(step_foreign["affected"], json!(0));
+        assert_eq!(scenario_version(&pool, "scenario").await, (3, 300));
+
+        let step_foreign_row = execute(
+            &reader,
+            plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP,
+            &[json!(400), json!("scenario-f"), json!("company"), json!(1)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(step_foreign_row["affected"], json!(0));
+        assert_eq!(scenario_version(&pool, "scenario-f").await, (1, 100));
+
         let step = execute(
             &reader,
             plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP,
-            &[json!(400), json!("scenario"), json!(3)],
+            &[json!(400), json!("scenario"), json!("company"), json!(3)],
         )
         .await
         .unwrap();
@@ -156,7 +176,7 @@ async fn executed_plans_run_full_payload_against_postgres() {
         let step_replay = execute(
             &reader,
             plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP,
-            &[json!(400), json!("scenario"), json!(3)],
+            &[json!(400), json!("scenario"), json!("company"), json!(3)],
         )
         .await
         .unwrap();
