@@ -230,9 +230,9 @@ pub const OPERATIONS: &[PmsWorkspaceCommand] = &[
     // not yet native: cashier beyond the guest-account family. Note
     // `refund.*` here are guest-account entry refunds; the sibling
     // `/pms/booking-refunds` lane covers booking-payment refunds only.
-    cmd("guest_account.close", L::Cashier, D::NotYetNative),
-    cmd("guest_account.credit", L::Generic, D::NotYetNative),
-    cmd("guest_account.merge", L::Generic, D::NotYetNative),
+    cmd("guest_account.close", L::Cashier, D::GuestAccountNative),
+    cmd("guest_account.credit", L::Generic, D::GuestAccountNative),
+    cmd("guest_account.merge", L::Generic, D::GuestAccountNative),
     cmd("payment.receive", L::Cashier, D::NotYetNative),
     cmd("payment.deposit", L::Cashier, D::NotYetNative),
     cmd("payment.apply_deposit", L::Cashier, D::NotYetNative),

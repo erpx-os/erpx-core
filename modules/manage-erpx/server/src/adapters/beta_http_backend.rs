@@ -392,6 +392,27 @@ impl PgBetaHttpBackend {
         }
     }
 
+    pub fn with_owner_ports(pool: DatabasePool) -> Self {
+        Self {
+            audience: Some(Arc::new(
+                super::beta_http_owners::PgBetaAudience::new(pool.clone()),
+            )),
+            people: Some(Arc::new(
+                super::beta_http_owners::PgBetaStaffPeople::new(pool.clone()),
+            )),
+            drafts: Some(Arc::new(
+                super::beta_http_owners::PgBetaPostDrafts::new(pool.clone()),
+            )),
+            tasks: Some(Arc::new(
+                super::beta_http_owners::PgBetaTaskList::new(pool.clone()),
+            )),
+            agent_reply: Some(Arc::new(
+                super::beta_http_owners::PgBetaAgentRetry::new(pool.clone()),
+            )),
+            ..Self::new(pool)
+        }
+    }
+
     /// Bind the collaboration text-suggestions port.
     pub fn with_suggestions_port(mut self, port: Arc<dyn BetaSuggestionsPort>) -> Self {
         self.suggestions = Some(port);

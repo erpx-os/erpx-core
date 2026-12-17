@@ -7,8 +7,8 @@ use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
     Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
-    RecordFacts, RecordPage, assign_key, checked_owner, checked_reason, checked_target,
-    comment_key, link_key, transition_key, valid_relation,
+    RecordFacts, RecordPage, assign_key, checked_name, checked_owner, checked_reason,
+    checked_target, checked_text, comment_key, doc_key, link_key, transition_key, valid_relation,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
@@ -1704,5 +1704,261 @@ fn mock_default_link_fails_closed() {
     assert_eq!(
         err,
         LegalError::Invalid("record links are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn doc_name_and_text_bounds() {
+    assert_eq!(checked_name(" Agreement "), Some("Agreement".to_owned()));
+    assert_eq!(checked_name(""), None);
+    assert_eq!(checked_name("   "), None);
+    assert_eq!(checked_name("a\u{0001}b"), None);
+    let name = "ก".repeat(200);
+    assert_eq!(checked_name(&name), Some(name));
+    assert_eq!(checked_name(&"ก".repeat(201)), None);
+    assert_eq!(checked_text("hello"), Some("hello".to_owned()));
+    assert_eq!(checked_text(""), None);
+    assert_eq!(checked_text("  "), None);
+    let text = "ก".repeat(200_000);
+    assert_eq!(checked_text(&text), Some(text));
+    assert_eq!(checked_text(&"ก".repeat(200_001)), None);
+}
+
+#[test]
+fn doc_keys_are_fresh_and_fail_closed() {
+    let first = erpx_client::new_intent_nonce().expect("nonce");
+    let second = erpx_client::new_intent_nonce().expect("nonce");
+    let key1 = doc_key("r1", 2, "Agreement", "body text", &first).expect("command key");
+    let key2 = doc_key("r1", 2, "Agreement", "body text", &second).expect("command key");
+    assert_ne!(key1, key2);
+    assert!(valid_command_key(&key1));
+    assert_eq!(
+        key1,
+        doc_key("r1", 2, "Agreement", "body text", &first).expect("held key")
+    );
+    assert_eq!(
+        key1,
+        doc_key("r1", 2, " Agreement ", " body text ", &first).expect("trimmed held key")
+    );
+    let comment = comment_key("r1", 2, "body text", &first).expect("command key");
+    assert_ne!(key1, comment);
+    assert_eq!(doc_key("r1", 2, "Agreement", "body text", ""), None);
+    assert_eq!(doc_key("r1", 2, "Agreement", "body text", "zzzz"), None);
+    assert_eq!(doc_key("r1", 2, "Agreement", "body text", "not a nonce"), None);
+}
+
+fn held_doc_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    doc_key("r1", 2, "Agreement", "body text", &nonce).expect("command key")
+}
+
+#[test]
+fn http_doc_exact_request_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"draft","documentId":"legal-document-1"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_doc_key();
+    let done = run(port.doc_exact(
+        "request",
+        "r1",
+        " Agreement ",
+        "body text",
+        2,
+        "draft",
+        &key,
+    ))
+    .expect("document");
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    assert_eq!(done.document_id, "legal-document-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api("/commands"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"document\""));
+    assert!(calls[0].3.contains("\"name\":\"Agreement\""));
+    assert!(calls[0].3.contains("\"body\":\"body text\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn http_doc_exact_validation_stays_local() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"draft","documentId":"d1"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_doc_key();
+    let err = run(port.doc_exact("request", "r1", "", "body text", 2, "draft", &key))
+        .expect_err("empty name must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Name the document version, at most 200 characters".to_owned())
+    );
+    let err = run(port.doc_exact("request", "r1", "Agreement", "", 2, "draft", &key))
+        .expect_err("empty text must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write document text of at most 200000 characters".to_owned())
+    );
+    let err = run(port.doc_exact(
+        "request",
+        "r1",
+        "Agreement",
+        &"a".repeat(200_001),
+        2,
+        "draft",
+        &key,
+    ))
+    .expect_err("oversized text must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Write document text of at most 200000 characters".to_owned())
+    );
+    let err = run(port.doc_exact("bogus", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", ""))
+        .expect_err("empty key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 0, "draft", &key))
+        .expect_err("zero version must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("check this record before trying again".to_owned())
+    );
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "active", &key))
+        .expect_err("non-draft must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("new content requires a draft record".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_doc_unexpected_receipt_is_unavailable() {
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+    ));
+    let key = held_doc_key();
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("missing document id must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal document response".to_owned())
+    );
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":9,"state":"draft","documentId":"d1"}}"#,
+    ));
+    let err = run(port.doc_exact("request", "r1", "Agreement", "body text", 2, "draft", &key))
+        .expect_err("wrong version must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("unexpected Legal document response".to_owned())
+    );
+}
+
+#[test]
+fn can_edit_false_blocks_doc_without_post() {
+    let det_url = api("/records/r1");
+    let denied = det("request", "r1", "draft").replace("\"can_edit\":true", "\"can_edit\":false");
+    let map = Map::new(&[(det_url.as_str(), 200, &denied)]);
+    let port = http_map(map.clone());
+    let err = run(port.doc_kind("request", "r1", "Agreement", "body text"))
+        .expect_err("document must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("your role cannot add a document to this record".to_owned())
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn non_draft_blocks_doc_without_post() {
+    let det_url = api("/records/r1");
+    let map = Map::new(&[(det_url.as_str(), 200, &det("request", "r1", "active"))]);
+    let port = http_map(map.clone());
+    let err = run(port.doc_kind("request", "r1", "Agreement", "body text"))
+        .expect_err("non-draft document must be blocked");
+    assert_eq!(
+        err,
+        LegalError::Invalid("new content requires a draft record".to_owned())
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn http_doc_kind_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &det("request", "r1", "draft"),
+        r#"{"data":{"id":"r1","version":3,"state":"draft","documentId":"legal-document-1"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.doc_kind("request", "r1", "Agreement", "body text")).expect("document");
+    assert_eq!(done.document_id, "legal-document-1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "draft");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/records/r1"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api("/commands"));
+    assert!(header(&calls[1].2, "idempotency-key").is_some());
+    assert!(calls[1].3.contains("\"action\":\"document\""));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+}
+
+#[test]
+fn mock_default_doc_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.doc_kind("request", "r1", "Agreement", "body text"))
+        .expect_err("default document must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record documents are unavailable".to_owned())
+    );
+    let err = run(mock.doc_exact(
+        "request",
+        "r1",
+        "Agreement",
+        "body text",
+        2,
+        "draft",
+        "held",
+    ))
+    .expect_err("default exact document must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record documents are unavailable".to_owned())
     );
 }

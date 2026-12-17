@@ -78,6 +78,14 @@ pub struct LinkReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub document_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
     Forbidden,
@@ -306,6 +314,43 @@ pub fn link_key(
     ))
 }
 
+pub fn checked_name(name: &str) -> Option<String> {
+    let name = js_trim(name);
+    if !name.is_empty() && name.chars().count() <= 200 && !name.chars().any(char::is_control) {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_text(body: &str) -> Option<String> {
+    let body = js_trim(body);
+    if !body.is_empty() && body.chars().count() <= 200_000 {
+        Some(body.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn doc_key(
+    id: &str,
+    expected_version: i64,
+    name: &str,
+    body: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let name = js_trim(name);
+    let body = js_trim(body);
+    Some(command_key(
+        "legal-document",
+        &[nonce, id, &version, name, body],
+    ))
+}
+
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage>;
 
@@ -463,6 +508,35 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, LinkReceipt> {
         let _ = (expected_version, expected_state, key);
         self.link_kind(kind, id, target_id, relation)
+    }
+
+    fn doc_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        name: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        let _ = (kind, id, name, body);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record documents are unavailable".into(),
+            ))
+        })
+    }
+
+    fn doc_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        name: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.doc_kind(kind, id, name, body)
     }
 }
 
@@ -1298,6 +1372,141 @@ impl<T: Transport> HttpLegalPort<T> {
             key,
         )
     }
+
+    fn fetch_doc(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        body: &str,
+    ) -> Result<DocumentReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let name = checked_name(name).ok_or_else(|| {
+            LegalError::Invalid(
+                "Name the document version, at most 200 characters".into(),
+            )
+        })?;
+        let body = checked_text(body).ok_or_else(|| {
+            LegalError::Invalid(
+                "Write document text of at most 200000 characters".into(),
+            )
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot add a document to this record".into(),
+            ));
+        }
+        if facts.state != "draft" {
+            return Err(LegalError::Invalid(
+                "new content requires a draft record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| doc_key(id, facts.version, &name, &body, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_doc(kind, id, &name, &body, facts.version, &facts.state, &key)
+    }
+
+    fn post_doc(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        body: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<DocumentReceipt, LegalError> {
+        let _ = kind;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        if expected_state != "draft" {
+            return Err(LegalError::Invalid(
+                "new content requires a draft record".into(),
+            ));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "document",
+            "id": id,
+            "expectedVersion": expected_version,
+            "name": name,
+            "body": body,
+        })
+        .to_string();
+        let reply = self.post_command(&payload, key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_doc = data.get("documentId").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+            || seen_doc.is_none_or(|doc| doc.is_empty())
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal document response".into(),
+            ));
+        }
+        Ok(DocumentReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+            document_id: seen_doc.expect("checked document id").to_owned(),
+        })
+    }
+
+    fn fetch_doc_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        body: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<DocumentReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let name = checked_name(name).ok_or_else(|| {
+            LegalError::Invalid(
+                "Name the document version, at most 200 characters".into(),
+            )
+        })?;
+        let body = checked_text(body).ok_or_else(|| {
+            LegalError::Invalid(
+                "Write document text of at most 200000 characters".into(),
+            )
+        })?;
+        self.post_doc(kind, id, &name, &body, expected_version, expected_state, key)
+    }
 }
 
 enum FetchError {
@@ -1526,6 +1735,31 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 expected_state,
                 key,
             )
+        })
+    }
+
+    fn doc_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        name: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        Box::pin(async move { self.fetch_doc(kind, id, name, body) })
+    }
+
+    fn doc_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        name: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DocumentReceipt> {
+        Box::pin(async move {
+            self.fetch_doc_exact(kind, id, name, body, expected_version, expected_state, key)
         })
     }
 }

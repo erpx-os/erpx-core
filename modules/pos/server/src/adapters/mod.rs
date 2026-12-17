@@ -32,6 +32,7 @@ pub(crate) mod read_http;
 pub(crate) mod read_tail_r34_reads;
 pub(crate) mod record_source;
 pub(crate) mod sale_child_reads;
+pub mod settlement_finance;
 pub(crate) mod startup_backend;
 pub(crate) mod startup_commands_pg;
 pub(crate) mod startup_reads_pg;

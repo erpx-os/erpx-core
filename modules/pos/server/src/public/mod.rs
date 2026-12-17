@@ -35,6 +35,7 @@ pub mod owner_write_execute;
 pub mod owner_writes_http;
 pub mod pos_work;
 pub mod sale_child_reads;
+pub mod settlement_finance;
 pub mod startup_commands_http;
 pub mod startup_commands_pg;
 pub mod startup_reads_pg;

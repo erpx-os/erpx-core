@@ -325,10 +325,12 @@ impl<'c> PgBranding<'c> {
         let row = sqlx::query(
             "SELECT scope_kind,scope_id,company_id,primary_attachment_id,inverse_attachment_id,\
              primary_publication_id,inverse_publication_id,document_mode,updated_at \
-             FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2",
+             FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2 \
+             AND (scope_kind='holding' OR company_id=$3)",
         )
         .bind(scope_kind.as_str())
         .bind(scope_id)
+        .bind(self.actor.company_id())
         .fetch_optional(&mut *self.connection)
         .await?;
         Ok(row.map(|row| profile_row(&row)))
@@ -572,10 +574,11 @@ impl<'c> PgBranding<'c> {
         };
         let actual: i64 = match (scope_kind, scope_id) {
             (Some(kind), Some(id)) => sqlx::query_scalar(
-                "SELECT COALESCE((SELECT updated_at FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2),0)",
+                "SELECT COALESCE((SELECT updated_at FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2 AND (scope_kind='holding' OR company_id=$3)),0)",
             )
             .bind(kind)
             .bind(id)
+            .bind(self.actor.company_id())
             .fetch_one(&mut *self.connection)
             .await?,
             _ => sqlx::query_scalar(

@@ -6,9 +6,9 @@ use erpx_client::new_intent_nonce;
 
 use crate::port::{
     CONTRACT_FILTERS, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
-    RecordPage, assign_key, assignable_state, checked_comment, checked_owner, checked_reason,
-    checked_target, comment_key, filter_state, link_key, next_states, transition_key,
-    valid_relation,
+    RecordPage, assign_key, assignable_state, checked_comment, checked_name, checked_owner,
+    checked_reason, checked_target, checked_text, comment_key, doc_key, filter_state, link_key,
+    next_states, transition_key, valid_relation,
 };
 
 const CSS: &str = include_str!("legal.css");
@@ -1608,6 +1608,348 @@ fn link_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocRequest {
+    kind: String,
+    id: String,
+    name: String,
+    body: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn DocForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    doc_form(port.0, detail, on_saved)
+}
+
+fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut name = use_signal(String::new);
+    let mut text = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<DocRequest>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    p.doc_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.name,
+                        &request.body,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && !done.document_id.is_empty()
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request)) if request.kind == record.kind && request.id == record.id => {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let name_now = name.read().clone();
+    let text_now = text.read().clone();
+    let validation_now = validation.read().clone();
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current.as_ref().is_some_and(|facts| facts.can_edit);
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some((check_kind.clone(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        name.set(String::new());
+        text.set(String::new());
+        want_facts.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
+    let is_draft = record.state == "draft";
+    rsx! {
+        div { class: "leg-transition", aria_label: "Add a document version",
+            h3 { class: "leg-h3", "Documents" }
+            if !is_draft {
+                p { class: "leg-muted", role: "status", "New document versions can be added while this record is in draft." }
+            }
+            if is_draft && receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Add a new document version to this draft. Your permission is checked again when it is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_facts.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut f = facts;
+                        f.restart();
+                    },
+                    "Add a document…"
+                }
+            }
+            if is_draft && receipt.is_none() && open_now {
+                if let Some(error) = &facts_error {
+                    {fail_block(error, retry_facts)}
+                }
+                if facts_error.is_none() && facts_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if facts_error.is_none() && !facts_waiting && facts_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before adding a document." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this record, but your role cannot add a document." }
+                }
+                if editable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Document name"
+                        input {
+                            class: "leg-input",
+                            value: "{name_now}",
+                            disabled: locked,
+                            oninput: move |event| name.set(event.value()),
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Document text"
+                        textarea {
+                            class: "leg-input",
+                            rows: 6,
+                            value: "{text_now}",
+                            disabled: locked,
+                            oninput: move |event| text.set(event.value()),
+                        }
+                    }
+                    p { class: "leg-muted", "A name of at most 200 characters and document text of at most 200000 characters." }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let picked_name = name.read().clone();
+                                let picked_text = text.read().clone();
+                                match (checked_name(&picked_name), checked_text(&picked_text)) {
+                                    (None, _) => validation.set(Some(
+                                        "Name the document version, at most 200 characters."
+                                            .to_owned(),
+                                    )),
+                                    (_, None) => validation.set(Some(
+                                        "Write document text of at most 200000 characters."
+                                            .to_owned(),
+                                    )),
+                                    (Some(clean_name), Some(clean_text))
+                                        if uncertain
+                                            && matches!(&held_intent, Some(held) if held.name != clean_name || held.body != clean_text) =>
+                                    {
+                                        validation.set(Some(
+                                            "Try again with the same document, or refresh the record."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    (Some(clean_name), Some(clean_text)) => match &held_facts {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(facts) => {
+                                            let held_same = uncertain && matches!(&held_intent, Some(held) if held.name == clean_name && held.body == clean_text);
+                                            if held_same {
+                                                validation.set(None);
+                                                let mut s = submit;
+                                                s.restart();
+                                            } else {
+                                                match new_intent_nonce().and_then(|nonce| {
+                                                    doc_key(
+                                                        &submit_id,
+                                                        facts.version,
+                                                        &clean_name,
+                                                        &clean_text,
+                                                        &nonce,
+                                                    )
+                                                }) {
+                                                    Some(key) => {
+                                                        validation.set(None);
+                                                        intent.set(Some(DocRequest {
+                                                            kind: submit_kind.clone(),
+                                                            id: submit_id.clone(),
+                                                            name: clean_name,
+                                                            body: clean_text,
+                                                            expected_version: facts.version,
+                                                            expected_state: facts.state.clone(),
+                                                            key,
+                                                        }));
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    }
+                                                    None => validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again."
+                                                            .to_owned(),
+                                                    )),
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            },
+                            if submitting { "Adding…" } else { "Add document" }
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Document added" }
+                    p { class: "leg-muted", "Document {done.document_id} was added to {kind_name(&record.kind)} {done.id} (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn detail_block(detail: &LegalDetail) -> Element {
     let record = &detail.record;
     rsx! {
@@ -1773,6 +2115,11 @@ fn record_detail(
                             on_saved: refresh_record,
                         }
                         LinkForm {
+                            port: FormPort(port.clone()),
+                            detail: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        DocForm {
                             port: FormPort(port.clone()),
                             detail: detail.clone(),
                             on_saved: refresh_record,
@@ -2004,6 +2351,11 @@ fn record_list(
                                 on_saved: refresh_all,
                             }
                             LinkForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            DocForm {
                                 port: FormPort(port.clone()),
                                 detail: detail.clone(),
                                 on_saved: refresh_all,
@@ -2286,6 +2638,11 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                 on_saved: refresh_all,
                             }
                             LinkForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            DocForm {
                                 port: FormPort(port.clone()),
                                 detail: detail.clone(),
                                 on_saved: refresh_all,

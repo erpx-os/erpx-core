@@ -16,10 +16,13 @@ pub use crate::application::guest_account::{
 };
 pub use crate::application::room_board::PmsBoardFuture;
 pub use crate::domain::guest_account::{
-    MAX_ID, MAX_MONEY, MAX_REFERENCES, MAX_REFUNDS, MAX_SOURCE_KEY, MAX_TEXT, PmsAdjustmentInput,
-    PmsChargeAddInput, PmsChargeImportInput, PmsGuestAccountActor, PmsGuestAccountCommand,
-    PmsGuestAccountFacts, PmsGuestAccountInput, PmsGuestAccountOpenInput, PmsGuestAccountOperation,
-    PmsGuestAccountPlan, PmsGuestAccountResult, PmsGuestAccountUpdateInput, PmsTransferInput,
-    invalid as guest_account_invalid, payment_port_required, plan_guest_account, price_amounts,
+    MAX_ENTRIES, MAX_ID, MAX_MONEY, MAX_PEERS, MAX_REFERENCES, MAX_REFUNDS, MAX_SOURCE_KEY,
+    MAX_STAYS, MAX_TEXT, PmsAdjustmentInput, PmsChargeAddInput, PmsChargeImportInput,
+    PmsGuestAccountActor, PmsGuestAccountCloseInput, PmsGuestAccountCommand,
+    PmsGuestAccountCreditInput, PmsGuestAccountFacts, PmsGuestAccountInput,
+    PmsGuestAccountInvoice, PmsGuestAccountMergeInput, PmsGuestAccountOpenInput,
+    PmsGuestAccountOperation, PmsGuestAccountPlan, PmsGuestAccountResult,
+    PmsGuestAccountUpdateInput, PmsTransferInput, invalid as guest_account_invalid,
+    payment_port_required, plan_guest_account, price_amounts,
     read_limit as guest_account_read_limit, record_invalid as guest_account_record_invalid,
 };

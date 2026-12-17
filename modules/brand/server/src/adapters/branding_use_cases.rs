@@ -147,6 +147,13 @@ fn expected_owner(scope: BrandScopeKind) -> &'static str {
     }
 }
 
+fn own_branch_profile(
+    profile: Option<BrandingProfile>,
+    company_id: &str,
+) -> Option<BrandingProfile> {
+    profile.filter(|row| row.company_id.as_deref() == Some(company_id))
+}
+
 fn validate_attachment(
     scope: BrandScopeKind,
     scope_id: &str,
@@ -247,6 +254,11 @@ pub async fn update_brand_profile<P: BrandingPorts>(
         return Ok(prior);
     }
     let current = ports.profile(input.scope_kind, &input.scope_id).await?;
+    let current = if input.scope_kind == BrandScopeKind::Branch {
+        own_branch_profile(current, actor.company_id())
+    } else {
+        current
+    };
     let previous_attachment_id = match input.remove {
         Some(BrandVariant::Primary) => current
             .as_ref()
@@ -466,7 +478,12 @@ pub async fn attach_brand_media<P: BrandingPorts>(
         return Ok(prior);
     }
     let current_profile = if input.variant.is_some() {
-        ports.profile(input.scope_kind, &input.scope_id).await?
+        let profile = ports.profile(input.scope_kind, &input.scope_id).await?;
+        if input.scope_kind == BrandScopeKind::Branch {
+            own_branch_profile(profile, actor.company_id())
+        } else {
+            profile
+        }
     } else {
         None
     };
@@ -558,6 +575,7 @@ pub async fn read_branding_workspace<P: BrandingPorts>(
     let mut branch_rows = Vec::with_capacity(branches.len());
     for branch in branches {
         let profile = ports.profile(BrandScopeKind::Branch, &branch.id).await?;
+        let profile = own_branch_profile(profile, actor.company_id());
         branch_rows.push((branch, profile));
     }
     let published = ports.published().await?;
@@ -686,6 +704,7 @@ pub async fn resolve_workspace_brand<P: BrandingPresentationPorts>(
         let profile = ports
             .profile(BrandScopeKind::Branch, &branch.id)
             .await?;
+        let profile = own_branch_profile(profile, actor.company_id());
         return Ok(brand_presentation(
             BrandScopeKind::Branch,
             &branch.id,
@@ -742,6 +761,7 @@ pub async fn resolve_document_brand<P: BrandingPresentationPorts>(
     };
     let branch = ports.branch(branch_id).await?.ok_or_else(branch_not_found)?;
     let profile = ports.profile(BrandScopeKind::Branch, &branch.id).await?;
+    let profile = own_branch_profile(profile, actor.company_id());
     let mode = requested_mode
         .and_then(DocumentMode::parse)
         .or_else(|| {
@@ -781,9 +801,10 @@ pub async fn list_brand_profiles<P: BrandingPresentationPorts>(
         .await?;
     let mut branch_rows = Vec::with_capacity(branches.len());
     for branch in &branches {
-        let profile = ports.profile(BrandScopeKind::Branch, &branch.id).await?;
-        let profile =
-            profile.filter(|row| row.company_id.as_deref() == Some(actor.company_id()));
+        let profile = own_branch_profile(
+            ports.profile(BrandScopeKind::Branch, &branch.id).await?,
+            actor.company_id(),
+        );
         branch_rows.push(brand_presentation(
             BrandScopeKind::Branch,
             &branch.id,
@@ -1195,6 +1216,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_brand_branch_profile_from_another_company_stays_unprofiled() {
+        let mut ports = FakePresentation::new(actor_with_branch(Some("br-1")));
+        for row in &mut ports.all_profiles {
+            if row.scope_kind == "branch" {
+                row.company_id = Some("other-co".into());
+            }
+        }
+        let brand = resolve_workspace_brand(&mut ports, &context(false)).await.unwrap();
+        assert_eq!(brand.scope_kind, "branch");
+        assert_eq!(brand.document_mode, "branch");
+        assert_eq!(brand.primary_url, None);
+        assert_eq!(brand.inverse_url, None);
+    }
+
+    #[tokio::test]
+    async fn document_brand_branch_profile_from_another_company_stays_unprofiled() {
+        let mut ports = FakePresentation::new(actor_with_branch(None));
+        for row in &mut ports.all_profiles {
+            if row.scope_kind == "branch" {
+                row.company_id = Some("other-co".into());
+            }
+        }
+        let brand = resolve_document_brand(&mut ports, &context(false), Some("br-1"), Some("bogus"))
+            .await
+            .unwrap();
+        assert_eq!(brand.mode, "branch");
+        let branch = brand.branch.unwrap();
+        assert_eq!(branch.document_mode, "branch");
+        assert_eq!(branch.primary_url, None);
+        assert_eq!(branch.inverse_url, None);
+    }
+
+    #[tokio::test]
+    async fn branding_workspace_and_profile_update_ignore_foreign_branch_profile() {
+        let mut foreign = profile("branch", "br-1", "both");
+        foreign.company_id = Some("other-co".into());
+        let mut ports = FakeBranding {
+            actor: actor_with_branch(None),
+            fail_authorize: false,
+            all_profiles: vec![profile("holding", "h001", "holding"), foreign],
+            branches: vec![BrandingBranch {
+                id: "br-1".into(),
+                display_name: "North".into(),
+            }],
+            storefront: Some(storefront()),
+            published: None,
+            holding_name: Some("Acme Holding".into()),
+            removed: Vec::new(),
+        };
+        let workspace = read_branding_workspace(&mut ports).await.unwrap();
+        assert_eq!(workspace.branches.len(), 1);
+        assert!(workspace.branches[0].1.is_none());
+        let result = update_brand_profile(
+            &mut ports,
+            &json!({"scopeKind": "branch", "scopeId": "br-1", "remove": "primary"}),
+            "cmd-foreign-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["documentMode"], "branch");
+        assert_eq!(ports.removed, vec![None]);
+    }
+
+    #[tokio::test]
     async fn profiles_missing_storefront_fails_closed() {
         let mut ports = FakePresentation::new(actor_with_branch(None));
         ports.storefront = None;
@@ -1284,6 +1369,7 @@ mod tests {
         storefront: Option<BrandingStorefront>,
         published: Option<Value>,
         holding_name: Option<String>,
+        removed: Vec<Option<String>>,
     }
 
     impl BrandingPorts for FakeBranding {
@@ -1353,9 +1439,13 @@ mod tests {
         }
         async fn commit(
             &mut self,
-            _mutation: &BrandingMutation,
+            mutation: &BrandingMutation,
             _result: &Value,
         ) -> Result<(), BusinessError> {
+            if let BrandingMutationAction::Profile(profile) = &mutation.action {
+                self.removed
+                    .push(profile.previous_attachment_id.clone());
+            }
             Ok(())
         }
     }
@@ -1376,6 +1466,7 @@ mod tests {
             storefront: Some(storefront()),
             published: Some(json!({"revision": 5})),
             holding_name: Some("Acme Holding".into()),
+            removed: Vec::new(),
         };
         let workspace = read_branding_workspace(&mut ports).await.unwrap();
         assert_eq!(workspace.company_id, "company");
