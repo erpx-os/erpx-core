@@ -2289,6 +2289,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "erpx-ai-platform-server"
+version = "0.1.0"
+
+[[package]]
 name = "erpx-apps-product-ui"
 version = "0.1.0"
 dependencies = [
