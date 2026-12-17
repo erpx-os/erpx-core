@@ -103,10 +103,6 @@ pub fn doc_rows(page: &DocPage) -> Vec<Row> {
     page.items.iter().map(doc_row).collect()
 }
 
-pub fn find_doc<'a>(page: &'a DocPage, id: &str) -> Option<&'a Doc> {
-    page.items.iter().find(|doc| doc.id == id)
-}
-
 pub fn merge_page(seen: &[Doc], page: &DocPage) -> Vec<Doc> {
     let mut out: Vec<Doc> = Vec::new();
     for doc in &page.items {
@@ -122,19 +118,6 @@ pub fn next_tail(fetched_for: &str, page: &DocPage) -> Option<String> {
     match &page.next_cursor {
         Some(cursor) if !cursor.is_empty() && cursor != fetched_for => Some(cursor.clone()),
         _ => None,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_doc(page: &DocPage, id: &str) -> Pick {
-    match find_doc(page, id) {
-        Some(doc) => Pick::Show(doc.id.clone()),
-        None => Pick::Missing(id.to_owned()),
     }
 }
 
@@ -230,14 +213,8 @@ pub fn line_row(line: &Line, currency: &str) -> Row {
     }
 }
 
-pub fn counterparty_of(detail: &Detail, fallback: &str) -> String {
-    if !detail.doc.counterparty.trim().is_empty() {
-        detail.doc.counterparty.clone()
-    } else if !fallback.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        detail.party_id.clone()
-    }
+pub fn counterparty_of(detail: &Detail) -> String {
+    detail.doc.counterparty.clone()
 }
 
 fn clean_key_id(id: &str) -> String {
@@ -726,7 +703,6 @@ fn fail_block(error: &SalesError, retry: Callback<()>) -> Element {
 fn detail_elements(
     detail: &Detail,
     kind: &str,
-    fallback: &str,
     reason: Signal<String>,
     attempt: Signal<Option<Attempt>>,
     notice: Signal<Option<String>>,
@@ -913,7 +889,7 @@ fn detail_elements(
     rsx! {
         dl { class: "sal-fields",
             div { class: "sal-field", dt { "Number" } dd { "{doc.number}" } }
-            div { class: "sal-field", dt { "Counterparty" } dd { "{counterparty_of(detail, fallback)}" } }
+            div { class: "sal-field", dt { "Counterparty" } dd { "{counterparty_of(detail)}" } }
             div { class: "sal-field", dt { "State" } dd { "{doc.state}" } }
             div { class: "sal-field", dt { "Version" } dd { "{version}" } }
             if !detail.order_date.is_empty() {
@@ -1801,14 +1777,6 @@ fn list_screen(
     let cmd_busy = busy || res_busy || ful_busy || inv_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
-    let fallback_text = match view((*got).as_ref()) {
-        View::Ready(_) => want
-            .as_ref()
-            .and_then(|id| find_doc(&merged, id))
-            .map(|doc| doc.counterparty.clone())
-            .unwrap_or_default(),
-        _ => String::new(),
-    };
     let got_record = record.read();
     let apply_filter = Callback::new(move |_: ()| {
         if attempt.read().is_some()
@@ -2109,7 +2077,6 @@ fn list_screen(
                         View::Ready(Some(detail)) => detail_elements(
                             detail,
                             kind,
-                            &fallback_text,
                             reason,
                             attempt,
                             notice,
@@ -2158,9 +2125,7 @@ fn record_screen(
         let p = first.clone();
         let want = want.clone();
         async move {
-            if want.is_empty() {
-                Ok(None)
-            } else if kind == "quote" {
+            if kind == "quote" {
                 p.get_quote_detail(&want).await
             } else {
                 p.get_order_detail(&want).await
@@ -2493,7 +2458,6 @@ fn record_screen(
                     View::Ready(Some(detail)) => detail_elements(
                         detail,
                         kind,
-                        "",
                         reason,
                         attempt,
                         notice,

@@ -456,7 +456,7 @@ fn doc_of(row: &Value, kind: &str) -> Option<Doc> {
     Some(Doc {
         id: text_req(row, &["id"])?,
         number: text_req(row, &["number"])?,
-        counterparty: text_req(row, &["party_name"]).unwrap_or_default(),
+        counterparty: text_req(row, &["party_name"])?,
         total_minor: total,
         currency: text_req(row, &["currency"])?,
         state: text_req(row, &["state", "status"])?,
@@ -465,9 +465,9 @@ fn doc_of(row: &Value, kind: &str) -> Option<Doc> {
 
 fn opt_text(row: &Value, key: &str) -> Option<String> {
     match row.get(key) {
-        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::Null) => Some(String::new()),
         Some(Value::String(text)) => Some(text.clone()),
-        Some(_) => None,
+        _ => None,
     }
 }
 
@@ -516,15 +516,15 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
         .get("order")
         .filter(|value| value.is_object())
         .ok_or_else(bad)?;
+    let found = text_req(row, &["kind"]).ok_or_else(bad)?;
+    if found != kind {
+        return Ok(None);
+    }
     let rows = data
         .get("lines")
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty())
         .ok_or_else(bad)?;
-    let found = text_req(row, &["kind"]).ok_or_else(bad)?;
-    if found != kind {
-        return Ok(None);
-    }
     let doc = doc_of(row, kind).ok_or_else(bad)?;
     if doc.id != id {
         return Err(SalesError::Unavailable("sales document id mismatch".into()));
@@ -563,10 +563,14 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
         note: opt_text(row, "note").ok_or_else(bad)?,
         subtotal_minor: order_subtotal,
         tax_minor: order_tax,
-        discount_approval_required: row
+        discount_approval_required: match row
             .get("discount_approval_required")
             .and_then(Value::as_i64)
-            == Some(1),
+        {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err(bad()),
+        },
         lines,
     }))
 }
@@ -1195,34 +1199,9 @@ impl<T: Transport> HttpSalesPort<T> {
         kind: &str,
         missing: &str,
     ) -> Result<Option<Doc>, SalesError> {
-        if id.is_empty() {
-            return Err(SalesError::Invalid(missing.into()));
-        }
-        if !seg_ok(id) {
-            return Err(SalesError::Invalid("invalid sales document id".into()));
-        }
-        let suffix = format!("/commerce/orders/{}", escape(id));
-        let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
-            return Ok(None);
-        };
-        let data = data_of(&reply.body)?;
-        let bad = || SalesError::Unavailable("malformed sales document detail".into());
-        let row = data
-            .get("order")
-            .filter(|value| value.is_object())
-            .ok_or_else(bad)?;
-        data.get("lines")
-            .and_then(Value::as_array)
-            .filter(|rows| !rows.is_empty() && rows.iter().all(Value::is_object))
-            .ok_or_else(bad)?;
-        let found = text_req(row, &["kind"]).ok_or_else(bad)?;
-        if found != kind {
-            return Ok(None);
-        }
-        let doc = doc_of(row, kind).ok_or_else(bad)?;
-        if doc.id != id {
-            return Err(SalesError::Unavailable("sales document id mismatch".into()));
-        }
-        Ok(Some(doc))
+        Ok(self
+            .get_detail(id, kind, missing)
+            .await?
+            .map(|detail| detail.doc))
     }
 }

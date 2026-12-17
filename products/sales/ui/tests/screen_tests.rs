@@ -4,9 +4,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{Doc, DocPage, Fut, HttpSalesPort, SalesError, SalesPort};
-use erpx_sales_product_ui::screens::{
-    Pick, doc_rows, error_line, find_doc, money, pick_doc, retryable,
-};
+use erpx_sales_product_ui::screens::{doc_rows, error_line, money, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -178,13 +176,12 @@ fn mock_quote_list_then_record_selection() {
     assert_eq!(rows[0].title, "QT-1");
     assert_eq!(rows[0].sub, "Acme · draft");
     assert_eq!(rows[0].amount, "1,864.00 THB");
-    assert_eq!(pick_doc(&page, "q1"), Pick::Show("q1".to_owned()));
-    assert_eq!(pick_doc(&page, "gone"), Pick::Missing("gone".to_owned()));
     let found = run(mock.get_quote("q1")).expect("quote read");
     assert_eq!(found.map(|doc| doc.number), Some("QT-1".to_owned()));
     let absent = run(mock.get_quote("gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_doc(&page, "q1").is_some());
+    let wrong_kind = run(mock.get_order("q1")).expect("wrong-kind read");
+    assert_eq!(wrong_kind, None);
 }
 
 #[test]
@@ -197,14 +194,13 @@ fn mock_order_list_then_record_selection() {
     assert_eq!(rows[0].sub, "Northstar · confirmed");
     assert_eq!(rows[0].amount, "50.00 THB");
     assert_eq!(rows[1].amount, "123.45 THB");
-    assert_eq!(pick_doc(&page, "o2"), Pick::Show("o2".to_owned()));
-    assert_eq!(pick_doc(&page, "nope"), Pick::Missing("nope".to_owned()));
-    assert!(find_doc(&page, "o1").is_some());
     let found = run(mock.get_order("o1")).expect("order read");
     assert_eq!(
         found.map(|doc| doc.counterparty),
         Some("Northstar".to_owned())
     );
+    let absent = run(mock.get_order("nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -214,7 +210,6 @@ fn empty_pages_have_no_rows() {
         next_cursor: None,
     };
     assert!(doc_rows(&page).is_empty());
-    assert_eq!(pick_doc(&page, "x"), Pick::Missing("x".to_owned()));
 }
 
 #[test]
@@ -267,6 +262,10 @@ fn http(transport: Rec) -> HttpSalesPort<Rec> {
     )
     .with_context(ctx())
 }
+
+const QUOTE_DETAIL: &str = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1","order_id":"q1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":1000,"fulfilled_milli":0,"price_minor":170000,"tax_bps":965,"subtotal_minor":170000,"tax_minor":16400,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
+
+const ORDER_DETAIL: &str = r##"{"data":{"order":{"id":"o1","kind":"sales","number":"SO-1","party_id":"p1","party_name":"Northstar","state":"confirmed","currency":"THB","order_date":"2026-01-02","due_date":"2026-01-20","note":"Handle with care","version":3,"subtotal_minor":4000,"tax_minor":1000,"discount_approval_required":1},"lines":[{"id":"l1","order_id":"o1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":2000,"fulfilled_milli":500,"price_minor":2000,"tax_bps":2500,"subtotal_minor":4000,"tax_minor":1000,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
@@ -333,15 +332,12 @@ fn http_list_orders_parse_page() {
 
 #[test]
 fn http_get_quote_parse_detail() {
-    let rec = Rec::new(
-        200,
-        r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":170000,"tax_minor":16400},"lines":[{"id":"l1"}]},"context":{}}"##,
-    );
+    let rec = Rec::new(200, QUOTE_DETAIL);
     let port = http(rec.clone());
     let got = run(port.get_quote("q1")).expect("quote");
     let doc = got.expect("some quote");
     assert_eq!(doc.number, "QT-1");
-    assert_eq!(doc.counterparty, "");
+    assert_eq!(doc.counterparty, "Acme");
     assert_eq!(doc.total_minor, 186_400);
     assert_eq!(doc.state, "draft");
     let calls = rec.calls();
@@ -353,15 +349,12 @@ fn http_get_quote_parse_detail() {
 
 #[test]
 fn http_get_order_parse_detail() {
-    let rec = Rec::new(
-        200,
-        r##"{"data":{"order":{"id":"o1","kind":"sales","number":"SO-1","party_id":"p1","state":"confirmed","currency":"THB","subtotal_minor":4000,"tax_minor":1000,"total_minor":5000},"lines":[{"id":"l1"}]},"context":{}}"##,
-    );
+    let rec = Rec::new(200, ORDER_DETAIL);
     let port = http(rec.clone());
     let got = run(port.get_order("o1")).expect("order");
     let doc = got.expect("some order");
     assert_eq!(doc.total_minor, 5_000);
-    assert_eq!(doc.counterparty, "");
+    assert_eq!(doc.counterparty, "Northstar");
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -583,5 +576,125 @@ fn http_detail_denied_and_transport_are_errors() {
     assert_eq!(
         err,
         SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_quote_detail_read_is_by_id_only() {
+    let rec = Rec::new(200, QUOTE_DETAIL);
+    let port = http(rec.clone());
+    let detail = run(port.get_quote_detail("q1"))
+        .expect("quote detail")
+        .expect("some detail");
+    assert_eq!(detail.doc.number, "QT-1");
+    assert_eq!(detail.doc.counterparty, "Acme");
+    assert_eq!(detail.version, 2);
+    assert_eq!(detail.party_id, "p1");
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].sku, "SKU1");
+    assert!(!detail.discount_approval_required);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/q1"
+    );
+    let rec = Rec::new(200, QUOTE_DETAIL);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_order_detail("q1")).expect("wrong-kind detail"),
+        None
+    );
+    let rec = Rec::new(200, ORDER_DETAIL);
+    let port = http(rec.clone());
+    let detail = run(port.get_order_detail("o1"))
+        .expect("order detail")
+        .expect("some detail");
+    assert_eq!(detail.doc.number, "SO-1");
+    assert_eq!(detail.doc.counterparty, "Northstar");
+    assert_eq!(detail.version, 3);
+    assert_eq!(detail.note, "Handle with care");
+    assert!(detail.discount_approval_required);
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, ORDER_DETAIL);
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_quote_detail("o1")).expect("wrong-kind detail"),
+        None
+    );
+}
+
+#[test]
+fn http_detail_missing_fields_are_unavailable() {
+    let variants = [
+        QUOTE_DETAIL.replace("\"party_name\":\"Acme\",", ""),
+        QUOTE_DETAIL.replace("\"discount_approval_required\":0}", "}"),
+        QUOTE_DETAIL.replace("\"discount_approval_required\":0", "\"discount_approval_required\":2"),
+        QUOTE_DETAIL.replace("\"note\":\"\",", ""),
+        QUOTE_DETAIL.replace("\"order_date\":\"2026-01-01\",", ""),
+    ];
+    for body in &variants {
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let err = run(port.get_quote_detail("q1")).expect_err("detail must fail");
+        assert!(
+            matches!(err, SalesError::Unavailable(_)),
+            "expected unavailable for {body}, got {err:?}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_quote("q1")).expect_err("doc read must fail");
+        assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+}
+
+#[test]
+fn http_get_doc_incomplete_lines_are_unavailable() {
+    let body = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1"}]},"context":{}}"##;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let err = run(port.get_quote("q1")).expect_err("incomplete lines must fail");
+    assert!(matches!(err, SalesError::Unavailable(_)));
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(200, body));
+    let err = run(port.get_quote_detail("q1")).expect_err("incomplete lines must fail");
+    assert!(matches!(err, SalesError::Unavailable(_)));
+}
+
+#[test]
+fn http_detail_not_found_denied_and_transport_semantics() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_quote_detail("q9")).expect("read"),
+        None
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_order_detail("o9")).expect("read"), None);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_quote_detail("q1")).expect_err("denied detail must fail"),
+        SalesError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_order_detail("o1")).expect_err("transport detail must fail"),
+        SalesError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_quote_detail("q9")).expect_err("generic 404 must fail"),
+        SalesError::NotFound
     );
 }
