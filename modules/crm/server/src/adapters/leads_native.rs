@@ -173,7 +173,7 @@ pub async fn apply_crm_qualification_retained<'a>(
         let expected = plan.expected_value.as_deref().ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "An expected value is required."))?;
         let (whole, fraction) = expected.split_once('.').unwrap_or((expected, ""));
         let whole: i64 = whole.parse().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))?;
-        let fraction: i64 = if fraction.is_empty() { 0 } else { fraction.parse::<i64>().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))? * if fraction.len()==1 { 10 } else { 1 } };
+        let fraction: i64 = if fraction.is_empty() { 0 } else { fraction.parse::<i64>().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))? * if fraction.chars().count()==1 { 10 } else { 1 } };
         let amount=whole.checked_mul(100).and_then(|v|v.checked_add(fraction)).ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Expected value is too large."))?;
         let version = input.expected_version.checked_add(1).ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Lead version is too large."))?;
         let snapshot = serde_json::json!({"action":"qualify","expectedVersion":input.expected_version,"customerId":party,"expectedValue":expected,"closeDate":plan.close_date,"reason":plan.reason});
@@ -256,7 +256,7 @@ async fn apply_crm_qualification_inner(
     } else {
         fraction.parse::<i64>().map_err(|_| {
             BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value.")
-        })? * if fraction.len() == 1 { 10 } else { 1 }
+        })? * if fraction.chars().count() == 1 { 10 } else { 1 }
     };
     let amount = whole
         .checked_mul(100)

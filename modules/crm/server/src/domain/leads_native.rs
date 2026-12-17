@@ -16,7 +16,7 @@ fn js_trim(value: &str) -> &str {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= ID_LIMIT && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= ID_LIMIT && !value.chars().any(char::is_control)
 }
 
 fn valid_text(value: &str, min: usize, max: usize) -> bool {

@@ -16,6 +16,7 @@ pub mod crm_case_event_history_http;
 pub mod crm_case_event_history_postgres;
 pub mod crm_marketing_report_http;
 pub mod crm_marketing_report_postgres;
+pub mod crm_plan_execute;
 pub mod crm_route_command_http;
 pub mod crm_route_http;
 pub mod crm_work;

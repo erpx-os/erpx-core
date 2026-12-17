@@ -39,7 +39,7 @@ impl SalesReportQuery {
         .into_iter()
         .flatten()
         {
-            if id.len() > 200 || id.chars().any(char::is_control) {
+            if id.chars().count() > 200 || id.chars().any(char::is_control) {
                 return Err(request_invalid());
             }
         }

@@ -107,7 +107,7 @@ fn valid_text(value: &str, limit: usize) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_date(value: &str) -> bool {
@@ -207,7 +207,7 @@ impl CrmPipelineQuery {
         if self
             .cursor
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > CURSOR_LIMIT)
+            .is_some_and(|value| value.is_empty() || value.chars().count() > CURSOR_LIMIT)
         {
             return Err(cursor_invalid());
         }
@@ -376,14 +376,14 @@ pub(crate) fn encode_cursor(
         id: cursor.id.clone(),
     };
     let value = serde_json::to_string(&wire).map_err(|_| cursor_invalid())?;
-    if value.len() > CURSOR_LIMIT {
+    if value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(value)
 }
 
 pub(crate) fn decode_cursor(value: &str, scope: &str) -> Result<CrmPipelineCursor, BusinessError> {
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let wire: CursorWire = serde_json::from_str(value).map_err(|_| cursor_invalid())?;
