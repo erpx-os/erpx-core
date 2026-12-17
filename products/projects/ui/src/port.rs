@@ -991,12 +991,20 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 }
                 None => String::new(),
             };
-            let reply = self.post(&suffix, &save_body(input), &save_command_key(input))?;
+            let key = save_command_key(input);
+            let reply = self.post(&suffix, &save_body(input), &key)?;
             let data = data_of(&reply.body)?;
             let receipt = receipt_of(&data)?;
-            if let Some(id) = &input.id {
-                if receipt.id != *id {
-                    return Err(malformed("save"));
+            match &input.id {
+                Some(id) => {
+                    if receipt.id != *id {
+                        return Err(malformed("save"));
+                    }
+                }
+                None => {
+                    if receipt.version != 1 || receipt.id != format!("project-{key}") {
+                        return Err(malformed("save"));
+                    }
                 }
             }
             Ok(receipt)
@@ -1351,6 +1359,98 @@ mod tests {
             ProjectsError::Invalid("Enter a title of 2 to 200 characters.".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn sample_create_save() -> SaveProject {
+        SaveProject {
+            id: None,
+            title: "  New site  ".to_owned(),
+            description: "  Pour slab  ".to_owned(),
+            member_user_ids: vec!["user-1".to_owned()],
+            expected_version: 1,
+        }
+    }
+
+    #[test]
+    fn save_create_posts_to_collection_and_reads_strict_receipt() {
+        let expected_id = format!("project-{}", save_command_key(&sample_create_save()));
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: format!(
+                r#"{{"data":{{"id":"{expected_id}","version":1}},"context":{{"userId":"user-1"}}}}"#
+            ),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).save_project(&sample_create_save())).expect("create receipt");
+        assert_eq!(
+            receipt,
+            SaveReceipt {
+                id: expected_id,
+                version: 1
+            }
+        );
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        let line = &seen[0];
+        assert!(
+            line.starts_with(
+                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects | "
+            ),
+            "{line}"
+        );
+        for fragment in [
+            r#""title":"New site""#,
+            r#""memberUserIds":["user-1"]"#,
+            r#""expectedVersion":1"#,
+        ] {
+            assert!(line.contains(fragment), "{line}");
+        }
+    }
+
+    #[test]
+    fn save_create_denied_conflict_and_malformed_never_succeed() {
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Purchased capability required"}}"#
+                .to_owned(),
+        })
+        .save_project(&sample_create_save()))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Unauthorized);
+        let conflict = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"STAFF_LINK_REQUIRED","message":"Active staff required"}}"#
+                .to_owned(),
+        })
+        .save_project(&sample_create_save()))
+        .expect_err("conflict must fail");
+        assert_eq!(
+            conflict,
+            ProjectsError::Conflict("Active staff required".to_owned())
+        );
+        let key = save_command_key(&sample_create_save());
+        for body in [
+            r#"{"data":{"id":"project-other","version":1}}"#.to_owned(),
+            format!(r#"{{"data":{{"id":"project-{key}","version":2}}}}"#),
+            format!(r#"{{"data":{{"id":"project-{key}","version":0}}}}"#),
+        ] {
+            let err = run(http(Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body,
+            })
+            .save_project(&sample_create_save()))
+            .expect_err("malformed create must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Unavailable(
+                    "malformed save row in projects response".to_owned()
+                )
+            );
+        }
     }
 
     fn sample_transition() -> TransitionMilestone {

@@ -203,6 +203,13 @@ pub struct ApplicationReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequisitionPage {
     pub items: Vec<Requisition>,
 }
@@ -240,6 +247,21 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, RecruitError>> + Sen
 pub trait RecruitPort: Send + Sync {
     fn list_requisitions<'a>(&'a self) -> Fut<'a, RequisitionPage>;
     fn get_requisition<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Requisition>>;
+    #[allow(clippy::too_many_arguments)]
+    fn create_requisition<'a>(
+        &'a self,
+        _title: &'a str,
+        _openings: i64,
+        _starts: &'a str,
+        _description: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, RequisitionReceipt> {
+        Box::pin(async move {
+            Err(RecruitError::Unavailable(
+                "Requisition creation is unavailable here.".into(),
+            ))
+        })
+    }
     fn list_applications<'a>(&'a self) -> Fut<'a, ApplicationPage>;
     fn get_application<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Application>>;
     fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>> {
@@ -884,6 +906,20 @@ fn receipt_of(data: &Value, id: &str) -> Result<ApplicationReceipt, RecruitError
     Ok(receipt)
 }
 
+fn application_change_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<ApplicationReceipt, RecruitError> {
+    let receipt = receipt_of(data, id)?;
+    if receipt.version != expected_version.saturating_add(1) {
+        return Err(RecruitError::Unavailable(
+            "malformed application receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn proposal_body(
     application_id: &str,
     application_version: i64,
@@ -1180,6 +1216,76 @@ fn offer_change_receipt_of(
     Ok(receipt)
 }
 
+fn requisition_body(
+    title: &str,
+    openings: i64,
+    starts: &str,
+    description: &str,
+) -> Result<String, RecruitError> {
+    let title = title.trim();
+    if !(2..=160).contains(&title.chars().count()) || title.chars().any(char::is_control) {
+        return Err(RecruitError::Invalid(
+            "Give a job title of at least 2 characters.".into(),
+        ));
+    }
+    if !(1..=1000).contains(&openings) {
+        return Err(RecruitError::Invalid(
+            "Give between 1 and 1000 openings.".into(),
+        ));
+    }
+    let starts = starts.trim();
+    if !valid_date(starts) {
+        return Err(RecruitError::Invalid(
+            "Give a valid target start date.".into(),
+        ));
+    }
+    let description = description.trim();
+    if !(3..=3000).contains(&description.chars().count())
+        || description.chars().any(char::is_control)
+    {
+        return Err(RecruitError::Invalid(
+            "Give a description of at least 3 characters.".into(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "jobTitle": title,
+        "openings": openings,
+        "targetStartDate": starts,
+        "description": description,
+    })
+    .to_string())
+}
+
+fn requisition_receipt_of(data: &Value, id: &str) -> Result<RequisitionReceipt, RecruitError> {
+    let receipt = RequisitionReceipt {
+        id: req_text(data, "id")
+            .ok_or_else(|| RecruitError::Unavailable("malformed requisition receipt".into()))?,
+        status: req_text(data, "status")
+            .ok_or_else(|| RecruitError::Unavailable("malformed requisition receipt".into()))?,
+        version: req_int(data, "version")
+            .filter(|version| *version >= 1)
+            .ok_or_else(|| RecruitError::Unavailable("malformed requisition receipt".into()))?,
+    };
+    if receipt.id != id {
+        return Err(RecruitError::Unavailable("requisition id mismatch".into()));
+    }
+    Ok(receipt)
+}
+
+fn requisition_create_receipt_of(
+    data: &Value,
+    key: &str,
+) -> Result<RequisitionReceipt, RecruitError> {
+    let want = format!("talent-req-{key}");
+    let receipt = requisition_receipt_of(data, &want)?;
+    if receipt.status != "draft" || receipt.version != 1 {
+        return Err(RecruitError::Unavailable(
+            "malformed requisition receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn data_of(body: &str) -> Result<Value, RecruitError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
@@ -1228,6 +1334,27 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
                 return Err(RecruitError::Unavailable("requisition id mismatch".into()));
             }
             Ok(Some(req))
+        })
+    }
+
+    fn create_requisition<'a>(
+        &'a self,
+        title: &'a str,
+        openings: i64,
+        starts: &'a str,
+        description: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RequisitionReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(RecruitError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            let body = requisition_body(title, openings, starts, description)?;
+            let reply = self.post("/requisitions", &body, key)?;
+            let data = data_of(&reply.body)?;
+            requisition_create_receipt_of(&data, key)
         })
     }
 
@@ -1303,7 +1430,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
             let suffix = format!("/applications/{}", escape(id));
             let reply = self.post(&suffix, &body, key)?;
             let data = data_of(&reply.body)?;
-            receipt_of(&data, id)
+            application_change_receipt_of(&data, id, expected_version)
         })
     }
 
@@ -1426,7 +1553,9 @@ mod tests {
         ApplicationAction, OfferAction, ProposalAction, Recommendation, change_body, detail_full,
         detail_of, offer_body, offer_change_body, offer_change_receipt_of, offer_create_receipt_of,
         proposal_body, proposal_change_body, proposal_create_receipt_of,
-        proposal_review_receipt_of, receipt_of, valid_command_key,
+        proposal_review_receipt_of, application_change_receipt_of, receipt_of, requisition_body,
+        requisition_create_receipt_of,
+        valid_command_key,
     };
 
     #[test]
@@ -1584,6 +1713,24 @@ mod tests {
     }
 
     #[test]
+    fn application_change_receipt_binds_version() {
+        let data = json!({"id": "app1", "status": "interview", "version": 5});
+        let receipt = application_change_receipt_of(&data, "app1", 4).expect("receipt");
+        assert_eq!(receipt.version, 5);
+        for version in [3, 4, 6] {
+            let seen = json!({"id": "app1", "status": "interview", "version": version});
+            assert!(
+                matches!(
+                    application_change_receipt_of(&seen, "app1", 4),
+                    Err(RecruitError::Unavailable(_))
+                ),
+                "{version}"
+            );
+        }
+        assert!(application_change_receipt_of(&data, "app2", 4).is_err());
+    }
+
+    #[test]
     fn proposal_bodies_match_owner_contract() {
         let body: Value = serde_json::from_str(
             &proposal_body(
@@ -1663,6 +1810,76 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn requisition_body_matches_owner_contract() {
+        let body = requisition_body(
+            "  Service specialist  ",
+            2,
+            "2026-11-01",
+            "  Serve customer cases.  ",
+        )
+        .expect("valid requisition body");
+        let parsed: Value = serde_json::from_str(&body).expect("body json");
+        assert_eq!(
+            parsed,
+            json!({
+                "jobTitle": "Service specialist",
+                "openings": 2,
+                "targetStartDate": "2026-11-01",
+                "description": "Serve customer cases."
+            })
+        );
+    }
+
+    #[test]
+    fn requisition_body_rejects_invalid_input() {
+        for (title, openings, starts, description) in [
+            ("A", 1, "2026-11-01", "Serve customer cases."),
+            (
+                "Service specialist",
+                0,
+                "2026-11-01",
+                "Serve customer cases.",
+            ),
+            (
+                "Service specialist",
+                1001,
+                "2026-11-01",
+                "Serve customer cases.",
+            ),
+            (
+                "Service specialist",
+                1,
+                "2026-02-29",
+                "Serve customer cases.",
+            ),
+            ("Service specialist", 1, "2026-11-01", "No"),
+            ("Bad\ttitle", 1, "2026-11-01", "Serve customer cases."),
+        ] {
+            let error = requisition_body(title, openings, starts, description)
+                .expect_err("invalid requisition body");
+            assert!(matches!(error, RecruitError::Invalid(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn requisition_create_receipt_checks_key_status_and_version() {
+        let good = json!({"id": "talent-req-k1", "status": "draft", "version": 1});
+        let receipt = requisition_create_receipt_of(&good, "k1").expect("receipt");
+        assert_eq!(receipt.id, "talent-req-k1");
+        assert_eq!(receipt.status, "draft");
+        assert_eq!(receipt.version, 1);
+        for row in [
+            json!({"id": "talent-req-other", "status": "draft", "version": 1}),
+            json!({"id": "talent-req-k1", "status": "open", "version": 1}),
+            json!({"id": "talent-req-k1", "status": "draft", "version": 2}),
+            json!({"id": "talent-req-k1", "status": "draft", "version": 0}),
+        ] {
+            let error = requisition_create_receipt_of(&row, "k1").expect_err("bad receipt");
+            assert!(matches!(error, RecruitError::Unavailable(_)), "{error}");
+        }
     }
 
     #[test]

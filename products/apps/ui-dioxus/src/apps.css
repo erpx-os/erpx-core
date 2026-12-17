@@ -49,3 +49,5 @@
 .app-comments{margin-top:16px}
 .app-scope-row .app-btn:disabled{opacity:.5;cursor:not-allowed}
 .app-compose-hint{margin-top:8px}
+.app-reply-btn{padding:6px 10px;white-space:nowrap}
+.app-reply-target{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;color:#62748a;font-size:14px}

@@ -151,6 +151,22 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn hold_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        let _ = (sale, version);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Holding the sale is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn resume_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        let _ = (sale, version);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Resuming the sale is not available on this connection.".to_owned(),
+            ))
+        })
+    }
     fn record_cash_payment<'a>(
         &'a self,
         sale: &'a str,
@@ -551,6 +567,50 @@ fn data_of(body: &str) -> Result<Value, PosError> {
         .ok_or_else(|| PosError::Unavailable("missing data envelope".into()))
 }
 
+fn sale_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("version").and_then(Value::as_i64);
+    if id == sale && found == version.checked_add(1) {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("sale receipt mismatch".to_owned()))
+}
+
+fn complete_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let state = data.get("state").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("version").and_then(Value::as_i64);
+    if id == sale
+        && state == "completed"
+        && (found == version.checked_add(1) || found == Some(version))
+    {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("completion receipt mismatch".to_owned()))
+}
+
+fn payment_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let sale_id = data.get("saleId").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("version").and_then(Value::as_i64);
+    if !id.is_empty() && sale_id == sale && found == version.checked_add(1) {
+        return Ok(());
+    }
+    Err(PosError::Unavailable("payment receipt mismatch".to_owned()))
+}
+
+fn refund_receipt(body: &str) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return Err(PosError::Unavailable("refund receipt mismatch".to_owned()));
+    }
+    Ok(())
+}
+
 fn rows_of<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a Vec<Value>, PosError> {
     value
         .and_then(Value::as_array)
@@ -766,7 +826,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 "pos.sale.update_line",
                 &[sale, line, &version_text, &quantity_text, &discount_text],
             );
-            self.post_cmd("sale.update_line", &body, &key)?;
+            let reply = self.post_cmd("sale.update_line", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
             Ok(())
         })
     }
@@ -785,7 +846,48 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let version_text = version.to_string();
             let key = command_key("pos.sale.complete", &[sale, &version_text]);
-            self.post_cmd("sale.complete", &body, &key)?;
+            let reply = self.post_cmd("sale.complete", &body, &key)?;
+            complete_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
+    fn hold_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.sale.hold", &[sale, &version_text]);
+            let reply = self.post_cmd("sale.hold", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
+    fn resume_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.sale.resume", &[sale, &version_text]);
+            let reply = self.post_cmd("sale.resume", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
             Ok(())
         })
     }
@@ -817,7 +919,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let version_text = version.to_string();
             let amount_text = amount_minor.to_string();
             let key = command_key("pos.payment.create", &[sale, &version_text, &amount_text]);
-            self.post_cmd("payment.create", &body, &key)?;
+            let reply = self.post_cmd("payment.create", &body, &key)?;
+            payment_receipt(&reply.body, sale, version)?;
             Ok(())
         })
     }
@@ -845,7 +948,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let version_text = version.to_string();
             let key = command_key("pos.sale.remove", &[sale, line, &version_text]);
-            self.post_cmd("sale.remove", &body, &key)?;
+            let reply = self.post_cmd("sale.remove", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
             Ok(())
         })
     }
@@ -908,7 +1012,8 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 }
                 body["payoutShiftId"] = Value::String(shift.to_owned());
             }
-            self.post_cmd("refund.request", &body, nonce)?;
+            let reply = self.post_cmd("refund.request", &body, nonce)?;
+            refund_receipt(&reply.body)?;
             Ok(())
         })
     }

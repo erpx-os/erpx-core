@@ -214,6 +214,44 @@ pub fn line_removable(ticket: &Ticket, line_id: &str) -> bool {
         })
 }
 
+pub type HoldAct = (bool, i64);
+
+fn pay_started(ticket: &Ticket) -> bool {
+    ticket.payments.iter().any(|pay| {
+        matches!(
+            pay.state.as_str(),
+            "requested" | "pending" | "exception" | "succeeded"
+        )
+    })
+}
+
+pub fn holdable(ticket: &Ticket) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && ticket.sale.state == "open"
+        && !pay_started(ticket)
+}
+
+pub fn resumable(ticket: &Ticket) -> bool {
+    ticket.can_sell
+        && ticket.version >= 1
+        && ticket.sale.state == "held"
+        && !pay_started(ticket)
+}
+
+pub fn hold_done_text(hold: bool) -> &'static str {
+    if hold {
+        "Sale held."
+    } else {
+        "Sale resumed."
+    }
+}
+
+pub fn hold_landed(ticket: &Ticket, held: &HoldAct) -> bool {
+    let target = if held.0 { "held" } else { "open" };
+    ticket.version > held.1 && ticket.sale.state == target
+}
+
 pub fn uncertain(error: &PosError) -> bool {
     matches!(error, PosError::Unavailable(_))
 }
@@ -639,6 +677,26 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut hold_act = use_signal(|| None::<(bool, i64)>);
+    let seventh = port.clone();
+    let hold_id = id.clone();
+    let hold = use_resource(move || {
+        let p = seventh.clone();
+        let hold_id = hold_id.clone();
+        async move {
+            match hold_act.read().clone() {
+                Some((true, version)) => {
+                    p.hold_sale(&hold_id, version).await?;
+                    Ok(Some(true))
+                }
+                Some((false, version)) => {
+                    p.resume_sale(&hold_id, version).await?;
+                    Ok(Some(false))
+                }
+                None => Ok(None),
+            }
+        }
+    });
     let mut rm_ask = use_signal(|| None::<String>);
     let mut ret_act =
         use_signal(|| None::<(i64, String, Vec<(String, i64, bool)>, Option<String>, String)>);
@@ -712,6 +770,16 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let got_hold = hold.read();
+    let hold_held = hold_act.read().clone();
+    let held_now = matches!(view((*got_hold).as_ref()), View::Ready(Some(true)))
+        && matches!(hold_held, Some((true, _)));
+    let resumed_now = matches!(view((*got_hold).as_ref()), View::Ready(Some(false)))
+        && matches!(hold_held, Some((false, _)));
+    let hold_error = match view((*got_hold).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let got_ret = ret.read();
     let returned_now = matches!(view((*got_ret).as_ref()), View::Ready(Some(())));
     let ret_error = match view((*got_ret).as_ref()) {
@@ -729,7 +797,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         done_act.read().is_some() && done_error.as_ref().is_some_and(uncertain);
     let rm_uncertain_now =
         rm_act.read().is_some() && rm_error.as_ref().is_some_and(uncertain);
-    let checkout_locked = pay_uncertain_now || done_uncertain_now;
+    let hold_uncertain_now =
+        hold_act.read().is_some() && hold_error.as_ref().is_some_and(uncertain);
+    let checkout_locked = pay_uncertain_now || done_uncertain_now || hold_uncertain_now;
     let qty_locked = qty_uncertain_now || rm_uncertain_now || checkout_locked;
     let rows: Vec<(Line, i64, bool, String, String, String, String, String)> = ready
         .as_ref()
@@ -795,6 +865,14 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     .iter()
                     .any(|pay| pay.state == "requested" || pay.state == "pending")
         })
+        .unwrap_or(false);
+    let can_hold = ready
+        .as_ref()
+        .map(|found| holdable(found) && !dirty)
+        .unwrap_or(false);
+    let can_resume = ready
+        .as_ref()
+        .map(|found| resumable(found) && !dirty)
         .unwrap_or(false);
     let completed_sale = ready
         .as_ref()
@@ -899,6 +977,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .unwrap_or_default();
     let done_text = if completed_now {
         "Sale completed."
+    } else if held_now {
+        "Sale held."
+    } else if resumed_now {
+        "Sale resumed."
     } else if paid_now {
         "Payment recorded."
     } else if returned_now {
@@ -914,6 +996,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (done_act.read().is_some() && (*got_done).is_none())
         || (pay_act.read().is_some() && (*got_pay).is_none())
         || (rm_act.read().is_some() && (*got_rm).is_none())
+        || (hold_act.read().is_some() && (*got_hold).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -943,6 +1026,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = ret;
         r.restart();
     });
+    let retry_hold = Callback::new(move |_: ()| {
+        let mut r = hold;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -950,6 +1037,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let done_keep = done_uncertain_now;
     let pay_keep = pay_uncertain_now;
     let rm_keep = rm_uncertain_now;
+    let hold_keep = hold_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -968,6 +1056,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         }
         if !rm_keep {
             rm_act.set(None);
+        }
+        if !hold_keep {
+            hold_act.set(None);
         }
         recovered.set(None);
         rm_ask.set(None);
@@ -1033,6 +1124,13 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 pending.write().retain(|(line_id, _)| line_id != &held.0);
                 rm_act.set(None);
                 recovered.set(Some("Line removed."));
+            }
+        }
+        let held = hold_act.read().clone();
+        if let Some(held) = held {
+            if hold_landed(&fresh, &held) {
+                hold_act.set(None);
+                recovered.set(Some(hold_done_text(held.0)));
             }
         }
     });
@@ -1179,7 +1277,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     if !found.can_sell {
-                        p { class: "pos-muted", "Your role cannot save quantities or complete sales on this ticket." }
+                        p { class: "pos-muted", "Your role cannot save quantities, hold or resume, or complete sales on this ticket." }
                     }
                     if let Some(error) = &save_error {
                         {fail_block(error, retry_save)}
@@ -1232,7 +1330,19 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     if let Some(error) = &ret_error {
                         {fail_block(error, retry_ret)}
                     }
-                    if saved_line.is_some() || completed_now || paid_now || returned_now || removed_now || recovered.read().is_some() {
+                    if let Some(error) = &hold_error {
+                        {fail_block(error, retry_hold)}
+                    }
+                    if hold_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same hold or resume once — it will not apply it twice. Refresh the status to check whether it landed; checkout stays locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if saved_line.is_some() || completed_now || paid_now || returned_now || removed_now || held_now || resumed_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -1250,6 +1360,26 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             disabled: busy,
                             onclick: move |_| { recovered.set(None); pay_act.set(Some((version, due, paid))); },
                             "Record cash payment {money(due, &found.sale.currency)}"
+                        }
+                    }
+                    if can_hold && !held_now && !hold_uncertain_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            aria_label: "Hold this sale",
+                            onclick: move |_| { recovered.set(None); hold_act.set(Some((true, version))); },
+                            "Hold sale"
+                        }
+                    }
+                    if can_resume && !resumed_now && !hold_uncertain_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            aria_label: "Resume this sale",
+                            onclick: move |_| { recovered.set(None); hold_act.set(Some((false, version))); },
+                            "Resume sale"
                         }
                     }
                     button {
@@ -1596,7 +1726,9 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(id) = &want {
-                CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+                div { key: "{id}",
+                    CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+                }
             }
         }
     }
@@ -1608,7 +1740,9 @@ pub fn SaleRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> E
         div { class: "pos-root",
             style { "{CSS}" }
             {head("Sale", &holding_slug)}
-            CashTicketView { port: TicketPort(port), id }
+            div { key: "{id}",
+                CashTicketView { port: TicketPort(port), id: id.clone() }
+            }
         }
     }
 }

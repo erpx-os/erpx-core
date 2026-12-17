@@ -33,6 +33,7 @@
 .sup-form-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .sup-form-field{margin:0 0 12px}
 .sup-line-row{display:grid;grid-template-columns:1fr 140px auto;gap:8px;margin:0 0 8px;align-items:center}
+.sup-promise-line{grid-template-columns:1fr 140px 170px}
 .sup-problems{margin-top:12px}
 .sup-created{margin-top:12px;padding:10px 0 0;border-top:1px solid #e6ecf2;font-size:14px}
 .sup-btn:disabled{opacity:.55;cursor:not-allowed}

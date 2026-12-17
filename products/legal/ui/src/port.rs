@@ -60,6 +60,13 @@ pub struct AssignReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentReceipt {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegalError {
     Unauthorized,
     NotFound,
@@ -192,6 +199,24 @@ pub fn assign_key(id: &str, expected_version: i64, owner: &str, reason: &str) ->
     command_key("legal-assign", &[id, &version, owner, reason])
 }
 
+pub fn checked_comment(body: &str) -> Option<String> {
+    let body = js_trim(body);
+    if !body.is_empty()
+        && body.chars().count() <= 20_000
+        && !body.chars().any(char::is_control)
+    {
+        Some(body.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn comment_key(id: &str, expected_version: i64, body: &str) -> String {
+    let version = expected_version.to_string();
+    let body = js_trim(body);
+    command_key("legal-comment", &[id, &version, "internal", body])
+}
+
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
         match kind {
@@ -274,6 +299,19 @@ pub trait LegalPort: Send + Sync {
         })
     }
 
+    fn transition_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        state: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, TransitionReceipt> {
+        let _ = (expected_version, expected_state);
+        self.transition_kind(kind, id, state, reason)
+    }
+
     fn assign_kind<'a>(
         &'a self,
         kind: &'a str,
@@ -287,6 +325,45 @@ pub trait LegalPort: Send + Sync {
                 "record owner changes are unavailable".into(),
             ))
         })
+    }
+
+    fn assign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        owner_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, AssignReceipt> {
+        let _ = (expected_version, expected_state);
+        self.assign_kind(kind, id, owner_id, reason)
+    }
+
+    fn comment_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, CommentReceipt> {
+        let _ = (kind, id, body);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "record comments are unavailable".into(),
+            ))
+        })
+    }
+
+    fn comment_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, CommentReceipt> {
+        let _ = (expected_version, expected_state);
+        self.comment_kind(kind, id, body)
     }
 }
 
@@ -632,13 +709,31 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's state".into(),
             ));
         }
-        if !next_states(kind, &facts.state).contains(&state) {
+        self.post_transition(kind, id, state, &reason, facts.version, &facts.state)
+    }
+
+    fn post_transition(
+        &self,
+        kind: &str,
+        id: &str,
+        state: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<TransitionReceipt, LegalError> {
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.len() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        if !next_states(kind, expected_state).contains(&state) {
             return Err(LegalError::Invalid(format!(
-                "this record cannot move to {state} from {}",
-                facts.state
+                "this record cannot move to {state} from {expected_state}"
             )));
         }
-        let Some(next_version) = facts.version.checked_add(1) else {
+        let Some(next_version) = expected_version.checked_add(1) else {
             return Err(LegalError::Unavailable(
                 "record version overflow in Legal response".into(),
             ));
@@ -646,12 +741,12 @@ impl<T: Transport> HttpLegalPort<T> {
         let body = serde_json::json!({
             "action": "transition",
             "id": id,
-            "expectedVersion": facts.version,
+            "expectedVersion": expected_version,
             "state": state,
             "reason": reason,
         })
         .to_string();
-        let key = transition_key(id, facts.version, state, &reason);
+        let key = transition_key(id, expected_version, state, reason);
         let reply = self.post_command(&body, &key)?;
         let data = data_of(&reply.body)?;
         let seen_id = data.get("id").and_then(Value::as_str);
@@ -667,6 +762,32 @@ impl<T: Transport> HttpLegalPort<T> {
             version: next_version,
             state: state.to_owned(),
         })
+    }
+
+    fn fetch_transition_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        state: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<TransitionReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        if state.is_empty() || state.len() > 40 || state.chars().any(char::is_control) {
+            return Err(LegalError::Invalid("choose the next state".into()));
+        }
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        self.post_transition(kind, id, state, &reason, expected_version, expected_state)
     }
 
     fn fetch_assign(
@@ -696,12 +817,32 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's owner".into(),
             ));
         }
-        if !assignable_state(&facts.state) {
+        self.post_assign(kind, id, &owner, &reason, facts.version, &facts.state)
+    }
+
+    fn post_assign(
+        &self,
+        kind: &str,
+        id: &str,
+        owner: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<AssignReceipt, LegalError> {
+        let _ = kind;
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.len() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        if !assignable_state(expected_state) {
             return Err(LegalError::Invalid(
                 "reopen this record before changing its owner".into(),
             ));
         }
-        let Some(next_version) = facts.version.checked_add(1) else {
+        let Some(next_version) = expected_version.checked_add(1) else {
             return Err(LegalError::Unavailable(
                 "record version overflow in Legal response".into(),
             ));
@@ -709,12 +850,12 @@ impl<T: Transport> HttpLegalPort<T> {
         let body = serde_json::json!({
             "action": "assign",
             "id": id,
-            "expectedVersion": facts.version,
+            "expectedVersion": expected_version,
             "ownerId": owner,
             "reason": reason,
         })
         .to_string();
-        let key = assign_key(id, facts.version, &owner, &reason);
+        let key = assign_key(id, expected_version, owner, reason);
         let reply = self.post_command(&body, &key)?;
         let data = data_of(&reply.body)?;
         let seen_id = data.get("id").and_then(Value::as_str);
@@ -722,7 +863,7 @@ impl<T: Transport> HttpLegalPort<T> {
         let seen_state = data.get("state").and_then(Value::as_str);
         if seen_id != Some(id)
             || seen_version != Some(next_version)
-            || seen_state != Some(facts.state.as_str())
+            || seen_state != Some(expected_state)
         {
             return Err(LegalError::Unavailable(
                 "unexpected Legal owner change response".into(),
@@ -731,9 +872,135 @@ impl<T: Transport> HttpLegalPort<T> {
         Ok(AssignReceipt {
             id: id.to_owned(),
             version: next_version,
-            state: facts.state.clone(),
-            owner_id: owner,
+            state: expected_state.to_owned(),
+            owner_id: owner.to_owned(),
         })
+    }
+
+    fn fetch_assign_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        owner_id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<AssignReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let owner = checked_owner(owner_id).ok_or_else(|| {
+            LegalError::Invalid("choose an active person to own this record".into())
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        self.post_assign(kind, id, &owner, &reason, expected_version, expected_state)
+    }
+
+    fn fetch_comment(
+        &self,
+        kind: &str,
+        id: &str,
+        body: &str,
+    ) -> Result<CommentReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let body = checked_comment(body).ok_or_else(|| {
+            LegalError::Invalid(
+                "Write a comment of at most 20000 characters".into(),
+            )
+        })?;
+        let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot comment on this record".into(),
+            ));
+        }
+        self.post_comment(kind, id, &body, facts.version, &facts.state)
+    }
+
+    fn post_comment(
+        &self,
+        kind: &str,
+        id: &str,
+        body: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<CommentReceipt, LegalError> {
+        let _ = kind;
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.len() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid("check this record before trying again".into()));
+        }
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let payload = serde_json::json!({
+            "action": "comment",
+            "id": id,
+            "expectedVersion": expected_version,
+            "body": body,
+            "visibility": "internal",
+        })
+        .to_string();
+        let key = comment_key(id, expected_version, body);
+        let reply = self.post_command(&payload, &key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        if seen_id != Some(id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(expected_state)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal comment response".into(),
+            ));
+        }
+        Ok(CommentReceipt {
+            id: id.to_owned(),
+            version: next_version,
+            state: expected_state.to_owned(),
+        })
+    }
+
+    fn fetch_comment_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        body: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<CommentReceipt, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        let body = checked_comment(body).ok_or_else(|| {
+            LegalError::Invalid("Write a comment of at most 20000 characters".into())
+        })?;
+        self.post_comment(kind, id, &body, expected_version, expected_state)
     }
 }
 
@@ -849,5 +1116,55 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         reason: &'a str,
     ) -> Fut<'a, AssignReceipt> {
         Box::pin(async move { self.fetch_assign(kind, id, owner_id, reason) })
+    }
+
+    fn comment_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        body: &'a str,
+    ) -> Fut<'a, CommentReceipt> {
+        Box::pin(async move { self.fetch_comment(kind, id, body) })
+    }
+
+    fn transition_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        state: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, TransitionReceipt> {
+        Box::pin(async move {
+            self.fetch_transition_exact(kind, id, state, reason, expected_version, expected_state)
+        })
+    }
+
+    fn assign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        owner_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, AssignReceipt> {
+        Box::pin(async move {
+            self.fetch_assign_exact(kind, id, owner_id, reason, expected_version, expected_state)
+        })
+    }
+
+    fn comment_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        body: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+    ) -> Fut<'a, CommentReceipt> {
+        Box::pin(async move {
+            self.fetch_comment_exact(kind, id, body, expected_version, expected_state)
+        })
     }
 }

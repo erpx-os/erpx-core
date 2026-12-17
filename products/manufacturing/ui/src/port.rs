@@ -287,6 +287,20 @@ pub trait ManufacturingPort: Send + Sync {
             ))
         })
     }
+
+    fn scrap_order<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order scrap is unavailable here".to_owned(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -734,6 +748,23 @@ fn order_command_of(body: &str) -> Result<OrderCommand, ManufacturingError> {
     })
 }
 
+fn bound_order_command(
+    body: &str,
+    id: &str,
+    expected_version: i64,
+    journal_expected: bool,
+) -> Result<OrderCommand, ManufacturingError> {
+    let command = order_command_of(body)?;
+    let version_ok = expected_version.checked_add(1) == Some(command.version);
+    let journal_ok = journal_expected || command.journal_id.is_none();
+    if command.id != id || !version_ok || command.status != "cancelled" || !journal_ok {
+        return Err(ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned(),
+        ));
+    }
+    Ok(command)
+}
+
 fn reason_ok(reason: &str) -> bool {
     let trimmed = reason.trim();
     (3..=3000).contains(&trimmed.chars().count())
@@ -1049,7 +1080,37 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/manufacturing/orders/{}/cancel", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            order_command_of(&reply.body)
+            bound_order_command(&reply.body, id, expected_version, false)
+        })
+    }
+
+    fn scrap_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            self.check_record(id, "work order id is required")?;
+            check_key(key)?;
+            if expected_version < 1 {
+                return Err(ManufacturingError::Invalid(
+                    "reload the work order before scrapping".to_owned(),
+                ));
+            }
+            if !reason_ok(reason) {
+                return Err(ManufacturingError::Invalid(
+                    "give a scrap reason of at least 3 characters".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason.trim(),
+            });
+            let suffix = format!("/manufacturing/orders/{}/scrap", escape(id));
+            let reply = self.post(&suffix, key, &body)?;
+            bound_order_command(&reply.body, id, expected_version, true)
         })
     }
 }

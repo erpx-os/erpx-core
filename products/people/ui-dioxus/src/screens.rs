@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    LeaveCreate, LeaveItem, LeavePreview, LeavePreviewRequest, LeaveSummary, PeopleError,
-    PeoplePort, Person, PersonPage, PersonProfile, ProfileFields, Run, RunPage, date_span,
-    key_ok, segment_ok, valid_date,
+    LeaveCancel, LeaveCreate, LeaveDetail, LeaveItem, LeavePreview, LeavePreviewRequest,
+    LeaveSummary, PeopleError, PeoplePort, Person, PersonPage, PersonProfile, ProfileFields, Run,
+    RunPage, date_span, key_ok, segment_ok, valid_date,
 };
 
 const CSS: &str = include_str!("people.css");
@@ -1374,6 +1374,66 @@ pub fn plan_leave(
     Some(LeaveDraft { create, key })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCancelDraft {
+    pub req: LeaveCancel,
+    pub key: String,
+}
+
+fn mint_cancel_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("people-leave-cancel:{nonce}");
+    if key_ok(&key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+pub fn can_cancel(detail: &LeaveDetail) -> bool {
+    detail
+        .permitted_actions
+        .iter()
+        .any(|action| action == "cancel")
+}
+
+pub fn cancel_needs_reason(detail: &LeaveDetail) -> bool {
+    detail.state == "approved"
+}
+
+pub fn plan_cancel(
+    current: &Option<LeaveCancelDraft>,
+    detail: &LeaveDetail,
+    asked_id: &str,
+    reason: &str,
+) -> Option<LeaveCancelDraft> {
+    if detail.id != asked_id || !can_cancel(detail) || detail.version < 1 {
+        return None;
+    }
+    let reason = reason.trim().to_owned();
+    if cancel_needs_reason(detail) && reason.is_empty() {
+        return None;
+    }
+    if reason.encode_utf16().count() > 2048 {
+        return None;
+    }
+    let req = LeaveCancel {
+        id: detail.id.clone(),
+        reason,
+        expected_version: detail.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_cancel_key()?;
+    Some(LeaveCancelDraft { req, key })
+}
+
 fn leave_item_row(item: &LeaveItem) -> Row {
     let title = item
         .leave_type_name
@@ -1427,6 +1487,33 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.create_leave(&draft.create, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let mut manage_for = use_signal(|| None::<String>);
+    let mut cancel_reason = use_signal(String::new);
+    let mut cancel_held = use_signal(|| None::<LeaveCancelDraft>);
+    let mut cancel_error = use_signal(String::new);
+    let fourth = port.clone();
+    let detail = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            match manage_for.read().clone() {
+                Some(mid) => Some((mid.clone(), p.get_leave(&mid).await)),
+                None => None,
+            }
+        }
+    });
+    let fifth = port.clone();
+    let cancel = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            match cancel_held.read().clone() {
+                Some(draft) => {
+                    let result = p.cancel_leave(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -1594,6 +1681,129 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         })
     };
+    let manage_id = manage_for.read().clone();
+    let got_detail = detail.read();
+    let detail_paired = (*got_detail).clone().flatten();
+    let detail_match = match (&detail_paired, &manage_id) {
+        (Some((mid, result)), Some(want)) if mid == want => Some(result.clone()),
+        _ => None,
+    };
+    let detail_ready = match &detail_match {
+        Some(Ok(found)) => Some(found.clone()),
+        _ => None,
+    };
+    let detail_error = match &detail_match {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let cancel_held_now = cancel_held.read().clone();
+    let got_cancel = cancel.read();
+    let cancel_paired = (*got_cancel).clone().flatten();
+    let cancel_result = match (&cancel_paired, &cancel_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let cancelled = match &cancel_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let cancel_call_error = match &cancel_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let cancelling = cancel_held_now.is_some() && cancel_result.is_none();
+    let cancel_reason_text = cancel_reason.read().clone();
+    let cancel_note = cancel_error.read().clone();
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail;
+        r.restart();
+    });
+    let retry_cancel = Callback::new(move |_: ()| {
+        let mut r = cancel;
+        r.restart();
+    });
+    let manage_now = {
+        let detail_res = detail;
+        let cancel_res = cancel;
+        Callback::new(move |id: String| {
+            manage_for.set(Some(id));
+            cancel_reason.set(String::new());
+            cancel_held.set(None);
+            cancel_error.set(String::new());
+            let mut c = cancel_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let reload_detail = {
+        let detail_res = detail;
+        let cancel_res = cancel;
+        Callback::new(move |_: ()| {
+            cancel_held.set(None);
+            cancel_error.set(String::new());
+            let mut c = cancel_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+        })
+    };
+    let close_manage = {
+        let detail_res = detail;
+        let cancel_res = cancel;
+        let list_res = list;
+        Callback::new(move |refresh: bool| {
+            manage_for.set(None);
+            cancel_reason.set(String::new());
+            cancel_held.set(None);
+            cancel_error.set(String::new());
+            let mut c = cancel_res;
+            c.restart();
+            let mut d = detail_res;
+            d.restart();
+            if refresh {
+                let mut l = list_res;
+                l.restart();
+            }
+        })
+    };
+    let confirm_cancel = {
+        let cancel_res = cancel;
+        let ready = detail_ready.clone();
+        let want = manage_id.clone();
+        let reason_now = cancel_reason_text.clone();
+        let done_now = cancelled.clone();
+        Callback::new(move |_: ()| {
+            if cancel_held.read().is_some() && (*cancel_res.read()).is_none() {
+                return;
+            }
+            if done_now.is_some() {
+                return;
+            }
+            cancel_error.set(String::new());
+            let (Some(found), Some(want_id)) = (&ready, &want) else {
+                return;
+            };
+            let held_now = cancel_held.read().clone();
+            match plan_cancel(&held_now, found, want_id, &reason_now) {
+                Some(draft) => {
+                    cancel_held.set(Some(draft));
+                    let mut r = cancel_res;
+                    r.restart();
+                }
+                None => {
+                    cancel_error.set(
+                        if cancel_needs_reason(found) && reason_now.trim().is_empty() {
+                            "Explain why this approved leave should be cancelled."
+                        } else {
+                            "This request cannot be cancelled. Reload it and try again."
+                        }
+                        .to_owned(),
+                    );
+                }
+            }
+        })
+    };
     let new_request = {
         let list_res = list;
         let preview_res = preview;
@@ -1658,9 +1868,27 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             }
                         }
                     }
-                    {leave_group("Upcoming leave", &summary.upcoming)}
-                    {leave_group("Pending leave", &summary.pending)}
-                    {leave_group("Leave history", &summary.history)}
+                    {leave_group(
+                        "Upcoming leave",
+                        summary.upcoming.clone(),
+                        manage_now,
+                        &manage_id,
+                        cancelling,
+                    )}
+                    {leave_group(
+                        "Pending leave",
+                        summary.pending.clone(),
+                        manage_now,
+                        &manage_id,
+                        cancelling,
+                    )}
+                    {leave_group(
+                        "Leave history",
+                        summary.history.clone(),
+                        manage_now,
+                        &manage_id,
+                        cancelling,
+                    )}
                     if !summary.holidays.is_empty() {
                         p { class: "ppl-label ppl-section-label", "Upcoming holidays" }
                         div { class: "ppl-rows",
@@ -1669,6 +1897,117 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                     span { span { class: "ppl-row-title", "{holiday.name}" } }
                                     span { class: "ppl-row-amount", "{holiday.date}" }
                                 }
+                            }
+                        }
+                    }
+                    if manage_id.is_some() {
+                        div { class: "ppl-days",
+                            div { class: "ppl-detail-head",
+                                h2 { class: "ppl-h2", "Leave request" }
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    disabled: cancelling,
+                                    onclick: move |_| close_manage.call(false),
+                                    "Close"
+                                }
+                            }
+                            if let Some(found) = &detail_ready {
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Number" } dd { "{found.number}" } }
+                                    div { class: "ppl-field", dt { "State" } dd { "{found.state}" } }
+                                    div { class: "ppl-field", dt { "First day" } dd { "{found.start_date}" } }
+                                    if let Some(end) = &found.end_date {
+                                        div { class: "ppl-field", dt { "Last day" } dd { "{end}" } }
+                                    }
+                                    if let Some(units) = found.units {
+                                        div { class: "ppl-field", dt { "Working days" } dd { "{units_text(units)}" } }
+                                    }
+                                    div { class: "ppl-field", dt { "Days" } dd { "{found.days}" } }
+                                    if let Some(cancel_state) = &found.cancellation_state {
+                                        div { class: "ppl-field", dt { "Cancellation" } dd { "{cancel_state}" } }
+                                    }
+                                    if let Some(note) = &found.decision_note {
+                                        if !note.trim().is_empty() {
+                                            div { class: "ppl-field", dt { "Decision note" } dd { "{note}" } }
+                                        }
+                                    }
+                                }
+                                if let Some(done) = &cancelled {
+                                    div { class: "ppl-notice", role: "status",
+                                        p { class: "ppl-notice-title", "Leave request updated" }
+                                        p { class: "ppl-muted",
+                                            "Request {done.id} is {done.state}."
+                                            if done.cancellation_state.is_some() {
+                                                " Cancellation is pending review."
+                                            }
+                                        }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| close_manage.call(true),
+                                            "Back to your leave"
+                                        }
+                                    }
+                                } else if can_cancel(found) {
+                                    p { class: "ppl-muted",
+                                        if cancel_needs_reason(found) {
+                                            "Cancelling approved leave sends it for cancellation review."
+                                        } else {
+                                            "Cancelling ends this request."
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-leave-cancel-reason",
+                                            if cancel_needs_reason(found) {
+                                                "Reason for cancelling (required)"
+                                            } else {
+                                                "Reason for cancelling (optional)"
+                                            }
+                                        }
+                                        textarea {
+                                            id: "ppl-leave-cancel-reason",
+                                            class: "ppl-input ppl-textarea",
+                                            placeholder: "Explain why this leave should be cancelled.",
+                                            value: "{cancel_reason_text}",
+                                            disabled: cancelling,
+                                            maxlength: "2048",
+                                            oninput: move |event| cancel_reason.set(event.value()),
+                                        }
+                                    }
+                                    if !cancel_note.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{cancel_note}" }
+                                    }
+                                    if let Some(error) = &cancel_call_error {
+                                        {fail_block(error, retry_cancel)}
+                                        p { class: "ppl-muted", "Retrying sends this same cancellation with the same reference." }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: cancelling,
+                                            onclick: move |_| reload_detail.call(()),
+                                            "Reload request"
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: cancelling,
+                                            onclick: move |_| confirm_cancel.call(()),
+                                            if cancelling {
+                                                "Cancelling…"
+                                            } else {
+                                                "Cancel leave request"
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "ppl-notice", role: "note",
+                                        p { class: "ppl-notice-title", "Cannot cancel here" }
+                                        p { class: "ppl-muted", "This request cannot be cancelled from your leave list." }
+                                    }
+                                }
+                            } else if let Some(error) = &detail_error {
+                                {fail_block(error, retry_detail)}
+                            } else {
+                                p { class: "ppl-muted", "Loading request…" }
                             }
                         }
                     }
@@ -1911,7 +2250,13 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     }
 }
 
-fn leave_group(label: &str, items: &[LeaveItem]) -> Element {
+fn leave_group(
+    label: &str,
+    items: Vec<LeaveItem>,
+    manage: Callback<String>,
+    active: &Option<String>,
+    busy: bool,
+) -> Element {
     rsx! {
         if !items.is_empty() {
             p { class: "ppl-label ppl-section-label", "{label}" }
@@ -1919,10 +2264,17 @@ fn leave_group(label: &str, items: &[LeaveItem]) -> Element {
                 for item in items {
                     div { class: "ppl-row ppl-row-static", key: "{item.id}",
                         span {
-                            span { class: "ppl-row-title", "{leave_item_row(item).title}" }
-                            span { class: "ppl-row-sub", "{leave_item_row(item).sub}" }
+                            span { class: "ppl-row-title", "{leave_item_row(&item).title}" }
+                            span { class: "ppl-row-sub", "{leave_item_row(&item).sub}" }
                         }
-                        span { class: "ppl-row-amount", "{leave_item_row(item).amount}" }
+                        span { class: "ppl-row-amount", "{leave_item_row(&item).amount}" }
+                        button {
+                            class: "ppl-btn ppl-btn-ghost",
+                            disabled: busy,
+                            aria_pressed: if active.as_ref() == Some(&item.id) { "true" } else { "false" },
+                            onclick: move |_| manage.call(item.id.clone()),
+                            "Manage"
+                        }
                     }
                 }
             }

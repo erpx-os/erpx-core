@@ -3,11 +3,12 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    CreateIncident, CreateSession, CreateTicket, Incident, IncidentChangeInput, IncidentDetail,
-    IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource, SessionChangeInput,
-    SessionDetail, SessionTicketSource, SessionWorkspace, SlaAttach, SupportError, SupportPort,
-    SupportSession, Ticket, TicketChangeInput, TicketDetail, TicketPage, TicketResult,
-    TicketWorkspace,
+    CreateIncident, CreateSession, CreateSlaPolicy, CreateTicket, Incident, IncidentChangeInput,
+    IncidentDetail, IncidentPage, IncidentTicketSource, IncidentWorkspace, OrderSource,
+    SessionChangeInput, SessionDetail, SessionTicketSource, SessionWorkspace, SlaAcknowledge,
+    SlaAlert, SlaAttach, SlaCalendar, SlaClockItem, SlaPolicyChangeInput, SlaPolicyRecord,
+    SlaPolicySpec, SlaWorkspace, SupportError, SupportPort, SupportSession, Ticket,
+    TicketChangeInput, TicketDetail, TicketPage, TicketResult, TicketWorkspace,
 };
 
 const CSS: &str = include_str!("support.css");
@@ -56,6 +57,7 @@ pub fn retryable(error: &SupportError) -> bool {
 
 const ENTROPY_ERROR: &str =
     "Secure request key is unavailable. Reload the page, then try again.";
+const EDIT_AFTER_UNCERTAIN: &str = "The previous attempt may have reached the server. Use Try again to resend it exactly as first sent, or reload the record before making a different change.";
 
 fn mint(tag: &str, seq: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
@@ -340,6 +342,79 @@ pub fn same_sla_attach(a: &SlaAttach, b: &SlaAttach) -> bool {
         && a.policy_id == b.policy_id
         && a.policy_version == b.policy_version
         && a.reason == b.reason
+}
+
+pub fn same_create_sla_policy(a: &CreateSlaPolicy, b: &CreateSlaPolicy) -> bool {
+    a == b
+}
+
+pub fn same_sla_policy_change(a: &SlaPolicyChangeInput, b: &SlaPolicyChangeInput) -> bool {
+    match (a, b) {
+        (
+            SlaPolicyChangeInput::Approve { reason: x, .. },
+            SlaPolicyChangeInput::Approve { reason: y, .. },
+        )
+        | (
+            SlaPolicyChangeInput::Retire { reason: x, .. },
+            SlaPolicyChangeInput::Retire { reason: y, .. },
+        ) => x == y,
+        _ => false,
+    }
+}
+
+pub fn same_sla_acknowledge(a: &SlaAcknowledge, b: &SlaAcknowledge) -> bool {
+    a.reason == b.reason
+}
+
+pub fn time_minutes(value: &str) -> Option<i64> {
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return None;
+    }
+    let pair = |start: usize| -> Option<i64> {
+        let hi = *bytes.get(start)?;
+        let lo = *bytes.get(start + 1)?;
+        if !hi.is_ascii_digit() || !lo.is_ascii_digit() {
+            return None;
+        }
+        Some(i64::from(hi - b'0') * 10 + i64::from(lo - b'0'))
+    };
+    match (pair(0), pair(3)) {
+        (Some(hour), Some(minute)) if hour <= 23 && minute <= 59 => Some(hour * 60 + minute),
+        (Some(24), Some(0)) => Some(1_440),
+        _ => None,
+    }
+}
+
+pub fn clock_label(minute: i64) -> String {
+    format!("{:02}:{:02}", minute.div_euclid(60), minute.rem_euclid(60))
+}
+
+fn weekday_name(day: i64) -> String {
+    match day {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        6 => "Saturday",
+        _ => "Unknown day",
+    }
+    .to_owned()
+}
+
+fn clock_item_line(item: &SlaClockItem, now: i64) -> String {
+    let breached = item.breached_at.is_some()
+        || (item.clock_state == "running" && item.due_at.is_some_and(|due| due < now));
+    if breached {
+        return "Target breached".to_owned();
+    }
+    match item.due_at {
+        Some(due) => format!("Target {}", expiry_label(due)),
+        None if item.clock_state == "paused" => "Clock paused".to_owned(),
+        _ => "Clock stopped".to_owned(),
+    }
 }
 
 pub fn ticket_row(ticket: &Ticket) -> Row {
@@ -1357,6 +1432,127 @@ pub fn build_sla_attach(
         expected_version: detail.ticket.version,
         policy_id: policy.id.clone(),
         policy_version: policy.version,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn build_create_sla_policy(
+    name: &str,
+    reason: &str,
+    timezone: &str,
+    weekdays: &[i64],
+    opens_at_minute: i64,
+    closes_at_minute: i64,
+    holidays: &str,
+    target_minutes: i64,
+    pause_while_waiting: bool,
+) -> Result<CreateSlaPolicy, String> {
+    if !bounded_text(name, 3, 160) {
+        return Err("Use a policy name of at least 3 characters.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    if !(1..=28_800).contains(&target_minutes) {
+        return Err(
+            "Choose a resolution target between one minute and twenty working days.".to_owned(),
+        );
+    }
+    if timezone.trim().is_empty()
+        || timezone.trim().len() > 64
+        || timezone.trim().contains(char::is_whitespace)
+    {
+        return Err("Choose a valid IANA timezone.".to_owned());
+    }
+    if weekdays.is_empty() || weekdays.len() > 7 {
+        return Err("Choose each working day once.".to_owned());
+    }
+    let mut seen = [false; 7];
+    for day in weekdays {
+        if !(0..=6).contains(day) || seen[*day as usize] {
+            return Err("Choose each working day once.".to_owned());
+        }
+        seen[*day as usize] = true;
+    }
+    if !(0..=1_439).contains(&opens_at_minute)
+        || !(1..=1_440).contains(&closes_at_minute)
+        || closes_at_minute <= opens_at_minute
+    {
+        return Err("Closing time must follow opening time within the same day.".to_owned());
+    }
+    let holiday_list: Vec<String> = holidays.split_whitespace().map(str::to_owned).collect();
+    if holiday_list.len() > 366 {
+        return Err("Use ISO dates for holidays.".to_owned());
+    }
+    Ok(CreateSlaPolicy {
+        name: name.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+        spec: SlaPolicySpec {
+            target_minutes,
+            pause_while_waiting,
+            calendar: SlaCalendar {
+                timezone: timezone.trim().to_owned(),
+                weekdays: weekdays.to_vec(),
+                opens_at_minute,
+                closes_at_minute,
+                holidays: holiday_list,
+            },
+        },
+    })
+}
+
+pub fn build_sla_policy_change(
+    workspace: &SlaWorkspace,
+    policy: &SlaPolicyRecord,
+    approve: bool,
+    reason: &str,
+) -> Result<SlaPolicyChangeInput, String> {
+    if !workspace.can_manage {
+        return Err("Choose a role that can manage Support SLA.".to_owned());
+    }
+    if policy.status == "retired" {
+        return Err("This policy is already retired.".to_owned());
+    }
+    if approve && !policy.can_approve {
+        return Err("Another Company Support manager must approve this policy.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    if approve {
+        Ok(SlaPolicyChangeInput::Approve {
+            expected_version: policy.version,
+            reason: reason.trim().to_owned(),
+        })
+    } else {
+        Ok(SlaPolicyChangeInput::Retire {
+            expected_version: policy.version,
+            reason: reason.trim().to_owned(),
+        })
+    }
+}
+
+pub fn build_sla_acknowledge(alert: &SlaAlert, reason: &str) -> Result<SlaAcknowledge, String> {
+    if !alert.acknowledged_by.trim().is_empty() {
+        return Err("This target escalation is already acknowledged.".to_owned());
+    }
+    if !alert.can_ack {
+        return Err("Choose a role that can take responsibility for this escalation.".to_owned());
+    }
+    if !bounded_text(reason, 3, 2_000) {
+        return Err(
+            "Add evidence or a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    Ok(SlaAcknowledge {
+        expected_version: alert.version,
         reason: reason.trim().to_owned(),
     })
 }
@@ -2477,6 +2673,14 @@ fn session_action_panel(
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_session_change(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         _ => {
                                             let next = seq.read().saturating_add(1);
                                             match mint("session-change", next) {
@@ -2664,6 +2868,14 @@ fn sla_attach_panel(
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_sla_attach(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         _ => {
                                             let next = seq.read().saturating_add(1);
                                             match mint("sla-attach", next) {
@@ -2692,6 +2904,700 @@ fn sla_attach_panel(
                 }
                 if no_policies {
                     p { class: "sup-muted", "A Company Support manager must prepare a policy and another manager must approve it first." }
+                }
+            }
+        }
+    }
+}
+
+
+#[component]
+fn SlaPolicyCreatePanel(port: TicketPort, on_refresh: Callback<()>) -> Element {
+    sla_policy_create_panel(port.0, on_refresh)
+}
+
+fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>) -> Element {
+    let mut name = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut timezone = use_signal(String::new);
+    let mut opens = use_signal(|| "09:00".to_owned());
+    let mut closes = use_signal(|| "17:00".to_owned());
+    let mut target = use_signal(|| "480".to_owned());
+    let mut holidays = use_signal(String::new);
+    let mut pause = use_signal(|| false);
+    let mut weekdays = use_signal(|| vec![false, true, true, true, true, true, false]);
+    let mut intent = use_signal(|| None::<CreateSlaPolicy>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.create_sla_policy_with_key(&input, &held).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let name_now = name.read().clone();
+    let reason_now = reason.read().clone();
+    let timezone_now = timezone.read().clone();
+    let opens_now = opens.read().clone();
+    let closes_now = closes.read().clone();
+    let target_now = target.read().clone();
+    let holidays_now = holidays.read().clone();
+    let pause_now = *pause.read();
+    let weekday_now = weekdays.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+        }
+    });
+    rsx! {
+        section { class: "sup-card", aria_label: "Draft a resolution-time policy",
+            h2 { class: "sup-h2", "Draft a resolution-time policy" }
+            p { class: "sup-muted", "Another Company Support manager must approve the draft before it can be attached to a case." }
+            label { class: "sup-form-label", for: "sup-sla-new-name",
+                "Policy name"
+                input {
+                    id: "sup-sla-new-name",
+                    class: "sup-input",
+                    value: "{name_now}",
+                    oninput: move |event| name.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-timezone",
+                "Timezone"
+                input {
+                    id: "sup-sla-new-timezone",
+                    class: "sup-input",
+                    placeholder: "Asia/Bangkok",
+                    value: "{timezone_now}",
+                    oninput: move |event| timezone.set(event.value()),
+                }
+            }
+            p { class: "sup-form-label", "Working days" }
+            for index in 0..7usize {
+                label { key: "{index}", class: "sup-form-label", for: "sup-sla-weekday-{index}",
+                    input {
+                        id: "sup-sla-weekday-{index}",
+                        class: "sup-check",
+                        type: "checkbox",
+                        checked: weekday_now[index],
+                        onclick: move |_| {
+                            let mut days = weekdays.read().clone();
+                            days[index] = !days[index];
+                            weekdays.set(days);
+                        },
+                    }
+                    "{weekday_name(index as i64)}"
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-opens",
+                "Opens at (HH:MM)"
+                input {
+                    id: "sup-sla-new-opens",
+                    class: "sup-input",
+                    placeholder: "09:00",
+                    value: "{opens_now}",
+                    oninput: move |event| opens.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-closes",
+                "Closes at (HH:MM)"
+                input {
+                    id: "sup-sla-new-closes",
+                    class: "sup-input",
+                    placeholder: "17:00",
+                    value: "{closes_now}",
+                    oninput: move |event| closes.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-target",
+                "Resolution target (working minutes)"
+                input {
+                    id: "sup-sla-new-target",
+                    class: "sup-input",
+                    type: "number",
+                    value: "{target_now}",
+                    oninput: move |event| target.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-pause",
+                input {
+                    id: "sup-sla-new-pause",
+                    class: "sup-check",
+                    type: "checkbox",
+                    checked: pause_now,
+                    onclick: move |_| {
+                        let now = *pause.read();
+                        pause.set(!now);
+                    },
+                }
+                "Pause while waiting for customer information"
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-holidays",
+                "Holidays (YYYY-MM-DD, space separated)"
+                input {
+                    id: "sup-sla-new-holidays",
+                    class: "sup-input",
+                    value: "{holidays_now}",
+                    oninput: move |event| holidays.set(event.value()),
+                }
+            }
+            label { class: "sup-form-label", for: "sup-sla-new-reason",
+                "Evidence and reason"
+                input {
+                    id: "sup-sla-new-reason",
+                    class: "sup-input",
+                    value: "{reason_now}",
+                    oninput: move |event| reason.set(event.value()),
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "sup-error", role: "alert", "{message}" }
+            }
+            if held_uncertain {
+                {outcome_unknown_block()}
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_submit)}
+            }
+            if let Some(done) = &receipt_done {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Draft policy created" }
+                    p { class: "sup-muted", "{done.id} (version {done.version}). Another Company Support manager must approve it before it can be attached." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            name.set(String::new());
+                            reason.set(String::new());
+                            timezone.set(String::new());
+                            opens.set("09:00".to_owned());
+                            closes.set("17:00".to_owned());
+                            target.set("480".to_owned());
+                            holidays.set(String::new());
+                            pause.set(false);
+                            weekdays.set(vec![false, true, true, true, true, true, false]);
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            on_refresh.call(());
+                        },
+                        "Reload policies"
+                    }
+                }
+            } else {
+                button {
+                    class: "sup-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        let Some(opens_at) = time_minutes(&opens.read()) else {
+                            validation.set(Some(
+                                "Choose opening and closing times as HH:MM.".to_owned(),
+                            ));
+                            return;
+                        };
+                        let Some(closes_at) = time_minutes(&closes.read()) else {
+                            validation.set(Some(
+                                "Choose opening and closing times as HH:MM.".to_owned(),
+                            ));
+                            return;
+                        };
+                        let Ok(target_minutes) = target.read().trim().parse::<i64>() else {
+                            validation.set(Some(
+                                "Choose a resolution target between one minute and twenty working days."
+                                    .to_owned(),
+                            ));
+                            return;
+                        };
+                        let days: Vec<i64> = weekdays
+                            .read()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, on)| **on)
+                            .map(|(index, _)| index as i64)
+                            .collect();
+                        match build_create_sla_policy(
+                            &name.read(),
+                            &reason.read(),
+                            &timezone.read(),
+                            &days,
+                            opens_at,
+                            closes_at,
+                            &holidays.read(),
+                            target_minutes,
+                            *pause.read(),
+                        ) {
+                            Ok(input) => {
+                                validation.set(None);
+                                let held = intent.read().clone();
+                                match held {
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && same_create_sla_policy(&input, &prev) =>
+                                    {
+                                        intent.set(Some(prev));
+                                    }
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && !same_create_sla_policy(&input, &prev) =>
+                                    {
+                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                        return;
+                                    }
+                                    _ => {
+                                        let next = seq.read().saturating_add(1);
+                                        match mint("sla-policy-create", next) {
+                                            Some(fresh) => {
+                                                seq.set(next);
+                                                key.set(fresh);
+                                            }
+                                            None => {
+                                                validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                return;
+                                            }
+                                        }
+                                        intent.set(Some(input));
+                                    }
+                                }
+                                let mut s = submit;
+                                s.restart();
+                            }
+                            Err(message) => validation.set(Some(message)),
+                        }
+                    },
+                    "Create policy for independent review"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SlaPolicyDecisionPanel(
+    port: TicketPort,
+    workspace: SlaWorkspace,
+    policy: SlaPolicyRecord,
+    on_refresh: Callback<()>,
+) -> Element {
+    sla_policy_decision_panel(port.0, workspace, policy, on_refresh)
+}
+
+fn sla_policy_decision_panel(
+    port: Arc<dyn SupportPort>,
+    workspace: SlaWorkspace,
+    policy: SlaPolicyRecord,
+    on_refresh: Callback<()>,
+) -> Element {
+    let can_approve_start = policy.can_approve;
+    let mut decision = use_signal(move || {
+        if can_approve_start {
+            "approve".to_owned()
+        } else {
+            "retire".to_owned()
+        }
+    });
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SlaPolicyChangeInput>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let policy_id = policy.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let policy_id = policy_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => {
+                    let held = key.read().clone();
+                    p.change_sla_policy_with_key(&policy_id, &change, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let decision_now = decision.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let workspace_for_submit = workspace.clone();
+    let policy_for_submit = policy.clone();
+    let can_decide = workspace.can_manage && policy.status != "retired";
+    let decision_id = format!("sup-sla-decision-{}", policy.id);
+    let reason_id = format!("sup-sla-reason-{}", policy.id);
+    let days_line: String = policy
+        .spec
+        .calendar
+        .weekdays
+        .iter()
+        .map(|day| weekday_name(*day))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let opens_line = clock_label(policy.spec.calendar.opens_at_minute);
+    let closes_line = clock_label(policy.spec.calendar.closes_at_minute);
+    let holidays_line = if policy.spec.calendar.holidays.is_empty() {
+        "None recorded".to_owned()
+    } else {
+        policy.spec.calendar.holidays.join(", ")
+    };
+    let pause_line = if policy.spec.pause_while_waiting {
+        "Waiting for customer pauses the clock"
+    } else {
+        "Clock continues while waiting for customer"
+    };
+    rsx! {
+        div { class: "sup-actions", aria_label: "Policy decision",
+            p { class: "sup-empty-title", "{policy.name} · {policy.status}" }
+            p { class: "sup-muted", "{policy.spec.target_minutes} working minutes · {policy.spec.calendar.timezone} · Working days {days_line}" }
+            p { class: "sup-muted", "{pause_line} · Hours {opens_line}–{closes_line} · Holidays: {holidays_line}" }
+            if policy.status == "retired" {
+                p { class: "sup-muted", role: "status", "This policy is retired for future cases. Existing case clocks keep their approved snapshot." }
+            } else if !can_decide {
+                p { class: "sup-muted", "Only a Company Support manager can record a policy decision." }
+            } else {
+                label { class: "sup-form-label", for: "{decision_id}",
+                    "Policy decision"
+                    select {
+                        id: "{decision_id}",
+                        class: "sup-input",
+                        value: "{decision_now}",
+                        onchange: move |event| decision.set(event.value()),
+                        if policy.can_approve {
+                            option { value: "approve", "Approve policy" }
+                        }
+                        option { value: "retire", "Retire for future cases" }
+                    }
+                }
+                label { class: "sup-form-label", for: "{reason_id}",
+                    "Evidence and reason"
+                    input {
+                        id: "{reason_id}",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Policy decision recorded" }
+                        p { class: "sup-muted", "Policy version {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload policies"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            match build_sla_policy_change(
+                                &workspace_for_submit,
+                                &policy_for_submit,
+                                decision.read().as_str() == "approve",
+                                &reason.read(),
+                            ) {
+                                Ok(change) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_sla_policy_change(&change, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_sla_policy_change(&change, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("sla-policy-change", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(change));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Record policy decision"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SlaAlertPanel(
+    port: TicketPort,
+    alert: SlaAlert,
+    on_refresh: Callback<()>,
+) -> Element {
+    sla_alert_panel(port.0, alert, on_refresh)
+}
+
+fn sla_alert_panel(
+    port: Arc<dyn SupportPort>,
+    alert: SlaAlert,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SlaAcknowledge>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let alert_id = alert.id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let alert_id = alert_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(input) => {
+                    let held = key.read().clone();
+                    p.acknowledge_sla_with_key(&alert_id, &input, &held)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_uncertain {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let alert_for_submit = alert.clone();
+    let acked = !alert.acknowledged_by.trim().is_empty();
+    let title_line = if alert.title.trim().is_empty() {
+        alert.ticket_id.clone()
+    } else {
+        alert.title.clone()
+    };
+    let breached_line = expiry_label(alert.breached_at);
+    let ack_line = if acked {
+        "Follow-up responsibility recorded"
+    } else {
+        "Awaiting Support manager"
+    };
+    let reason_id = format!("sup-sla-ack-reason-{}", alert.id);
+    rsx! {
+        div { class: "sup-actions", aria_label: "Target escalation",
+            p { class: "sup-empty-title", "Target escalation · {title_line}" }
+            p { class: "sup-muted", "Breached {breached_line} · {ack_line}" }
+            if !alert.reason.trim().is_empty() {
+                p { class: "sup-muted", "{alert.reason}" }
+            }
+            if acked {
+                p { class: "sup-muted", role: "status", "Follow-up responsibility recorded. This keeps the breach history and does not resolve the case." }
+            } else if alert.recipients == 0 {
+                p { class: "sup-error", role: "alert", "No eligible Support manager. An administrator must assign authorized coverage." }
+            } else if !alert.can_ack {
+                p { class: "sup-muted", "Awaiting a Support manager who can take responsibility for follow-up." }
+            } else {
+                p { class: "sup-muted", "Record your follow-up plan. This keeps the breach history and does not resolve the case." }
+                label { class: "sup-form-label", for: "{reason_id}",
+                    "Evidence and reason"
+                    input {
+                        id: "{reason_id}",
+                        class: "sup-input",
+                        value: "{reason_now}",
+                        oninput: move |event| reason.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    {fail_block(error, retry_submit)}
+                }
+                if let Some(done) = &receipt_done {
+                    div { class: "sup-done", role: "status",
+                        p { class: "sup-empty-title", "Follow-up responsibility recorded" }
+                        p { class: "sup-muted", "Escalation version {done.version}." }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                key.set(String::new());
+                                reason.set(String::new());
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                                on_refresh.call(());
+                            },
+                            "Reload escalations"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: submitting,
+                        onclick: move |_| {
+                            match build_sla_acknowledge(&alert_for_submit, &reason.read()) {
+                                Ok(input) => {
+                                    validation.set(None);
+                                    let held = intent.read().clone();
+                                    match held {
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && same_sla_acknowledge(&input, &prev) =>
+                                        {
+                                            intent.set(Some(prev));
+                                        }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_sla_acknowledge(&input, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
+                                        _ => {
+                                            let next = seq.read().saturating_add(1);
+                                            match mint("sla-ack", next) {
+                                                Some(fresh) => {
+                                                    seq.set(next);
+                                                    key.set(fresh);
+                                                }
+                                                None => {
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                            intent.set(Some(input));
+                                        }
+                                    }
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        "Take responsibility for follow-up"
+                    }
                 }
             }
         }
@@ -2932,6 +3838,14 @@ fn incident_create_panel(
                                         {
                                             intent.set(Some(prev));
                                         }
+                                        Some(prev)
+                                            if held_uncertain
+                                                && !key.read().is_empty()
+                                                && !same_incident_create(&input, &prev) =>
+                                        {
+                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                            return;
+                                        }
                                         _ => {
                                             let next = seq.read().saturating_add(1);
                                             match mint("incident", next) {
@@ -3119,6 +4033,14 @@ fn session_request_panel(
                                             && same_session_create(&input, &prev) =>
                                     {
                                         intent.set(Some(prev));
+                                    }
+                                    Some(prev)
+                                        if held_uncertain
+                                            && !key.read().is_empty()
+                                            && !same_session_create(&input, &prev) =>
+                                    {
+                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                        return;
                                     }
                                     _ => {
                                         let next = seq.read().saturating_add(1);
@@ -3336,6 +4258,18 @@ fn ticket_create_panel(
                                         if g_key.read().is_empty()
                                             || g_intent.read().as_ref() != Some(&input)
                                         {
+                                            if g_held_uncertain
+                                                && !g_key.read().is_empty()
+                                                && g_intent
+                                                    .read()
+                                                    .as_ref()
+                                                    .is_some_and(|prev| prev != &input)
+                                            {
+                                                g_validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
                                             let next = g_seq.read().saturating_add(1);
                                             match mint("ticket", next) {
                                                 Some(fresh) => {
@@ -3494,6 +4428,14 @@ fn ticket_create_panel(
                                                 {
                                                     o_intent.set(Some(prev));
                                                 }
+                                                Some(prev)
+                                                    if o_held_uncertain
+                                                        && !o_key.read().is_empty()
+                                                        && !same_order_ticket(&input, &prev) =>
+                                                {
+                                                    o_validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                                    return;
+                                                }
                                                 _ => {
                                                     let next =
                                                         o_seq.read().saturating_add(1);
@@ -3547,6 +4489,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         let p = third.clone();
         async move { p.session_workspace().await }
     });
+    let fourth = port.clone();
+    let sla = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.sla_workspace().await }
+    });
     let got_tickets = tickets.read();
     let (tick_value, tick_caption) =
         tile(view((*got_tickets).as_ref()), |page: &TicketPage| {
@@ -3561,6 +4508,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
     let (sess_value, sess_caption) =
         tile(view((*got_sessions).as_ref()), |page: &SessionWorkspace| {
             page.items.len()
+        });
+    let got_sla = sla.read();
+    let (sla_value, sla_caption) =
+        tile(view((*got_sla).as_ref()), |page: &SlaWorkspace| {
+            page.policies.len()
         });
     rsx! {
         div { class: "sup-root",
@@ -3581,6 +4533,11 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-label", "Sessions" }
                     span { class: "sup-tile-value", "{sess_value}" }
                     span { class: "sup-tile-caption", "{sess_caption}" }
+                }
+                div { class: "sup-tile",
+                    span { class: "sup-tile-label", "SLA policies" }
+                    span { class: "sup-tile-value", "{sla_value}" }
+                    span { class: "sup-tile-caption", "{sla_caption}" }
                 }
             }
         }
@@ -4230,6 +5187,124 @@ pub fn SessionRecord(
                         }
                     },
                     View::Ready(None) => not_found("Support session not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.sla_workspace().await }
+    });
+    let got = list.read();
+    let (list_error, workspace) = match view((*got).as_ref()) {
+        View::Ready(page) => (None, Some(page.clone())),
+        View::Fail(error) => (Some(error.clone()), None),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Resolution-time watch", &holding_slug)}
+            p { class: "sup-muted", "Track approved working-time targets. Resolving a case stops this clock; customer confirmation remains a separate step. Reopening uses the remaining budget." }
+            if let Some(ws) = &workspace {
+                if ws.can_create {
+                    SlaPolicyCreatePanel {
+                        key: "create-sla-{holding_slug}",
+                        port: TicketPort(port.clone()),
+                        on_refresh: refresh.clone(),
+                    }
+                }
+            }
+            section { class: "sup-card", aria_label: "Target escalations",
+                h2 { class: "sup-h2", "Target escalations" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list.clone())}
+                }
+                if let Some(ws) = &workspace {
+                    if ws.alerts.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No target escalations" }
+                            p { class: "sup-muted", "Breached targets awaiting a Support manager will appear here." }
+                        }
+                    }
+                    for alert in ws.alerts.clone() {
+                        SlaAlertPanel {
+                            key: "ack-{alert.id}-v{alert.version}",
+                            port: TicketPort(port.clone()),
+                            alert: alert.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    }
+                }
+            }
+            section { class: "sup-card", aria_label: "Resolution-time policies",
+                h2 { class: "sup-h2", "Resolution-time policies" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list.clone())}
+                }
+                if let Some(ws) = &workspace {
+                    if ws.policies.is_empty() {
+                        div { class: "sup-empty",
+                            p { class: "sup-empty-title", "No resolution-time policies yet" }
+                            p { class: "sup-muted", "A Company Support manager can draft a policy for independent review." }
+                        }
+                    }
+                    for policy in ws.policies.clone() {
+                        SlaPolicyDecisionPanel {
+                            key: "policy-{policy.id}-v{policy.version}",
+                            port: TicketPort(port.clone()),
+                            workspace: ws.clone(),
+                            policy: policy.clone(),
+                            on_refresh: refresh.clone(),
+                        }
+                    }
+                }
+            }
+            section { class: "sup-card", aria_label: "Cases with a target",
+                h2 { class: "sup-h2", "Cases with a target" }
+                if waiting {
+                    p { class: "sup-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list.clone())}
+                }
+                if let Some(ws) = &workspace {
+                    if ws.items.is_empty() {
+                        p { class: "sup-muted", "No active cases with an attached target." }
+                    }
+                    div { class: "sup-rows",
+                        for item in ws.items.clone() {
+                            div {
+                                key: "{item.id}",
+                                class: "sup-row",
+                                span {
+                                    span { class: "sup-row-title", "{item.title}" }
+                                    span { class: "sup-row-sub", "{clock_item_line(&item, ws.now)}" }
+                                }
+                                span { class: "sup-row-tag", "{item.status}" }
+                            }
+                        }
+                    }
                 }
             }
         }

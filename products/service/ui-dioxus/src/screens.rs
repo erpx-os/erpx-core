@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::port::{
     DispatchAction, DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,
-    Job, JobDetail, JobPage, Person, ServiceError, ServicePort,
+    Job, JobDetail, JobPage, OpenContext, Person, ServiceError, ServicePort,
 };
 
 const CSS: &str = include_str!("service.css");
@@ -325,6 +325,56 @@ pub fn exception_draft_ok(
         return false;
     }
     true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDraft {
+    pub job_id: String,
+    pub source_version: i64,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub title: String,
+    pub issue: String,
+    pub priority: String,
+    pub owner_id: String,
+    pub key: String,
+}
+
+pub fn open_draft_ok(
+    policy_id: &str,
+    owner: &str,
+    title: &str,
+    issue: &str,
+    priority: &str,
+) -> bool {
+    if policy_id.trim().is_empty() {
+        return false;
+    }
+    let owner = owner.trim();
+    if owner.is_empty() || owner.encode_utf16().count() > 180 {
+        return false;
+    }
+    (3..=160).contains(&title.trim().chars().count())
+        && (3..=4000).contains(&issue.trim().chars().count())
+        && matches!(priority.trim(), "normal" | "high" | "critical")
+}
+
+pub fn open_replay_held(
+    held: Option<&OpenDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.job_id == job_id) && error.is_some_and(retryable)
+}
+
+pub fn open_receipt_matches(draft: &OpenDraft, exc: &Exception) -> bool {
+    exc.id == format!("operations-exception-{}", draft.key.trim())
+        && exc.source_id == draft.job_id
+        && exc.title == draft.title
+        && exc.issue == draft.issue
+        && exc.priority == draft.priority
+        && exc.status == "open"
+        && exc.version == 1
 }
 
 pub fn line_of(row: &Value) -> String {
@@ -1047,6 +1097,166 @@ fn visit_exception_view(
                                     disabled: saving || !ready_ok,
                                     onclick: move |_| h.submit.call(()),
                                     if saving { "Saving…" } else { "Report exception" }
+                                }
+                                if saving {
+                                    span { class: "svc-muted", role: "status", "Saving…" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(error) = error {
+                if matches!(error, ServiceError::Conflict(_)) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                    }
+                } else {
+                    {fail_block(error, h.retry)}
+                }
+            }
+        }
+    }
+}
+
+pub struct OpenHandlers {
+    pub policy: Callback<String>,
+    pub owner: Callback<String>,
+    pub priority: Callback<String>,
+    pub title: Callback<String>,
+    pub issue: Callback<String>,
+    pub submit: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry: Callback<()>,
+    pub retry_context: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_view(
+    context: View<OpenContext>,
+    policy_pick: &str,
+    owner_pick: &str,
+    priority_pick: &str,
+    title: &str,
+    issue: &str,
+    saving: bool,
+    locked: bool,
+    saved: Option<&Exception>,
+    error: Option<&ServiceError>,
+    key_error: Option<&str>,
+    h: OpenHandlers,
+) -> Element {
+    let ready_ok = open_draft_ok(policy_pick, owner_pick, title, issue, priority_pick);
+    rsx! {
+        section { class: "svc-card", aria_label: "Open exception",
+            h2 { class: "svc-h2", "Open exception" }
+            if let Some(done) = saved {
+                div { class: "svc-notice", role: "status",
+                    p { class: "svc-notice-title", "Saved" }
+                    p { class: "svc-muted", "{exception_title(done)} · {done.status} · version {done.version}. Refresh to reload the job, or open the exception from the exceptions list." }
+                    div { class: "svc-actions",
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if let Some(key_error) = key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            match context {
+                View::Wait => rsx! { p { class: "svc-muted", "Loading queue policies…" } },
+                View::Fail(context_error) => fail_block(context_error, h.retry_context),
+                View::Ready(ctx) => {
+                    if !ctx.can_write {
+                        rsx! {
+                            div { class: "svc-notice",
+                                p { class: "svc-notice-title", "View only" }
+                                p { class: "svc-muted", "You do not have write access in this workspace, so an exception cannot be opened here. You can still view the job." }
+                            }
+                        }
+                    } else if saved.is_some() {
+                        rsx! { p { class: "svc-muted", "This exception has been opened. Refresh to reload the job, or open it from the exceptions list." } }
+                    } else if ctx.policies.is_empty() {
+                        rsx! { p { class: "svc-muted", "No published queue policy is available for field service orders in this workspace, so an exception cannot be opened here." } }
+                    } else {
+                        rsx! {
+                            div { class: "svc-form",
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-open-policy", "Queue policy" }
+                                    select {
+                                        id: "svc-open-policy",
+                                        class: "svc-input",
+                                        value: "{policy_pick}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.policy.call(event.value()),
+                                        for policy in ctx.policies.clone() {
+                                            option { key: "{policy.id}", value: "{policy.id}", "{join_bits(&[&policy.name, &policy.area])}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-open-owner", "Owner" }
+                                    select {
+                                        id: "svc-open-owner",
+                                        class: "svc-input",
+                                        value: "{owner_pick}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.owner.call(event.value()),
+                                        option { value: "", "Choose person" }
+                                        for person in ctx.people.clone() {
+                                            option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                                        }
+                                    }
+                                }
+                                if ctx.people.is_empty() {
+                                    p { class: "svc-muted", "No eligible people are listed for this workspace." }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-open-priority", "Priority" }
+                                    select {
+                                        id: "svc-open-priority",
+                                        class: "svc-input",
+                                        value: "{priority_pick}",
+                                        disabled: saving || locked,
+                                        onchange: move |event| h.priority.call(event.value()),
+                                        for (value, label) in [("normal", "Normal"), ("high", "High"), ("critical", "Critical")] {
+                                            option { key: "{value}", value: "{value}", "{label}" }
+                                        }
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-open-title", "Title" }
+                                    input {
+                                        id: "svc-open-title",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "What needs attention?",
+                                        value: "{title}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.title.call(event.value()),
+                                    }
+                                }
+                                div { class: "svc-filter",
+                                    label { class: "svc-label", r#for: "svc-open-issue", "Issue" }
+                                    input {
+                                        id: "svc-open-issue",
+                                        class: "svc-input",
+                                        r#type: "text",
+                                        placeholder: "Describe the issue for the owner",
+                                        value: "{issue}",
+                                        disabled: saving || locked,
+                                        oninput: move |event| h.issue.call(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "svc-actions",
+                                button {
+                                    class: "svc-btn",
+                                    disabled: saving || !ready_ok,
+                                    onclick: move |_| h.submit.call(()),
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Open exception" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -2020,6 +2230,13 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let mut visit_exception_reason = use_signal(String::new);
     let mut visit_exception_draft = use_signal(|| None::<VisitExceptionDraft>);
     let mut visit_exception_key_error = use_signal(|| None::<String>);
+    let mut open_policy_pick = use_signal(String::new);
+    let mut open_owner_pick = use_signal(String::new);
+    let mut open_priority_pick = use_signal(|| "normal".to_owned());
+    let mut open_title = use_signal(String::new);
+    let mut open_issue = use_signal(String::new);
+    let mut open_draft = use_signal(|| None::<OpenDraft>);
+    let mut open_key_error = use_signal(|| None::<String>);
     let fifth = port.clone();
     let complete = use_resource(move || {
         let p = fifth.clone();
@@ -2097,6 +2314,35 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             }
         }
     });
+    let eighth = port.clone();
+    let open_ctx = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.open_context().await }
+    });
+    let ninth = port.clone();
+    let opened = use_resource(move || {
+        let p = ninth.clone();
+        async move {
+            let current = open_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .open_exception(
+                        &want.job_id,
+                        want.source_version,
+                        &want.policy_id,
+                        want.policy_version,
+                        &want.title,
+                        &want.issue,
+                        &want.priority,
+                        &want.owner_id,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got = record.read();
     let got_roster = roster.read();
     let got_visit = visit.read();
@@ -2150,6 +2396,42 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
     let saving_visit_exception =
         visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
+    let got_open_ctx = open_ctx.read();
+    let got_opened = opened.read();
+    let open_error = match view((*got_opened).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let open_draft_now = open_draft.read().clone();
+    let open_replay_held_now =
+        open_replay_held(open_draft_now.as_ref(), &id, open_error.as_ref());
+    let saved_open = match view((*got_opened).as_ref()) {
+        View::Ready(Some(exc))
+            if open_draft_now.as_ref().is_some_and(|draft| {
+                draft.job_id.as_str() == id.as_str() && open_receipt_matches(draft, exc)
+            }) =>
+        {
+            Some(exc.clone())
+        }
+        _ => None,
+    };
+    let saving_open = open_draft.read().is_some() && (*got_opened).is_none();
+    let open_context_now = match view((*got_open_ctx).as_ref()) {
+        View::Ready(ctx) => Some(ctx.clone()),
+        _ => None,
+    };
+    let open_policy_now = {
+        let held = open_policy_pick.read().clone();
+        match &open_context_now {
+            Some(ctx) if ctx.policies.iter().any(|p| p.id == held) => held,
+            Some(ctx) => ctx
+                .policies
+                .first()
+                .map(|policy| policy.id.clone())
+                .unwrap_or_default(),
+            None => held,
+        }
+    };
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
     let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
@@ -2165,6 +2447,11 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
     let complete_reason_now = complete_reason.read().clone();
     let resume_reason_now = resume_reason.read().clone();
     let visit_exception_reason_now = visit_exception_reason.read().clone();
+    let open_owner_now = open_owner_pick.read().clone();
+    let open_priority_now = open_priority_pick.read().clone();
+    let open_title_now = open_title.read().clone();
+    let open_issue_now = open_issue.read().clone();
+    let open_key_error_now = open_key_error.read().clone();
     let tech_now = {
         let held = tech.read().clone();
         if held.trim().is_empty() {
@@ -2228,6 +2515,15 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         visit_exception_reason.set(String::new());
         visit_exception_draft.set(None);
         visit_exception_key_error.set(None);
+        open_policy_pick.set(String::new());
+        open_owner_pick.set(String::new());
+        open_priority_pick.set("normal".to_owned());
+        open_title.set(String::new());
+        open_issue.set(String::new());
+        open_draft.set(None);
+        open_key_error.set(None);
+        let mut oc = open_ctx;
+        oc.restart();
     });
     let handlers = DispatchHandlers {
         pick: Callback::new(move |act: DispatchAction| action_pick.set(act)),
@@ -2415,6 +2711,77 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             visit_exception_key_error.set(None);
         }),
     };
+    let retry_open_ctx = Callback::new(move |_: ()| {
+        let mut r = open_ctx;
+        r.restart();
+    });
+    let retry_opened = Callback::new(move |_: ()| {
+        let mut r = opened;
+        r.restart();
+    });
+    let open_handlers = OpenHandlers {
+        policy: Callback::new(move |value: String| open_policy_pick.set(value)),
+        owner: Callback::new(move |value: String| open_owner_pick.set(value)),
+        priority: Callback::new(move |value: String| open_priority_pick.set(value)),
+        title: Callback::new(move |value: String| open_title.set(value)),
+        issue: Callback::new(move |value: String| open_issue.set(value)),
+        submit: {
+            let job_for_submit = shown_job.clone();
+            let policy_for_submit = open_policy_now.clone();
+            let ctx_for_submit = open_context_now.clone();
+            let replay_for_submit = open_replay_held_now;
+            let opened_for_submit = opened;
+            Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    open_key_error.set(None);
+                    let mut r = opened_for_submit;
+                    r.restart();
+                    return;
+                }
+                let Some(job) = job_for_submit.clone() else {
+                    return;
+                };
+                let Some(ctx) = ctx_for_submit.clone() else {
+                    return;
+                };
+                let Some(policy) = ctx.policies.iter().find(|p| p.id == policy_for_submit) else {
+                    return;
+                };
+                let owner = open_owner_pick.read().clone();
+                let priority = open_priority_pick.read().clone();
+                let title = open_title.read().clone();
+                let issue = open_issue.read().clone();
+                if !open_draft_ok(&policy.id, &owner, &title, &issue, &priority) {
+                    return;
+                }
+                let Some(key) = intent_key() else {
+                    open_key_error.set(Some(
+                        "A secure submission key could not be created. Try again.".to_owned(),
+                    ));
+                    return;
+                };
+                open_key_error.set(None);
+                open_draft.set(Some(OpenDraft {
+                    job_id: job.id.clone(),
+                    source_version: job.version,
+                    policy_id: policy.id.clone(),
+                    policy_version: policy.version,
+                    title: title.trim().to_owned(),
+                    issue: issue.trim().to_owned(),
+                    priority: priority.trim().to_owned(),
+                    owner_id: owner.trim().to_owned(),
+                    key,
+                }));
+            })
+        },
+        refresh,
+        retry: retry_opened,
+        retry_context: retry_open_ctx,
+        dismiss: Callback::new(move |_: ()| {
+            open_draft.set(None);
+            open_key_error.set(None);
+        }),
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -2444,6 +2811,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                                     {resume_view(shown, view((*got_roster).as_ref()), &resume_reason_now, saving_resume, saved_resume.as_ref(), resume_error.as_ref(), resume_key_error_now.as_deref(), resume_handlers)}
                                 }
                             }
+                            {open_view(view((*got_open_ctx).as_ref()), &open_policy_now, &open_owner_now, &open_priority_now, &open_title_now, &open_issue_now, saving_open, open_replay_held_now, saved_open.as_ref(), open_error.as_ref(), open_key_error_now.as_deref(), open_handlers)}
                         }
                     },
                     View::Ready(None) => not_found("Job not found"),
@@ -3263,5 +3631,124 @@ mod tests {
             "Refresh the service order before continuing."
         );
         assert!(!retryable(&err));
+    }
+
+    #[test]
+    fn open_draft_ok_mirrors_wire_rules() {
+        assert!(open_draft_ok(
+            "pol1",
+            "user1",
+            "Site locked",
+            "Gate locked",
+            "normal"
+        ));
+        assert!(open_draft_ok(
+            "pol1",
+            "user1",
+            "  Site locked  ",
+            "Gate locked",
+            "critical"
+        ));
+        assert!(!open_draft_ok(
+            "",
+            "user1",
+            "Site locked",
+            "Gate locked",
+            "normal"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            "",
+            "Site locked",
+            "Gate locked",
+            "normal"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            "user1",
+            "no",
+            "Gate locked",
+            "normal"
+        ));
+        assert!(open_draft_ok(
+            "pol1",
+            "user1",
+            &"x".repeat(160),
+            "Gate locked",
+            "high"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            "user1",
+            &"x".repeat(161),
+            "Gate locked",
+            "high"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            "user1",
+            "Site locked",
+            "no",
+            "normal"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            "user1",
+            "Site locked",
+            "Gate locked",
+            "urgent"
+        ));
+        assert!(!open_draft_ok(
+            "pol1",
+            &"x".repeat(181),
+            "Site locked",
+            "Gate locked",
+            "normal"
+        ));
+    }
+
+    #[test]
+    fn open_replay_held_and_receipt_matching() {
+        let draft = OpenDraft {
+            job_id: "job1".to_owned(),
+            source_version: 3,
+            policy_id: "pol1".to_owned(),
+            policy_version: 2,
+            title: "Site locked".to_owned(),
+            issue: "Gate locked on arrival".to_owned(),
+            priority: "high".to_owned(),
+            owner_id: "user1".to_owned(),
+            key: "k1".to_owned(),
+        };
+        let err = ServiceError::Unavailable("lost response".to_owned());
+        assert!(open_replay_held(Some(&draft), "job1", Some(&err)));
+        assert!(open_replay_held(
+            Some(&draft),
+            "job1",
+            Some(&ServiceError::Unauthorized)
+        ));
+        assert!(!open_replay_held(Some(&draft), "job2", Some(&err)));
+        assert!(!open_replay_held(None, "job1", Some(&err)));
+        assert!(!open_replay_held(
+            Some(&draft),
+            "job1",
+            Some(&ServiceError::Conflict("changed".to_owned()))
+        ));
+        assert!(!open_replay_held(Some(&draft), "job1", None));
+        let mut good = exc("open");
+        good.id = "operations-exception-k1".to_owned();
+        good.title = "Site locked".to_owned();
+        good.issue = "Gate locked on arrival".to_owned();
+        good.version = 1;
+        assert!(open_receipt_matches(&draft, &good));
+        let mut wrong_id = good.clone();
+        wrong_id.id = "operations-exception-k2".to_owned();
+        assert!(!open_receipt_matches(&draft, &wrong_id));
+        let mut wrong_title = good.clone();
+        wrong_title.title = "Other".to_owned();
+        assert!(!open_receipt_matches(&draft, &wrong_title));
+        let mut wrong_source = good.clone();
+        wrong_source.source_id = "job9".to_owned();
+        assert!(!open_receipt_matches(&draft, &wrong_source));
     }
 }

@@ -219,6 +219,27 @@ pub fn save_draft(
     })
 }
 
+pub fn create_project_draft(
+    title: &str,
+    description: &str,
+    members_text: &str,
+) -> Result<SaveProject, String> {
+    let title_len = js_trim(title).chars().count();
+    if !(2..=200).contains(&title_len) {
+        return Err("Enter a title of 2 to 200 characters.".to_owned());
+    }
+    if js_trim(description).chars().count() > 10_000 {
+        return Err("Review the project brief.".to_owned());
+    }
+    Ok(SaveProject {
+        id: None,
+        title: title.to_owned(),
+        description: description.to_owned(),
+        member_user_ids: member_ids(members_text)?,
+        expected_version: 1,
+    })
+}
+
 pub fn milestone_actions(state: &str) -> Vec<&'static str> {
     match state {
         "planned" => vec!["start", "complete", "cancel"],
@@ -755,6 +776,130 @@ fn ProjectEditor(
                         }
                     },
                     if submitting { "Saving…" } else { "Save project" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProjectCreatePanel(port: EditorPort, on_saved: Callback<()>) -> Element {
+    ProjectCreate(port.0, on_saved)
+}
+
+#[allow(non_snake_case)]
+fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element {
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut members_text = use_signal(String::new);
+    let mut intent = use_signal(|| None::<SaveProject>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => p.save_project(&draft).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let members_now = members_text.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        title.set(String::new());
+        description.set(String::new());
+        members_text.set(String::new());
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let fields_blocked = submitting || held || receipt.is_some();
+    rsx! {
+        div { class: "proj-editor", aria_label: "New project",
+            h3 { class: "proj-h3", "New project" }
+            p { class: "proj-muted", "You own the new project. The server re-checks sign-in, write permission and purchase admission, and every member must be active staff." }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Project created" }
+                    p { class: "proj-muted", "Project {done.id} is now version {done.version}. Reload to review projects." }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload projects"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {fail_block(error, retry_same)}
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "proj-new-title", "Title" }
+                input {
+                    id: "proj-new-title",
+                    class: "proj-input",
+                    value: "{title_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| title.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "proj-new-desc", "Brief" }
+                textarea {
+                    id: "proj-new-desc",
+                    class: "proj-input",
+                    value: "{description_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| description.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "proj-new-members", "Members (user ids, comma separated)" }
+                textarea {
+                    id: "proj-new-members",
+                    class: "proj-input",
+                    value: "{members_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| members_text.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        match create_project_draft(
+                            &title.read().clone(),
+                            &description.read().clone(),
+                            &members_text.read().clone(),
+                        ) {
+                            Ok(draft) => {
+                                validation.set(None);
+                                intent.set(Some(draft));
+                                let mut s = submit;
+                                s.restart();
+                            }
+                            Err(message) => {
+                                intent.set(None);
+                                validation.set(Some(message));
+                            }
+                        }
+                    },
+                    if submitting { "Creating…" } else { "Create project" }
                 }
             }
         }
@@ -1449,6 +1594,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     span { class: "proj-tile-caption", "{member_caption}" }
                 }
             }
+            section { class: "proj-card", aria_label: "New project",
+                ProjectCreatePanel {
+                    key: "new-project",
+                    port: EditorPort(port.clone()),
+                    on_saved: reload_home,
+                }
+            }
             if let Some(project) = &first_project {
                 section { class: "proj-card", aria_label: "First project",
                     h2 { class: "proj-h2", "First project" }
@@ -1719,6 +1871,13 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             }
                         }
                     }
+                }
+            }
+            section { class: "proj-card", aria_label: "New project",
+                ProjectCreatePanel {
+                    key: "new-project",
+                    port: EditorPort(port.clone()),
+                    on_saved: reload_project,
                 }
             }
             if let Some(id) = &want {
@@ -2330,6 +2489,30 @@ mod tests {
         assert_eq!(
             save_draft("project-1", "Alpha site", "", "", 0).expect_err("bad version"),
             "Reload the project and try again."
+        );
+    }
+
+    #[test]
+    fn create_project_draft_builds_create_or_rejects_locally() {
+        let draft = create_project_draft("  New site ", " Brief ", "user-1, user-2")
+            .expect("draft");
+        assert_eq!(draft.id, None);
+        assert_eq!(draft.expected_version, 1);
+        assert_eq!(draft.member_user_ids, vec!["user-1", "user-2"]);
+        assert_eq!(
+            create_project_draft("New site", "", "")
+                .expect("members optional")
+                .member_user_ids,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            create_project_draft(" x ", "", "").expect_err("short title"),
+            "Enter a title of 2 to 200 characters."
+        );
+        assert_eq!(
+            create_project_draft("New site", &"x".repeat(10_001), "")
+                .expect_err("long brief"),
+            "Review the project brief."
         );
     }
 

@@ -23,7 +23,8 @@ pub use port::{
     AccessUnit, AgentAssign, AgentCatalog, AgentDetail, AgentInvocation, AgentKind, AgentPage,
     AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
     EntryPage, Fut, HttpItPort, ItError, ItPort, SCOPE_KINDS, agent_id_ok, format_millis,
-    new_grant_change, new_invite_change, new_role_change, new_role_edit_change, parse_local_millis,
+    account_email_ok, new_account_change, new_grant_change, new_invite_change, new_role_change,
+    new_role_edit_change, parse_local_millis,
     people_text_ok, permission_available, revoke_key, revoke_reason_ok, role_delegable,
     role_editable, valid_preview_token,
 };

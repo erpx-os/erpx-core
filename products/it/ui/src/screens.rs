@@ -8,7 +8,8 @@ use crate::port::{
     AccessPreview, AccessSnapshot, AgentAssign, AgentDetail, AgentInvocation, AgentKind, AgentPage,
     AgentPool, AgentSession, AgentVersion, Assignment, AssignmentPage, Entry, EntryDetail,
     EntryPage, Fut, ItError, ItPort, SCOPE_KINDS, access_apply_key, format_millis,
-    new_grant_change, new_invite_change, new_role_change, new_role_edit_change, parse_local_millis,
+    new_account_change, new_grant_change, new_invite_change, new_role_change, new_role_edit_change,
+    parse_local_millis,
     permission_available, revoke_key, revoke_reason_ok, role_delegable, role_editable,
 };
 
@@ -2780,6 +2781,184 @@ fn role_setup_panel(
     }
 }
 
+fn person_setup_panel(
+    snapshot: &AccessSnapshot,
+    name: Signal<String>,
+    email: Signal<String>,
+    reason: Signal<String>,
+    change: Signal<Option<Value>>,
+    marker: Signal<Option<String>>,
+    stage: Signal<Option<AccessPreview>>,
+    preview_failed: Signal<Option<ItError>>,
+    held: Signal<Option<HeldApply>>,
+    attempt: Signal<Option<HeldApply>>,
+    apply_failed: Signal<Option<ItError>>,
+    notice: Signal<Option<String>>,
+    key_error: Signal<Option<String>>,
+    reload: Callback<()>,
+) -> Element {
+    let snap_click = snapshot.clone();
+    let touch = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut k = key_error;
+        k.set(None);
+    });
+    let retry_preview = Callback::new(move |_: ()| {
+        let Some(held_change) = change.read().clone() else {
+            return;
+        };
+        let mut f = preview_failed;
+        f.set(None);
+        let mut m = marker;
+        m.set(Some(held_change.to_string()));
+    });
+    let check_apply = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+        reload.call(());
+    });
+    let cancel_preview = Callback::new(move |_: ()| {
+        let mut s = stage;
+        s.set(None);
+        let mut c = change;
+        c.set(None);
+        let mut m = marker;
+        m.set(None);
+        let mut pf = preview_failed;
+        pf.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut af = apply_failed;
+        af.set(None);
+    });
+    let preview_busy = marker.read().is_some();
+    let apply_busy = attempt.read().is_some();
+    let apply_error = apply_failed.read().clone();
+    let locked = apply_error.as_ref().is_some_and(write_locked);
+    let busy = preview_busy || apply_busy || locked;
+    let name_text = name.read().clone();
+    let email_text = email.read().clone();
+    let reason_text = reason.read().clone();
+    let can_review = new_account_change(snapshot, &name_text, &email_text, &reason_text).is_some();
+    rsx! {
+        div {
+            label { class: "it-form-label",
+                "Person name"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{name_text}",
+                    placeholder: "For example Ada Person",
+                    aria_label: "Person name",
+                    disabled: busy,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut n = name;
+                        n.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "Email address"
+                input {
+                    class: "it-search-input",
+                    r#type: "text",
+                    value: "{email_text}",
+                    placeholder: "For example ada@example.test",
+                    aria_label: "Email address",
+                    disabled: busy,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut em = email;
+                        em.set(evt.value());
+                    },
+                }
+            }
+            label { class: "it-form-label",
+                "Reason"
+                textarea {
+                    class: "it-search-input",
+                    rows: "3",
+                    value: "{reason_text}",
+                    placeholder: "Why is this person being added?",
+                    aria_label: "Person reason",
+                    disabled: busy,
+                    oninput: move |evt| {
+                        touch.call(());
+                        let mut r = reason;
+                        r.set(evt.value());
+                    },
+                }
+            }
+            p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Creating a person needs iam.access.apply access. The person is reviewed before it is created, and can then be used in an access request or invitation." }
+            div { class: "it-action-row",
+                button {
+                    class: "it-btn",
+                    disabled: busy || !can_review,
+                    onclick: move |_| {
+                        let Some(built) = new_account_change(
+                            &snap_click,
+                            &name.read(),
+                            &email.read(),
+                            &reason.read(),
+                        ) else {
+                            return;
+                        };
+                        let marker_text = built.to_string();
+                        let mut c = change;
+                        c.set(Some(built));
+                        let mut s = stage;
+                        s.set(None);
+                        let mut pf = preview_failed;
+                        pf.set(None);
+                        let mut af = apply_failed;
+                        af.set(None);
+                        let mut n = notice;
+                        n.set(None);
+                        let mut k = key_error;
+                        k.set(None);
+                        let mut h = held;
+                        h.set(None);
+                        let mut m = marker;
+                        m.set(Some(marker_text));
+                    },
+                    "Review person"
+                }
+            }
+            { review_box(stage, preview_failed, held, attempt, apply_failed, notice, key_error, preview_busy, apply_busy, retry_preview, check_apply, cancel_preview) }
+        }
+    }
+}
+
 fn grant_setup_panel(
     snapshot: &AccessSnapshot,
     invite: bool,
@@ -3589,6 +3768,112 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let a_name = use_signal(String::new);
+    let a_email = use_signal(String::new);
+    let a_reason = use_signal(String::new);
+    let a_change = use_signal(|| None::<Value>);
+    let a_marker = use_signal(|| None::<String>);
+    let a_stage = use_signal(|| None::<AccessPreview>);
+    let a_preview_failed = use_signal(|| None::<ItError>);
+    let a_held = use_signal(|| None::<HeldApply>);
+    let a_attempt = use_signal(|| None::<HeldApply>);
+    let a_apply_failed = use_signal(|| None::<ItError>);
+    let a_notice = use_signal(|| None::<String>);
+    let a_key_error = use_signal(|| None::<String>);
+    let a_preview_port = port.clone();
+    let a_preview_r = use_resource(move || {
+        let p = a_preview_port.clone();
+        async move {
+            let marker = a_marker.read().clone();
+            match marker {
+                Some(marker) => match a_change.read().clone() {
+                    Some(change) => Some((marker, p.preview_access_change(&change).await)),
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let a_apply_port = port.clone();
+    let a_apply_r = use_resource(move || {
+        let p = a_apply_port.clone();
+        async move {
+            let held_now = a_attempt.read().clone();
+            match held_now {
+                Some(held_now) => Some((
+                    held_now.key.clone(),
+                    p.apply_access_change(&held_now.token, &held_now.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(marker) = a_marker.read().clone() else {
+            return;
+        };
+        let outcome = (*a_preview_r.read()).clone();
+        let Some(Some((came, result))) = outcome else {
+            return;
+        };
+        if came != marker {
+            return;
+        }
+        let mut m = a_marker;
+        m.set(None);
+        match result {
+            Ok(preview) => {
+                let mut s = a_stage;
+                s.set(Some(preview));
+            }
+            Err(error) => {
+                let mut f = a_preview_failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    use_effect(move || {
+        let spent = a_attempt.read().clone();
+        let Some(spent) = spent else {
+            return;
+        };
+        let outcome = (*a_apply_r.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != spent.key {
+            return;
+        }
+        let mut a = a_attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let mut n = a_notice;
+                n.set(Some(format!(
+                    "Person created ({}). It is ready for an access request or invitation.",
+                    receipt.id
+                )));
+                let mut s = a_stage;
+                s.set(None);
+                let mut c = a_change;
+                c.set(None);
+                let mut h = a_held;
+                h.set(None);
+                let mut nm = a_name;
+                nm.set(String::new());
+                let mut em = a_email;
+                em.set(String::new());
+                let mut rs = a_reason;
+                rs.set(String::new());
+                let mut snap = snapshot_r;
+                snap.restart();
+            }
+            Err(error) => {
+                let mut f = a_apply_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let reload_setup = Callback::new(move |_: ()| {
         let mut r = snapshot_r;
         r.restart();
@@ -3632,10 +3917,15 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                                     p { class: "it-muted", "Request access for a person with a delegable role. The request is reviewed before it is granted." }
                                     { grant_setup_panel(snapshot, false, g_subject, g_role, g_scope, g_node, g_until, g_reason, g_change, g_marker, g_stage, g_preview_failed, g_held, g_attempt, g_apply_failed, g_notice, g_key_error, reload_setup.clone()) }
                                 }
+                                section { class: "it-card", aria_label: "Create person",
+                                    h2 { class: "it-h2", "Create person" }
+                                    p { class: "it-muted", "Add a person with a name and email address. The person is reviewed before it is created, and can then be used in an access request or invitation." }
+                                    { person_setup_panel(snapshot, a_name, a_email, a_reason, a_change, a_marker, a_stage, a_preview_failed, a_held, a_attempt, a_apply_failed, a_notice, a_key_error, reload_setup.clone()) }
+                                }
                                 section { class: "it-card", aria_label: "Invite person",
                                     h2 { class: "it-h2", "Invite person" }
                                     p { class: "it-muted", "Invite a person who has no account yet to an email address on file with a delegable role. The invitation is reviewed before it is sent." }
-                                    { grant_setup_panel(snapshot, true, i_subject, i_role, i_scope, i_node, i_until, i_reason, i_change, i_marker, i_stage, i_preview_failed, i_held, i_attempt, i_apply_failed, i_notice, i_key_error, reload_setup) }
+                                    { grant_setup_panel(snapshot, true, i_subject, i_role, i_scope, i_node, i_until, i_reason, i_change, i_marker, i_stage, i_preview_failed, i_held, i_attempt, i_apply_failed, i_notice, i_key_error, reload_setup.clone()) }
                                 }
                             }
                         }

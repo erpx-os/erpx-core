@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Folio, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
+    Folio, GuestOption, PmsError, PmsPort, ROOM_STATUSES, Room, RoomFilter, RoomPage, STAY_STATUSES, Stay,
     StayAction, StayFilter, StayIntent, StayPage, can_assign_room, can_cancel, can_check_in,
-    can_checkout, can_move_room, can_no_show,
+    can_change_guest, can_checkout, can_move_room, can_no_show,
     nights_between, page_no, parse_minor, prev_cursor,
 };
 
@@ -338,6 +338,14 @@ fn room_held(label: &str, room_id: &str, reason: &str) -> String {
     }
 }
 
+fn guest_label(guest: &GuestOption) -> String {
+    if guest.name == guest.id {
+        guest.name.clone()
+    } else {
+        format!("{} · {}", guest.name, guest.id)
+    }
+}
+
 fn held_line(action: &StayAction, currency: &str) -> String {
     match action {
         StayAction::CheckOut {
@@ -362,6 +370,9 @@ fn held_line(action: &StayAction, currency: &str) -> String {
             room_held("room assignment", room_id, reason)
         }
         StayAction::MoveRoom { room_id, reason } => room_held("room move", room_id, reason),
+        StayAction::ChangeGuest { guest_id } => {
+            format!("the original guest change to guest {guest_id}")
+        }
         StayAction::CheckIn => "the original check-in".to_owned(),
         StayAction::PreviewCheckout => "the original checkout preview".to_owned(),
     }
@@ -560,6 +571,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let mut d_out_reason = use_signal(String::new);
     let mut d_room = use_signal(String::new);
     let mut d_room_reason = use_signal(String::new);
+    let mut d_guest = use_signal(String::new);
     let mut intent = use_signal(|| None::<StayIntent>);
     let mut validation = use_signal(|| None::<String>);
     let mut refreshed = use_signal(|| None::<String>);
@@ -599,6 +611,23 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         let mut r = rooms;
         r.restart();
     });
+    let guest_gate = can_change_guest(&stay.state);
+    let fourth = port.clone();
+    let guest_stay_id = stay.id.clone();
+    let guests = use_resource(move || {
+        let p = fourth.clone();
+        let guest_stay_id = guest_stay_id.clone();
+        async move {
+            if !guest_gate {
+                return Ok(None);
+            }
+            p.list_guests(&guest_stay_id).await.map(Some)
+        }
+    });
+    let retry_guests = Callback::new(move |_: ()| {
+        let mut r = guests;
+        r.restart();
+    });
     let held = intent
         .read()
         .clone()
@@ -633,6 +662,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let checkout_ok = can_checkout(&stay.state);
     let assign_ok = can_assign_room(&stay.state);
     let move_ok = can_move_room(&stay.state);
+    let guest_ok = can_change_guest(&stay.state);
     let got_rooms = rooms.read();
     let (room_opts, rooms_error, rooms_waiting): (Vec<Room>, Option<PmsError>, bool) =
         match view((*got_rooms).as_ref()) {
@@ -652,6 +682,27 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             ),
             View::Ready(None) => (Vec::new(), None, false),
         };
+    let got_guests = guests.read();
+    let (guest_opts, guests_error, guests_waiting): (Vec<GuestOption>, Option<PmsError>, bool) =
+        match view((*got_guests).as_ref()) {
+            View::Wait => (Vec::new(), None, true),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Ready(Some(list)) => (
+                list.iter()
+                    .filter(|guest| guest.id != stay.guest_id)
+                    .cloned()
+                    .collect(),
+                None,
+                false,
+            ),
+            View::Ready(None) => (Vec::new(), None, false),
+        };
+    let guest_now = d_guest.read().clone();
+    let guest_btn = if submitting {
+        "Working…"
+    } else {
+        "Change guest"
+    };
     let room_now = d_room.read().clone();
     let room_reason_now = d_room_reason.read().clone();
     let room_btn = if submitting {
@@ -711,6 +762,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 d_room.set(String::new());
                 d_room_reason.set(String::new());
                 d_noshow.set(String::new());
+                d_guest.set(String::new());
                 done.call(());
             }
         }
@@ -910,7 +962,48 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                 }
             }
-            if !checkin_ok && !cancel_ok && !noshow_ok && !checkout_ok && !assign_ok && !move_ok {
+            if guest_ok {
+                div { class: "pms-action-form",
+                    p { class: "pms-muted", "Changing the guest reassigns this stay from {stay.guest_id}. Only guests linked to stays on this page are listed; the hotel confirms the new guest exists before saving." }
+                    if guests_waiting {
+                        p { class: "pms-muted", "Loading guests…" }
+                    }
+                    if let Some(error) = &guests_error {
+                        {fail_block(error, retry_guests)}
+                    }
+                    if !guests_waiting && guests_error.is_none() && guest_opts.is_empty() {
+                        p { class: "pms-muted", "No other guest is available to choose right now." }
+                    }
+                    label { class: "pms-form-field", for: "pms-guest-choice",
+                        "Guest"
+                        select {
+                            id: "pms-guest-choice",
+                            class: "pms-input",
+                            value: "{guest_now}",
+                            disabled: locked || guests_waiting || guests_error.is_some(),
+                            onchange: move |event| d_guest.set(event.value()),
+                            option { key: "pms-guest-none", value: "", "Choose a guest" }
+                            for guest in guest_opts.clone() {
+                                option { key: "{guest.id}", value: "{guest.id}", "{guest_label(&guest)}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "pms-btn",
+                        disabled: submitting || guests_waiting || guests_error.is_some() || guest_opts.is_empty(),
+                        onclick: move |_| {
+                            let guest_id = d_guest.read().trim().to_owned();
+                            if guest_id.is_empty() {
+                                validation.set(Some("Choose a guest first.".to_owned()));
+                            } else {
+                                queue.call(StayAction::ChangeGuest { guest_id });
+                            }
+                        },
+                        "{guest_btn}"
+                    }
+                }
+            }
+            if !checkin_ok && !cancel_ok && !noshow_ok && !checkout_ok && !assign_ok && !move_ok && !guest_ok {
                 p { class: "pms-muted", "No front-desk actions are available while this stay is {stay.state}." }
             }
             if let Some(message) = &validation_now {

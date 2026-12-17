@@ -123,6 +123,117 @@ pub struct SlaResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaCalendar {
+    pub timezone: String,
+    pub weekdays: Vec<i64>,
+    pub opens_at_minute: i64,
+    pub closes_at_minute: i64,
+    pub holidays: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaPolicySpec {
+    pub target_minutes: i64,
+    pub pause_while_waiting: bool,
+    pub calendar: SlaCalendar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaPolicyRecord {
+    pub id: String,
+    pub name: String,
+    pub version: i64,
+    pub status: String,
+    pub created_by: String,
+    pub can_approve: bool,
+    pub spec: SlaPolicySpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaAlert {
+    pub id: String,
+    pub ticket_id: String,
+    pub title: String,
+    pub breached_at: i64,
+    pub version: i64,
+    pub acknowledged_by: String,
+    pub reason: String,
+    pub recipients: i64,
+    pub can_ack: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaClockItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub owner_id: String,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub clock_state: String,
+    pub due_at: Option<i64>,
+    pub breached_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaWorkspace {
+    pub can_manage: bool,
+    pub can_create: bool,
+    pub now: i64,
+    pub policies: Vec<SlaPolicyRecord>,
+    pub alerts: Vec<SlaAlert>,
+    pub items: Vec<SlaClockItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateSlaPolicy {
+    pub name: String,
+    pub reason: String,
+    pub spec: SlaPolicySpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlaPolicyChangeInput {
+    Approve {
+        expected_version: i64,
+        reason: String,
+    },
+    Retire {
+        expected_version: i64,
+        reason: String,
+    },
+}
+
+impl SlaPolicyChangeInput {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Approve { .. } => "approve",
+            Self::Retire { .. } => "retire",
+        }
+    }
+
+    pub fn expected_version(&self) -> i64 {
+        match self {
+            Self::Approve { expected_version, .. } | Self::Retire { expected_version, .. } => {
+                *expected_version
+            }
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Approve { reason, .. } | Self::Retire { reason, .. } => reason,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaAcknowledge {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketResult {
     pub id: String,
     pub status: String,
@@ -835,6 +946,57 @@ pub trait SupportPort: Send + Sync {
             }
             Err(SupportError::Unavailable(
                 "SLA attachment with a held key is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn sla_workspace<'a>(&'a self) -> Fut<'a, SlaWorkspace> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable(
+                "SLA workspace is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_sla_policy_with_key<'a>(
+        &'a self,
+        _input: &'a CreateSlaPolicy,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "SLA policy creation with a held key is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_sla_policy_with_key<'a>(
+        &'a self,
+        _id: &'a str,
+        _change: &'a SlaPolicyChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "SLA policy changes with a held key are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn acknowledge_sla_with_key<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a SlaAcknowledge,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            Err(SupportError::Unavailable(
+                "SLA acknowledgements with a held key are unavailable in this port".into(),
             ))
         })
     }
@@ -1922,6 +2084,14 @@ fn sla_result_of(data: &Value) -> Result<SlaResult, SupportError> {
     })
 }
 
+fn sla_result_bound(data: &Value, id: &str, version: i64) -> Result<SlaResult, SupportError> {
+    let result = sla_result_of(data)?;
+    if result.id != id || result.version != version {
+        return Err(malformed("SLA result"));
+    }
+    Ok(result)
+}
+
 fn validate_sla_attach(input: &SlaAttach) -> Result<(), SupportError> {
     if !version_ok(input.expected_version) {
         return Err(invalid("Reload the ticket before attaching a target."));
@@ -1948,6 +2118,285 @@ fn sla_attach_body(ticket_id: &str, input: &SlaAttach) -> Result<String, Support
         "reason": input.reason.trim(),
     })
     .to_string())
+}
+
+fn holiday_ok(value: &str) -> bool {
+    let bytes = value.trim().as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |start: usize, len: usize| -> Option<i64> {
+        let mut out: i64 = 0;
+        for index in start..start + len {
+            let byte = *bytes.get(index)?;
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            out = out * 10 + i64::from(byte - b'0');
+        }
+        Some(out)
+    };
+    let (Some(year), Some(month), Some(day)) = (digits(0, 4), digits(5, 2), digits(8, 2)) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&day)
+}
+
+fn validate_sla_spec(spec: &SlaPolicySpec) -> Result<(), SupportError> {
+    if !(1..=28_800).contains(&spec.target_minutes) {
+        return Err(invalid(
+            "Choose a resolution target between one minute and twenty working days.",
+        ));
+    }
+    let cal = &spec.calendar;
+    if !bounded(&cal.timezone, 1, 64) || cal.timezone.trim().contains(char::is_whitespace) {
+        return Err(invalid("Choose a valid IANA timezone."));
+    }
+    if cal.weekdays.is_empty() || cal.weekdays.len() > 7 {
+        return Err(invalid("Choose each working day once."));
+    }
+    let mut seen = [false; 7];
+    for day in &cal.weekdays {
+        if !(0..=6).contains(day) || seen[*day as usize] {
+            return Err(invalid("Choose each working day once."));
+        }
+        seen[*day as usize] = true;
+    }
+    if !(0..=1_439).contains(&cal.opens_at_minute)
+        || !(1..=1_440).contains(&cal.closes_at_minute)
+        || cal.closes_at_minute <= cal.opens_at_minute
+    {
+        return Err(invalid(
+            "Closing time must follow opening time within the same day.",
+        ));
+    }
+    if cal.holidays.len() > 366 || cal.holidays.iter().any(|day| !holiday_ok(day)) {
+        return Err(invalid("Use ISO dates for holidays."));
+    }
+    Ok(())
+}
+
+fn create_sla_policy_body(input: &CreateSlaPolicy) -> Result<String, SupportError> {
+    if !bounded(&input.name, 3, 160) {
+        return Err(invalid("Use a policy name of at least 3 characters."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    validate_sla_spec(&input.spec)?;
+    let cal = &input.spec.calendar;
+    Ok(serde_json::json!({
+        "action": "create-policy",
+        "name": input.name.trim(),
+        "reason": input.reason.trim(),
+        "policy": {
+            "targetMinutes": input.spec.target_minutes,
+            "pauseWhileWaiting": input.spec.pause_while_waiting,
+            "calendar": {
+                "timezone": cal.timezone.trim(),
+                "weekdays": cal.weekdays,
+                "opensAtMinute": cal.opens_at_minute,
+                "closesAtMinute": cal.closes_at_minute,
+                "holidays": cal.holidays.iter().map(|day| day.trim()).collect::<Vec<_>>(),
+            },
+        },
+    })
+    .to_string())
+}
+
+fn sla_policy_change_body(
+    id: &str,
+    change: &SlaPolicyChangeInput,
+) -> Result<String, SupportError> {
+    if !version_ok(change.expected_version()) {
+        return Err(invalid("Reload the policy before recording the decision."));
+    }
+    if !bounded(change.reason(), 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": change.action(),
+        "id": id,
+        "expectedVersion": change.expected_version(),
+        "reason": change.reason().trim(),
+    })
+    .to_string())
+}
+
+fn sla_acknowledge_body(id: &str, input: &SlaAcknowledge) -> Result<String, SupportError> {
+    if !version_ok(input.expected_version) {
+        return Err(invalid("Reload the escalation before recording acceptance."));
+    }
+    if !bounded(&input.reason, 3, 2_000) {
+        return Err(invalid(
+            "Add evidence or a reason of at least 3 characters.",
+        ));
+    }
+    Ok(serde_json::json!({
+        "action": "acknowledge",
+        "id": id,
+        "expectedVersion": input.expected_version,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+fn sla_spec_of(row: &Value) -> Result<SlaPolicySpec, SupportError> {
+    let cal = row
+        .get("calendar")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| malformed("SLA policy"))?;
+    let weekdays = cal
+        .get("weekdays")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("SLA policy"))?;
+    let mut days = Vec::with_capacity(weekdays.len());
+    for day in weekdays {
+        days.push(day.as_i64().ok_or_else(|| malformed("SLA policy"))?);
+    }
+    let mut holidays = Vec::new();
+    if let Some(rows) = cal.get("holidays").and_then(Value::as_array) {
+        for day in rows {
+            holidays.push(
+                day.as_str()
+                    .ok_or_else(|| malformed("SLA policy"))?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(SlaPolicySpec {
+        target_minutes: req_num(row, "targetMinutes", "SLA policy")?,
+        pause_while_waiting: bool_of(row, "pauseWhileWaiting", "SLA policy")?,
+        calendar: SlaCalendar {
+            timezone: req_text(cal, "timezone", "SLA policy")?,
+            weekdays: days,
+            opens_at_minute: req_num(cal, "opensAtMinute", "SLA policy")?,
+            closes_at_minute: req_num(cal, "closesAtMinute", "SLA policy")?,
+            holidays,
+        },
+    })
+}
+
+fn sla_policy_record_of(row: &Value) -> Result<SlaPolicyRecord, SupportError> {
+    let id = req_text(row, "id", "SLA policy")?;
+    if id.is_empty() {
+        return Err(malformed("SLA policy"));
+    }
+    let spec_row = row
+        .get("policy")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| malformed("SLA policy"))?;
+    Ok(SlaPolicyRecord {
+        id,
+        name: req_text(row, "name", "SLA policy")?,
+        version: req_num(row, "version", "SLA policy")?,
+        status: req_text(row, "status", "SLA policy")?,
+        created_by: opt_text(row, "createdBy", "SLA policy")?,
+        can_approve: bool_of(row, "canApprove", "SLA policy")?,
+        spec: sla_spec_of(spec_row)?,
+    })
+}
+
+fn sla_alert_of(row: &Value) -> Result<SlaAlert, SupportError> {
+    let id = req_text(row, "id", "SLA alert")?;
+    if id.is_empty() {
+        return Err(malformed("SLA alert"));
+    }
+    let can_ack = match row.get("can_ack") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_i64().is_some_and(|count| count != 0),
+        Some(_) => return Err(malformed("SLA alert")),
+    };
+    Ok(SlaAlert {
+        id,
+        ticket_id: req_text(row, "ticket_id", "SLA alert")?,
+        title: opt_text(row, "title", "SLA alert")?,
+        breached_at: req_num(row, "breached_at", "SLA alert")?,
+        version: req_num(row, "version", "SLA alert")?,
+        acknowledged_by: opt_text(row, "acknowledged_by", "SLA alert")?,
+        reason: opt_text(row, "reason", "SLA alert")?,
+        recipients: row
+            .get("recipients")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        can_ack,
+    })
+}
+
+fn sla_clock_item_of(row: &Value) -> Result<SlaClockItem, SupportError> {
+    let clock = row.get("clock").filter(|value| value.is_object());
+    Ok(SlaClockItem {
+        id: opt_text(row, "id", "SLA case")?,
+        title: opt_text(row, "title", "SLA case")?,
+        status: opt_text(row, "status", "SLA case")?,
+        owner_id: opt_text(row, "ownerId", "SLA case")?,
+        policy_id: opt_text(row, "policyId", "SLA case")?,
+        policy_version: row
+            .get("policyVersion")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        clock_state: clock
+            .and_then(|value| value.get("state"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        due_at: clock.and_then(|value| value.get("dueAt")).and_then(Value::as_i64),
+        breached_at: clock
+            .and_then(|value| value.get("breachedAt"))
+            .and_then(Value::as_i64),
+    })
+}
+
+fn sla_workspace_of(data: &Value) -> Result<SlaWorkspace, SupportError> {
+    let mut policies = Vec::new();
+    if let Some(rows) = data.get("policies").and_then(Value::as_array) {
+        for row in rows {
+            policies.push(sla_policy_record_of(row)?);
+        }
+    }
+    let mut alerts = Vec::new();
+    if let Some(rows) = data.get("alerts").and_then(Value::as_array) {
+        for row in rows {
+            alerts.push(sla_alert_of(row)?);
+        }
+    }
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| sla_clock_item_of(row).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SlaWorkspace {
+        can_manage: bool_of(data, "canManage", "SLA workspace")?,
+        can_create: bool_of(data, "canCreate", "SLA workspace")?,
+        now: data.get("now").and_then(Value::as_i64).unwrap_or_default(),
+        policies,
+        alerts,
+        items,
+    })
 }
 
 impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
@@ -2234,9 +2683,85 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = sla_attach_body(ticket_id, input)?;
+            let want = input
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(|| malformed("SLA result"))?;
             let reply = self.post("/sla", &body, key)?;
             let data = data_of(&reply.body)?;
-            sla_result_of(&data)
+            sla_result_bound(&data, ticket_id, want)
+        })
+    }
+
+    fn sla_workspace<'a>(&'a self) -> Fut<'a, SlaWorkspace> {
+        Box::pin(async move {
+            let reply = self.get("/sla")?;
+            let data = data_of(&reply.body)?;
+            sla_workspace_of(&data)
+        })
+    }
+
+    fn create_sla_policy_with_key<'a>(
+        &'a self,
+        input: &'a CreateSlaPolicy,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = create_sla_policy_body(input)?;
+            let reply = self.post("/sla", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, &format!("support-policy-{key}"), 1)
+        })
+    }
+
+    fn change_sla_policy_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        change: &'a SlaPolicyChangeInput,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SupportError::Invalid("policy id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = sla_policy_change_body(id, change)?;
+            let want = change
+                .expected_version()
+                .checked_add(1)
+                .ok_or_else(|| malformed("SLA result"))?;
+            let reply = self.post("/sla", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, id, want)
+        })
+    }
+
+    fn acknowledge_sla_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a SlaAcknowledge,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SupportError::Invalid("alert id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(invalid("Use a valid Idempotency-Key for this action."));
+            }
+            let body = sla_acknowledge_body(id, input)?;
+            let want = input
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(|| malformed("SLA result"))?;
+            let reply = self.post("/sla", &body, key)?;
+            let data = data_of(&reply.body)?;
+            sla_result_bound(&data, id, want)
         })
     }
 }

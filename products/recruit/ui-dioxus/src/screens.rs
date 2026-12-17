@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, ApplicationReceipt,
     OfferAction, OfferReceipt, Owner, ProposalAction, ProposalReceipt, Recommendation,
-    RecruitError, RecruitPort, Requisition, RequisitionPage,
+    RecruitError, RecruitPort, Requisition, RequisitionPage, RequisitionReceipt,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -49,6 +49,14 @@ pub fn retryable(error: &RecruitError) -> bool {
         error,
         RecruitError::Unauthorized | RecruitError::Unavailable(_)
     )
+}
+
+pub fn held_uncertain(held: bool, error: Option<&RecruitError>) -> bool {
+    held && error.is_some_and(retryable)
+}
+
+pub fn held_locked(held: bool, pending: bool, error: Option<&RecruitError>) -> bool {
+    held && (pending || error.is_some_and(retryable))
 }
 
 pub fn requisition_row(req: &Requisition) -> Row {
@@ -307,6 +315,38 @@ pub fn offer_change_key() -> Option<String> {
     mint_proposal_key("rec-offer-change-")
 }
 
+pub fn requisition_create_key() -> Option<String> {
+    mint_proposal_key("rec-requisition-")
+}
+
+pub fn openings_of(text: &str) -> Option<i64> {
+    let value = text.trim().parse::<i64>().ok()?;
+    (1..=1000).contains(&value).then_some(value)
+}
+
+pub fn requisition_draft_ok(title: &str, openings: &str, starts: &str, description: &str) -> bool {
+    let title = title.trim();
+    let description = description.trim();
+    (2..=160).contains(&title.chars().count())
+        && !title.chars().any(char::is_control)
+        && openings_of(openings).is_some()
+        && date_ok(starts)
+        && (3..=3000).contains(&description.chars().count())
+        && !description.chars().any(char::is_control)
+}
+
+pub fn requisition_status_label(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_owned(),
+        "approved" => "Approved".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        "open" => "Open".to_owned(),
+        "closed" => "Closed".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 pub fn currency_of(text: &str) -> Option<String> {
     let text = text.trim();
     (text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_alphabetic()))
@@ -532,6 +572,25 @@ pub struct OfferChangeHandlers {
     pub pick: Callback<OfferAction>,
     pub reason: Callback<String>,
     pub evidence: Callback<String>,
+    pub submit: Callback<()>,
+    pub retry: Callback<()>,
+    pub refresh: Callback<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionCreateDraft {
+    pub title: String,
+    pub openings: i64,
+    pub starts: String,
+    pub description: String,
+    pub key: String,
+}
+
+pub struct RequisitionCreateHandlers {
+    pub title: Callback<String>,
+    pub openings: Callback<String>,
+    pub starts: Callback<String>,
+    pub description: Callback<String>,
     pub submit: Callback<()>,
     pub retry: Callback<()>,
     pub refresh: Callback<()>,
@@ -1396,6 +1455,122 @@ fn offer_change_view(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn requisition_create_view(
+    title: &str,
+    openings: &str,
+    starts: &str,
+    description: &str,
+    saving: bool,
+    saved: Option<&RequisitionReceipt>,
+    error: Option<&RecruitError>,
+    h: RequisitionCreateHandlers,
+) -> Element {
+    if let Some(receipt) = saved {
+        return rsx! {
+            section { class: "rec-card", aria_label: "New requisition",
+                div { class: "rec-done", role: "status",
+                    p { class: "rec-done-title", "Requisition drafted" }
+                    p { class: "rec-muted", "{requisition_status_label(&receipt.status)} · Version {receipt.version}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh requisitions"
+                    }
+                }
+            }
+        };
+    }
+    let ready_ok = requisition_draft_ok(title, openings, starts, description);
+    rsx! {
+        section { class: "rec-card", aria_label: "New requisition",
+            h2 { class: "rec-h2", "New requisition" }
+            p { class: "rec-muted", "Draft a hiring need. An independent reviewer approves it before applications open." }
+            div { class: "rec-filters",
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-requisition-title", "Job title" }
+                    input {
+                        id: "rec-requisition-title",
+                        class: "rec-input",
+                        r#type: "text",
+                        placeholder: "Service specialist",
+                        value: "{title}",
+                        disabled: saving,
+                        oninput: move |event| h.title.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-requisition-openings", "Openings" }
+                    input {
+                        id: "rec-requisition-openings",
+                        class: "rec-input",
+                        r#type: "number",
+                        min: "1",
+                        max: "1000",
+                        step: "1",
+                        placeholder: "1",
+                        value: "{openings}",
+                        disabled: saving,
+                        oninput: move |event| h.openings.call(event.value()),
+                    }
+                }
+                div { class: "rec-filter",
+                    label { class: "rec-label", r#for: "rec-requisition-starts", "Target start" }
+                    input {
+                        id: "rec-requisition-starts",
+                        class: "rec-input",
+                        r#type: "date",
+                        value: "{starts}",
+                        disabled: saving,
+                        oninput: move |event| h.starts.call(event.value()),
+                    }
+                }
+            }
+            div { class: "rec-filter",
+                label { class: "rec-label", r#for: "rec-requisition-description", "Description" }
+                textarea {
+                    id: "rec-requisition-description",
+                    class: "rec-input rec-area",
+                    rows: "3",
+                    placeholder: "What will this role do?",
+                    value: "{description}",
+                    disabled: saving,
+                    oninput: move |event| h.description.call(event.value()),
+                }
+            }
+            div { class: "rec-change-actions",
+                button {
+                    class: "rec-btn",
+                    disabled: saving || !ready_ok,
+                    onclick: move |_| h.submit.call(()),
+                    if saving {
+                        "Saving…"
+                    } else {
+                        "Draft requisition"
+                    }
+                }
+                if saving {
+                    span { class: "rec-muted", role: "status", "Saving…" }
+                }
+            }
+        }
+        if let Some(error) = error {
+            if matches!(error, RecruitError::Conflict(_)) {
+                div { class: "rec-load-error",
+                    p { class: "rec-error", role: "alert", "{error_line(error)}" }
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.refresh.call(()),
+                        "Refresh requisitions"
+                    }
+                }
+            } else {
+                {fail_block(error, h.retry)}
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "rec-empty",
@@ -1481,10 +1656,123 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
         let mut r = record;
         r.restart();
     });
+    let mut req_title = use_signal(String::new);
+    let mut req_openings = use_signal(String::new);
+    let mut req_starts = use_signal(String::new);
+    let mut req_description = use_signal(String::new);
+    let mut req_draft = use_signal(|| None::<RequisitionCreateDraft>);
+    let create_port = port.clone();
+    let create = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let current = req_draft.read().clone();
+            match current {
+                Some(want) => p
+                    .create_requisition(
+                        &want.title,
+                        want.openings,
+                        &want.starts,
+                        &want.description,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let req_title_now = req_title.read().clone();
+    let req_openings_now = req_openings.read().clone();
+    let req_starts_now = req_starts.read().clone();
+    let req_description_now = req_description.read().clone();
+    let req_draft_now = req_draft.read().clone();
+    let got_create = create.read();
+    let create_saved = match view((*got_create).as_ref()) {
+        View::Ready(Some(receipt)) => req_draft_now
+            .as_ref()
+            .filter(|draft| receipt.id == format!("talent-req-{}", draft.key))
+            .map(|_| receipt.clone()),
+        _ => None,
+    };
+    let create_error = match view((*got_create).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let create_saving = held_locked(
+        req_draft_now.is_some(),
+        (*got_create).is_none(),
+        create_error.as_ref(),
+    );
+    let retry_create = Callback::new(move |_: ()| {
+        let mut r = create;
+        r.restart();
+    });
+    let saved_id_now = create_saved.as_ref().map(|receipt| receipt.id.clone());
+    let refresh_create = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+        let mut c = create;
+        c.restart();
+        req_draft.set(None);
+        req_title.set(String::new());
+        req_openings.set(String::new());
+        req_starts.set(String::new());
+        req_description.set(String::new());
+        if let Some(id) = &saved_id_now {
+            picked.set(Some(id.clone()));
+        }
+    });
+    let create_error_for_submit = create_error.clone();
+    let submit_create = Callback::new(move |_: ()| {
+        if held_uncertain(req_draft.read().is_some(), create_error_for_submit.as_ref()) {
+            return;
+        }
+        let title = req_title.read().trim().to_owned();
+        let openings_text = req_openings.read().clone();
+        let Some(openings) = openings_of(&openings_text) else {
+            return;
+        };
+        let starts = req_starts.read().trim().to_owned();
+        let description = req_description.read().trim().to_owned();
+        if !requisition_draft_ok(&title, &openings_text, &starts, &description) {
+            return;
+        }
+        let key = match req_draft.read().clone() {
+            Some(current)
+                if current.title == title
+                    && current.openings == openings
+                    && current.starts == starts
+                    && current.description == description =>
+            {
+                current.key.clone()
+            }
+            _ => match requisition_create_key() {
+                Some(key) => key,
+                None => return,
+            },
+        };
+        req_draft.set(Some(RequisitionCreateDraft {
+            title,
+            openings,
+            starts,
+            description,
+            key,
+        }));
+    });
+    let create_handlers = RequisitionCreateHandlers {
+        title: Callback::new(move |value: String| req_title.set(value)),
+        openings: Callback::new(move |value: String| req_openings.set(value)),
+        starts: Callback::new(move |value: String| req_starts.set(value)),
+        description: Callback::new(move |value: String| req_description.set(value)),
+        submit: submit_create,
+        retry: retry_create,
+        refresh: refresh_create,
+    };
     rsx! {
         div { class: "rec-root",
             style { "{CSS}" }
             {head("Requisitions", &holding_slug)}
+            {requisition_create_view(&req_title_now, &req_openings_now, &req_starts_now, &req_description_now, create_saving, create_saved.as_ref(), create_error.as_ref(), create_handlers)}
             section { class: "rec-card", aria_label: "Requisitions",
                 h2 { class: "rec-h2", "Requisitions" }
                 if waiting {
@@ -1762,7 +2050,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_change).is_none();
+    let saving = held_locked(
+        draft.read().is_some(),
+        (*got_change).is_none(),
+        change_error.as_ref(),
+    );
     let actions_now = detail_now
         .as_ref()
         .map(|detail| {
@@ -1798,7 +2090,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let proposal_saving = prop_draft_now.is_some() && (*got_proposal).is_none();
+    let proposal_saving = held_locked(
+        prop_draft_now.is_some(),
+        (*got_proposal).is_none(),
+        proposal_error.as_ref(),
+    );
     let got_review = prop_review.read();
     let review_saved = match view((*got_review).as_ref()) {
         View::Ready(Some(receipt)) => review_draft_now
@@ -1811,7 +2107,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let review_saving = review_draft_now.is_some() && (*got_review).is_none();
+    let review_saving = held_locked(
+        review_draft_now.is_some(),
+        (*got_review).is_none(),
+        review_error.as_ref(),
+    );
     let review_action_now = detail_now
         .as_ref()
         .is_some_and(can_review_proposal)
@@ -1837,7 +2137,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let offer_saving = offer_draft_now.is_some() && (*got_offer).is_none();
+    let offer_saving = held_locked(
+        offer_draft_now.is_some(),
+        (*got_offer).is_none(),
+        offer_error.as_ref(),
+    );
     let got_offer_change = offer_change.read();
     let offer_change_saved = match view((*got_offer_change).as_ref()) {
         View::Ready(Some(receipt)) => offer_change_draft_now
@@ -1850,7 +2154,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let offer_change_saving = offer_change_draft_now.is_some() && (*got_offer_change).is_none();
+    let offer_change_saving = held_locked(
+        offer_change_draft_now.is_some(),
+        (*got_offer_change).is_none(),
+        offer_change_error.as_ref(),
+    );
     let offer_legal_now = detail_now
         .as_ref()
         .map(legal_offer_actions)
@@ -1912,7 +2220,14 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     });
     let submit_proposal = {
         let detail_for_submit = detail_now.clone();
+        let proposal_error_for_submit = proposal_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                prop_draft.read().is_some(),
+                proposal_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -1941,7 +2256,14 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     };
     let submit_review = {
         let detail_for_submit = detail_now.clone();
+        let review_error_for_submit = review_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                review_draft.read().is_some(),
+                review_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
                 return;
             };
@@ -2020,7 +2342,14 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     });
     let submit_offer = {
         let detail_for_submit = detail_now.clone();
+        let offer_error_for_submit = offer_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                offer_draft.read().is_some(),
+                offer_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -2052,7 +2381,14 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     };
     let submit_offer_change = {
         let detail_for_submit = detail_now.clone();
+        let offer_change_error_for_submit = offer_change_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                offer_change_draft.read().is_some(),
+                offer_change_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
                 return;
             };
@@ -2135,7 +2471,11 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
+        let change_error_for_submit = change_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(draft.read().is_some(), change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
@@ -2546,7 +2886,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_change).is_none();
+    let saving = held_locked(
+        draft.read().is_some(),
+        (*got_change).is_none(),
+        change_error.as_ref(),
+    );
     let actions_now = detail_now
         .as_ref()
         .map(|detail| {
@@ -2582,7 +2926,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let proposal_saving = prop_draft_now.is_some() && (*got_proposal).is_none();
+    let proposal_saving = held_locked(
+        prop_draft_now.is_some(),
+        (*got_proposal).is_none(),
+        proposal_error.as_ref(),
+    );
     let got_review = prop_review.read();
     let review_saved = match view((*got_review).as_ref()) {
         View::Ready(Some(receipt)) => review_draft_now
@@ -2595,7 +2943,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let review_saving = review_draft_now.is_some() && (*got_review).is_none();
+    let review_saving = held_locked(
+        review_draft_now.is_some(),
+        (*got_review).is_none(),
+        review_error.as_ref(),
+    );
     let review_action_now = detail_now
         .as_ref()
         .is_some_and(can_review_proposal)
@@ -2621,7 +2973,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let offer_saving = offer_draft_now.is_some() && (*got_offer).is_none();
+    let offer_saving = held_locked(
+        offer_draft_now.is_some(),
+        (*got_offer).is_none(),
+        offer_error.as_ref(),
+    );
     let got_offer_change = offer_change.read();
     let offer_change_saved = match view((*got_offer_change).as_ref()) {
         View::Ready(Some(receipt)) => offer_change_draft_now
@@ -2634,7 +2990,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let offer_change_saving = offer_change_draft_now.is_some() && (*got_offer_change).is_none();
+    let offer_change_saving = held_locked(
+        offer_change_draft_now.is_some(),
+        (*got_offer_change).is_none(),
+        offer_change_error.as_ref(),
+    );
     let offer_legal_now = detail_now
         .as_ref()
         .map(legal_offer_actions)
@@ -2696,7 +3056,14 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     });
     let submit_proposal = {
         let detail_for_submit = detail_now.clone();
+        let proposal_error_for_submit = proposal_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                prop_draft.read().is_some(),
+                proposal_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -2725,7 +3092,14 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     };
     let submit_review = {
         let detail_for_submit = detail_now.clone();
+        let review_error_for_submit = review_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                review_draft.read().is_some(),
+                review_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, review_action_now) else {
                 return;
             };
@@ -2804,7 +3178,14 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     });
     let submit_offer = {
         let detail_for_submit = detail_now.clone();
+        let offer_error_for_submit = offer_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                offer_draft.read().is_some(),
+                offer_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let Some(detail) = &detail_for_submit else {
                 return;
             };
@@ -2836,7 +3217,14 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     };
     let submit_offer_change = {
         let detail_for_submit = detail_now.clone();
+        let offer_change_error_for_submit = offer_change_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(
+                offer_change_draft.read().is_some(),
+                offer_change_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, offer_action_now) else {
                 return;
             };
@@ -2917,7 +3305,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     });
     let submit_change = {
         let detail_for_submit = detail_now.clone();
+        let change_error_for_submit = change_error.clone();
         Callback::new(move |_: ()| {
+            if held_uncertain(draft.read().is_some(), change_error_for_submit.as_ref()) {
+                return;
+            }
             let (Some(detail), Some(act)) = (&detail_for_submit, action_now) else {
                 return;
             };
@@ -2975,7 +3367,8 @@ mod tests {
         amount_label, amount_minor_of, can_draft_offer, can_review_proposal, can_submit_proposal,
         change_key, change_ok, currency_of, date_ok, filter_applications, legal_actions,
         legal_offer_actions, next_step, offer_action_label, offer_change_ok, offer_draft_ok,
-        offer_status_label, pipeline_jobs, proposal_ok, recommendation_label, recommendation_of,
+        offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
+        recommendation_of, requisition_create_key, requisition_draft_ok, requisition_status_label,
         review_ok, score_label, score_of, stage_counts, stage_label,
     };
     use crate::port::{
@@ -3384,5 +3777,76 @@ mod tests {
         assert_eq!(offer_status_label("sent"), "Sent");
         assert_eq!(offer_action_label(OfferAction::Accept), "Accept offer");
         assert_eq!(offer_action_label(OfferAction::Approve), "Approve offer");
+    }
+
+    #[test]
+    fn requisition_inputs_follow_owner_bounds() {
+        assert_eq!(openings_of("1"), Some(1));
+        assert_eq!(openings_of(" 1000 "), Some(1000));
+        assert_eq!(openings_of("0"), None);
+        assert_eq!(openings_of("1001"), None);
+        assert_eq!(openings_of("two"), None);
+        assert_eq!(openings_of("1.5"), None);
+        assert!(requisition_draft_ok(
+            "Service specialist",
+            "2",
+            "2026-11-01",
+            "Serve customer cases."
+        ));
+        assert!(!requisition_draft_ok(
+            "A",
+            "2",
+            "2026-11-01",
+            "Serve customer cases."
+        ));
+        assert!(!requisition_draft_ok(
+            "Service specialist",
+            "0",
+            "2026-11-01",
+            "Serve customer cases."
+        ));
+        assert!(!requisition_draft_ok(
+            "Service specialist",
+            "2",
+            "2026-02-29",
+            "Serve customer cases."
+        ));
+        assert!(!requisition_draft_ok(
+            "Service specialist",
+            "2",
+            "2026-11-01",
+            "No"
+        ));
+        assert!(!requisition_draft_ok(
+            "Bad\ttitle",
+            "2",
+            "2026-11-01",
+            "Serve customer cases."
+        ));
+        assert_eq!(requisition_status_label("draft"), "Draft");
+        assert_eq!(requisition_status_label("open"), "Open");
+        assert_eq!(requisition_status_label("cancelled"), "Cancelled");
+        let key = requisition_create_key().expect("requisition create key");
+        assert!(key.starts_with("rec-requisition-"));
+        assert!((8..=180).contains(&key.len()));
+    }
+
+    #[test]
+    fn held_intents_lock_only_while_pending_or_uncertain() {
+        use crate::port::RecruitError;
+        let lost = RecruitError::Unavailable("lost".into());
+        let denied = RecruitError::Unauthorized;
+        let conflict = RecruitError::Conflict("moved".into());
+        let invalid = RecruitError::Invalid("bad".into());
+        assert!(super::held_locked(true, true, None));
+        assert!(super::held_locked(true, false, Some(&lost)));
+        assert!(super::held_locked(true, false, Some(&denied)));
+        assert!(!super::held_locked(true, false, Some(&conflict)));
+        assert!(!super::held_locked(true, false, Some(&invalid)));
+        assert!(!super::held_locked(true, false, None));
+        assert!(!super::held_locked(false, true, Some(&lost)));
+        assert!(super::held_uncertain(true, Some(&lost)));
+        assert!(!super::held_uncertain(true, Some(&conflict)));
+        assert!(!super::held_uncertain(false, Some(&lost)));
     }
 }

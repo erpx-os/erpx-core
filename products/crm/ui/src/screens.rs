@@ -3,8 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Activity, ActivityContext, ActivityCreate, ActivityPage, CrmError, CrmPort, Lead, LeadPage,
-    LinkedSales, Opportunity, OpportunityChange, valid_activity_date,
+    Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
+    ActivityPage, CrmError, CrmPort, Lead, LeadPage, LinkedSales, Opportunity,
+    OpportunityChange, activity_change_receipt_matches, activity_create_receipt_matches,
+    valid_activity_date,
 };
 
 const CSS: &str = include_str!("crm.css");
@@ -662,6 +664,89 @@ pub fn build_activity_create(
     })
 }
 
+const NONCE_BLOCKED_ACTIVITY_CHANGE: &str =
+    "A secure reference could not be created, so no change was recorded. Try again.";
+const ACTIVITY_VERSIONS_BLOCKED: &str =
+    "Record version is unavailable — reload the activity before changing it.";
+const ACTIVITY_ACCESS_UNKNOWN: &str =
+    "Change availability is unknown — reload the activity before changing it.";
+const COMPLETE_BLOCKED: &str = "Only the assigned salesperson can complete this activity.";
+const CANCEL_BLOCKED: &str =
+    "Only the activity owner or a sales manager can cancel this activity.";
+
+pub fn activity_change_actions(ctx: &ActivityChangeContext) -> Vec<StageAction> {
+    if ctx.status != "open" {
+        return Vec::new();
+    }
+    let version_ok = ctx.version.is_some_and(|version| version >= 1);
+    let version_note = if version_ok {
+        String::new()
+    } else {
+        ACTIVITY_VERSIONS_BLOCKED.to_owned()
+    };
+    let act = |action: &str, label: &str, target: &str, flag: Option<bool>, denied: &str| {
+        StageAction {
+            action: action.to_owned(),
+            label: label.to_owned(),
+            target: target.to_owned(),
+            ready: flag == Some(true) && version_ok,
+            blocked: if flag == Some(false) {
+                denied.to_owned()
+            } else if flag.is_none() {
+                ACTIVITY_ACCESS_UNKNOWN.to_owned()
+            } else {
+                version_note.clone()
+            },
+        }
+    };
+    let can_cancel = match (ctx.can_manage, ctx.can_complete) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    vec![
+        act(
+            "complete",
+            "Complete activity",
+            "completed",
+            ctx.can_complete,
+            COMPLETE_BLOCKED,
+        ),
+        act(
+            "cancel",
+            "Cancel activity",
+            "cancelled",
+            can_cancel,
+            CANCEL_BLOCKED,
+        ),
+    ]
+}
+
+pub fn build_activity_change(
+    ctx: &ActivityChangeContext,
+    action: &str,
+    reason: &str,
+) -> Result<ActivityChange, String> {
+    let found = activity_change_actions(ctx)
+        .into_iter()
+        .find(|item| item.action == action)
+        .ok_or_else(|| "This activity can no longer be changed.".to_owned())?;
+    if !found.ready {
+        return Err(found.blocked);
+    }
+    let reason_len = reason.trim().chars().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err("Use a reason of 3 to 2,000 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_ACTIVITY_CHANGE.to_owned())?;
+    Ok(ActivityChange {
+        action: action.to_owned(),
+        expected_version: ctx.version.unwrap_or_default(),
+        reason: reason.trim().to_owned(),
+        intent,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Show(String),
@@ -1251,6 +1336,267 @@ pub fn OpportunityPanel(
     }
 }
 
+#[derive(Clone)]
+struct ActPort(Arc<dyn CrmPort>);
+
+impl PartialEq for ActPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn LeadActivityChange(port: ActPort, holding_slug: String, activity_id: String) -> Element {
+    ActivityChangePanel(port.0, holding_slug, activity_id)
+}
+
+#[allow(non_snake_case)]
+pub fn ActivityChangePanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    activity_id: String,
+) -> Element {
+    let first = port.clone();
+    let want_id = activity_id.clone();
+    let ctx_res = use_resource(move || {
+        let p = first.clone();
+        let want_id = want_id.clone();
+        async move { p.get_activity_change_context(&want_id).await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<ActivityChange>);
+    let mut intent_for = use_signal(|| None::<String>);
+    let mut validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let submit_id = activity_id.clone();
+    let submit = use_resource(move || {
+        let p = second.clone();
+        let submit_id = submit_id.clone();
+        async move {
+            match intent.read().clone() {
+                Some(change) => p.change_activity(&submit_id, &change).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_ctx = ctx_res.read();
+    let ctx_waiting = (*got_ctx).is_none();
+    let (context, ctx_error, ctx_missing) = match (*got_ctx).as_ref() {
+        None => (None, None, false),
+        Some(Ok(Some(found))) if found.activity_id == activity_id => {
+            (Some(found.clone()), None, false)
+        }
+        Some(Ok(Some(_))) => (None, None, false),
+        Some(Ok(None)) => (None, None, true),
+        Some(Err(error)) => (None, Some(error.clone()), false),
+    };
+    let got_submit = submit.read();
+    let held_change = intent.read().clone();
+    let held_for = intent_for.read().clone();
+    let held_bound = held_change.is_some() && held_for.as_deref() == Some(activity_id.as_str());
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), &held_change) {
+        (Some(Ok(Some(done))), Some(change))
+            if held_bound && activity_change_receipt_matches(done, &activity_id, change) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) if held_bound => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this change. Retry this change or reload the activity."
+                    .to_owned(),
+            )),
+        ),
+        (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = held_bound && (*got_submit).is_none();
+    let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
+    let locked = submitting || held_uncertain;
+    let actions = context
+        .as_ref()
+        .map(activity_change_actions)
+        .unwrap_or_default();
+    let picked_now = picked.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let retry_ctx = Callback::new(move |_: ()| {
+        let mut r = ctx_res;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        let mut r = submit;
+        r.restart();
+    });
+    let ctx_for_submit = context.clone();
+    let activity_for_submit = activity_id.clone();
+    let uncertain_for_submit = held_uncertain;
+    rsx! {
+        section { class: "crm-card", aria_label: "Change activity",
+            h2 { class: "crm-h2", "Change activity" }
+            if ctx_waiting {
+                p { class: "crm-muted", "Loading…" }
+            }
+            if let Some(error) = &ctx_error {
+                {fail_block(error, retry_ctx)}
+            }
+            if ctx_missing {
+                {not_found("Activity not found")}
+            }
+            if let Some(found_ctx) = &context {
+                if found_ctx.status != "open" {
+                    p { class: "crm-muted", role: "status",
+                        "This activity is {found_ctx.status} and can no longer be changed."
+                    }
+                } else if let Some(done) = &receipt {
+                    div { class: "crm-done", role: "status",
+                        p { class: "crm-empty-title", "Change recorded" }
+                        p { class: "crm-muted",
+                            "New status: {done.status} (activity version {done.version})."
+                        }
+                        button {
+                            class: "crm-btn crm-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                intent_for.set(None);
+                                picked.set(None);
+                                reason.set(String::new());
+                                let mut s = submit;
+                                s.restart();
+                                let mut c = ctx_res;
+                                c.restart();
+                            },
+                            "Reload activity"
+                        }
+                    }
+                } else {
+                    div { class: "crm-actions", role: "group", aria_label: "Activity actions",
+                        for act in actions.clone() {
+                            button {
+                                key: "{act.action}",
+                                type: "button",
+                                class: if picked_now.as_ref() == Some(&act.action) {
+                                    "crm-action crm-action-active"
+                                } else {
+                                    "crm-action"
+                                },
+                                aria_pressed: if picked_now.as_ref() == Some(&act.action) {
+                                    "true"
+                                } else {
+                                    "false"
+                                },
+                                disabled: !act.ready || locked,
+                                onclick: move |_| {
+                                    picked.set(Some(act.action.clone()));
+                                    validation.set(None);
+                                },
+                                span { class: "crm-row-title", "{act.label}" }
+                                span { class: "crm-row-sub",
+                                    "Moves to {stage_label(&act.target)}"
+                                }
+                                if !act.ready && !act.blocked.is_empty() {
+                                    span { class: "crm-action-note", "{act.blocked}" }
+                                }
+                            }
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-act-change-reason",
+                        "Reason"
+                        input {
+                            id: "crm-act-change-reason",
+                            class: "crm-input",
+                            value: "{reason_now}",
+                            disabled: locked,
+                            oninput: move |event| reason.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "crm-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &submit_error {
+                        {fail_block(error, retry_submit)}
+                    }
+                    button {
+                        class: "crm-btn",
+                        type: "button",
+                        disabled: locked,
+                        onclick: move |_| {
+                            let Some(found) = ctx_for_submit.clone() else {
+                                return;
+                            };
+                            if let Some(stale) = intent_for.read().clone() {
+                                if stale != activity_for_submit {
+                                    validation.set(Some(
+                                        "Reload the activity before recording a change."
+                                            .to_owned(),
+                                    ));
+                                    return;
+                                }
+                            }
+                            if uncertain_for_submit {
+                                let Some(prev) = intent.read().clone() else {
+                                    return;
+                                };
+                                let Some(action) = picked.read().clone() else {
+                                    validation.set(Some(
+                                        "Choose an action first.".to_owned(),
+                                    ));
+                                    return;
+                                };
+                                if action == prev.action
+                                    && reason.read().trim() == prev.reason.as_str()
+                                {
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                } else {
+                                    validation.set(Some(
+                                        "This change is already being recorded. Retry the recorded change or reload the activity."
+                                            .to_owned(),
+                                    ));
+                                }
+                                return;
+                            }
+                            let Some(action) = picked.read().clone() else {
+                                validation.set(Some(
+                                    "Choose an action first.".to_owned(),
+                                ));
+                                return;
+                            };
+                            match build_activity_change(&found, &action, &reason.read()) {
+                                Ok(mut change) => {
+                                    validation.set(None);
+                                    if let Some(prev) = intent.read().clone() {
+                                        let mut held = change.clone();
+                                        held.intent = prev.intent.clone();
+                                        if held == prev {
+                                            change.intent = prev.intent;
+                                        }
+                                    }
+                                    intent_for.set(Some(activity_for_submit.clone()));
+                                    intent.set(Some(change));
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                Err(message) => validation.set(Some(message)),
+                            }
+                        },
+                        if submitting { "Recording…" } else { "Record change" }
+                    }
+                    if picked_now.is_none() {
+                        p { class: "crm-muted",
+                            "Choose an action, add a reason, then record the change."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "crm-empty",
@@ -1529,12 +1875,24 @@ pub fn ActivityList(
     };
     let got_submit = submit.read();
     let (act_receipt, act_submit_error) = match ((*got_submit).as_ref(), act_intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(create))
+            if activity_create_receipt_matches(&done, &create) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(CrmError::Unavailable(
+                "The recorded response did not match this activity. Retry this creation or reload the activities."
+                    .to_owned(),
+            )),
+        ),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
     let act_submitting = act_intent.read().is_some() && (*got_submit).is_none();
     let act_held_uncertain = matches!(&act_submit_error, Some(CrmError::Unavailable(_)));
+    let act_locked = act_submitting || act_held_uncertain;
     let act_type_now = act_type.read().clone();
     let act_subject_now = act_subject.read().clone();
     let act_details_now = act_details.read().clone();
@@ -1649,6 +2007,7 @@ pub fn ActivityList(
                                 id: "crm-act-type",
                                 class: "crm-input",
                                 value: "{act_type_now}",
+                                disabled: act_locked,
                                 onchange: move |event| act_type.set(event.value()),
                                 for kind in ACTIVITY_TYPES {
                                     option { key: "{kind}", value: "{kind}", "{activity_type_label(kind)}" }
@@ -1661,6 +2020,7 @@ pub fn ActivityList(
                                 id: "crm-act-subject",
                                 class: "crm-input",
                                 value: "{act_subject_now}",
+                                disabled: act_locked,
                                 oninput: move |event| act_subject.set(event.value()),
                             }
                         }
@@ -1670,6 +2030,7 @@ pub fn ActivityList(
                                 id: "crm-act-details",
                                 class: "crm-input crm-area",
                                 value: "{act_details_now}",
+                                disabled: act_locked,
                                 oninput: move |event| act_details.set(event.value()),
                             }
                         }
@@ -1679,6 +2040,7 @@ pub fn ActivityList(
                                 id: "crm-act-owner",
                                 class: "crm-input",
                                 value: "{act_owner_now}",
+                                disabled: act_locked,
                                 onchange: move |event| act_owner.set(event.value()),
                                 option { value: "", "Choose an owner" }
                                 for person in ctx.recipients.clone() {
@@ -1695,6 +2057,7 @@ pub fn ActivityList(
                                 class: "crm-input",
                                 type: "date",
                                 value: "{act_due_now}",
+                                disabled: act_locked,
                                 oninput: move |event| act_due.set(event.value()),
                             }
                         }
@@ -1707,11 +2070,36 @@ pub fn ActivityList(
                         button {
                             class: "crm-btn",
                             type: "button",
-                            disabled: act_submitting,
+                            disabled: act_locked,
                             onclick: move |_| {
                                 let Some(found) = act_context_for_submit.clone() else {
                                     return;
                                 };
+                                if act_held_uncertain {
+                                    let Some(prev) = act_intent.read().clone() else {
+                                        return;
+                                    };
+                                    let same = act_type.read().as_str()
+                                        == prev.activity_type.as_str()
+                                        && act_subject.read().trim()
+                                            == prev.subject.as_str()
+                                        && act_details.read().trim()
+                                            == prev.details.as_str()
+                                        && act_owner.read().as_str()
+                                            == prev.owner_id.as_str()
+                                        && act_due.read().as_str() == prev.due_date.as_str();
+                                    if same {
+                                        act_validation.set(None);
+                                        let mut s = submit;
+                                        s.restart();
+                                    } else {
+                                        act_validation.set(Some(
+                                            "This activity is already being created. Retry the recorded creation or reload the activities."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    return;
+                                }
                                 match build_activity_create(
                                     &found,
                                     &act_type.read(),
@@ -1727,14 +2115,6 @@ pub fn ActivityList(
                                             held.intent = prev.intent.clone();
                                             if held == prev {
                                                 create.intent = prev.intent;
-                                            } else if act_held_uncertain {
-                                                let mut same = create.clone();
-                                                same.intent = prev.intent.clone();
-                                                same.expected_version =
-                                                    prev.expected_version;
-                                                if same == prev {
-                                                    create = prev;
-                                                }
                                             }
                                         }
                                         act_intent.set(Some(create));
@@ -1757,6 +2137,14 @@ pub fn ActivityList(
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(activity)) => activity_detail(activity),
                         View::Ready(None) => not_found("Activity not found"),
+                    }
+                    if matches!((*got_record).as_ref(), Some(Ok(Some(_)))) {
+                        LeadActivityChange {
+                            key: "act-change-{id}",
+                            port: ActPort(port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            activity_id: id.clone(),
+                        }
                     }
                 }
             }
@@ -1794,6 +2182,82 @@ pub fn ActivityRecord(
                     View::Ready(None) => not_found("Activity not found"),
                 }
             }
+            if matches!((*got).as_ref(), Some(Ok(Some(_)))) {
+                LeadActivityChange {
+                    key: "act-change-{id}",
+                    port: ActPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    activity_id: id.clone(),
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANCEL_BLOCKED, COMPLETE_BLOCKED, StageAction, activity_change_actions};
+    use crate::port::ActivityChangeContext;
+
+    fn ctx(
+        can_complete: Option<bool>,
+        can_manage: Option<bool>,
+        can_change: Option<bool>,
+    ) -> ActivityChangeContext {
+        ActivityChangeContext {
+            activity_id: "act-1".to_owned(),
+            version: Some(2),
+            status: "open".to_owned(),
+            can_complete,
+            can_change,
+            can_manage,
+        }
+    }
+
+    fn find<'a>(actions: &'a [StageAction], action: &str) -> &'a StageAction {
+        actions
+            .iter()
+            .find(|item| item.action == action)
+            .expect("action")
+    }
+
+    #[test]
+    fn creator_only_cannot_cancel() {
+        let actions = activity_change_actions(&ctx(Some(false), Some(false), Some(true)));
+        let cancel = find(&actions, "cancel");
+        assert!(!cancel.ready);
+        assert_eq!(cancel.blocked, CANCEL_BLOCKED);
+        let complete = find(&actions, "complete");
+        assert!(!complete.ready);
+        assert_eq!(complete.blocked, COMPLETE_BLOCKED);
+    }
+
+    #[test]
+    fn owner_can_cancel_and_complete() {
+        let actions = activity_change_actions(&ctx(Some(true), Some(false), Some(true)));
+        assert!(find(&actions, "cancel").ready);
+        assert!(find(&actions, "complete").ready);
+    }
+
+    #[test]
+    fn manager_can_cancel_but_not_complete() {
+        let actions = activity_change_actions(&ctx(Some(false), Some(true), Some(true)));
+        assert!(find(&actions, "cancel").ready);
+        assert!(!find(&actions, "complete").ready);
+    }
+
+    #[test]
+    fn unknown_flags_fail_closed() {
+        let actions = activity_change_actions(&ctx(None, None, None));
+        assert!(!find(&actions, "cancel").ready);
+        assert!(!find(&actions, "complete").ready);
+        assert!(!find(&actions, "cancel").blocked.is_empty());
+    }
+
+    #[test]
+    fn closed_activity_has_no_actions() {
+        let mut closed = ctx(Some(true), Some(true), Some(true));
+        closed.status = "completed".to_owned();
+        assert!(activity_change_actions(&closed).is_empty());
     }
 }

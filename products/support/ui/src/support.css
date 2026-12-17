@@ -38,4 +38,5 @@
 .sup-form-label{display:block;font-size:14px;font-weight:600;margin:12px 0;color:#17202b}
 .sup-input{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:10px 12px;border:1px solid #b9cbdf;border-radius:8px;font-size:14px;font-family:inherit;color:#17202b;background:#fff}
 .sup-done{padding:12px 0}
+.sup-check{width:18px;height:18px;margin-right:8px;accent-color:#1d5fb8;vertical-align:middle}
 @media (max-width:560px){.sup-field{flex-direction:column;gap:2px}.sup-root{padding:16px 12px 40px}}

@@ -156,6 +156,13 @@ pub struct EditedJournal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedJournal {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReversedJournal {
     pub reversal_journal_id: String,
     pub reversed_journal_id: String,
@@ -214,6 +221,7 @@ pub struct Reconciled {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinanceError {
     Unauthorized,
+    Forbidden(String),
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -223,6 +231,7 @@ impl fmt::Display for FinanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FinanceError::Unauthorized => write!(f, "unauthorized"),
+            FinanceError::Forbidden(message) => write!(f, "forbidden: {message}"),
             FinanceError::NotFound => write!(f, "not found"),
             FinanceError::Unavailable(message) => write!(f, "unavailable: {message}"),
             FinanceError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -333,6 +342,19 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "journal reversal is not available on this connection".into(),
+            ))
+        })
+    }
+    fn post_journal<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, PostedJournal> {
+        let _ = (id, expected_version, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "journal posting is not available on this connection".into(),
             ))
         })
     }
@@ -613,7 +635,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => FinanceError::Unauthorized,
+                401 => FinanceError::Unauthorized,
+                403 => FinanceError::Forbidden(message),
                 404 => FinanceError::NotFound,
                 400 | 422 => FinanceError::Invalid(message),
                 _ => FinanceError::Unavailable(message),
@@ -1449,6 +1472,43 @@ pub fn reverse_key(nonce: &str) -> Option<String> {
     Some(wire_command_key("finance-journal-reverse", &[nonce]))
 }
 
+fn posted_of(data: &Value, id: &str, expected_version: i64) -> Result<PostedJournal, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed posted journal".into());
+    let posted = PostedJournal {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if posted.id != id || posted.status != "posted" || posted.version != wanted {
+        return Err(malformed());
+    }
+    Ok(posted)
+}
+
+pub fn validate_post(expected_version: i64) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the journal, then post it again.".into());
+    }
+    Ok(())
+}
+
+pub fn post_body(expected_version: i64) -> Result<String, String> {
+    validate_post(expected_version)?;
+    Ok(serde_json::json!({ "expectedVersion": expected_version }).to_string())
+}
+
+pub fn post_command_key(id: &str, expected_version: i64) -> String {
+    let version = expected_version.to_string();
+    wire_command_key("finance-journal-post", &[id, &version])
+}
+
 pub fn command_key(id: &str, expected_version: i64) -> String {
     let version = expected_version.to_string();
     wire_command_key("finance-invoice-void", &[id, &version])
@@ -1730,6 +1790,30 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         })
     }
 
+    fn post_journal<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, PostedJournal> {
+        Box::pin(async move {
+            if id.trim().is_empty() {
+                return Err(FinanceError::Invalid("journal id is required".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = post_body(expected_version).map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let suffix = format!("/journals/{}/post", escape(id.trim()));
+            let reply = self.post(&suffix, &body, &extra)?;
+            posted_of(&data_of(&reply.body)?, id.trim(), expected_version)
+        })
+    }
+
     fn list_bank_transactions<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, BankPage> {
         Box::pin(async move { self.bank_page(cursor) })
     }
@@ -1940,7 +2024,7 @@ mod detail_tests {
     }
 
     #[test]
-    fn void_denied_surfaces_as_unauthorized() {
+    fn void_denied_surfaces_as_forbidden() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = HttpFinancePort::new(
             "http://bank.test",
@@ -1954,7 +2038,7 @@ mod detail_tests {
             },
         );
         let error = run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect_err("denied");
-        assert_eq!(error, FinanceError::Unauthorized);
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
     }
 
     #[test]
@@ -2532,7 +2616,7 @@ mod detail_tests {
     }
 
     #[test]
-    fn reconcile_denied_surfaces_as_unauthorized() {
+    fn reconcile_denied_surfaces_as_forbidden() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = HttpFinancePort::new(
             "http://bank.test",
@@ -2548,7 +2632,7 @@ mod detail_tests {
         let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
         let error =
             run(port.reconcile_bank("bt1", 2, "pay1", "evidence", &key)).expect_err("denied");
-        assert_eq!(error, FinanceError::Unauthorized);
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
     }
 
     #[test]
@@ -2657,7 +2741,7 @@ mod detail_tests {
     }
 
     #[test]
-    fn reverse_denied_surfaces_as_unauthorized() {
+    fn reverse_denied_surfaces_as_forbidden() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = HttpFinancePort::new(
             "http://bank.test",
@@ -2673,7 +2757,7 @@ mod detail_tests {
         let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
         let error = run(port.reverse_journal("j1", "period-2", "2026-02-01", "", &key))
             .expect_err("denied");
-        assert_eq!(error, FinanceError::Unauthorized);
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
     }
 
     #[test]
@@ -2692,6 +2776,126 @@ mod detail_tests {
         let key = reverse_key("0123456789abcdef0123456789abcdef").expect("key");
         let error = run(port.reverse_journal("j1", "period-2", "2026-13-01", "", &key))
             .expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn posted_parses_and_rejects_mismatch() {
+        let body = r#"{"data":{"id":"j1","status":"posted","version":4},"context":{}}"#;
+        let posted = posted_of(&data(body), "j1", 3).expect("posted");
+        assert_eq!(posted.id, "j1");
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 4);
+        assert!(posted_of(&data(body), "other", 3).is_err());
+        assert!(posted_of(&data(body), "j1", 4).is_err());
+        let wrong = r#"{"data":{"id":"j1","status":"draft","version":4},"context":{}}"#;
+        assert!(posted_of(&data(wrong), "j1", 3).is_err());
+        let stale = r#"{"data":{"id":"j1","status":"posted","version":3},"context":{}}"#;
+        assert!(posted_of(&data(stale), "j1", 3).is_err());
+    }
+
+    #[test]
+    fn post_body_is_strict_wire_shape() {
+        assert_eq!(post_body(3).expect("body"), r#"{"expectedVersion":3}"#);
+        assert!(post_body(0).is_err());
+        assert!(post_body(-1).is_err());
+        assert!(post_body(9_007_199_254_740_991).is_err());
+    }
+
+    #[test]
+    fn post_command_key_is_server_shaped() {
+        let key = post_command_key("j/1 x", 3);
+        assert!(valid_command_key(&key));
+        assert_eq!(key, post_command_key("j/1 x", 3));
+        assert_ne!(key, post_command_key("j-1-x", 3));
+        assert_ne!(key, post_command_key("j/1 x", 4));
+        let prefix = "a".repeat(200);
+        assert_ne!(
+            post_command_key(&format!("{prefix}b"), 3),
+            post_command_key(&format!("{prefix}c"), 3)
+        );
+    }
+
+    #[test]
+    fn post_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"j1","status":"posted","version":4},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = post_command_key("j1", 3);
+        let posted = run(port.post_journal("j1", 3, &key)).expect("posted");
+        assert_eq!(posted.id, "j1");
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 4);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/journals/j1/post"));
+        assert_eq!(calls[0].1, r#"{"expectedVersion":3}"#);
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn post_denied_surfaces_as_forbidden() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"No access."},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let error =
+            run(port.post_journal("j1", 3, &post_command_key("j1", 3))).expect_err("denied");
+        assert_eq!(error, FinanceError::Forbidden("No access.".to_owned()));
+    }
+
+    #[test]
+    fn post_unauthenticated_surfaces_as_unauthorized() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 401,
+                body: r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let error =
+            run(port.post_journal("j1", 3, &post_command_key("j1", 3))).expect_err("expired");
+        assert_eq!(error, FinanceError::Unauthorized);
+    }
+
+    #[test]
+    fn post_rejects_stale_version_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let error =
+            run(port.post_journal("j1", 0, &post_command_key("j1", 0))).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
     }

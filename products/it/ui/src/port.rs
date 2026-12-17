@@ -1278,6 +1278,50 @@ pub fn new_invite_change(
     )
 }
 
+pub fn account_email_ok(value: &str) -> bool {
+    let value = value.trim();
+    if value.len() > 254 || !people_text_ok(value, 3, 254) {
+        return false;
+    }
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+pub fn new_account_change(
+    snapshot: &AccessSnapshot,
+    name: &str,
+    email: &str,
+    reason: &str,
+) -> Option<Value> {
+    if !snapshot.can_apply {
+        return None;
+    }
+    let name = name.trim();
+    let email = email.trim();
+    let reason = reason.trim();
+    if !people_text_ok(name, 2, 150) || !account_email_ok(email) {
+        return None;
+    }
+    if !people_text_ok(reason, 3, 1000) {
+        return None;
+    }
+    Some(serde_json::json!({
+        "operation": "account",
+        "name": name,
+        "email": email,
+        "reason": reason,
+    }))
+}
+
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -1799,7 +1843,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     fn preview_access_change<'a>(&'a self, change: &'a Value) -> Fut<'a, AccessPreview> {
         Box::pin(async move {
             let operation = change.get("operation").and_then(Value::as_str);
-            if !change.is_object() || !matches!(operation, Some("role" | "grant" | "invite")) {
+            if !change.is_object() || !matches!(operation, Some("role" | "grant" | "invite" | "account")) {
                 return Err(ItError::Invalid("reviewed change is invalid".into()));
             }
             let body = serde_json::json!({ "change": change }).to_string();
@@ -2487,6 +2531,31 @@ mod access_tests {
 
     fn texts(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+
+    #[test]
+    fn account_change_is_fail_closed() {
+        let snap = snapshot();
+        let change = new_account_change(&snap, "Ada Person", " ada@example.test ", "New starter")
+            .expect("valid account change");
+        assert_eq!(change["operation"], "account");
+        assert_eq!(change["name"], "Ada Person");
+        assert_eq!(change["email"], "ada@example.test");
+        assert_eq!(change["reason"], "New starter");
+        assert!(new_account_change(&snap, "A", "ada@example.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "adaexample.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@example", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "@example.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@.example.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@example.test.", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada lovelace@example.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@extra@example.test", "New starter").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@example.test", "wh").is_none());
+        assert!(new_account_change(&snap, "Ada Person", "ada@example.test", "a\u{7}b").is_none());
+        let mut denied = snapshot();
+        denied.can_apply = false;
+        assert!(new_account_change(&denied, "Ada Person", "ada@example.test", "New starter").is_none());
     }
 
     #[test]

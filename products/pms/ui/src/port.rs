@@ -41,6 +41,12 @@ pub struct Folio {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomPage {
     pub items: Vec<Room>,
     pub next_cursor: Option<String>,
@@ -252,6 +258,7 @@ pub enum StayAction {
     NoShow { reason: String },
     AssignRoom { room_id: String, reason: String },
     MoveRoom { room_id: String, reason: String },
+    ChangeGuest { guest_id: String },
 }
 
 impl StayAction {
@@ -264,6 +271,7 @@ impl StayAction {
             StayAction::NoShow { .. } => "stay.no_show",
             StayAction::AssignRoom { .. } => "stay.assign",
             StayAction::MoveRoom { .. } => "stay.move",
+            StayAction::ChangeGuest { .. } => "stay.guest",
         }
     }
 }
@@ -309,6 +317,10 @@ pub fn can_assign_room(state: &str) -> bool {
 
 pub fn can_move_room(state: &str) -> bool {
     state == "in_house"
+}
+
+pub fn can_change_guest(state: &str) -> bool {
+    state == "reserved" || state == "in_house"
 }
 
 pub fn parse_minor(value: &str) -> Option<i64> {
@@ -436,6 +448,15 @@ pub fn build_stay_command(
         StayAction::MoveRoom { room_id, reason } => {
             room_input(&intent.stay_id, room_id, reason, stay_version)?
         }
+        StayAction::ChangeGuest { guest_id } => {
+            if !valid_id(guest_id) {
+                return Err(PmsError::Invalid("choose a guest for this stay".into()));
+            }
+            serde_json::json!({
+                "id": intent.stay_id,
+                "guestId": guest_id,
+            })
+        }
         StayAction::Cancel { reason } => void_input(
             &intent.stay_id,
             reason,
@@ -467,6 +488,14 @@ pub trait PmsPort: Send + Sync {
             let _ = stay_id;
             Err(PmsError::Invalid(
                 "folio is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_guests<'a>(&'a self, stay_id: &'a str) -> Fut<'a, Vec<GuestOption>> {
+        Box::pin(async move {
+            let _ = stay_id;
+            Err(PmsError::Invalid(
+                "guest choices are not supported by this port".to_owned(),
             ))
         })
     }
@@ -1060,6 +1089,28 @@ fn folio_of(snapshot: &Value, data: &Value, stay_id: &str) -> Result<Option<Foli
     }))
 }
 
+fn guests_of(snapshot: &Value) -> Result<Vec<GuestOption>, PmsError> {
+    let mut guests: Vec<GuestOption> = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? != "guest" {
+            continue;
+        }
+        let id = req_id(row)?;
+        if guests.iter().any(|guest| guest.id == id) {
+            continue;
+        }
+        let data = req_data(row)?;
+        let name = match data.get("name") {
+            Some(Value::String(name)) if !name.trim().is_empty() => name.trim().to_owned(),
+            Some(Value::String(_)) | None => id.clone(),
+            Some(_) => return Err(bad("malformed guest name in PMS response")),
+        };
+        guests.push(GuestOption { id, name });
+    }
+    guests.sort_by(|left, right| left.name.cmp(&right.name).then_with(|| left.id.cmp(&right.id)));
+    Ok(guests)
+}
+
 fn page_suffix(path: &str, cursor: Option<&str>) -> Result<String, PmsError> {
     match cursor {
         Some(cursor) if !cursor.is_empty() => {
@@ -1310,6 +1361,31 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 return Ok(None);
             }
             folio_of(snapshot, &data, stay_id)
+        })
+    }
+
+    fn list_guests<'a>(&'a self, stay_id: &'a str) -> Fut<'a, Vec<GuestOption>> {
+        Box::pin(async move {
+            if stay_id.is_empty() {
+                return Err(PmsError::Invalid("stay id is required".into()));
+            }
+            let suffix = format!("/front-desk?selectedId={}", escape(stay_id));
+            let Some(reply) = self.get_opt(&suffix, &[])? else {
+                return Ok(Vec::new());
+            };
+            let data = data_of(&reply.body)?;
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(Vec::new());
+            };
+            let meta = meta_of(snapshot)?;
+            let stays = stays_of(snapshot)?;
+            if !stays.iter().any(|stay| stay.id == stay_id) {
+                if meta.selected_id.as_deref() == Some(stay_id) {
+                    return Err(bad("selected stay missing from PMS response"));
+                }
+                return Ok(Vec::new());
+            }
+            guests_of(snapshot)
         })
     }
 

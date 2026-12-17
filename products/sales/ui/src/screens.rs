@@ -164,6 +164,39 @@ pub fn action_text(kind: &str, action: Action) -> &'static str {
     }
 }
 
+pub const FILTER_STATUSES: [&str; 7] = [
+    "draft",
+    "submitted",
+    "confirmed",
+    "partially_fulfilled",
+    "fulfilled",
+    "converted",
+    "cancelled",
+];
+
+pub fn valid_filter_status(status: &str) -> bool {
+    status.is_empty() || FILTER_STATUSES.iter().any(|held| *held == status)
+}
+
+pub fn filter_search_ok(search: &str) -> bool {
+    let search = search.trim();
+    search.chars().count() <= 200 && !search.chars().any(char::is_control)
+}
+
+pub fn status_text(status: &str) -> String {
+    match status {
+        "" => "All statuses".to_owned(),
+        "draft" => "Draft".to_owned(),
+        "submitted" => "Submitted".to_owned(),
+        "confirmed" => "Confirmed".to_owned(),
+        "partially_fulfilled" => "Partially fulfilled".to_owned(),
+        "fulfilled" => "Fulfilled".to_owned(),
+        "converted" => "Converted".to_owned(),
+        "cancelled" => "Cancelled".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 pub fn qty_text(milli: i64) -> String {
     let sign = if milli < 0 { "-" } else { "" };
     let abs = milli.unsigned_abs();
@@ -740,6 +773,7 @@ fn detail_elements(
     let approve_ok = approve_reason_ok(needs_reason, &reason_text);
     let discount_required = detail.discount_approval_required;
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
+    let any_busy = busy || res_busy || ful_busy || inv_busy;
     let show_stock =
         kind == "sales" && matches!(doc.state.as_str(), "confirmed" | "partially_fulfilled");
     let qty_values = res_qty.read().clone();
@@ -936,7 +970,7 @@ fn detail_elements(
                         button {
                             key: "{act.as_str()}",
                             class: "sal-btn",
-                            disabled: busy || (act == Action::Approve && !approve_ok),
+                            disabled: any_busy || (act == Action::Approve && !approve_ok),
                             aria_label: "{action_text(kind, act)}",
                             onclick: move |_| {
                                 if attempt.read().is_some() {
@@ -1032,14 +1066,14 @@ fn detail_elements(
                                 }
                                 button {
                                     class: "sal-btn",
-                                    disabled: res_busy,
+                                    disabled: any_busy,
                                     aria_label: "Reserve stock for {title}",
                                     onclick: move |_| on_reserve.call(()),
                                     "Reserve"
                                 }
                                 button {
                                     class: "sal-btn sal-btn-ghost",
-                                    disabled: res_busy,
+                                    disabled: any_busy,
                                     aria_label: "Release stock for {title}",
                                     onclick: move |_| on_release.call(()),
                                     "Release"
@@ -1119,7 +1153,7 @@ fn detail_elements(
                                 }
                                 button {
                                     class: "sal-btn",
-                                    disabled: ful_busy || inv_busy,
+                                    disabled: any_busy,
                                     aria_label: "Complete service for {title}",
                                     onclick: move |_| on_complete.call(()),
                                     "Complete service"
@@ -1158,7 +1192,7 @@ fn detail_elements(
                 }
                 button {
                     class: "sal-btn",
-                    disabled: inv_busy,
+                    disabled: any_busy,
                     aria_label: "Create invoice for this completion",
                     onclick: move |_| {
                         if let Some(cb) = &on_invoice {
@@ -1243,14 +1277,26 @@ fn list_screen(
     title: &'static str,
     singular: &'static str,
 ) -> Element {
+    let search_draft = use_signal(String::new);
+    let status_draft = use_signal(String::new);
+    let applied_q = use_signal(String::new);
+    let applied_status = use_signal(String::new);
+    let filter_failed = use_signal(|| None::<SalesError>);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
+        let q = applied_q.read().clone();
+        let st = applied_status.read().clone();
         async move {
-            if kind == "quote" {
-                p.list_quotes(None).await
+            let status = if st.is_empty() {
+                None
             } else {
-                p.list_orders(None).await
+                Some(st.as_str())
+            };
+            if kind == "quote" {
+                p.list_quotes_filtered(None, &q, status).await
+            } else {
+                p.list_orders_filtered(None, &q, status).await
             }
         }
     });
@@ -1262,17 +1308,26 @@ fn list_screen(
     let fourth = port.clone();
     let more = use_resource(move || {
         let p = fourth.clone();
+        let q = applied_q.read().clone();
+        let st = applied_status.read().clone();
         async move {
             let cur = more_for.read().clone();
             match cur {
-                Some(c) => Some((
-                    c.clone(),
-                    if kind == "quote" {
-                        p.list_quotes(Some(&c)).await
+                Some(c) => {
+                    let status = if st.is_empty() {
+                        None
                     } else {
-                        p.list_orders(Some(&c)).await
-                    },
-                )),
+                        Some(st.as_str())
+                    };
+                    Some((
+                        c.clone(),
+                        if kind == "quote" {
+                            p.list_quotes_filtered(Some(&c), &q, status).await
+                        } else {
+                            p.list_orders_filtered(Some(&c), &q, status).await
+                        },
+                    ))
+                }
                 None => None,
             }
         }
@@ -1743,6 +1798,7 @@ fn list_screen(
     let res_busy = (*res_attempt.read()).is_some();
     let ful_busy = (*ful_attempt.read()).is_some();
     let inv_busy = (*inv_attempt.read()).is_some();
+    let cmd_busy = busy || res_busy || ful_busy || inv_busy;
     let more_busy = (*more_for.read()).is_some();
     let more_error = more_failed.read().clone();
     let fallback_text = match view((*got).as_ref()) {
@@ -1754,6 +1810,74 @@ fn list_screen(
         _ => String::new(),
     };
     let got_record = record.read();
+    let apply_filter = Callback::new(move |_: ()| {
+        if attempt.read().is_some()
+            || res_attempt.read().is_some()
+            || ful_attempt.read().is_some()
+            || inv_attempt.read().is_some()
+        {
+            return;
+        }
+        let q = search_draft.read().trim().to_owned();
+        let st = status_draft.read().trim().to_owned();
+        if !filter_search_ok(&q) {
+            let mut f = filter_failed;
+            f.set(Some(SalesError::Invalid(
+                "Search must be 200 characters or fewer without control characters.".to_owned(),
+            )));
+            return;
+        }
+        if !valid_filter_status(&st) {
+            let mut f = filter_failed;
+            f.set(Some(SalesError::Invalid(
+                "Choose an available sales document status.".to_owned(),
+            )));
+            return;
+        }
+        let mut f = filter_failed;
+        f.set(None);
+        let mut aq = applied_q;
+        aq.set(q);
+        let mut asig = applied_status;
+        asig.set(st);
+        let mut pk = picked;
+        pk.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut ra = res_attempt;
+        ra.set(None);
+        let mut ff = failed;
+        ff.set(None);
+        let mut rf = res_failed;
+        rf.set(None);
+        let mut fa = ful_attempt;
+        fa.set(None);
+        let mut fvf = ful_failed;
+        fvf.set(None);
+        let mut ia = inv_attempt;
+        ia.set(None);
+        let mut ivf = inv_failed;
+        ivf.set(None);
+        let mut df = done_ful;
+        df.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut e = extra;
+        e.set(Vec::new());
+        let mut t = tail;
+        t.set(None);
+        let mut mf = more_for;
+        mf.set(None);
+        let mut me = more_failed;
+        me.set(None);
+    });
+    let clear_filter = Callback::new(move |_: ()| {
+        let mut sd = search_draft;
+        sd.set(String::new());
+        let mut std = status_draft;
+        std.set(String::new());
+        apply_filter.call(());
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut e = extra;
         e.set(Vec::new());
@@ -1781,6 +1905,21 @@ fn list_screen(
         && more_cursor.is_none()
         && !more_busy;
     let more_label = format!("Load more {}", title.to_lowercase());
+    let search_text = search_draft.read().clone();
+    let status_value = status_draft.read().clone();
+    let applied_q_text = applied_q.read().clone();
+    let applied_status_text = applied_status.read().clone();
+    let filter_error = filter_failed.read().clone();
+    let filter_active = !applied_q_text.is_empty() || !applied_status_text.is_empty();
+    let filter_summary = if applied_q_text.is_empty() {
+        format!("Filtered · {}", status_text(&applied_status_text))
+    } else {
+        format!(
+            "Filtered by '{}' · {}",
+            applied_q_text,
+            status_text(&applied_status_text)
+        )
+    };
     let retry_record = Callback::new(move |_: ()| {
         let mut f = failed;
         f.set(None);
@@ -1832,6 +1971,16 @@ fn list_screen(
         }
     });
     let empty = format!("No {} yet", title.to_lowercase());
+    let empty_title = if filter_active {
+        "No matching records".to_owned()
+    } else {
+        empty.clone()
+    };
+    let empty_hint = if filter_active {
+        "No records match this search. Clear the filter to see all records."
+    } else {
+        "New records will appear here as soon as they arrive."
+    };
     let missing = format!("{singular} not found");
     rsx! {
         div { class: "sal-root",
@@ -1839,6 +1988,63 @@ fn list_screen(
             {head(title, &holding_slug)}
             section { class: "sal-card", aria_label: "{title}",
                 h2 { class: "sal-h2", "{title}" }
+                div { class: "sal-filter",
+                    label { class: "sal-label", r#for: "sal-search",
+                        "Search"
+                        input {
+                            id: "sal-search",
+                            class: "sal-input",
+                            value: "{search_text}",
+                            placeholder: "Number, counterparty or status",
+                            aria_label: "Search {title}",
+                            oninput: move |e| {
+                                let mut s = search_draft;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "sal-label", r#for: "sal-status",
+                        "Status"
+                        select {
+                            id: "sal-status",
+                            class: "sal-input",
+                            value: "{status_value}",
+                            aria_label: "Status filter for {title}",
+                            onchange: move |e| {
+                                let mut s = status_draft;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All statuses" }
+                            for st in FILTER_STATUSES {
+                                option { key: "{st}", value: "{st}", "{status_text(st)}" }
+                            }
+                        }
+                    }
+                    div { class: "sal-filter-row",
+                        button {
+                            class: "sal-btn",
+                            disabled: cmd_busy,
+                            aria_label: "Apply search and status filter",
+                            onclick: move |_| apply_filter.call(()),
+                            "Apply filter"
+                        }
+                        if filter_active {
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                disabled: cmd_busy,
+                                aria_label: "Clear search and status filter",
+                                onclick: move |_| clear_filter.call(()),
+                                "Clear filter"
+                            }
+                        }
+                    }
+                    if filter_active {
+                        p { class: "sal-hint", role: "status", "{filter_summary}" }
+                    }
+                    if let Some(error) = &filter_error {
+                        p { class: "sal-error", role: "alert", "{error_line(error)}" }
+                    }
+                }
                 if waiting {
                     p { class: "sal-muted", "Loading…" }
                 }
@@ -1847,8 +2053,8 @@ fn list_screen(
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "sal-empty",
-                        p { class: "sal-empty-title", "{empty}" }
-                        p { class: "sal-muted", "New records will appear here as soon as they arrive." }
+                        p { class: "sal-empty-title", "{empty_title}" }
+                        p { class: "sal-muted", "{empty_hint}" }
                     }
                 }
                 div { class: "sal-rows",

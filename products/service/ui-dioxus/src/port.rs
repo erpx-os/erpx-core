@@ -64,6 +64,21 @@ pub struct DispatchRoster {
     pub can_write: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub id: String,
+    pub name: String,
+    pub area: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenContext {
+    pub policies: Vec<Policy>,
+    pub people: Vec<Person>,
+    pub can_write: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DispatchAction {
     Schedule,
@@ -105,6 +120,7 @@ impl DispatchAction {
 pub struct ExceptionDetail {
     pub exception: Exception,
     pub owner_id: Option<String>,
+    pub policy_id: Option<String>,
     pub can_write: bool,
     pub can_review: bool,
     pub history: Vec<Value>,
@@ -352,6 +368,7 @@ pub trait ServicePort: Send + Sync {
             Ok(exception.map(|exception| ExceptionDetail {
                 exception,
                 owner_id: None,
+                policy_id: None,
                 can_write: false,
                 can_review: false,
                 history: Vec::new(),
@@ -375,6 +392,36 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Exception actions are not available from this client.".to_owned(),
+            ))
+        })
+    }
+
+    fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+        Box::pin(async move {
+            Ok(OpenContext {
+                policies: Vec::new(),
+                people: Vec::new(),
+                can_write: false,
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_exception<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _source_version: i64,
+        _policy_id: &'a str,
+        _policy_version: i64,
+        _title: &'a str,
+        _issue: &'a str,
+        _priority: &'a str,
+        _owner_id: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Exception> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Opening an exception is not available from this client.".to_owned(),
             ))
         })
     }
@@ -577,20 +624,77 @@ impl<T: Transport> HttpServicePort<T> {
             return Err(ServiceError::Unavailable("exception id mismatch".into()));
         }
         let owner_id = req_text(raw, "owner_id").filter(|value| !value.is_empty());
+        let policy_id = req_text(raw, "policy_id").filter(|value| !value.is_empty());
         Ok(Some(ExceptionDetail {
             exception,
             owner_id,
+            policy_id,
             can_write,
             can_review,
             history: rows_of(&data, "history")?,
             source,
         }))
     }
+
+    fn open_context_now(&self) -> Result<OpenContext, ServiceError> {
+        let reply = self.get("/operations")?;
+        let data = data_of(&reply.body)?;
+        let policy_rows = data
+            .get("policies")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ServiceError::Unavailable("missing policies in Service response".into())
+            })?;
+        let people_rows = data
+            .get("people")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ServiceError::Unavailable("missing people in Service response".into())
+            })?;
+        let can_write = data
+            .get("canWrite")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                ServiceError::Unavailable("missing canWrite in Service response".into())
+            })?;
+        let mut policies = Vec::new();
+        for row in policy_rows {
+            let status = req_text(row, "status")
+                .ok_or_else(|| ServiceError::Unavailable("malformed policy row".into()))?;
+            if status == "published" {
+                policies.push(
+                    policy_of(row)
+                        .ok_or_else(|| ServiceError::Unavailable("malformed policy row".into()))?,
+                );
+            }
+        }
+        let people = people_rows
+            .iter()
+            .map(|row| {
+                person_of(row)
+                    .ok_or_else(|| ServiceError::Unavailable("malformed person row".into()))
+            })
+            .collect::<Result<Vec<Person>, ServiceError>>()?;
+        Ok(OpenContext {
+            policies,
+            people,
+            can_write,
+        })
+    }
 }
 
 fn text4000(reason: &str) -> Option<String> {
     let trimmed = reason.trim();
     if (3..=4000).contains(&trimmed.chars().count()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn text_len(value: &str, lo: usize, hi: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if (lo..=hi).contains(&trimmed.chars().count()) {
         Some(trimmed.to_owned())
     } else {
         None
@@ -657,6 +761,95 @@ fn exception_body(
         body["priority"] = Value::String(chosen.to_owned());
     }
     Ok(body.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_body(
+    job_id: &str,
+    source_version: i64,
+    policy_id: &str,
+    policy_version: i64,
+    title: &str,
+    issue: &str,
+    priority: &str,
+    owner_id: &str,
+) -> Result<String, ServiceError> {
+    if job_id.is_empty() {
+        return Err(ServiceError::Invalid("job id is required".into()));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&source_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the job before continuing.".into(),
+        ));
+    }
+    let Some(policy_id) = person_id_ok(policy_id) else {
+        return Err(ServiceError::Invalid("Choose a queue policy.".into()));
+    };
+    if !(1..=9_007_199_254_740_991).contains(&policy_version) {
+        return Err(ServiceError::Invalid(
+            "Refresh the queue policy before continuing.".into(),
+        ));
+    }
+    let Some(title) = text_len(title, 3, 160) else {
+        return Err(ServiceError::Invalid(
+            "Give the exception a title of at least 3 characters.".into(),
+        ));
+    };
+    let Some(issue) = text4000(issue) else {
+        return Err(ServiceError::Invalid(
+            "Describe the issue in at least 3 characters.".into(),
+        ));
+    };
+    let priority = priority.trim();
+    if !matches!(priority, "normal" | "high" | "critical") {
+        return Err(ServiceError::Invalid("Choose a priority.".into()));
+    }
+    let Some(owner_id) = person_id_ok(owner_id) else {
+        return Err(ServiceError::Invalid("Choose a person.".into()));
+    };
+    Ok(serde_json::json!({
+        "entity": "exception",
+        "source": {"kind": "field_service_order", "id": job_id, "version": source_version},
+        "policyId": policy_id,
+        "policyVersion": policy_version,
+        "title": title,
+        "issue": issue,
+        "priority": priority,
+        "ownerId": owner_id,
+    })
+    .to_string())
+}
+
+fn policy_of(row: &Value) -> Option<Policy> {
+    let id = req_text(row, "id")?;
+    let name = req_text(row, "name")?;
+    if id.trim().is_empty() || name.trim().is_empty() {
+        return None;
+    }
+    let version = req_int(row, "version")?;
+    if !(1..=9_007_199_254_740_991).contains(&version) {
+        return None;
+    }
+    let kinds = match row.get("source_kinds_json") {
+        Some(Value::String(text)) => serde_json::from_str::<Vec<String>>(text).ok()?,
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                out.push(item.as_str()?.to_owned());
+            }
+            out
+        }
+        _ => return None,
+    };
+    if !kinds.iter().any(|kind| kind == "field_service_order") {
+        return None;
+    }
+    Some(Policy {
+        id,
+        name,
+        area: req_text(row, "area").unwrap_or_default(),
+        version,
+    })
 }
 
 fn reason_ok(reason: &str) -> Option<String> {
@@ -1213,6 +1406,79 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             match self.exception_detail_now(id)? {
                 Some(detail) => Ok(detail.exception),
                 None => Err(ServiceError::Unavailable(
+                    "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
+                        .into(),
+                )),
+            }
+        })
+    }
+
+    fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+        Box::pin(async move { self.open_context_now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_exception<'a>(
+        &'a self,
+        job_id: &'a str,
+        source_version: i64,
+        policy_id: &'a str,
+        policy_version: i64,
+        title: &'a str,
+        issue: &'a str,
+        priority: &'a str,
+        owner_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, Exception> {
+        Box::pin(async move {
+            self.check_record(job_id, "job id is required")?;
+            if key.trim().is_empty() {
+                return Err(ServiceError::Invalid("Idempotency key is required.".into()));
+            }
+            let body = open_body(
+                job_id,
+                source_version,
+                policy_id,
+                policy_version,
+                title,
+                issue,
+                priority,
+                owner_id,
+            )?;
+            let trimmed_key = key.trim();
+            let reply = self.post("/operations", &body, trimmed_key)?;
+            let data = data_of(&reply.body)?;
+            let receipt_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                        .into(),
+                )
+            };
+            let expected_id = format!("operations-exception-{trimmed_key}");
+            let new_id = req_text(&data, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| receipt_err())?;
+            if new_id != expected_id
+                || req_text(&data, "status").as_deref() != Some("open")
+                || req_int(&data, "version") != Some(1)
+            {
+                return Err(receipt_err());
+            }
+            match self.exception_detail_now(&new_id)? {
+                Some(detail)
+                    if detail.exception.id == expected_id
+                        && detail.exception.source_id == job_id
+                        && detail.exception.title == title.trim()
+                        && detail.exception.issue == issue.trim()
+                        && detail.exception.priority == priority.trim()
+                        && detail.exception.status == "open"
+                        && detail.exception.version == 1
+                        && detail.owner_id.as_deref() == Some(owner_id.trim())
+                        && detail.policy_id.as_deref() == Some(policy_id.trim()) =>
+                {
+                    Ok(detail.exception)
+                }
+                _ => Err(ServiceError::Unavailable(
                     "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
                         .into(),
                 )),
@@ -2106,5 +2372,326 @@ mod tests {
                 .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    #[derive(Clone)]
+    struct StubSeq {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+    }
+
+    impl StubSeq {
+        fn new(replies: &[(u16, &str)]) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                replies: Arc::new(Mutex::new(
+                    replies
+                        .iter()
+                        .map(|(status, body)| (*status, (*body).to_owned()))
+                        .collect(),
+                )),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn next(&self) -> TransportResponse {
+            let found = self
+                .replies
+                .lock()
+                .expect("reply lock")
+                .pop_front()
+                .unwrap_or((500, "{}".to_owned()));
+            TransportResponse {
+                status: found.0,
+                body: found.1,
+            }
+        }
+    }
+
+    impl Transport for StubSeq {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(self.next())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(self.next())
+        }
+    }
+
+    fn seq_port(stub: StubSeq) -> HttpServicePort<StubSeq> {
+        HttpServicePort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+    }
+
+    fn open_detail_text() -> &'static str {
+        r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#
+    }
+
+    #[test]
+    fn open_context_parses_published_policies_people_and_can_write() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"exceptions":[],"policies":[{"id":"pol1","name":"Field response","area":"field","version":2,"status":"published","source_kinds_json":"[\"field_service_order\"]"},{"id":"pol2","name":"Draft rule","area":"field","version":1,"status":"draft","source_kinds_json":"[\"field_service_order\"]"}],"people":[{"id":"user1","name":"User One"}],"actorId":"user1","canWrite":true,"canReview":false,"summary":{},"work":[]}}"#,
+        );
+        let ctx = run(port(stub).open_context()).expect("context");
+        assert!(ctx.can_write);
+        assert_eq!(ctx.policies.len(), 1);
+        assert_eq!(ctx.policies[0].id, "pol1");
+        assert_eq!(ctx.policies[0].name, "Field response");
+        assert_eq!(ctx.policies[0].area, "field");
+        assert_eq!(ctx.policies[0].version, 2);
+        assert_eq!(ctx.people.len(), 1);
+        assert_eq!(ctx.people[0].id, "user1");
+    }
+
+    #[test]
+    fn open_context_malformed_published_policy_fails_closed() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"exceptions":[],"policies":[{"id":"pol1","name":"Field response","area":"field","status":"published","source_kinds_json":"[\"field_service_order\"]"}],"people":[],"canWrite":true}}"#,
+        );
+        let err = run(port(stub).open_context()).expect_err("malformed");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"exceptions":[],"policies":[{"id":"pol1","name":"Field response","area":"field","version":1,"status":"published","source_kinds_json":"not json"}],"people":[],"canWrite":true}}"#,
+        );
+        let err = run(port(stub).open_context()).expect_err("malformed kinds");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn open_exception_posts_root_then_rereads() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"operations-exception-k1","status":"open","version":1}}"#,
+            ),
+            (200, open_detail_text()),
+        ]);
+        let exc = run(seq_port(stub.clone()).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k1",
+        ))
+        .expect("exception");
+        assert_eq!(exc.id, "operations-exception-k1");
+        assert_eq!(exc.status, "open");
+        assert_eq!(exc.version, 1);
+        assert_eq!(exc.source_id, "job1");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "k1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["entity"], "exception");
+        assert!(sent.get("id").is_none());
+        assert_eq!(sent["source"]["kind"], "field_service_order");
+        assert_eq!(sent["source"]["id"], "job1");
+        assert_eq!(sent["source"]["version"], 3);
+        assert_eq!(sent["policyId"], "pol1");
+        assert_eq!(sent["policyVersion"], 2);
+        assert_eq!(sent["title"], "Site locked");
+        assert_eq!(sent["issue"], "Gate locked on arrival");
+        assert_eq!(sent["priority"], "high");
+        assert_eq!(sent["ownerId"], "user1");
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1]
+            .1
+            .ends_with("/field-service/operations/operations-exception-k1"));
+    }
+
+    #[test]
+    fn open_exception_conflict_maps() {
+        let stub = Stub::new(
+            409,
+            r#"{"error":{"code":"OPERATIONS_POLICY_UNAVAILABLE","message":"Choose a published policy that permits this source kind."}}"#,
+        );
+        let err = run(port(stub).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k2",
+        ))
+        .expect_err("conflict");
+        assert!(matches!(err, ServiceError::Conflict(_)));
+    }
+
+    #[test]
+    fn open_exception_local_validation_skips_network() {
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "no",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k3",
+        ))
+        .expect_err("invalid title");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+        let stub = Stub::new(200, "{}");
+        let err = run(port(stub.clone()).open_exception(
+            "job1",
+            0,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k4",
+        ))
+        .expect_err("invalid version");
+        assert!(matches!(err, ServiceError::Invalid(_)));
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn open_exception_rejects_foreign_source() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"operations-exception-k1","status":"open","version":1}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked","status":"open","priority":"high","area":"field","source_id":"job9","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job9","title":"Other fault","status":"open","version":1},"canWrite":true,"canReview":false}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k5",
+        ))
+        .expect_err("foreign source");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn open_exception_rejects_receipt_id_not_bound_to_key() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"id":"operations-exception-other","status":"open","version":1}}"#,
+        );
+        let err = run(port(stub.clone()).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k9",
+        ))
+        .expect_err("unbound receipt id");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn open_exception_rejects_reread_title_mismatch() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"operations-exception-k1","status":"open","version":1}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"row":{"id":"operations-exception-k1","title":"Other title","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k1",
+        ))
+        .expect_err("mismatched reread title");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn open_exception_rejects_reread_policy_and_owner_mismatch() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"operations-exception-k1","status":"open","version":1}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user9","policy_id":"pol9"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub).open_exception(
+            "job1",
+            3,
+            "pol1",
+            2,
+            "Site locked",
+            "Gate locked on arrival",
+            "high",
+            "user1",
+            "k1",
+        ))
+        .expect_err("mismatched reread policy owner");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
     }
 }

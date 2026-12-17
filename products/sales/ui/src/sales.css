@@ -44,3 +44,5 @@
 .sal-field dd,.sal-row>span,.sal-line>span{min-width:0}
 @media (max-width:640px){.sal-field{flex-direction:column;gap:2px}.sal-line{flex-direction:column;align-items:flex-start;gap:4px}.sal-row{flex-direction:column;align-items:flex-start;gap:4px}.sal-title{font-size:24px}.sal-input{font-size:16px}.sal-line .sal-res-row{width:100%;flex-direction:column;align-items:stretch}.sal-res-qty{max-width:none}.sal-res-label{width:100%}.sal-action-row .sal-btn{flex:1 1 100%}.sal-actions>.sal-btn{width:100%}}
 @media (prefers-reduced-motion: reduce){.sal-root *{transition:none;animation:none}}
+.sal-filter{margin:0 0 8px}
+.sal-filter-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}

@@ -159,6 +159,36 @@ pub struct LeaveCreated {
     pub version: i64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveDetail {
+    pub id: String,
+    pub number: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub units: Option<f64>,
+    pub days: i64,
+    pub state: String,
+    pub cancellation_state: Option<String>,
+    pub decision_note: Option<String>,
+    pub version: i64,
+    pub permitted_actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCancel {
+    pub id: String,
+    pub reason: String,
+    pub expected_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaveCancelled {
+    pub id: String,
+    pub state: String,
+    pub cancellation_state: Option<String>,
+    pub version: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileFields {
     pub name: String,
@@ -236,6 +266,20 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "leave create is unavailable".into(),
+            ))
+        })
+    }
+    fn get_leave<'a>(&'a self, _id: &'a str) -> Fut<'a, LeaveDetail> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave detail is unavailable".into(),
+            ))
+        })
+    }
+    fn cancel_leave<'a>(&'a self, _req: &'a LeaveCancel, _key: &'a str) -> Fut<'a, LeaveCancelled> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave cancel is unavailable".into(),
             ))
         })
     }
@@ -921,6 +965,66 @@ fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePre
     })
 }
 
+fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
+    if id_of(data)? != want_id {
+        return None;
+    }
+    let start = req_str(data, "start_date")?;
+    if !valid_date(&start) {
+        return None;
+    }
+    let end_date = opt_text_of(data, "end_date")?;
+    if let Some(end) = &end_date {
+        if !valid_date(end) || end < &start {
+            return None;
+        }
+    }
+    let state = req_str(data, "state")?;
+    if state.trim().is_empty() {
+        return None;
+    }
+    let version = data.get("version")?.as_i64()?;
+    if version < 1 {
+        return None;
+    }
+    let mut permitted_actions = Vec::new();
+    let rows = data.get("permittedActions")?.as_array()?;
+    if rows.len() > 16 {
+        return None;
+    }
+    for row in rows {
+        let action = row.as_str()?;
+        if !matches!(
+            action,
+            "save"
+                | "submit"
+                | "cancel"
+                | "approve"
+                | "reject"
+                | "override_approve"
+                | "override_reject"
+                | "approve_cancellation"
+                | "reject_cancellation"
+        ) {
+            return None;
+        }
+        permitted_actions.push(action.to_owned());
+    }
+    Some(LeaveDetail {
+        id: want_id.to_owned(),
+        number: req_str(data, "number").unwrap_or_default(),
+        start_date: start,
+        end_date,
+        units: opt_num(data, "calculated_units")?,
+        days: data.get("days")?.as_i64()?,
+        state,
+        cancellation_state: opt_text_of(data, "cancellation_state")?,
+        decision_note: opt_text_of(data, "decision_note")?,
+        version,
+        permitted_actions,
+    })
+}
+
 fn check_leave_dates(
     leave_type_id: &str,
     start: &str,
@@ -1138,6 +1242,60 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 return Err(PeopleError::Unavailable("malformed leave result".into()));
             }
             Ok(created)
+        })
+    }
+
+    fn get_leave<'a>(&'a self, id: &'a str) -> Fut<'a, LeaveDetail> {
+        Box::pin(async move {
+            if !query_id_ok(id) {
+                return Err(PeopleError::Invalid("leave id is required".into()));
+            }
+            let suffix = format!("/leave-requests/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            leave_detail_of(&data, id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed leave detail".into()))
+        })
+    }
+
+    fn cancel_leave<'a>(&'a self, req: &'a LeaveCancel, key: &'a str) -> Fut<'a, LeaveCancelled> {
+        Box::pin(async move {
+            if !query_id_ok(&req.id) {
+                return Err(PeopleError::Invalid("leave id is required".into()));
+            }
+            if req.expected_version < 1 {
+                return Err(PeopleError::Invalid(
+                    "Reload this request before cancelling.".into(),
+                ));
+            }
+            if req.reason.encode_utf16().count() > 2048 {
+                return Err(PeopleError::Invalid("Reason is too long.".into()));
+            }
+            let body = serde_json::json!({
+                "action": "cancel",
+                "expectedVersion": req.expected_version,
+                "note": req.reason,
+            })
+            .to_string();
+            let suffix = format!("/leave-requests/{}/transition", escape(&req.id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            if opt_text_of(&data, "cancellationState").is_none() {
+                return Err(PeopleError::Unavailable("malformed cancel result".into()));
+            }
+            let cancelled = LeaveCancelled {
+                id: req_str(&data, "id").unwrap_or_default(),
+                state: req_str(&data, "state").unwrap_or_default(),
+                cancellation_state: opt_text_of(&data, "cancellationState").flatten(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if cancelled.id != req.id
+                || cancelled.state.trim().is_empty()
+                || cancelled.version != req.expected_version + 1
+            {
+                return Err(PeopleError::Unavailable("malformed cancel result".into()));
+            }
+            Ok(cancelled)
         })
     }
 }

@@ -60,6 +60,23 @@ pub struct FinanceOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeOption {
+    pub id: String,
+    pub kind: String,
+    pub display_name: String,
+    pub branch_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetWorkspaceView {
+    pub items: Vec<Asset>,
+    pub can_create: bool,
+    pub can_link_finance: bool,
+    pub nodes: Vec<NodeOption>,
+    pub finance_options: Vec<FinanceOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetDetailView {
     pub asset: Asset,
     pub version: i64,
@@ -131,6 +148,29 @@ pub struct LinkFinanceRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkFinanceOutcome {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateRequest {
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub cost: String,
+    pub acquired_date: String,
+    pub warranty_end: Option<String>,
+    pub finance_asset_id: Option<String>,
+    pub finance_asset_version: Option<i64>,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateOutcome {
     pub id: String,
     pub version: i64,
     pub status: String,
@@ -241,6 +281,30 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Finance linking is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn get_workspace<'a>(&'a self) -> Fut<'a, AssetWorkspaceView> {
+        let list = self.list_assets();
+        Box::pin(async move {
+            Ok(AssetWorkspaceView {
+                items: list.await?.items,
+                can_create: false,
+                can_link_finance: false,
+                nodes: Vec::new(),
+                finance_options: Vec::new(),
+            })
+        })
+    }
+
+    fn create_asset<'a>(
+        &'a self,
+        _request: &'a CreateRequest,
+    ) -> Fut<'a, CreateOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Asset registration is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -417,7 +481,15 @@ impl<T: Transport> HttpAssetsPort<T> {
             version: req_minor(&data, "version", "asset command")?,
             status: req_text(&data, "status", "asset command")?,
         };
-        if outcome.id != id || request.expected_version.checked_add(1) != Some(outcome.version) {
+        let expected_status = if action == "retire-approve" {
+            "retired"
+        } else {
+            "retirement_pending"
+        };
+        if outcome.id != id
+            || request.expected_version.checked_add(1) != Some(outcome.version)
+            || outcome.status != expected_status
+        {
             return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
         }
         Ok(outcome)
@@ -465,7 +537,13 @@ impl<T: Transport> HttpAssetsPort<T> {
             version: req_minor(&data, "version", "asset command")?,
             status: req_text(&data, "status", "asset command")?,
         };
-        if outcome.id != id || request.expected_version.checked_add(1) != Some(outcome.version) {
+        if outcome.id != id
+            || request.expected_version.checked_add(1) != Some(outcome.version)
+            || !matches!(
+                outcome.status.as_str(),
+                "registered" | "in_service" | "maintenance" | "retirement_pending"
+            )
+        {
             return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
         }
         Ok(outcome)
@@ -680,6 +758,73 @@ fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+fn node_of(row: &Value) -> Result<NodeOption, AssetsError> {
+    let id = req_text(row, "id", "node")?;
+    if id.is_empty() {
+        return Err(malformed("node"));
+    }
+    let branch_id = match row.get("branch_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(Value::String(_)) => None,
+        _ => return Err(malformed("node")),
+    };
+    Ok(NodeOption {
+        id,
+        kind: req_text(row, "kind", "node")?,
+        display_name: req_text(row, "display_name", "node")?,
+        branch_id,
+    })
+}
+
+pub(crate) fn valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if !value.is_ascii()
+        || bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes
+            .iter()
+            .enumerate()
+            .any(|(index, byte)| index != 4 && index != 7 && !byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(year) = value[0..4].parse::<i32>() else {
+        return false;
+    };
+    let Ok(month) = value[5..7].parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = value[8..10].parse::<u32>() else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+pub(crate) fn decimal_cost_ok(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fractional = parts.next();
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (fractional.is_none()
+            || fractional.is_some_and(|part| {
+                !part.is_empty()
+                    && part.len() <= 12
+                    && part.bytes().all(|byte| byte.is_ascii_digit())
+            }))
+        && parts.next().is_none()
+}
+
 fn work_of(row: &Value) -> Result<Work, AssetsError> {
     let id = req_text(row, "id", "work")?;
     if id.is_empty() {
@@ -873,6 +1018,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             };
             if outcome.id != id
                 || request.expected_version.checked_add(1) != Some(outcome.version)
+                || outcome.status != "in_service"
             {
                 return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
             }
@@ -910,6 +1056,155 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         request: &'a LinkFinanceRequest,
     ) -> Fut<'a, LinkFinanceOutcome> {
         Box::pin(async move { self.link_post(id, request) })
+    }
+
+    fn get_workspace<'a>(&'a self) -> Fut<'a, AssetWorkspaceView> {
+        Box::pin(async move {
+            let reply = self.get("/assets")?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "asset")?
+                .iter()
+                .map(asset_of)
+                .collect::<Result<Vec<Asset>, AssetsError>>()?;
+            let can_create = data
+                .get("canCreate")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("asset"))?;
+            let can_link_finance = data
+                .get("canLinkFinance")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| malformed("asset"))?;
+            let nodes = data
+                .get("nodes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing nodes list".into()))?
+                .iter()
+                .map(node_of)
+                .collect::<Result<Vec<NodeOption>, AssetsError>>()?;
+            let finance_options = data
+                .get("financeAssets")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AssetsError::Unavailable("missing finance asset list".into()))?
+                .iter()
+                .map(finance_of)
+                .collect::<Result<Vec<FinanceOption>, AssetsError>>()?;
+            Ok(AssetWorkspaceView {
+                items,
+                can_create,
+                can_link_finance,
+                nodes,
+                finance_options,
+            })
+        })
+    }
+
+    fn create_asset<'a>(
+        &'a self,
+        request: &'a CreateRequest,
+    ) -> Fut<'a, CreateOutcome> {
+        Box::pin(async move {
+            if request.branch_id.trim().is_empty() {
+                return Err(AssetsError::Invalid("Choose a branch.".into()));
+            }
+            if let Some(department_id) = &request.department_id {
+                if department_id.trim().is_empty() {
+                    return Err(AssetsError::Invalid(
+                        "Choose a department, or leave it empty.".into(),
+                    ));
+                }
+            }
+            if !(1..=80).contains(&request.code.trim().chars().count()) {
+                return Err(AssetsError::Invalid(
+                    "Enter an asset code of at most 80 characters.".into(),
+                ));
+            }
+            if !(2..=160).contains(&request.name.trim().chars().count()) {
+                return Err(AssetsError::Invalid(
+                    "Enter an asset name between 2 and 160 characters.".into(),
+                ));
+            }
+            if !(2..=80).contains(&request.category.trim().chars().count()) {
+                return Err(AssetsError::Invalid(
+                    "Enter an asset category between 2 and 80 characters.".into(),
+                ));
+            }
+            if request.currency.trim().chars().count() != 3 {
+                return Err(AssetsError::Invalid(
+                    "Use a three-letter ISO currency.".into(),
+                ));
+            }
+            if !decimal_cost_ok(request.cost.trim()) {
+                return Err(AssetsError::Invalid(
+                    "Enter a valid acquisition cost.".into(),
+                ));
+            }
+            if !valid_date(request.acquired_date.trim()) {
+                return Err(AssetsError::Invalid(
+                    "Enter a real date in YYYY-MM-DD form.".into(),
+                ));
+            }
+            if let Some(warranty_end) = &request.warranty_end {
+                if !valid_date(warranty_end.trim()) {
+                    return Err(AssetsError::Invalid(
+                        "Enter a real date in YYYY-MM-DD form.".into(),
+                    ));
+                }
+            }
+            match (&request.finance_asset_id, request.finance_asset_version) {
+                (None, None) => {}
+                (Some(finance_id), Some(version))
+                    if !finance_id.trim().is_empty() && version >= 1 => {}
+                _ => {
+                    return Err(AssetsError::Invalid("Choose a Finance asset.".into()));
+                }
+            }
+            if !valid_command_key(&request.idempotency_key) {
+                return Err(AssetsError::Invalid(
+                    "Use a valid command key for this action.".into(),
+                ));
+            }
+            let department = match &request.department_id {
+                Some(value) => quoted(value.trim()),
+                None => "null".to_owned(),
+            };
+            let warranty = match &request.warranty_end {
+                Some(value) => quoted(value.trim()),
+                None => "null".to_owned(),
+            };
+            let finance = match (&request.finance_asset_id, request.finance_asset_version) {
+                (Some(finance_id), Some(version)) => format!(
+                    ",\"financeAssetId\":{},\"financeAssetVersion\":{}",
+                    quoted(finance_id.trim()),
+                    version
+                ),
+                _ => String::new(),
+            };
+            let body = format!(
+                "{{\"branchId\":{},\"departmentId\":{},\"code\":{},\"name\":{},\"category\":{},\"currency\":{},\"cost\":{},\"acquiredDate\":{},\"warrantyEnd\":{}{}}}",
+                quoted(request.branch_id.trim()),
+                department,
+                quoted(request.code.trim()),
+                quoted(request.name.trim()),
+                quoted(request.category.trim()),
+                quoted(request.currency.trim()),
+                quoted(request.cost.trim()),
+                quoted(request.acquired_date.trim()),
+                warranty,
+                finance,
+            );
+            let reply = self.post("/assets", &request.idempotency_key, &body)?;
+            let data = data_of(&reply.body)?;
+            let outcome = CreateOutcome {
+                id: req_text(&data, "id", "asset command")?,
+                version: req_minor(&data, "version", "asset command")?,
+                status: req_text(&data, "status", "asset command")?,
+            };
+            let expected_id = format!("asset-{}", request.idempotency_key);
+            if outcome.id != expected_id || outcome.version != 1 || outcome.status != "registered" {
+                return Err(AssetsError::Unavailable("asset command receipt mismatch".into()));
+            }
+            Ok(outcome)
+        })
     }
 
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {

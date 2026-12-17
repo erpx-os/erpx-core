@@ -279,6 +279,60 @@ pub struct StockCountSaveSeed {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseOrder {
+    pub id: String,
+    pub number: String,
+    pub supplier_name: String,
+    pub state: String,
+    pub currency: String,
+    pub due_date: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseLine {
+    pub id: String,
+    pub product_id: String,
+    pub description: String,
+    pub sku: String,
+    pub quantity_milli: i64,
+    pub fulfilled_milli: i64,
+    pub outstanding_milli: i64,
+    pub unconfirmed_milli: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseDetail {
+    pub order: PromiseOrder,
+    pub lines: Vec<PromiseLine>,
+    pub can_record: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseRecordLine {
+    pub order_line_id: String,
+    pub quantity: String,
+    pub promised_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseRecordInput {
+    pub expected_version: i64,
+    pub kind: String,
+    pub confirmation_date: String,
+    pub supplier_reference: String,
+    pub evidence: String,
+    pub lines: Vec<PromiseRecordLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseReceipt {
+    pub id: String,
+    pub promise_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SupplyError {
     Unauthorized,
     NotFound,
@@ -411,6 +465,25 @@ pub trait SupplyPort: Send + Sync {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
                 "stock count save seed is not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_promise_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PromiseDetail>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "supplier promises are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn record_promise<'a>(
+        &'a self,
+        _id: &'a str,
+        _input: &'a PromiseRecordInput,
+        _key: &'a str,
+    ) -> Fut<'a, PromiseReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "recording supplier promises is not supported by this port".to_owned(),
             ))
         })
     }
@@ -895,6 +968,184 @@ fn decide_receipt_of(
         id: rid,
         version,
         status,
+    })
+}
+
+fn promise_id_ok(value: &str) -> bool {
+    (1..=200).contains(&value.encode_utf16().count()) && !value.chars().any(char::is_control)
+}
+
+fn promise_order_of(row: &Value, want: &str) -> Option<PromiseOrder> {
+    let id = req_text(row, "id")?;
+    if id != want || !promise_id_ok(&id) {
+        return None;
+    }
+    let number = req_text(row, "number")?;
+    let supplier_name = req_text(row, "supplier_name")?;
+    let state = req_text(row, "state")?;
+    let currency = req_text(row, "currency")?;
+    let due_date = req_text(row, "due_date")?;
+    let version = req_minor(row, "version")?;
+    if number.is_empty()
+        || number.len() > 200
+        || supplier_name.is_empty()
+        || supplier_name.len() > 200
+        || state.is_empty()
+        || state.len() > 200
+        || currency.len() != 3
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !valid_date(&due_date)
+        || !(1..=MAX_SAFE).contains(&version)
+    {
+        return None;
+    }
+    Some(PromiseOrder {
+        id,
+        number,
+        supplier_name,
+        state,
+        currency,
+        due_date,
+        version,
+    })
+}
+
+fn promise_line_of(row: &Value, order_id: &str) -> Option<PromiseLine> {
+    let id = req_text(row, "id")?;
+    let product_id = req_text(row, "product_id")?;
+    if !promise_id_ok(&id) || !promise_id_ok(&product_id) {
+        return None;
+    }
+    if req_text(row, "order_id").as_deref() != Some(order_id) {
+        return None;
+    }
+    let sku = req_text(row, "sku")?;
+    if sku.is_empty() || sku.len() > 200 {
+        return None;
+    }
+    let item = PromiseLine {
+        id,
+        product_id,
+        description: req_text(row, "description")?,
+        sku,
+        quantity_milli: req_minor(row, "quantity_milli")?,
+        fulfilled_milli: req_minor(row, "fulfilled_milli")?,
+        outstanding_milli: req_minor(row, "outstanding_milli")?,
+        unconfirmed_milli: req_minor(row, "unconfirmed_milli")?,
+    };
+    if !(1..=MAX_SAFE).contains(&item.quantity_milli)
+        || !bounded_at_least_zero(item.fulfilled_milli)
+        || item.fulfilled_milli > item.quantity_milli
+        || item.outstanding_milli != item.quantity_milli - item.fulfilled_milli
+        || item.unconfirmed_milli < 0
+        || item.unconfirmed_milli > item.outstanding_milli
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn promise_quantity_ok(value: &str) -> bool {
+    valid_quantity_shape(value) && value.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+fn promise_body(input: &PromiseRecordInput, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the purchase order before recording a promise.",
+        ));
+    }
+    if input.kind != "confirmed" && input.kind != "withdrawn" {
+        return Err(invalid("Choose a supplier confirmation or withdrawal."));
+    }
+    if !valid_date(&input.confirmation_date) {
+        return Err(invalid("Choose a valid supplier confirmation date."));
+    }
+    let reference = input.supplier_reference.trim();
+    if !(3..=160).contains(&reference.chars().count()) {
+        return Err(invalid(
+            "Enter a supplier reference between 3 and 160 characters.",
+        ));
+    }
+    let evidence = input.evidence.trim();
+    if !(5..=2000).contains(&evidence.chars().count()) {
+        return Err(invalid(
+            "Enter supplier evidence between 5 and 2000 characters.",
+        ));
+    }
+    if input.kind == "withdrawn" && !input.lines.is_empty() {
+        return Err(invalid(
+            "A supplier withdrawal must not carry promised quantities.",
+        ));
+    }
+    if input.kind == "confirmed" && !(1..=100).contains(&input.lines.len()) {
+        return Err(invalid("Record at least one promised quantity."));
+    }
+    let mut seen: Vec<(&str, &str)> = Vec::with_capacity(input.lines.len());
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        if !promise_id_ok(&line.order_line_id) {
+            return Err(invalid("Use current purchase order lines."));
+        }
+        if !promise_quantity_ok(&line.quantity) {
+            return Err(invalid(
+                "Use a positive promised quantity with at most three decimal places.",
+            ));
+        }
+        if !valid_date(&line.promised_date)
+            || line.promised_date.as_str() < input.confirmation_date.as_str()
+        {
+            return Err(invalid(
+                "Use promised dates on or after the supplier confirmation date.",
+            ));
+        }
+        let pair = (line.order_line_id.as_str(), line.promised_date.as_str());
+        if seen.contains(&pair) {
+            return Err(invalid(
+                "Use a unique purchase line and promised date for each supplier quantity.",
+            ));
+        }
+        seen.push(pair);
+        lines.push(serde_json::json!({
+            "orderLineId": line.order_line_id,
+            "quantity": line.quantity,
+            "promisedDate": line.promised_date,
+        }));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "kind": input.kind,
+        "confirmationDate": input.confirmation_date,
+        "supplierReference": reference,
+        "evidence": evidence,
+        "lines": lines,
+    })
+    .to_string())
+}
+
+fn promise_receipt_of(
+    data: &Value,
+    id: &str,
+    input: &PromiseRecordInput,
+    key: &str,
+) -> Result<PromiseReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier promise receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let promise_id = req_text(data, "promiseId").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    let want_promise = format!("supplier-promise-{key}");
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    if rid != id || promise_id != want_promise || version != want_version {
+        return Err(bad());
+    }
+    Ok(PromiseReceipt {
+        id: rid,
+        promise_id,
+        version,
     })
 }
 
@@ -1920,6 +2171,81 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             };
             let data = data_of(&reply.body)?;
             Ok(Some(save_seed_of(&data, id)?))
+        })
+    }
+
+    fn get_promise_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PromiseDetail>> {
+        Box::pin(async move {
+            if !promise_id_ok(id) {
+                return Err(SupplyError::Invalid(
+                    "Use a current purchase order.".to_owned(),
+                ));
+            }
+            let suffix = format!("/supplier-promises/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["PURCHASE_ORDER_NOT_FOUND", "NOT_FOUND"])?
+            else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let raw = data
+                .get("order")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing order".into()))?;
+            for key in ["history", "schedule", "open"] {
+                array_of(&data, key, key)?;
+            }
+            let order = promise_order_of(raw, id)
+                .ok_or_else(|| SupplyError::Unavailable("malformed purchase order row".into()))?;
+            let can_record = match data.get("canRecord") {
+                Some(Value::Bool(value)) => *value,
+                _ => {
+                    return Err(SupplyError::Unavailable("missing canRecord".into()));
+                }
+            };
+            let rows = data
+                .get("lines")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing lines".into()))?;
+            let mut lines = Vec::with_capacity(rows.len());
+            for row in rows {
+                let line = promise_line_of(row, id).ok_or_else(|| {
+                    SupplyError::Unavailable("malformed purchase order line row".into())
+                })?;
+                if lines.iter().any(|seen: &PromiseLine| seen.id == line.id) {
+                    return Err(SupplyError::Unavailable(
+                        "duplicate purchase order line row".into(),
+                    ));
+                }
+                lines.push(line);
+            }
+            Ok(Some(PromiseDetail {
+                order,
+                lines,
+                can_record,
+            }))
+        })
+    }
+
+    fn record_promise<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a PromiseRecordInput,
+        key: &'a str,
+    ) -> Fut<'a, PromiseReceipt> {
+        let id = id.to_owned();
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !promise_id_ok(&id) {
+                return Err(SupplyError::Invalid(
+                    "Refresh the purchase order before recording a promise.".to_owned(),
+                ));
+            }
+            let body = promise_body(&input, &key)?;
+            let suffix = format!("/supplier-promises/{}", escape(&id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            promise_receipt_of(&data, &id, &input, &key)
         })
     }
 }

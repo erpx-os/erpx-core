@@ -4,11 +4,11 @@ use dioxus::prelude::*;
 
 use crate::port::{
     command_key, create_key, draft_totals, edit_key, minor_text, parse_fx_micros, parse_minor,
-    reconcile_key, reverse_key, valid_date, validate_journal, validate_journal_edit, AccountRef,
-    BankPage, BankTransaction, ChartRef, CreatedJournal, EditedJournal, FinanceError, FinancePort,
-    Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
-    JournalLineDraft, JournalPage, PaymentCandidate, PeriodRef, Reconciled, ReversedJournal,
-    Voided,
+    post_command_key, reconcile_key, reverse_key, valid_date, validate_journal,
+    validate_journal_edit, AccountRef, BankPage, BankTransaction, ChartRef, CreatedJournal,
+    EditedJournal, FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal,
+    JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, PaymentCandidate,
+    PeriodRef, PostedJournal, Reconciled, ReversedJournal, Voided,
 };
 
 const CSS: &str = include_str!("finance.css");
@@ -64,6 +64,8 @@ fn grouped(value: u64) -> String {
 pub fn error_line(error: &FinanceError) -> String {
     match error {
         FinanceError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        FinanceError::Forbidden(message) if !message.trim().is_empty() => message.clone(),
+        FinanceError::Forbidden(_) => "Permission denied.".to_owned(),
         FinanceError::NotFound => "That record was not found.".to_owned(),
         FinanceError::Unavailable(message) => message.clone(),
         FinanceError::Invalid(message) => message.clone(),
@@ -839,6 +841,175 @@ fn uncertain_reverse_line(held: &PreparedReverse) -> String {
     format!(
         "Result unknown: this reversal may already have applied. Try again resends exactly this reversal (total {}) under the same reference, so it cannot post twice. Terms are locked until this resolves — reopen this journal to see whether it landed before changing anything.",
         money(held.input.debit_minor, &held.input.currency)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostBasis {
+    pub version: i64,
+    pub entry_date: String,
+    pub currency: String,
+}
+
+pub fn post_basis(detail: &JournalDetail) -> Option<PostBasis> {
+    if !matches!(detail.journal.state.as_str(), "draft" | "in_review") {
+        return None;
+    }
+    let version = detail.version?;
+    if !(1..=9_007_199_254_740_990).contains(&version) {
+        return None;
+    }
+    if detail.lines.len() < 2 || !detail.balanced() {
+        return None;
+    }
+    let entry_date = detail.entry_date.clone()?;
+    if !valid_date(entry_date.trim()) {
+        return None;
+    }
+    Some(PostBasis {
+        version,
+        entry_date,
+        currency: detail.journal.currency.clone(),
+    })
+}
+
+pub fn can_post(detail: &JournalDetail) -> bool {
+    post_basis(detail).is_some()
+}
+
+pub fn post_note(detail: &JournalDetail) -> Option<String> {
+    if can_post(detail) {
+        None
+    } else if detail.journal.state == "posted" {
+        Some("This journal is already posted.".to_owned())
+    } else if detail.journal.state == "reversed" {
+        Some("This journal was reversed and cannot be posted.".to_owned())
+    } else if matches!(detail.journal.state.as_str(), "draft" | "in_review") {
+        Some(
+            "Only a balanced journal with a recorded version and entry date can be posted here."
+                .to_owned(),
+        )
+    } else {
+        Some("Only draft or in-review journals can be posted here.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostDraft {
+    pub journal_id: String,
+    pub expected_version: i64,
+    pub entry_date: String,
+    pub currency: String,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub original_lines: Vec<JournalLine>,
+}
+
+pub fn build_post(detail: &JournalDetail) -> Result<PostDraft, String> {
+    let Some(basis) = post_basis(detail) else {
+        return Err(post_note(detail)
+            .unwrap_or_else(|| "Refresh the journal, then post it again.".to_owned()));
+    };
+    Ok(PostDraft {
+        journal_id: detail.journal.id.clone(),
+        expected_version: basis.version,
+        entry_date: basis.entry_date,
+        currency: basis.currency,
+        debit_minor: detail.debit_total,
+        credit_minor: detail.credit_total,
+        original_lines: detail.lines.clone(),
+    })
+}
+
+pub fn post_notice(
+    posted: &PostedJournal,
+    number: &str,
+    debit_minor: i64,
+    currency: &str,
+) -> String {
+    format!(
+        "Journal {number} posted — server confirms status {} (version {}), total {}.",
+        posted.status,
+        posted.version,
+        money(debit_minor, currency)
+    )
+}
+
+pub fn confirm_post(
+    posted: &PostedJournal,
+    draft: &PostDraft,
+    found: &JournalDetail,
+) -> Result<(), String> {
+    if posted.id != draft.journal_id {
+        return Err(
+            "Confirmation mismatch: the confirmed posting is for a different journal.".into(),
+        );
+    }
+    if found.journal.id != draft.journal_id {
+        return Err("Confirmation mismatch: the journal record is a different journal.".into());
+    }
+    if found.journal.state != "posted" {
+        return Err("Confirmation mismatch: the journal record is not posted.".into());
+    }
+    let wanted_version = draft
+        .expected_version
+        .checked_add(1)
+        .ok_or("Confirmation mismatch: the journal version overflowed.")?;
+    if found.version != Some(wanted_version) {
+        return Err("Confirmation mismatch: the journal record version differs.".into());
+    }
+    if !found.journal.currency.eq_ignore_ascii_case(&draft.currency) {
+        return Err("Confirmation mismatch: the journal record currency differs.".into());
+    }
+    if found.debit_total != draft.debit_minor || found.credit_total != draft.credit_minor {
+        return Err(
+            "Confirmation mismatch: the journal record totals do not match the posted journal."
+                .into(),
+        );
+    }
+    let same_lines = found.lines.len() == draft.original_lines.len()
+        && found
+            .lines
+            .iter()
+            .zip(draft.original_lines.iter())
+            .all(|(got, sent)| {
+                got.account_id == sent.account_id
+                    && got.description == sent.description
+                    && got.debit_minor == sent.debit_minor
+                    && got.credit_minor == sent.credit_minor
+            });
+    if !same_lines {
+        return Err(
+            "Confirmation mismatch: the journal record lines do not match the posted journal."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PostAttempt {
+    key: String,
+    input: PostDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PostReceipt {
+    posted: PostedJournal,
+    input: PostDraft,
+}
+
+fn held_post_uncertain(key: &str, failed: Option<&(String, FinanceError)>) -> bool {
+    let Some((failed_key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    failed_key.as_str() == key
+}
+
+fn uncertain_post_line(draft: &PostDraft) -> String {
+    format!(
+        "Result unknown: this posting may already have applied. Try again resends exactly this posting (total {}) under the same reference, so it cannot post twice. Reopen this journal to see whether it landed before doing anything else with it.",
+        money(draft.debit_minor, &draft.currency)
     )
 }
 
@@ -3168,6 +3339,281 @@ fn JournalReversalForm(
     }
 }
 
+#[derive(Clone)]
+struct PostPort(Arc<dyn FinancePort>);
+
+impl PartialEq for PostPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn JournalPostView(port: PostPort, detail: JournalDetail, done: Callback<()>) -> Element {
+    match post_basis(&detail) {
+        Some(basis) => JournalPostForm(port.0, detail, basis, done),
+        None => match post_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn JournalPostForm(
+    port: Arc<dyn FinancePort>,
+    detail: JournalDetail,
+    basis: PostBasis,
+    done: Callback<()>,
+) -> Element {
+    let journal_number = detail.journal.number.clone();
+    let journal_state = detail.journal.state.clone();
+    let basis_version = basis.version;
+    let total_text = money(detail.debit_total, &basis.currency);
+    let line_count = detail.lines.len();
+    let debit_text = money(detail.debit_total, &basis.currency);
+    let credit_text = money(detail.credit_total, &basis.currency);
+    let posting_key = post_command_key(&detail.journal.id, basis.version);
+    let draft_now = build_post(&detail).ok();
+    let mut asking = use_signal(|| false);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PostAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<PostReceipt>);
+    let post_port = port.clone();
+    let post_res = use_resource(move || {
+        let p = post_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.post_journal(&a.input.journal_id, a.input.expected_version, &a.key)
+                        .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*post_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(posted) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(PostReceipt {
+                    posted,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                asking.set(false);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some(p.get_journal_detail(&found.posted.id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let detail_submit = detail.clone();
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        match build_post(&detail_submit) {
+            Err(message) => {
+                prep_error.set(Some(message));
+            }
+            Ok(input) => {
+                let key = post_command_key(&input.journal_id, input.expected_version);
+                attempt.set(Some(PostAttempt { key, input }));
+                let next_tick = tick.read().saturating_add(1);
+                tick.set(next_tick);
+                failed.set(None);
+                prep_error.set(None);
+            }
+        }
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        asking.set(false);
+        prep_error.set(None);
+        done.call(());
+    });
+    let asking_now = *asking.read();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain =
+        *latched_uncertain.read() || held_post_uncertain(&posting_key, failed_now.as_ref());
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Post this journal" }
+            p { class: "fin-muted", "Posting moves this {journal_state} journal (version {basis_version}, total {total_text}) to posted with its lines exactly as recorded. It requires finance.write and finance.approve, and the poster must be a different person from the creator — the server re-checks your current permission and refuses if the period no longer accepts the entry date, an account is inactive, or the journal changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This journal was posted below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if !asking_now && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn",
+                        disabled: busy,
+                        onclick: move |_| asking.set(true),
+                        "Post journal"
+                    }
+                }
+            }
+            if busy {
+                p { class: "fin-muted", role: "status", aria_live: "polite", "Sending posting request…" }
+            }
+            if asking_now && receipt_now.is_none() {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Review posting" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Journal" } dd { "{journal_number}" } }
+                        div { class: "fin-field", dt { "Entry date" } dd { "{basis.entry_date}" } }
+                        div { class: "fin-field", dt { "Version to post" } dd { "{basis_version}" } }
+                        div { class: "fin-field", dt { "Total debit" } dd { "{debit_text}" } }
+                        div { class: "fin-field", dt { "Total credit" } dd { "{credit_text}" } }
+                        div { class: "fin-field", dt { "Lines" } dd { "{line_count}" } }
+                    }
+                    p { class: "fin-muted", "Posting uses the secure reference for this journal version. If the outcome is unknown, trying again resends the same posting under the same reference, so it cannot post twice." }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy,
+                            onclick: move |_| submit_cb.call(()),
+                            if busy { "Posting…" } else { "Post journal" }
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy,
+                            onclick: move |_| asking.set(false),
+                            "Not yet"
+                        }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if *failed_key == posting_key {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                if uncertain {
+                                    if let Some(draft) = &draft_now {
+                                        p { class: "fin-muted", "{uncertain_post_line(draft)}" }
+                                    }
+                                } else {
+                                    p { class: "fin-muted", "The server rejected this posting, so the journal is unchanged. Try again resends exactly this posting under the same reference; refresh the journal if its version changed." }
+                                }
+                                div { class: "fin-void-actions",
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        disabled: busy,
+                                        onclick: move |_| submit_cb.call(()),
+                                        "Try again"
+                                    }
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        disabled: busy,
+                                        onclick: move |_| refresh_cb.call(()),
+                                        "Refresh journal"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Posting confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{post_notice(&current_receipt.posted, &journal_number, current_receipt.input.debit_minor, &current_receipt.input.currency)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{journal_number}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.posted.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.posted.version}" } }
+                        div { class: "fin-field", dt { "Entry date" } dd { "{current_receipt.input.entry_date}" } }
+                        div { class: "fin-field", dt { "Total debit" } dd { "{money(current_receipt.input.debit_minor, &current_receipt.input.currency)}" } }
+                        div { class: "fin-field", dt { "Total credit" } dd { "{money(current_receipt.input.credit_minor, &current_receipt.input.currency)}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the journal record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The posting was confirmed, but its record could not be re-read ({error_line(error)}). Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The posting was confirmed, but the journal could not be found on re-read. Reopen this journal before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_post(&current_receipt.posted, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the journal record is posted at the confirmed version with the exact lines." }
+                                JournalDetailView { detail: found.clone() }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this journal before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
     let mut list_tick = use_signal(|| 0u64);
@@ -4051,7 +4497,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                        View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                         View::Ready(None) => not_found("Journal not found"),
                     }
                 }
@@ -4104,7 +4550,7 @@ pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
                     View::Ready(None) => not_found("Journal not found"),
                 }
             }
@@ -4399,6 +4845,28 @@ mod review_tests {
         )
         .expect("draft");
         assert_eq!(input.fx_rate.as_deref(), Some("31.25"));
+    }
+
+    #[test]
+    fn forbidden_shows_server_denial_not_sign_in() {
+        let denied = FinanceError::Forbidden(
+            "A different finance approver must post a manual journal.".to_owned(),
+        );
+        assert_eq!(
+            error_line(&denied),
+            "A different finance approver must post a manual journal."
+        );
+        assert!(!retryable(&denied));
+        assert!(error_line(&FinanceError::Unauthorized).contains("Sign-in required"));
+        assert!(retryable(&FinanceError::Unauthorized));
+        assert_eq!(
+            error_line(&FinanceError::Forbidden(String::new())),
+            "Permission denied."
+        );
+        assert!(!held_post_uncertain(
+            "key-1",
+            Some(&("key-1".to_owned(), denied))
+        ));
     }
 
     #[test]
@@ -4973,6 +5441,136 @@ mod review_tests {
         let notice = reverse_notice(&reversed, "JV-1", draft.debit_minor, &draft.currency);
         assert!(notice.contains("reversal-k1"), "{notice}");
         assert!(notice.contains("JV-1"), "{notice}");
+        assert!(notice.contains("100.00 THB"), "{notice}");
+    }
+
+    #[test]
+    fn post_gate_mirrors_server_predicate() {
+        let open = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        assert!(can_post(&open));
+        assert_eq!(post_note(&open), None);
+        assert!(can_post(&full_detail(
+            "in_review",
+            "manual",
+            None,
+            false,
+            3,
+            balanced_lines()
+        )));
+        assert!(can_post(&full_detail(
+            "draft",
+            "opening_import",
+            None,
+            true,
+            3,
+            balanced_lines()
+        )));
+        let posted = full_detail("posted", "manual", None, false, 4, balanced_lines());
+        assert!(!can_post(&posted));
+        assert_eq!(
+            post_note(&posted).as_deref(),
+            Some("This journal is already posted.")
+        );
+        let reversed = full_detail("reversed", "manual", None, false, 4, balanced_lines());
+        assert!(!can_post(&reversed));
+        assert_eq!(
+            post_note(&reversed).as_deref(),
+            Some("This journal was reversed and cannot be posted.")
+        );
+        assert!(!can_post(&full_detail(
+            "draft",
+            "manual",
+            None,
+            false,
+            3,
+            vec![
+                line("1000", "Cash", 10_000, 0),
+                line("4000", "Sales", 0, 9_000),
+            ]
+        )));
+        assert!(!can_post(&full_detail(
+            "draft",
+            "manual",
+            None,
+            false,
+            0,
+            balanced_lines()
+        )));
+        assert!(!can_post(&full_detail(
+            "draft",
+            "manual",
+            None,
+            false,
+            3,
+            vec![line("1000", "Cash", 100, 100)]
+        )));
+    }
+
+    #[test]
+    fn build_post_snapshots_exact_journal() {
+        let detail = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        let draft = build_post(&detail).expect("draft");
+        assert_eq!(draft.journal_id, "j1");
+        assert_eq!(draft.expected_version, 3);
+        assert_eq!(draft.entry_date, "2026-01-15");
+        assert_eq!(draft.currency, "THB");
+        assert_eq!(draft.debit_minor, 10_000);
+        assert_eq!(draft.credit_minor, 10_000);
+        assert_eq!(draft.original_lines.len(), 2);
+        let posted_detail = full_detail("posted", "manual", None, false, 4, balanced_lines());
+        assert!(build_post(&posted_detail).is_err());
+        let thin = full_detail(
+            "draft",
+            "manual",
+            None,
+            false,
+            3,
+            vec![line("1000", "Cash", 10_000, 0)],
+        );
+        let err = build_post(&thin).expect_err("unbalanced");
+        assert!(err.contains("balanced"), "{err}");
+    }
+
+    #[test]
+    fn confirm_post_requires_exact_re_read() {
+        let detail = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        let draft = build_post(&detail).expect("draft");
+        let posted = PostedJournal {
+            id: "j1".to_owned(),
+            status: "posted".to_owned(),
+            version: 4,
+        };
+        let found = full_detail("posted", "manual", None, false, 4, balanced_lines());
+        assert!(confirm_post(&posted, &draft, &found).is_ok());
+        let still_draft = full_detail("draft", "manual", None, false, 3, balanced_lines());
+        let err = confirm_post(&posted, &draft, &still_draft).expect_err("draft");
+        assert!(err.contains("not posted"), "{err}");
+        let stale = full_detail("posted", "manual", None, false, 3, balanced_lines());
+        let err = confirm_post(&posted, &draft, &stale).expect_err("version");
+        assert!(err.contains("version differs"), "{err}");
+        let short = full_detail(
+            "posted",
+            "manual",
+            None,
+            false,
+            4,
+            vec![
+                line("1000", "Cash", 9_000, 0),
+                line("4000", "Sales", 0, 9_000),
+            ],
+        );
+        let err = confirm_post(&posted, &draft, &short).expect_err("totals");
+        assert!(err.contains("totals"), "{err}");
+        let mut swapped = found.clone();
+        swapped.lines = vec![
+            line("1000", "Cash", 0, 10_000),
+            line("4000", "Sales", 10_000, 0),
+        ];
+        let err = confirm_post(&posted, &draft, &swapped).expect_err("lines");
+        assert!(err.contains("lines"), "{err}");
+        let notice = post_notice(&posted, "JV-1", draft.debit_minor, &draft.currency);
+        assert!(notice.contains("JV-1"), "{notice}");
+        assert!(notice.contains("version 4"), "{notice}");
         assert!(notice.contains("100.00 THB"), "{notice}");
     }
 }

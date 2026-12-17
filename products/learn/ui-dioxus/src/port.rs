@@ -141,6 +141,60 @@ pub struct CertificateRevocation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilityQuery {
+    pub person_id: String,
+    pub eligibility_code: String,
+    pub effective_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilityConsumption {
+    pub id: String,
+    pub election_id: String,
+    pub purpose: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilityCertificate {
+    pub id: String,
+    pub valid_from: String,
+    pub expires_on: String,
+    pub completion_kind: String,
+    pub current: bool,
+    pub consumptions: Vec<EligibilityConsumption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilityFacts {
+    pub person_id: String,
+    pub eligibility_code: String,
+    pub effective_date: String,
+    pub eligible: bool,
+    pub certificates: Vec<EligibilityCertificate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitConsumption {
+    pub person_id: String,
+    pub required_code: String,
+    pub effective_date: String,
+    pub election_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenefitReceipt {
+    pub id: String,
+    pub certificate_id: String,
+    pub election_id: String,
+    pub person_id: String,
+    pub eligibility_code: String,
+    pub purpose: String,
+    pub command_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentRequest {
     pub course_id: String,
     pub course_version: i64,
@@ -365,6 +419,29 @@ pub trait LearnPort: Send + Sync {
         Box::pin(async move {
             Err(LearnError::Invalid(
                 "This workspace cannot review courses.".into(),
+            ))
+        })
+    }
+
+    fn get_eligibility_facts<'a>(
+        &'a self,
+        _query: &'a EligibilityQuery,
+    ) -> Fut<'a, Option<EligibilityFacts>> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot check benefit eligibility.".into(),
+            ))
+        })
+    }
+
+    fn consume_benefit<'a>(
+        &'a self,
+        _request: &'a BenefitConsumption,
+        _key: &'a str,
+    ) -> Fut<'a, BenefitReceipt> {
+        Box::pin(async move {
+            Err(LearnError::Invalid(
+                "This workspace cannot record benefit continuation.".into(),
             ))
         })
     }
@@ -781,6 +858,214 @@ fn course_change_body(change: &CourseChange) -> Result<String, LearnError> {
         "reason": reason,
     })
     .to_string())
+}
+
+fn benefit_purpose() -> &'static str {
+    "Benefits eligibility at election creation"
+}
+
+fn code_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 120 || trimmed.contains('\0') {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn election_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 256
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn eligibility_target(
+    query: &EligibilityQuery,
+) -> Result<(String, String, String), LearnError> {
+    if query.person_id.trim().is_empty() {
+        return Err(LearnError::Invalid(
+            "Open an enrollment before checking eligibility.".into(),
+        ));
+    }
+    let Some(code) = code_text(&query.eligibility_code) else {
+        return Err(LearnError::Invalid(
+            "No benefit eligibility code is available for this enrollment.".into(),
+        ));
+    };
+    if !valid_due(query.effective_date.trim()) {
+        return Err(LearnError::Invalid(
+            "Enter an effective date as YYYY-MM-DD.".into(),
+        ));
+    }
+    Ok((
+        query.person_id.trim().to_owned(),
+        code,
+        query.effective_date.trim().to_owned(),
+    ))
+}
+
+fn benefit_body(request: &BenefitConsumption) -> Result<String, LearnError> {
+    if request.person_id.trim().is_empty() {
+        return Err(LearnError::Invalid(
+            "Open an enrollment before continuing.".into(),
+        ));
+    }
+    let Some(code) = code_text(&request.required_code) else {
+        return Err(LearnError::Invalid(
+            "No benefit eligibility code is available for this enrollment.".into(),
+        ));
+    };
+    if !valid_due(request.effective_date.trim()) {
+        return Err(LearnError::Invalid(
+            "Enter an effective date as YYYY-MM-DD.".into(),
+        ));
+    }
+    let Some(election_id) = election_text(&request.election_id) else {
+        return Err(LearnError::Invalid(
+            "Enter the Benefits election ID to continue.".into(),
+        ));
+    };
+    Ok(serde_json::json!({
+        "personId": request.person_id.trim(),
+        "requiredCode": code,
+        "effectiveDate": request.effective_date.trim(),
+        "electionId": election_id,
+    })
+    .to_string())
+}
+
+fn consumption_of(row: &Value) -> Option<EligibilityConsumption> {
+    let id = req_text(row, "id")?;
+    let election_id = req_text(row, "election_id")?;
+    if id.is_empty() || election_id.is_empty() {
+        return None;
+    }
+    Some(EligibilityConsumption {
+        id,
+        election_id,
+        purpose: req_text(row, "purpose")?,
+        created_at: row
+            .get("created_at")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)?,
+    })
+}
+
+fn eligibility_certificate_of(row: &Value) -> Option<EligibilityCertificate> {
+    let id = req_text(row, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    let current = match row.get("current") {
+        Some(Value::Bool(flag)) => *flag,
+        _ => return None,
+    };
+    let rows = row.get("consumptions").and_then(Value::as_array)?;
+    let mut consumptions = Vec::with_capacity(rows.len());
+    for item in rows {
+        consumptions.push(consumption_of(item)?);
+    }
+    Some(EligibilityCertificate {
+        id,
+        valid_from: req_text(row, "valid_from")?,
+        expires_on: opt_nullable_text(row, "expires_on")?,
+        completion_kind: req_text(row, "completion_kind")?,
+        current,
+        consumptions,
+    })
+}
+
+fn eligibility_facts_of(
+    data: &Value,
+    person_id: &str,
+    code: &str,
+    date: &str,
+) -> Result<EligibilityFacts, LearnError> {
+    let malformed = || LearnError::Unavailable("malformed eligibility response".into());
+    let found_person = req_text(data, "person_id").ok_or_else(malformed)?;
+    let found_code = req_text(data, "eligibility_code").ok_or_else(malformed)?;
+    let found_date = req_text(data, "effective_date").ok_or_else(malformed)?;
+    if found_person != person_id || found_code != code || found_date != date {
+        return Err(LearnError::Unavailable(
+            "Eligibility response did not match this learner, code and date. Check again."
+                .into(),
+        ));
+    }
+    let eligible = match data.get("eligible") {
+        Some(Value::Bool(flag)) => *flag,
+        _ => return Err(malformed()),
+    };
+    let rows = data
+        .get("certificates")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.is_empty() || rows.len() > 100 {
+        return Err(malformed());
+    }
+    let mut certificates = Vec::with_capacity(rows.len());
+    for row in rows {
+        certificates.push(eligibility_certificate_of(row).ok_or_else(malformed)?);
+    }
+    Ok(EligibilityFacts {
+        person_id: found_person,
+        eligibility_code: found_code,
+        effective_date: found_date,
+        eligible,
+        certificates,
+    })
+}
+
+fn benefit_receipt_of(
+    reply: &TransportResponse,
+    request: &BenefitConsumption,
+) -> Result<BenefitReceipt, LearnError> {
+    let data = data_of(&reply.body)?;
+    let malformed = || LearnError::Unavailable("missing benefit receipt after saving".into());
+    let receipt = BenefitReceipt {
+        id: req_text(&data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        certificate_id: req_text(&data, "certificateId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        election_id: req_text(&data, "electionId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        person_id: req_text(&data, "personId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        eligibility_code: req_text(&data, "eligibilityCode")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        purpose: req_text(&data, "purpose").ok_or_else(malformed)?,
+        command_id: req_text(&data, "commandId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        created_at: data
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)
+            .ok_or_else(malformed)?,
+    };
+    if receipt.person_id != request.person_id.trim()
+        || receipt.election_id != request.election_id.trim()
+        || receipt.eligibility_code != request.required_code.trim()
+        || receipt.purpose != benefit_purpose()
+    {
+        return Err(LearnError::Unavailable(
+            "Saved, but the benefit receipt did not match after saving. Check eligibility again."
+                .into(),
+        ));
+    }
+    Ok(receipt)
 }
 
 fn course_receipt(
@@ -1407,6 +1692,48 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                     "Saved, but the reviewed course could not be re-read. Refresh the course.".into(),
                 )),
             }
+        })
+    }
+
+    fn get_eligibility_facts<'a>(
+        &'a self,
+        query: &'a EligibilityQuery,
+    ) -> Fut<'a, Option<EligibilityFacts>> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(LearnError::Invalid("holding slug is required".into()));
+            }
+            let (person_id, code, date) = eligibility_target(query)?;
+            let suffix = format!(
+                "/eligibility/{}?code={}&effectiveDate={}",
+                escape(&person_id),
+                escape(&code),
+                escape(&date),
+            );
+            let Some(reply) = self.get_opt(&suffix, &["LEARNING_ELIGIBILITY_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            Ok(Some(eligibility_facts_of(&data, &person_id, &code, &date)?))
+        })
+    }
+
+    fn consume_benefit<'a>(
+        &'a self,
+        request: &'a BenefitConsumption,
+        key: &'a str,
+    ) -> Fut<'a, BenefitReceipt> {
+        Box::pin(async move {
+            self.check_record(&request.person_id, "learner id is required")?;
+            let key = key.trim();
+            if !valid_command_key(key) {
+                return Err(LearnError::Invalid(
+                    "Use a valid continuation key. Retry recording the continuation.".into(),
+                ));
+            }
+            let body = benefit_body(request)?;
+            let reply = self.post("/benefits/consumption", &body, key)?;
+            benefit_receipt_of(&reply, request)
         })
     }
 }

@@ -4,8 +4,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
-    AssignmentRequest, CertificateRevocation, Course, CourseAction, CourseChange, CoursePage,
-    CourseRequest, LearnError, LearnPort, Person, WorkspaceAccess,
+    AssignmentRequest, BenefitConsumption, BenefitReceipt, CertificateRevocation, Course,
+    CourseAction, CourseChange, CoursePage, CourseRequest, EligibilityCertificate,
+    EligibilityFacts, EligibilityQuery, LearnError, LearnPort, Person, WorkspaceAccess,
 };
 
 const CSS: &str = include_str!("learn.css");
@@ -71,6 +72,10 @@ pub fn retryable(error: &LearnError) -> bool {
         error,
         LearnError::Unauthorized | LearnError::Unavailable(_)
     )
+}
+
+pub fn replay_held<T>(held: &Option<T>, error: Option<&LearnError>) -> bool {
+    held.is_some() && error.is_some_and(retryable)
 }
 
 pub fn course_row(course: &Course) -> Row {
@@ -463,6 +468,130 @@ pub fn plan_revoke(
         revocation,
         key,
     })
+}
+
+pub fn benefit_code_of(detail: &AssignmentDetail) -> Option<String> {
+    if let Some(code) = detail
+        .benefit_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(code.to_owned());
+    }
+    if let Some(handoff) = &detail.handoff {
+        let code = handoff.eligibility_code.trim();
+        if !code.is_empty() {
+            return Some(code.to_owned());
+        }
+    }
+    detail.certificate.as_ref().and_then(|certificate| {
+        let code = certificate.eligibility_code.trim();
+        if code.is_empty() {
+            None
+        } else {
+            Some(code.to_owned())
+        }
+    })
+}
+
+pub fn can_check_eligibility(detail: &AssignmentDetail) -> bool {
+    detail.version >= 1
+        && !detail.learner_id.trim().is_empty()
+        && benefit_code_of(detail).is_some()
+}
+
+pub fn eligibility_ok(date: &str) -> bool {
+    due_ok(date)
+}
+
+pub fn plan_eligibility(
+    current: &Option<EligibilityQuery>,
+    detail: &AssignmentDetail,
+    effective_date: &str,
+) -> Option<EligibilityQuery> {
+    if !can_check_eligibility(detail) || !due_ok(effective_date) {
+        return None;
+    }
+    let query = EligibilityQuery {
+        person_id: detail.learner_id.trim().to_owned(),
+        eligibility_code: benefit_code_of(detail)?,
+        effective_date: effective_date.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held == &query {
+            return Some(held.clone());
+        }
+    }
+    Some(query)
+}
+
+pub fn election_ok(election_id: &str) -> bool {
+    let trimmed = election_id.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 256
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+pub fn can_consume(
+    detail: &AssignmentDetail,
+    facts: Option<&EligibilityFacts>,
+    effective_date: &str,
+    election_id: &str,
+) -> bool {
+    if !detail.can_write
+        || detail.version < 1
+        || !election_ok(election_id)
+        || !due_ok(effective_date)
+    {
+        return false;
+    }
+    let Some(facts) = facts else {
+        return false;
+    };
+    facts.eligible
+        && facts.person_id == detail.learner_id.trim()
+        && facts.effective_date == effective_date.trim()
+        && benefit_code_of(detail).is_some_and(|code| code == facts.eligibility_code)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsumeDraft {
+    pub request: BenefitConsumption,
+    pub key: String,
+}
+
+pub fn plan_consume(
+    current: &Option<ConsumeDraft>,
+    detail: &AssignmentDetail,
+    facts: Option<&EligibilityFacts>,
+    election_id: &str,
+    effective_date: &str,
+) -> Option<ConsumeDraft> {
+    if !can_consume(detail, facts, effective_date, election_id) {
+        return None;
+    }
+    let request = BenefitConsumption {
+        person_id: detail.learner_id.trim().to_owned(),
+        required_code: benefit_code_of(detail)?,
+        effective_date: effective_date.trim().to_owned(),
+        election_id: election_id.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.request == request && !held.key.is_empty() {
+            return Some(held.clone());
+        }
+    }
+    let source_version = detail
+        .certificate
+        .as_ref()
+        .filter(|certificate| certificate.source_assignment_version >= 1)
+        .map(|certificate| certificate.source_assignment_version)
+        .unwrap_or(detail.version);
+    let key = mint_nonce_key(&request.election_id, source_version, "benefit-consume")?;
+    Some(ConsumeDraft { request, key })
 }
 
 pub fn due_ok(text: &str) -> bool {
@@ -881,6 +1010,7 @@ fn enrollment_actions(
     evidence: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&AssignmentDetail>,
     error: Option<&LearnError>,
     h: ActionHandlers,
@@ -912,7 +1042,7 @@ fn enrollment_actions(
                                 key: "{act.wire()}",
                                 class: if act == pick { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                                 aria_pressed: if act == pick { "true" } else { "false" },
-                                disabled: saving,
+                                disabled: saving || locked,
                                 onclick: move |_| h.pick.call(act),
                                 "{act.label()}"
                             }
@@ -926,7 +1056,7 @@ fn enrollment_actions(
                                     id: "lrn-attendance",
                                     class: "lrn-input",
                                     value: "{attendance}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     onchange: move |event| h.attendance.call(event.value()),
                                     option { value: "attended", "Attended" }
                                     option { value: "absent", "Absent" }
@@ -940,7 +1070,7 @@ fn enrollment_actions(
                                     r#type: "text",
                                     placeholder: "90.5",
                                     value: "{score}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.score.call(event.value()),
                                 }
                             }
@@ -952,7 +1082,7 @@ fn enrollment_actions(
                                     r#type: "text",
                                     placeholder: "What evidence supports this result?",
                                     value: "{evidence}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.evidence.call(event.value()),
                                 }
                             }
@@ -967,7 +1097,7 @@ fn enrollment_actions(
                                 r#type: "text",
                                 placeholder: "Why is this change being made?",
                                 value: "{reason}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 oninput: move |event| h.reason.call(event.value()),
                             }
                         }
@@ -1004,6 +1134,7 @@ fn certificate_revoke_block(
     detail: &AssignmentDetail,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&AssignmentDetail>,
     error: Option<&LearnError>,
     h: RevokeHandlers,
@@ -1039,7 +1170,7 @@ fn certificate_revoke_block(
                                     r#type: "text",
                                     placeholder: "Why is this certificate being revoked?",
                                     value: "{reason}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.reason.call(event.value()),
                                 }
                             }
@@ -1068,6 +1199,175 @@ fn certificate_revoke_block(
     }
 }
 
+pub struct BenefitHandlers {
+    pub date: Callback<String>,
+    pub election: Callback<String>,
+    pub check: Callback<()>,
+    pub consume: Callback<()>,
+    pub refresh: Callback<()>,
+    pub retry_check: Callback<()>,
+    pub retry_consume: Callback<()>,
+    pub dismiss: Callback<()>,
+}
+
+fn eligibility_cert_row(cert: &EligibilityCertificate) -> Element {
+    let stamp = if cert.current {
+        "Current"
+    } else {
+        "Not current"
+    };
+    let span_text = format!(
+        "Valid {} – {} · certificate {}",
+        cert.valid_from,
+        dash(&cert.expires_on),
+        cert.id
+    );
+    rsx! {
+        li { class: "lrn-event",
+            span { class: "lrn-event-head", "{cert.completion_kind} · {stamp}" }
+            span { class: "lrn-event-sub", "{span_text}" }
+            for use_row in cert.consumptions.clone() {
+                span { key: "{use_row.id}", class: "lrn-event-sub", "Recorded for election {use_row.election_id}" }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn benefit_block(
+    detail: &AssignmentDetail,
+    date: &str,
+    election: &str,
+    checking: bool,
+    facts: Option<&EligibilityFacts>,
+    missing: bool,
+    consuming: bool,
+    locked: bool,
+    saved: Option<&BenefitReceipt>,
+    check_error: Option<&LearnError>,
+    consume_error: Option<&LearnError>,
+    h: BenefitHandlers,
+) -> Element {
+    let code = benefit_code_of(detail).unwrap_or_default();
+    let checkable = can_check_eligibility(detail);
+    let ready = checkable && eligibility_ok(date);
+    let eligible = facts.is_some_and(|value| value.eligible);
+    let consumable = can_consume(detail, facts, date, election);
+    rsx! {
+        div { class: "lrn-actions-block",
+            h3 { class: "lrn-h3", "Benefits continuation" }
+            if let Some(done) = saved {
+                div { class: "lrn-notice", role: "status",
+                    p { class: "lrn-notice-title", "Benefit continuation recorded" }
+                    p { class: "lrn-muted", "{done.eligibility_code} · election {done.election_id} · certificate {done.certificate_id}" }
+                    div { class: "lrn-actions",
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh enrollment" }
+                        button { class: "lrn-btn lrn-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
+                    }
+                }
+            }
+            if saved.is_none() {
+                if !checkable {
+                    if code.is_empty() {
+                        p { class: "lrn-muted", "No benefit continuation code is available for this enrollment yet." }
+                    }
+                    if !code.is_empty() {
+                        p { class: "lrn-muted", "Refresh this enrollment before checking eligibility." }
+                    }
+                }
+                if checkable {
+                    p { class: "lrn-muted", "Required code {code}" }
+                    div { class: "lrn-form",
+                        div { class: "lrn-filter",
+                            label { class: "lrn-label", r#for: "lrn-benefit-date", "Benefit start date" }
+                            input {
+                                id: "lrn-benefit-date",
+                                class: "lrn-input",
+                                r#type: "text",
+                                placeholder: "2026-01-15",
+                                value: "{date}",
+                                disabled: checking || consuming || locked,
+                                oninput: move |event| h.date.call(event.value()),
+                            }
+                        }
+                    }
+                    div { class: "lrn-actions",
+                        button {
+                            class: "lrn-btn",
+                            disabled: checking || consuming || !ready,
+                            onclick: move |_| h.check.call(()),
+                            if checking { "Checking…" } else { "Check eligibility" }
+                        }
+                        if checking {
+                            span { class: "lrn-muted", role: "status", "Checking…" }
+                        }
+                    }
+                }
+                if let Some(error) = check_error {
+                    {fail_block(error, h.retry_check)}
+                }
+                if missing {
+                    p { class: "lrn-muted", "No eligibility handoff was found for this learner and code." }
+                }
+                if let Some(value) = facts {
+                    if value.eligible {
+                        div { class: "lrn-notice", role: "status",
+                            p { class: "lrn-notice-title", "Eligible on {value.effective_date}" }
+                            p { class: "lrn-muted", "A current certificate covers this benefit start date." }
+                        }
+                    }
+                    if !value.eligible {
+                        p { class: "lrn-muted", "Not eligible on {value.effective_date} — no current certificate covers this date." }
+                    }
+                    ol { class: "lrn-timeline",
+                        for cert in value.certificates.clone() {
+                            {eligibility_cert_row(&cert)}
+                        }
+                    }
+                }
+                if eligible {
+                    if detail.can_write {
+                        div { class: "lrn-form",
+                            div { class: "lrn-filter",
+                                label { class: "lrn-label", r#for: "lrn-benefit-election", "Benefits election ID" }
+                                input {
+                                    id: "lrn-benefit-election",
+                                    class: "lrn-input",
+                                    r#type: "text",
+                                    placeholder: "Election ID from Benefits",
+                                    value: "{election}",
+                                    disabled: consuming || locked,
+                                    oninput: move |event| h.election.call(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "lrn-actions",
+                            button {
+                                class: "lrn-btn",
+                                disabled: consuming || checking || !consumable,
+                                onclick: move |_| h.consume.call(()),
+                                if consuming { "Recording…" } else { "Record benefit continuation" }
+                            }
+                            if consuming {
+                                span { class: "lrn-muted", role: "status", "Recording…" }
+                            }
+                        }
+                    }
+                    if !detail.can_write {
+                        p { class: "lrn-muted", "Only a user with write access can record a benefit continuation." }
+                    }
+                }
+                if facts.is_some() && !eligible {
+                    p { class: "lrn-muted", "Recording unlocks after a check shows this learner is eligible on the entered date." }
+                }
+                if let Some(error) = consume_error {
+                    {fail_block(error, h.retry_consume)}
+                }
+            }
+        }
+    }
+}
+
 pub struct EnrollHandlers {
     pub learner: Callback<String>,
     pub due: Callback<String>,
@@ -1085,6 +1385,7 @@ fn enroll_block(
     due: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Assignment>,
     error: Option<&LearnError>,
     h: EnrollHandlers,
@@ -1135,7 +1436,7 @@ fn enroll_block(
                                     id: "lrn-enroll-learner",
                                     class: "lrn-input",
                                     value: "{learner}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     onchange: move |event| h.learner.call(event.value()),
                                     option { value: "", "Choose learner" }
                                     for person in people.clone() {
@@ -1151,7 +1452,7 @@ fn enroll_block(
                                     r#type: "text",
                                     placeholder: "2026-01-15",
                                     value: "{due}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.due.call(event.value()),
                                 }
                             }
@@ -1163,7 +1464,7 @@ fn enroll_block(
                                     r#type: "text",
                                     placeholder: "Why is this learner being enrolled?",
                                     value: "{reason}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.reason.call(event.value()),
                                 }
                             }
@@ -1212,6 +1513,7 @@ fn course_create_block(
     duration: &str,
     required_for: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Course>,
     error: Option<&LearnError>,
     h: CourseCreateHandlers,
@@ -1253,7 +1555,7 @@ fn course_create_block(
                                     r#type: "text",
                                     placeholder: "Course title",
                                     value: "{title}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.title.call(event.value()),
                                 }
                             }
@@ -1265,7 +1567,7 @@ fn course_create_block(
                                     r#type: "text",
                                     placeholder: "Provider",
                                     value: "{provider}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.provider.call(event.value()),
                                 }
                             }
@@ -1277,7 +1579,7 @@ fn course_create_block(
                                     r#type: "text",
                                     placeholder: "60",
                                     value: "{duration}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.duration.call(event.value()),
                                 }
                             }
@@ -1289,7 +1591,7 @@ fn course_create_block(
                                     r#type: "text",
                                     placeholder: "All staff",
                                     value: "{required_for}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.required_for.call(event.value()),
                                 }
                             }
@@ -1301,7 +1603,7 @@ fn course_create_block(
                                     r#type: "text",
                                     placeholder: "What does this course cover?",
                                     value: "{description}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.description.call(event.value()),
                                 }
                             }
@@ -1345,6 +1647,7 @@ fn course_review_block(
     pick: CourseAction,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&Course>,
     error: Option<&LearnError>,
     h: CourseReviewHandlers,
@@ -1393,7 +1696,7 @@ fn course_review_block(
                                     key: "{act.wire()}",
                                     class: if act == pick { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                                     aria_pressed: if act == pick { "true" } else { "false" },
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     onclick: move |_| h.pick.call(act),
                                     "{act.label()}"
                                 }
@@ -1408,7 +1711,7 @@ fn course_review_block(
                                     r#type: "text",
                                     placeholder: "Why is this course being reviewed this way?",
                                     value: "{reason}",
-                                    disabled: saving,
+                                    disabled: saving || locked,
                                     oninput: move |event| h.reason.call(event.value()),
                                 }
                             }
@@ -1784,9 +2087,15 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let learner_for_submit = learner_now.clone();
             let due_for_submit = due_now.clone();
             let reason_for_submit = enroll_reason_now.clone();
+            let error_for_submit = enroll_fail.clone();
             let write_for_submit = enroll_write;
             let mut draft_for_submit = enroll_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(course) = course_for_submit.clone() else {
                     return;
                 };
@@ -1875,9 +2184,15 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let access_for_submit = shown_access.clone();
             let pick_for_submit = review_pick_now;
             let reason_for_submit = review_reason_now.clone();
+            let error_for_submit = review_fail.clone();
             let write_for_submit = review_write;
             let mut draft_for_submit = review_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(course) = course_for_submit.clone() else {
                     return;
                 };
@@ -1953,9 +2268,15 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let provider_for_submit = create_provider_now.clone();
             let duration_for_submit = create_duration_now.clone();
             let required_for_submit = create_required_now.clone();
+            let error_for_submit = create_fail.clone();
             let write_for_submit = create_write;
             let mut draft_for_submit = create_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(value) = access_for_submit.clone() else {
                     return;
                 };
@@ -2049,7 +2370,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                {course_create_block(shown_access.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
+                {course_create_block(shown_access.as_ref(), &create_title_now, &create_description_now, &create_provider_now, &create_duration_now, &create_required_now, create_saving, replay_held(&create_draft.read().clone(), create_fail.as_ref()), saved_course.as_ref(), create_fail.as_ref(), create_handlers)}
             }
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Course record",
@@ -2059,8 +2380,8 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
                         View::Ready(None) => not_found("Course not found"),
                     }
@@ -2179,9 +2500,15 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             let learner_for_submit = learner_now.clone();
             let due_for_submit = due_now.clone();
             let reason_for_submit = enroll_reason_now.clone();
+            let error_for_submit = enroll_fail.clone();
             let write_for_submit = enroll_write;
             let mut draft_for_submit = enroll_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(course) = course_for_submit.clone() else {
                     return;
                 };
@@ -2270,9 +2597,15 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             let access_for_submit = shown_access.clone();
             let pick_for_submit = review_pick_now;
             let reason_for_submit = review_reason_now.clone();
+            let error_for_submit = review_fail.clone();
             let write_for_submit = review_write;
             let mut draft_for_submit = review_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(course) = course_for_submit.clone() else {
                     return;
                 };
@@ -2330,8 +2663,8 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
-                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            {course_review_block(course, shown_access.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
+                            {enroll_block(course, shown_access.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
                         },
                     View::Ready(None) => not_found("Course not found"),
                 }
@@ -2366,6 +2699,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut revoke_reason = use_signal(String::new);
     let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
+    let mut benefit_date = use_signal(String::new);
+    let mut benefit_election = use_signal(String::new);
+    let mut eligibility_draft = use_signal(|| None::<EligibilityQuery>);
+    let mut benefit_draft = use_signal(|| None::<ConsumeDraft>);
     let fourth = port.clone();
     let write = use_resource(move || {
         let p = fourth.clone();
@@ -2406,6 +2743,28 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_assignment_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let sixth = port.clone();
+    let eligibility_read = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let current = eligibility_draft.read().clone();
+            match current {
+                Some(want) => p.get_eligibility_facts(&want).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let seventh = port.clone();
+    let benefit_write = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let current = benefit_draft.read().clone();
+            match current {
+                Some(want) => p.consume_benefit(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
         }
@@ -2466,6 +2825,14 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         evidence_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
+        benefit_draft.set(None);
+        benefit_election.set(String::new());
+        benefit_date.set(String::new());
+        eligibility_draft.set(None);
+        let mut bw = benefit_write;
+        bw.restart();
+        let mut er = eligibility_read;
+        er.restart();
         let mut w = write;
         w.restart();
         let mut rw = revoke_write;
@@ -2487,9 +2854,15 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
+            let error_for_submit = write_error.clone();
             let write_for_submit = write;
             let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
@@ -2531,6 +2904,14 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         evidence_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
+        benefit_draft.set(None);
+        benefit_election.set(String::new());
+        benefit_date.set(String::new());
+        eligibility_draft.set(None);
+        let mut bw = benefit_write;
+        bw.restart();
+        let mut er = eligibility_read;
+        er.restart();
         let mut w = write;
         w.restart();
         let mut rw = revoke_write;
@@ -2541,9 +2922,15 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         submit: {
             let shown_for_revoke = shown_detail.clone();
             let reason_for_revoke = revoke_reason_now.clone();
+            let error_for_revoke = revoke_error.clone();
             let revoke_write_for_submit = revoke_write;
             let mut revoke_draft_for_submit = revoke_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                    let mut r = revoke_write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
@@ -2573,6 +2960,120 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 revoke_draft.set(None);
                 revoke_reason.set(String::new());
                 let mut r = revoke_write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
+    let got_eligibility = eligibility_read.read();
+    let shown_facts = match view((*got_eligibility).as_ref()) {
+        View::Ready(Some(facts)) => Some(facts.clone()),
+        _ => None,
+    };
+    let facts_missing = matches!(view((*got_eligibility).as_ref()), View::Ready(None))
+        && eligibility_draft.read().is_some();
+    let check_error = match view((*got_eligibility).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let checking = eligibility_draft.read().is_some() && (*got_eligibility).is_none();
+    let got_benefit = benefit_write.read();
+    let saved_receipt = match view((*got_benefit).as_ref()) {
+        View::Ready(Some(receipt)) => Some(receipt.clone()),
+        _ => None,
+    };
+    let benefit_error = match view((*got_benefit).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let consuming = benefit_draft.read().is_some() && (*got_benefit).is_none();
+    let benefit_date_now = benefit_date.read().clone();
+    let benefit_election_now = benefit_election.read().clone();
+    let benefit_handlers = BenefitHandlers {
+        date: Callback::new(move |value: String| benefit_date.set(value)),
+        election: Callback::new(move |value: String| benefit_election.set(value)),
+        check: {
+            let shown_for_check = shown_detail.clone();
+            let date_for_check = benefit_date_now.clone();
+            let read_for_check = eligibility_read;
+            let mut draft_for_check = eligibility_draft;
+            Callback::new(move |_: ()| {
+                let Some(detail) = shown_for_check.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_eligibility(
+                    &draft_for_check.read().clone(),
+                    &detail,
+                    &date_for_check,
+                ) else {
+                    return;
+                };
+                draft_for_check.set(Some(planned));
+                let mut r = read_for_check;
+                r.restart();
+            })
+        },
+        consume: {
+            let shown_for_consume = shown_detail.clone();
+            let facts_for_consume = shown_facts.clone();
+            let election_for_consume = benefit_election_now.clone();
+            let date_for_consume = benefit_date_now.clone();
+            let error_for_consume = benefit_error.clone();
+            let write_for_consume = benefit_write;
+            let mut draft_for_consume = benefit_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                    let mut r = write_for_consume;
+                    r.restart();
+                    return;
+                }
+                let Some(detail) = shown_for_consume.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_consume(
+                    &draft_for_consume.read().clone(),
+                    &detail,
+                    facts_for_consume.as_ref(),
+                    &election_for_consume,
+                    &date_for_consume,
+                ) else {
+                    return;
+                };
+                draft_for_consume.set(Some(planned));
+                let mut r = write_for_consume;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            let mut l = list;
+            l.restart();
+            benefit_draft.set(None);
+            benefit_election.set(String::new());
+            let mut w = benefit_write;
+            w.restart();
+            let mut e = eligibility_read;
+            e.restart();
+        }),
+        retry_check: {
+            let read_for_retry = eligibility_read;
+            Callback::new(move |_: ()| {
+                let mut r = read_for_retry;
+                r.restart();
+            })
+        },
+        retry_consume: {
+            let write_for_retry = benefit_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = benefit_write;
+            Callback::new(move |_: ()| {
+                benefit_draft.set(None);
+                let mut r = write_for_dismiss;
                 r.restart();
             })
         },
@@ -2646,6 +3147,14 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                                 evidence_text.set(String::new());
                                 revoke_draft.set(None);
                                 revoke_reason.set(String::new());
+                                benefit_draft.set(None);
+                                benefit_election.set(String::new());
+                                benefit_date.set(String::new());
+                                eligibility_draft.set(None);
+                                let mut bw = benefit_write;
+                                bw.restart();
+                                let mut er = eligibility_read;
+                                er.restart();
                                 let mut w = write;
                                 w.restart();
                                 let mut rw = revoke_write;
@@ -2666,7 +3175,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -2696,6 +3205,10 @@ pub fn AssignmentRecord(
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut revoke_reason = use_signal(String::new);
     let mut revoke_draft = use_signal(|| None::<RevokeDraft>);
+    let mut benefit_date = use_signal(String::new);
+    let mut benefit_election = use_signal(String::new);
+    let mut eligibility_draft = use_signal(|| None::<EligibilityQuery>);
+    let mut benefit_draft = use_signal(|| None::<ConsumeDraft>);
     let second = port.clone();
     let write = use_resource(move || {
         let p = second.clone();
@@ -2725,6 +3238,28 @@ pub fn AssignmentRecord(
                     )
                     .await
                     .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let fourth = port.clone();
+    let eligibility_read = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let current = eligibility_draft.read().clone();
+            match current {
+                Some(want) => p.get_eligibility_facts(&want).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let fifth = port.clone();
+    let benefit_write = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let current = benefit_draft.read().clone();
+            match current {
+                Some(want) => p.consume_benefit(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
         }
@@ -2773,6 +3308,14 @@ pub fn AssignmentRecord(
         evidence_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
+        benefit_draft.set(None);
+        benefit_election.set(String::new());
+        benefit_date.set(String::new());
+        eligibility_draft.set(None);
+        let mut bw = benefit_write;
+        bw.restart();
+        let mut er = eligibility_read;
+        er.restart();
         let mut w = write;
         w.restart();
         let mut rw = revoke_write;
@@ -2794,9 +3337,15 @@ pub fn AssignmentRecord(
             let score_for_submit = score_now.clone();
             let evidence_for_submit = evidence_now.clone();
             let reason_for_submit = reason_now.clone();
+            let error_for_submit = write_error.clone();
             let write_for_submit = write;
             let mut draft_for_submit = draft;
             Callback::new(move |_: ()| {
+                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                    let mut r = write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(detail) = shown_for_submit.clone() else {
                     return;
                 };
@@ -2836,6 +3385,14 @@ pub fn AssignmentRecord(
         evidence_text.set(String::new());
         revoke_draft.set(None);
         revoke_reason.set(String::new());
+        benefit_draft.set(None);
+        benefit_election.set(String::new());
+        benefit_date.set(String::new());
+        eligibility_draft.set(None);
+        let mut bw = benefit_write;
+        bw.restart();
+        let mut er = eligibility_read;
+        er.restart();
         let mut w = write;
         w.restart();
         let mut rw = revoke_write;
@@ -2846,9 +3403,15 @@ pub fn AssignmentRecord(
         submit: {
             let shown_for_revoke = shown_detail.clone();
             let reason_for_revoke = revoke_reason_now.clone();
+            let error_for_revoke = revoke_error.clone();
             let revoke_write_for_submit = revoke_write;
             let mut revoke_draft_for_submit = revoke_draft;
             Callback::new(move |_: ()| {
+                if replay_held(&revoke_draft_for_submit.read().clone(), error_for_revoke.as_ref()) {
+                    let mut r = revoke_write_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(detail) = shown_for_revoke.clone() else {
                     return;
                 };
@@ -2882,6 +3445,118 @@ pub fn AssignmentRecord(
             })
         },
     };
+    let got_eligibility = eligibility_read.read();
+    let shown_facts = match view((*got_eligibility).as_ref()) {
+        View::Ready(Some(facts)) => Some(facts.clone()),
+        _ => None,
+    };
+    let facts_missing = matches!(view((*got_eligibility).as_ref()), View::Ready(None))
+        && eligibility_draft.read().is_some();
+    let check_error = match view((*got_eligibility).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let checking = eligibility_draft.read().is_some() && (*got_eligibility).is_none();
+    let got_benefit = benefit_write.read();
+    let saved_receipt = match view((*got_benefit).as_ref()) {
+        View::Ready(Some(receipt)) => Some(receipt.clone()),
+        _ => None,
+    };
+    let benefit_error = match view((*got_benefit).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let consuming = benefit_draft.read().is_some() && (*got_benefit).is_none();
+    let benefit_date_now = benefit_date.read().clone();
+    let benefit_election_now = benefit_election.read().clone();
+    let benefit_handlers = BenefitHandlers {
+        date: Callback::new(move |value: String| benefit_date.set(value)),
+        election: Callback::new(move |value: String| benefit_election.set(value)),
+        check: {
+            let shown_for_check = shown_detail.clone();
+            let date_for_check = benefit_date_now.clone();
+            let read_for_check = eligibility_read;
+            let mut draft_for_check = eligibility_draft;
+            Callback::new(move |_: ()| {
+                let Some(detail) = shown_for_check.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_eligibility(
+                    &draft_for_check.read().clone(),
+                    &detail,
+                    &date_for_check,
+                ) else {
+                    return;
+                };
+                draft_for_check.set(Some(planned));
+                let mut r = read_for_check;
+                r.restart();
+            })
+        },
+        consume: {
+            let shown_for_consume = shown_detail.clone();
+            let facts_for_consume = shown_facts.clone();
+            let election_for_consume = benefit_election_now.clone();
+            let date_for_consume = benefit_date_now.clone();
+            let error_for_consume = benefit_error.clone();
+            let write_for_consume = benefit_write;
+            let mut draft_for_consume = benefit_draft;
+            Callback::new(move |_: ()| {
+                if replay_held(&draft_for_consume.read().clone(), error_for_consume.as_ref()) {
+                    let mut r = write_for_consume;
+                    r.restart();
+                    return;
+                }
+                let Some(detail) = shown_for_consume.clone() else {
+                    return;
+                };
+                let Some(planned) = plan_consume(
+                    &draft_for_consume.read().clone(),
+                    &detail,
+                    facts_for_consume.as_ref(),
+                    &election_for_consume,
+                    &date_for_consume,
+                ) else {
+                    return;
+                };
+                draft_for_consume.set(Some(planned));
+                let mut r = write_for_consume;
+                r.restart();
+            })
+        },
+        refresh: Callback::new(move |_: ()| {
+            let mut r = record;
+            r.restart();
+            benefit_draft.set(None);
+            benefit_election.set(String::new());
+            let mut w = benefit_write;
+            w.restart();
+            let mut e = eligibility_read;
+            e.restart();
+        }),
+        retry_check: {
+            let read_for_retry = eligibility_read;
+            Callback::new(move |_: ()| {
+                let mut r = read_for_retry;
+                r.restart();
+            })
+        },
+        retry_consume: {
+            let write_for_retry = benefit_write;
+            Callback::new(move |_: ()| {
+                let mut r = write_for_retry;
+                r.restart();
+            })
+        },
+        dismiss: {
+            let write_for_dismiss = benefit_write;
+            Callback::new(move |_: ()| {
+                benefit_draft.set(None);
+                let mut r = write_for_dismiss;
+                r.restart();
+            })
+        },
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -2890,7 +3565,7 @@ pub fn AssignmentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} },
+                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, act_now, &attendance_now, &score_now, &evidence_now, &reason_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }

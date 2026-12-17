@@ -219,6 +219,30 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn list_quotes_filtered<'a>(
+        &'a self,
+        _cursor: Option<&'a str>,
+        _search: &'a str,
+        _status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "filtered quotation list is not available from this source".into(),
+            ))
+        })
+    }
+    fn list_orders_filtered<'a>(
+        &'a self,
+        _cursor: Option<&'a str>,
+        _search: &'a str,
+        _status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "filtered sales order list is not available from this source".into(),
+            ))
+        })
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -749,6 +773,58 @@ fn kind_suffix(kind: &str, cursor: Option<&str>) -> Result<String, SalesError> {
     Ok(suffix)
 }
 
+fn filtered_suffix(
+    kind: &str,
+    cursor: Option<&str>,
+    search: &str,
+    status: Option<&str>,
+) -> Result<String, SalesError> {
+    if !matches!(kind, "quote" | "sales") {
+        return Err(SalesError::Invalid("invalid sales document kind".into()));
+    }
+    let search = search.trim();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err(SalesError::Invalid(
+            "Search must be 200 characters or fewer without control characters.".into(),
+        ));
+    }
+    let status = status.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(value) = status {
+        if !matches!(
+            value,
+            "draft"
+                | "submitted"
+                | "confirmed"
+                | "partially_fulfilled"
+                | "fulfilled"
+                | "converted"
+                | "cancelled"
+        ) {
+            return Err(SalesError::Invalid(
+                "Choose an available sales document status.".into(),
+            ));
+        }
+    }
+    if let Some(value) = cursor {
+        if value.len() > 4_096 {
+            return Err(SalesError::Invalid(
+                "Restart this sales document search to load results.".into(),
+            ));
+        }
+    }
+    let mut suffix = format!("/sales/documents?kind={}", escape(kind));
+    if !search.is_empty() {
+        suffix.push_str(&format!("&q={}", escape(search)));
+    }
+    if let Some(value) = status {
+        suffix.push_str(&format!("&status={}", escape(value)));
+    }
+    if let Some(value) = cursor.filter(|value| !value.is_empty()) {
+        suffix.push_str(&format!("&cursor={}", escape(value)));
+    }
+    Ok(suffix)
+}
+
 fn page_of(data: &Value, kind: &str) -> Result<DocPage, SalesError> {
     let rows = data.get("items").and_then(Value::as_array).ok_or_else(|| {
         SalesError::Unavailable("missing items in sales documents response".into())
@@ -798,6 +874,30 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     fn list_orders<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage> {
         Box::pin(async move {
             let reply = self.get(&kind_suffix("sales", cursor)?)?;
+            page_of(&data_of(&reply.body)?, "sales")
+        })
+    }
+
+    fn list_quotes_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        Box::pin(async move {
+            let reply = self.get(&filtered_suffix("quote", cursor, search, status)?)?;
+            page_of(&data_of(&reply.body)?, "quote")
+        })
+    }
+
+    fn list_orders_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        status: Option<&'a str>,
+    ) -> Fut<'a, DocPage> {
+        Box::pin(async move {
+            let reply = self.get(&filtered_suffix("sales", cursor, search, status)?)?;
             page_of(&data_of(&reply.body)?, "sales")
         })
     }

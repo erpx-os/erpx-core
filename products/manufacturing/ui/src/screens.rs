@@ -373,6 +373,10 @@ pub fn can_cancel_order(status: &str) -> bool {
     matches!(status, "planned" | "reserved")
 }
 
+pub fn can_scrap_order(status: &str) -> bool {
+    status == "qc_failed"
+}
+
 pub fn order_event_row(event: &OrderEvent) -> Row {
     Row {
         id: event.id.clone(),
@@ -705,6 +709,13 @@ struct RecIntent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OrderCancelIntent {
+    id: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderScrapIntent {
     id: String,
     version: i64,
     reason: String,
@@ -1731,6 +1742,26 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
+    let mut o_s_reason = use_signal(|| String::new());
+    let mut o_s_intent = use_signal(|| None::<OrderScrapIntent>);
+    let mut o_s_key = use_signal(|| String::new());
+    let mut o_s_problem = use_signal(|| None::<String>);
+    let o_scrap_port = port.clone();
+    let o_scrap_done = use_resource(move || {
+        let p = o_scrap_port.clone();
+        async move {
+            match o_s_intent.read().clone() {
+                Some(intent) => {
+                    let key = o_s_key.read().clone();
+                    Some(
+                        p.scrap_order(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
     let mut form_open = use_signal(|| false);
     let mut c_warehouse = use_signal(|| String::new());
     let mut c_spec = use_signal(|| None::<String>);
@@ -1884,7 +1915,22 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         .is_some_and(|(intent, loaded)| intent.id == *loaded);
     let (o_receipt, o_error) = if o_mine {
         match (*got_o_cancel).as_ref() {
-            Some(Some(Ok(done))) => (Some(done.clone()), None),
+            Some(Some(Ok(done)))
+                if o_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                        && done.journal_id.is_none()
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
             Some(Some(Err(error))) => (None, Some(error.clone())),
             _ => (None, None),
         }
@@ -1892,13 +1938,48 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         (None, None)
     };
     let o_busy = o_intent.read().is_some() && (*got_o_cancel).is_none();
+    let got_o_scrap = o_scrap_done.read();
+    let o_s_intent_now = o_s_intent.read().clone();
+    let o_s_mine = o_s_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (o_s_receipt, o_s_error) = if o_s_mine {
+        match (*got_o_scrap).as_ref() {
+            Some(Some(Ok(done)))
+                if o_s_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let o_s_busy = o_s_intent.read().is_some() && (*got_o_scrap).is_none();
+    let o_s_reason_now = o_s_reason.read().clone();
+    let o_s_problem_now = o_s_problem.read().clone();
     let o_lookup_now = o_lookup.read().clone();
     let o_reason_now = o_reason.read().clone();
     let o_problem_now = o_problem.read().clone();
     let o_c_problem_now = o_c_problem.read().clone();
+    let o_uncertain = o_error.as_ref().is_some_and(retryable);
+    let o_s_uncertain = o_s_error.as_ref().is_some_and(retryable);
     let o_track_click = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
     let o_version_now = o_current.as_ref().map(|event| event.version).unwrap_or(0);
     let o_submit_id = o_loaded_id.clone().unwrap_or_default();
+    let o_submit_id_cancel = o_submit_id.clone();
     let o_events_waiting = o_loaded_id.is_some() && (*got_o_events).is_none();
     let retry_o_events = Callback::new(move |_: ()| {
         let mut r = o_events;
@@ -1911,14 +1992,27 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         let mut e = o_events;
         e.restart();
     });
+    let retry_o_scrap = Callback::new(move |_: ()| {
+        o_s_problem.set(None);
+        let mut r = o_scrap_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
     let reload_order = Callback::new(move |_: ()| {
         o_intent.set(None);
         o_key.set(String::new());
         o_reason.set(String::new());
         o_problem.set(None);
         o_c_problem.set(None);
+        o_s_intent.set(None);
+        o_s_key.set(String::new());
+        o_s_reason.set(String::new());
+        o_s_problem.set(None);
         let mut r = o_cancel_done;
         r.restart();
+        let mut s = o_scrap_done;
+        s.restart();
         let mut e = o_events;
         e.restart();
     });
@@ -1929,9 +2023,15 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         o_reason.set(String::new());
         o_problem.set(None);
         o_c_problem.set(None);
+        o_s_intent.set(None);
+        o_s_key.set(String::new());
+        o_s_reason.set(String::new());
+        o_s_problem.set(None);
         o_order.set(Some(want));
         let mut r = o_cancel_done;
         r.restart();
+        let mut s = o_scrap_done;
+        s.restart();
         let mut e = o_events;
         e.restart();
     });
@@ -2147,9 +2247,15 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     o_reason.set(String::new());
                                     o_problem.set(None);
                                     o_c_problem.set(None);
+                                    o_s_intent.set(None);
+                                    o_s_key.set(String::new());
+                                    o_s_reason.set(String::new());
+                                    o_s_problem.set(None);
                                     o_order.set(Some(id));
                                     let mut r = o_cancel_done;
                                     r.restart();
+                                    let mut s = o_scrap_done;
+                                    s.restart();
                                     let mut e = o_events;
                                     e.restart();
                                 }
@@ -2201,12 +2307,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     input {
                                         id: "mfg-order-cancel-reason",
                                         class: "mfg-input",
+                                        disabled: o_busy || o_uncertain,
                                         value: "{o_reason_now}",
                                         oninput: move |event| o_reason.set(event.value()),
                                     }
                                 }
                                 p { class: "mfg-muted",
-                                    "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here. Issue, QC and scrap stay in their dedicated flows."
+                                    "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here. Issue and QC stay in their dedicated flows."
                                 }
                                 if let Some(message) = &o_c_problem_now {
                                     p { class: "mfg-error", role: "alert", "{message}" }
@@ -2234,7 +2341,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             type: "button",
                                             disabled: o_busy,
                                             onclick: move |_| {
-                                                if o_submit_id.is_empty() || o_version_now < 1 {
+                                                if o_submit_id_cancel.is_empty() || o_version_now < 1 {
                                                     return;
                                                 }
                                                 if !reason_ok(&o_reason.read()) {
@@ -2247,10 +2354,20 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                 let prior = o_intent.read().clone();
                                                 let reason = o_reason.read().trim().to_owned();
                                                 let wanted = OrderCancelIntent {
-                                                    id: o_submit_id.clone(),
+                                                    id: o_submit_id_cancel.clone(),
                                                     version: o_version_now,
                                                     reason,
                                                 };
+                                                if prior
+                                                    .as_ref()
+                                                    .is_some_and(|held_intent| held_intent != &wanted)
+                                                    && o_uncertain
+                                                {
+                                                    o_c_problem.set(Some(
+                                                        "Retry the submitted cancellation first, or reload progress to start again.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
                                                 let held = prior.as_ref() == Some(&wanted) && !o_key.read().is_empty();
                                                 if !held {
                                                     match mint() {
@@ -2273,8 +2390,106 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         }
-                        if !can_cancel_order(&current_event.status) && o_receipt.is_none() {
-                            p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so it cannot be cancelled here." }
+                        if can_scrap_order(&current_event.status) {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-order-scrap-reason",
+                                    "Scrap reason"
+                                    input {
+                                        id: "mfg-order-scrap-reason",
+                                        class: "mfg-input",
+                                        disabled: o_s_busy || o_s_uncertain,
+                                        value: "{o_s_reason_now}",
+                                        oninput: move |event| o_s_reason.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Scrapping version {current_event.version} writes off QC-failed output and posts its cost as abnormal scrap. Independent review is required: the person who reported production cannot scrap it. This needs review access; without it the server refuses and sign-in or access help is shown."
+                                }
+                                if let Some(message) = &o_s_problem_now {
+                                    p { class: "mfg-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &o_s_error {
+                                    {fail_block(error, retry_o_scrap)}
+                                }
+                                if let Some(done) = &o_s_receipt {
+                                    div { class: "mfg-done", role: "status",
+                                        p { class: "mfg-empty-title", "Work order scrapped" }
+                                        p { class: "mfg-muted",
+                                            "Work order is now {done.status} at version {done.version}."
+                                        }
+                                        if let Some(journal) = &done.journal_id {
+                                            p { class: "mfg-muted",
+                                                "Journal {journal} was posted for the write-off."
+                                            }
+                                        }
+                                        button {
+                                            class: "mfg-btn mfg-btn-ghost",
+                                            type: "button",
+                                            onclick: move |_| reload_order.call(()),
+                                            "Reload progress"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "mfg-actions",
+                                        button {
+                                            class: "mfg-btn",
+                                            type: "button",
+                                            disabled: o_s_busy,
+                                            onclick: move |_| {
+                                                if o_submit_id.is_empty() || o_version_now < 1 {
+                                                    return;
+                                                }
+                                                if !reason_ok(&o_s_reason.read()) {
+                                                    o_s_problem.set(Some(
+                                                        "Give a scrap reason of at least 3 characters.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                                o_s_problem.set(None);
+                                                let prior = o_s_intent.read().clone();
+                                                let reason = o_s_reason.read().trim().to_owned();
+                                                let wanted = OrderScrapIntent {
+                                                    id: o_submit_id.clone(),
+                                                    version: o_version_now,
+                                                    reason,
+                                                };
+                                                if prior
+                                                    .as_ref()
+                                                    .is_some_and(|held_intent| held_intent != &wanted)
+                                                    && o_s_uncertain
+                                                {
+                                                    o_s_problem.set(Some(
+                                                        "Retry the submitted scrap change first, or reload progress to start again.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                                let held = prior.as_ref() == Some(&wanted) && !o_s_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => o_s_key.set(fresh),
+                                                        None => {
+                                                            o_s_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                o_s_intent.set(Some(wanted));
+                                                if held {
+                                                    let mut r = o_scrap_done;
+                                                    r.restart();
+                                                }
+                                            },
+                                            "Scrap work order"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !can_cancel_order(&current_event.status)
+                            && !can_scrap_order(&current_event.status)
+                            && o_receipt.is_none()
+                            && o_s_receipt.is_none() {
+                            p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so it cannot be cancelled or scrapped here." }
                         }
                     }
                 }

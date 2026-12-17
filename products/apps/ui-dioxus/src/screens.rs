@@ -342,7 +342,7 @@ pub fn posts_cursor(current: Option<&str>, page: &PostPage) -> Option<String> {
         .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != current)
 }
 
-pub const COMMENT_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this comment may already have been posted. Try again resends exactly this text under the same reference, so it cannot post a duplicate. Posting is locked until this resolves; opening another post discards the held reference.";
+pub const COMMENT_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this comment may already have been posted. Try again resends exactly this text and reply target under the same reference, so it cannot post a duplicate. Posting is locked until this resolves; opening another post discards the held reference.";
 
 pub fn comment_row(comment: &PostComment) -> Row {
     Row {
@@ -408,10 +408,18 @@ fn bump_shared_revision(key: &CommentKey) {
 pub struct CommentIntent {
     pub post_id: String,
     pub body: String,
+    pub parent_comment_id: Option<String>,
 }
 
-pub fn same_comment_intent(held: &CommentIntent, post_id: &str, body: &str) -> bool {
-    held.post_id == post_id && held.body == body
+pub fn same_comment_intent(
+    held: &CommentIntent,
+    post_id: &str,
+    body: &str,
+    parent_comment_id: Option<&str>,
+) -> bool {
+    held.post_id == post_id
+        && held.body == body
+        && held.parent_comment_id.as_deref() == parent_comment_id
 }
 
 pub fn comment_locked(
@@ -1380,6 +1388,7 @@ pub fn PostComments(
     let mut notice = use_signal(String::new);
     let mut latched = use_signal(|| false);
     let mut seen_revision = use_signal(|| 0u64);
+    let mut reply_target = use_signal(|| None::<(String, String)>);
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut wanted = use_signal(|| Some(post_id.clone()));
@@ -1429,9 +1438,14 @@ pub fn PostComments(
         match intent.read().clone() {
             Some(want) => {
                 let held = held_key.read().clone();
-                p.publish_comment(&want.post_id, &want.body, &held)
-                    .await
-                    .map(Some)
+                match want.parent_comment_id.as_deref() {
+                    Some(parent) => {
+                        p.publish_comment_reply(&want.post_id, parent, &want.body, &held)
+                            .await
+                    }
+                    None => p.publish_comment(&want.post_id, &want.body, &held).await,
+                }
+                .map(Some)
             }
             None => Ok(None),
         }
@@ -1462,6 +1476,7 @@ pub fn PostComments(
         validation.set(String::new());
         notice.set(String::new());
         latched.set(false);
+        reply_target.set(None);
         seen_revision.set(shared_revision(&current));
         let mut next = comments;
         next.restart();
@@ -1477,7 +1492,14 @@ pub fn PostComments(
             Some(Ok(Some(_))) => {
                 if wanted.read().as_ref() == Some(&want.post_id) {
                     draft.set(String::new());
-                    notice.set("Comment posted.".to_owned());
+                    notice.set(
+                        if want.parent_comment_id.is_some() {
+                            "Reply posted.".to_owned()
+                        } else {
+                            "Comment posted.".to_owned()
+                        },
+                    );
+                    reply_target.set(None);
                     let key = (want.post_id.clone(), key_sync.read().1.clone());
                     bump_shared_revision(&key);
                     seen_revision.set(shared_revision(&key));
@@ -1548,6 +1570,9 @@ pub fn PostComments(
             }
             if *latched.read() {
                 latched.set(false);
+            }
+            if reply_target.read().is_some() {
+                reply_target.set(None);
             }
         }
     });
@@ -1645,7 +1670,9 @@ pub fn PostComments(
             match comment_draft(&draft.read()) {
                 Err(message) => validation.set(message),
                 Ok(body) => {
-                    let same = matches!(intent.read().as_ref(), Some(want) if same_comment_intent(want, &post_now, &body));
+                    let parent_now =
+                        reply_target.read().as_ref().map(|target| target.0.clone());
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_comment_intent(want, &post_now, &body, parent_now.as_deref()));
                     if !same || held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
                             Some(key) => held_key.set(key),
@@ -1663,6 +1690,7 @@ pub fn PostComments(
                     intent.set(Some(CommentIntent {
                         post_id: post_now.clone(),
                         body,
+                        parent_comment_id: parent_now,
                     }));
                     let mut next = publish;
                     next.restart();
@@ -1683,6 +1711,30 @@ pub fn PostComments(
             do_publish.call(());
         })
     };
+    let reply_now = reply_target.read().clone();
+    let reply_rows: Vec<(Row, String, String, bool)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.clone(),
+                row.id.clone(),
+                row.title.clone(),
+                reply_now.as_ref().is_some_and(|target| target.0 == row.id),
+            )
+        })
+        .collect();
+    let pick_reply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        Callback::new(move |target: (String, String)| {
+            if busy_now || locked_now {
+                return;
+            }
+            reply_target.set(Some(target));
+            held_key.set(String::new());
+            notice.set(String::new());
+        })
+    };
     let draft_id = format!("app-comment-{surface}-draft");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
     rsx! {
@@ -1699,7 +1751,7 @@ pub fn PostComments(
                 }
             }
             div { class: "app-rows",
-                for row in rows.clone() {
+                for (row, target_id, target_author, is_target) in reply_rows {
                     div {
                         key: "{row.id}",
                         class: "app-row app-comment-row",
@@ -1709,6 +1761,14 @@ pub fn PostComments(
                         }
                         if !row.meta.is_empty() {
                             span { class: "app-row-amount", "{row.meta}" }
+                        }
+                        button {
+                            class: "app-btn app-btn-ghost app-reply-btn",
+                            aria_label: "Reply to {target_author}",
+                            aria_pressed: if is_target { "true" } else { "false" },
+                            disabled: submitting || locked,
+                            onclick: move |_| pick_reply.call((target_id.clone(), target_author.clone())),
+                            "Reply"
                         }
                     }
                 }
@@ -1720,6 +1780,24 @@ pub fn PostComments(
                     onclick: move |_| load_more_comments.call(()),
                     if busy { "Loading\u{2026}" }
                     if !busy { "Load more comments" }
+                }
+            }
+            if let Some((_, target_author)) = &reply_now {
+                div { class: "app-reply-target", role: "status",
+                    span { "Replying to {target_author}" }
+                    button {
+                        class: "app-btn app-btn-ghost app-reply-btn",
+                        disabled: submitting || locked,
+                        onclick: move |_| {
+                            if submitting || locked {
+                                return;
+                            }
+                            reply_target.set(None);
+                            held_key.set(String::new());
+                            notice.set(String::new());
+                        },
+                        "Cancel reply"
+                    }
                 }
             }
             div { class: "app-form-field",
@@ -1761,7 +1839,8 @@ pub fn PostComments(
                 disabled: submitting,
                 onclick: move |_| do_publish.call(()),
                 if submitting { "Posting\u{2026}" }
-                if !submitting { "Post comment" }
+                if !submitting && reply_now.is_some() { "Post reply" }
+                if !submitting && reply_now.is_none() { "Post comment" }
             }
         }
     }
@@ -3439,6 +3518,7 @@ mod comment_tests {
             author_name: author.to_owned(),
             body: body.to_owned(),
             created_at: 10,
+            parent_comment_id: parent.map(|_| "c1".to_owned()),
             parent_author_name: parent.map(str::to_owned),
         }
     }
@@ -3450,8 +3530,10 @@ mod comment_tests {
         assert_eq!(row.title, "Bo");
         assert_eq!(row.sub, "Second");
         assert_eq!(row.meta, "Reply to Ada");
+        assert_eq!(reply.parent_comment_id, Some("c1".to_owned()));
         let top = comment("c1", "Ada", "First", None);
         assert_eq!(comment_row(&top).meta, "");
+        assert_eq!(top.parent_comment_id, None);
         assert!(finds(&comment_row(&reply), "ada"));
         assert!(finds(&comment_row(&reply), "second"));
     }
@@ -3505,6 +3587,7 @@ mod comment_tests {
         let held = CommentIntent {
             post_id: "post-1".to_owned(),
             body: "hello".to_owned(),
+            parent_comment_id: None,
         };
         let down = AppsError::Unavailable("down".to_owned());
         assert!(comment_locked(Some(&held), "key-0001", Some(&down), false));
@@ -3517,9 +3600,18 @@ mod comment_tests {
         ));
         assert!(!comment_locked(Some(&held), "", Some(&down), true));
         assert!(!comment_locked(None, "key-0001", Some(&down), true));
-        assert!(same_comment_intent(&held, "post-1", "hello"));
-        assert!(!same_comment_intent(&held, "post-2", "hello"));
-        assert!(!same_comment_intent(&held, "post-1", "changed"));
+        assert!(same_comment_intent(&held, "post-1", "hello", None));
+        assert!(!same_comment_intent(&held, "post-2", "hello", None));
+        assert!(!same_comment_intent(&held, "post-1", "changed", None));
+        assert!(!same_comment_intent(&held, "post-1", "hello", Some("c1")));
+        let held_reply = CommentIntent {
+            post_id: "post-1".to_owned(),
+            body: "hello".to_owned(),
+            parent_comment_id: Some("c1".to_owned()),
+        };
+        assert!(same_comment_intent(&held_reply, "post-1", "hello", Some("c1")));
+        assert!(!same_comment_intent(&held_reply, "post-1", "hello", None));
+        assert!(!same_comment_intent(&held_reply, "post-1", "hello", Some("c2")));
     }
 
     #[test]

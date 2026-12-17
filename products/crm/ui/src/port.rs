@@ -136,6 +136,24 @@ pub struct ActivityReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityChangeContext {
+    pub activity_id: String,
+    pub version: Option<i64>,
+    pub status: String,
+    pub can_complete: Option<bool>,
+    pub can_change: Option<bool>,
+    pub can_manage: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityChange {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrmError {
     Unauthorized,
     NotFound,
@@ -199,6 +217,27 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "Activity creation is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_activity_change_context<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<ActivityChangeContext>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity changes are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn change_activity<'a>(
+        &'a self,
+        _activity_id: &'a str,
+        _change: &'a ActivityChange,
+    ) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Activity changes are unavailable in this port".into(),
             ))
         })
     }
@@ -721,6 +760,84 @@ fn activity_receipt_of(root: &Value) -> Result<ActivityReceipt, CrmError> {
     })
 }
 
+pub(crate) fn activity_change_receipt_matches(
+    receipt: &ActivityReceipt,
+    activity_id: &str,
+    change: &ActivityChange,
+) -> bool {
+    let status = match change.action.as_str() {
+        "complete" => "completed",
+        "cancel" => "cancelled",
+        _ => return false,
+    };
+    receipt.id == activity_id
+        && receipt.status == status
+        && change.expected_version.checked_add(1) == Some(receipt.version)
+}
+
+pub(crate) fn activity_create_receipt_matches(
+    receipt: &ActivityReceipt,
+    create: &ActivityCreate,
+) -> bool {
+    receipt.id == format!("crm-activity-{}", activity_key(create))
+        && receipt.version == 1
+        && receipt.status == "open"
+}
+
+fn validate_activity_change(change: &ActivityChange) -> Result<(), CrmError> {
+    if !(8..=64).contains(&change.intent.len())
+        || !change
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid(
+            "Use a valid activity change intent.".into(),
+        ));
+    }
+    if !matches!(change.action.as_str(), "complete" | "cancel") {
+        return Err(CrmError::Invalid(
+            "Choose a complete or cancel activity action.".into(),
+        ));
+    }
+    if change.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    let reason_len = change.reason.trim().chars().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(CrmError::Invalid(
+            "Use a reason of 3 to 2,000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn activity_change_key(activity_id: &str, change: &ActivityChange) -> String {
+    let expected = change.expected_version.to_string();
+    shared_command_key(
+        "crm-activity-change",
+        &[
+            activity_id,
+            &change.action,
+            &expected,
+            change.reason.trim(),
+            &change.intent,
+        ],
+    )
+}
+
+fn activity_change_context_of(row: &Value) -> Option<ActivityChangeContext> {
+    let id = row.get("id")?.as_str()?.to_owned();
+    Some(ActivityChangeContext {
+        activity_id: id,
+        version: int_of(row, &["version"]),
+        status: text_of(row, &["status", "state"]),
+        can_complete: row.get("canComplete").and_then(Value::as_bool),
+        can_change: row.get("canChange").and_then(Value::as_bool),
+        can_manage: row.get("canManage").and_then(Value::as_bool),
+    })
+}
+
 fn minor_of(row: &Value) -> Option<i64> {
     row.get("expected_minor").and_then(Value::as_i64).or_else(|| {
         row.get("expected_minor")
@@ -939,7 +1056,86 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let reply = self.post("/activities", &body, &extra)?;
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| CrmError::Unavailable(error.to_string()))?;
-            activity_receipt_of(&root)
+            let receipt = activity_receipt_of(&root)?;
+            if !activity_create_receipt_matches(&receipt, create) {
+                return Err(CrmError::Unavailable(
+                    "mismatched activity receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn get_activity_change_context<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ActivityChangeContext>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(CrmError::Invalid("activity id is required".into()));
+            }
+            let suffix = format!("/collaboration-lead?id={}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            if data.is_null() {
+                return Ok(None);
+            }
+            let lead_id = text_of(&data, &["lead_id"]);
+            if lead_id.is_empty() {
+                return Err(CrmError::Unavailable(
+                    "missing lead_id in CRM collaboration response".into(),
+                ));
+            }
+            let suffix = format!("/activities?leadId={}", escape(&lead_id));
+            let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let found = items_of(&data)?
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(activity_change_context_of);
+            match found {
+                Some(context) if context.activity_id == id => Ok(Some(context)),
+                _ => Err(CrmError::Unavailable(
+                    "missing activity in CRM activity response".into(),
+                )),
+            }
+        })
+    }
+
+    fn change_activity<'a>(
+        &'a self,
+        activity_id: &'a str,
+        change: &'a ActivityChange,
+    ) -> Fut<'a, ActivityReceipt> {
+        Box::pin(async move {
+            if activity_id.is_empty() {
+                return Err(CrmError::Invalid("activity id is required".into()));
+            }
+            validate_activity_change(change)?;
+            let body = serde_json::json!({
+                "action": change.action,
+                "expectedVersion": change.expected_version,
+                "reason": change.reason.trim(),
+            })
+            .to_string();
+            let key = activity_change_key(activity_id, change);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let suffix = format!("/activities/{}/changes", escape(activity_id));
+            let reply = self.post(&suffix, &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = activity_receipt_of(&root)?;
+            if !activity_change_receipt_matches(&receipt, activity_id, change) {
+                return Err(CrmError::Unavailable(
+                    "mismatched activity change receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
         })
     }
 
@@ -977,8 +1173,10 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivityCreate, OpportunityChange, activity_key, command_key, valid_command_key,
-        validate_activity, validate_change,
+        ActivityChange, ActivityCreate, ActivityReceipt, OpportunityChange,
+        activity_change_context_of, activity_change_key, activity_change_receipt_matches,
+        activity_create_receipt_matches, activity_key, command_key, valid_command_key,
+        validate_activity, validate_activity_change, validate_change,
     };
 
     fn opp(intent: &str) -> OpportunityChange {
@@ -1067,6 +1265,58 @@ mod tests {
         assert!(valid_command_key(&command_key("lead/1", &first)));
     }
 
+    fn acg(intent: &str) -> ActivityChange {
+        ActivityChange {
+            action: "complete".to_owned(),
+            expected_version: 1,
+            reason: "reason".to_owned(),
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn acg_key_stable_per_intent_and_distinct_for_new_intent() {
+        let first = acg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let repeat = acg("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(
+            activity_change_key("act-1", &first),
+            activity_change_key("act-1", &replay)
+        );
+        assert_ne!(
+            activity_change_key("act-1", &first),
+            activity_change_key("act-1", &repeat)
+        );
+        let key = activity_change_key("act-1", &first);
+        assert!((8..=180).contains(&key.len()));
+    }
+
+    #[test]
+    fn acg_key_hashed_branch_distinguishes_intent() {
+        let mut first = acg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        first.reason = "r".repeat(200);
+        let mut repeat = acg("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        repeat.reason = "r".repeat(200);
+        assert_ne!(
+            activity_change_key("act-1", &first),
+            activity_change_key("act-1", &repeat)
+        );
+    }
+
+    #[test]
+    fn acg_validate_rejects_bad_action_and_intent() {
+        let mut reassign = acg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        reassign.action = "reassign".to_owned();
+        assert!(validate_activity_change(&reassign).is_err());
+        assert!(validate_activity_change(&acg("")).is_err());
+        assert!(validate_activity_change(&acg("abc")).is_err());
+        assert!(validate_activity_change(&acg("bad intent!")).is_err());
+        assert!(validate_activity_change(&acg(
+            "0123456789abcdef0123456789abcdef"
+        ))
+        .is_ok());
+    }
+
     #[test]
     fn act_key_separator_variants_distinct_and_valid() {
         let mut first = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -1075,5 +1325,78 @@ mod tests {
         repeat.subject = "a-b".to_owned();
         assert_ne!(activity_key(&first), activity_key(&repeat));
         assert!(valid_command_key(&activity_key(&first)));
+    }
+
+    #[test]
+    fn change_receipt_matches_only_bound_id_version_and_status() {
+        let change = acg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = ActivityReceipt {
+            id: "act-1".to_owned(),
+            version: 2,
+            status: "completed".to_owned(),
+        };
+        assert!(activity_change_receipt_matches(&receipt, "act-1", &change));
+        assert!(!activity_change_receipt_matches(
+            &receipt,
+            "act-2",
+            &change
+        ));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 3;
+        assert!(!activity_change_receipt_matches(
+            &wrong_version,
+            "act-1",
+            &change
+        ));
+        let mut wrong_status = receipt.clone();
+        wrong_status.status = "cancelled".to_owned();
+        assert!(!activity_change_receipt_matches(
+            &wrong_status,
+            "act-1",
+            &change
+        ));
+        let mut cancel = change.clone();
+        cancel.action = "cancel".to_owned();
+        assert!(activity_change_receipt_matches(
+            &wrong_status,
+            "act-1",
+            &cancel
+        ));
+    }
+
+    #[test]
+    fn create_receipt_matches_only_key_derived_id() {
+        let create = act("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = ActivityReceipt {
+            id: format!("crm-activity-{}", activity_key(&create)),
+            version: 1,
+            status: "open".to_owned(),
+        };
+        assert!(activity_create_receipt_matches(&receipt, &create));
+        let mut wrong_id = receipt.clone();
+        wrong_id.id = "crm-activity-other".to_owned();
+        assert!(!activity_create_receipt_matches(&wrong_id, &create));
+        let mut wrong_version = receipt.clone();
+        wrong_version.version = 2;
+        assert!(!activity_create_receipt_matches(
+            &wrong_version,
+            &create
+        ));
+    }
+
+    #[test]
+    fn change_context_parses_manage_flag() {
+        let row = serde_json::json!({
+            "id": "act-1",
+            "version": 3,
+            "status": "open",
+            "canComplete": false,
+            "canChange": true,
+            "canManage": false
+        });
+        let context = activity_change_context_of(&row).expect("context");
+        assert_eq!(context.can_complete, Some(false));
+        assert_eq!(context.can_change, Some(true));
+        assert_eq!(context.can_manage, Some(false));
     }
 }

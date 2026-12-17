@@ -4,10 +4,10 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Availability, Bill, BillAccount, BillDecisionInput, BillDetail, BillPage, CountStockOption,
-    Movement, Rfq, RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail,
-    StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
-    StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
-    SupplyError, SupplyPort,
+    Movement, PromiseDetail, PromiseLine, PromiseReceipt, PromiseRecordInput, PromiseRecordLine,
+    Rfq, RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail, StockCountLine,
+    StockCountOptions, StockCountPage, StockCountSaveAllocation, StockCountSaveInput,
+    StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput, SupplyError, SupplyPort,
 };
 
 const CSS: &str = include_str!("supply.css");
@@ -632,6 +632,117 @@ pub fn count_input(action: &str, version: i64, reason: &str) -> StockCountTransi
             Some(trimmed.to_owned())
         },
     }
+}
+
+pub fn promise_ready(detail: &PromiseDetail) -> bool {
+    detail.can_record && detail.order.version >= 1
+}
+
+pub fn promise_replay_held(
+    held_id: Option<&str>,
+    order_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(order_id) && error.is_some_and(retryable)
+}
+
+pub fn promise_line_label(line: &PromiseLine) -> String {
+    let label = join_bits(&[&line.description, &line.sku]);
+    if label.is_empty() {
+        line.product_id.clone()
+    } else {
+        label
+    }
+}
+
+pub fn promise_problems(
+    kind: &str,
+    version: i64,
+    confirmation_date: &str,
+    supplier_reference: &str,
+    evidence: &str,
+    lines: &[(String, String, String)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if kind != "confirmed" && kind != "withdrawn" {
+        problems.push("Choose a supplier confirmation or withdrawal.".to_owned());
+    }
+    if version < 1 {
+        problems.push("Refresh the purchase order before recording a promise.".to_owned());
+    }
+    if !date_ok(confirmation_date) {
+        problems.push("Choose a valid supplier confirmation date.".to_owned());
+    }
+    if !(3..=160).contains(&supplier_reference.trim().chars().count()) {
+        problems.push("Enter a supplier reference between 3 and 160 characters.".to_owned());
+    }
+    if !(5..=2000).contains(&evidence.trim().chars().count()) {
+        problems.push("Enter supplier evidence between 5 and 2000 characters.".to_owned());
+    }
+    if kind == "withdrawn" && !lines.is_empty() {
+        problems.push("A supplier withdrawal must not carry promised quantities.".to_owned());
+    }
+    if kind == "confirmed" {
+        if lines.is_empty() || lines.len() > 100 {
+            problems.push("Record at least one promised quantity.".to_owned());
+        }
+        for (_, quantity, promised_date) in lines {
+            if !quantity_ok(quantity) || parse_milli(quantity) == Some(0) {
+                problems.push(
+                    "Promised quantity must be a positive number with up to 3 decimal places."
+                        .to_owned(),
+                );
+            }
+            if !date_ok(promised_date)
+                || (date_ok(confirmation_date) && promised_date.trim() < confirmation_date.trim())
+            {
+                problems.push(
+                    "Each promised date must be on or after the supplier confirmation date."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    problems
+}
+
+pub fn promise_input(
+    kind: &str,
+    version: i64,
+    confirmation_date: &str,
+    supplier_reference: &str,
+    evidence: &str,
+    lines: &[(String, String, String)],
+) -> PromiseRecordInput {
+    PromiseRecordInput {
+        expected_version: version,
+        kind: kind.trim().to_owned(),
+        confirmation_date: confirmation_date.trim().to_owned(),
+        supplier_reference: supplier_reference.trim().to_owned(),
+        evidence: evidence.trim().to_owned(),
+        lines: if kind.trim() == "confirmed" {
+            lines
+                .iter()
+                .map(
+                    |(order_line_id, quantity, promised_date)| PromiseRecordLine {
+                        order_line_id: order_line_id.trim().to_owned(),
+                        quantity: quantity.trim().to_owned(),
+                        promised_date: promised_date.trim().to_owned(),
+                    },
+                )
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn mint_promise_key(attempt: u64) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("supply-promise-{nonce}-{attempt}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1344,6 +1455,7 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             }
             {StockMovementJourney(port.clone())}
             {StockCountJourney(port.clone())}
+            {SupplierPromiseJourney(port.clone())}
         }
     }
 }
@@ -2052,6 +2164,39 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                             {BillDecisionJourney(port.clone(), detail.clone(), on_decided)}
                         },
                         View::Ready(None) => not_found("Bill not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn promise_order_view(detail: &PromiseDetail) -> Element {
+    let order = &detail.order;
+    rsx! {
+        dl { class: "sup-fields",
+            div { class: "sup-field", dt { "Order" } dd { "{order.number}" } }
+            div { class: "sup-field", dt { "Supplier" } dd { "{order.supplier_name}" } }
+            div { class: "sup-field", dt { "State" } dd { "{order.state}" } }
+            div { class: "sup-field", dt { "Currency" } dd { "{order.currency}" } }
+            div { class: "sup-field", dt { "Due" } dd { "{order.due_date}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{order.version}" } }
+        }
+    }
+}
+
+fn promise_lines_view(lines: &[PromiseLine]) -> Element {
+    rsx! {
+        for line in lines {
+            {
+                let label = promise_line_label(line);
+                rsx! {
+                    dl { class: "sup-fields", key: "{line.id}",
+                        div { class: "sup-field", dt { "Product" } dd { "{label}" } }
+                        div { class: "sup-field", dt { "Ordered" } dd { "{plain_milli(line.quantity_milli)}" } }
+                        div { class: "sup-field", dt { "Fulfilled" } dd { "{plain_milli(line.fulfilled_milli)}" } }
+                        div { class: "sup-field", dt { "Outstanding" } dd { "{plain_milli(line.outstanding_milli)}" } }
+                        div { class: "sup-field", dt { "Unconfirmed" } dd { "{plain_milli(line.unconfirmed_milli)}" } }
                     }
                 }
             }
@@ -3224,6 +3369,394 @@ pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
                         {StockCountTransitionJourney(port.clone(), detail.clone(), on_transitioned)}
                     },
                     View::Ready(None) => not_found("Stock count not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let mut wanted = use_signal(|| None::<String>);
+    let mut load_no = use_signal(|| 0_u64);
+    let first = port.clone();
+    let detail_src = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _load = load_no.read().clone();
+            let want = wanted.read().clone();
+            match want {
+                Some(id) => p.get_promise_detail(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let mut draft = use_signal(|| None::<(String, PromiseRecordInput, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((order_id, input, key)) => {
+                    p.record_promise(&order_id, &input, &key).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut search_problem = use_signal(|| None::<String>);
+    let mut done = use_signal(|| None::<PromiseReceipt>);
+    let mut order_ref = use_signal(String::new);
+    let mut kind = use_signal(|| "confirmed".to_owned());
+    let mut confirmation_date = use_signal(String::new);
+    let mut supplier_reference = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let mut qtys = use_signal(Vec::<String>::new);
+    let mut dates = use_signal(Vec::<String>::new);
+    let got_detail = detail_src.read();
+    let detail_now = match view((*got_detail).as_ref()) {
+        View::Ready(Some(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let got_made = made.read();
+    let wanted_now = wanted.read().clone();
+    let held_id = draft.read().as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_order = wanted_now.is_some() && held_id == wanted_now;
+    let record_error = if held_for_order {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_order && (*got_made).is_none();
+    let replay_held = promise_replay_held(
+        held_id.as_deref(),
+        wanted_now.as_deref().unwrap_or_default(),
+        record_error.as_ref(),
+    );
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let tag = format!("{}:{}", receipt.id, receipt.version);
+            let seen = done
+                .read()
+                .as_ref()
+                .map(|item| format!("{}:{}", item.id, item.version));
+            if seen.as_deref() != Some(tag.as_str()) {
+                done.set(Some(receipt.clone()));
+                draft.set(None);
+                qtys.set(Vec::new());
+                dates.set(Vec::new());
+                let mut r = detail_src;
+                r.restart();
+            }
+        }
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_src;
+        r.restart();
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let load = Callback::new(move |_: ()| {
+        let id = order_ref.read().clone();
+        let id = id.trim().to_owned();
+        if id.is_empty() {
+            search_problem.set(Some("Enter a purchase order reference.".to_owned()));
+            return;
+        }
+        search_problem.set(None);
+        problems.set(Vec::new());
+        draft.set(None);
+        done.set(None);
+        qtys.set(Vec::new());
+        dates.set(Vec::new());
+        let next = load_no.read().saturating_add(1);
+        load_no.set(next);
+        wanted.set(Some(id));
+    });
+    let detail_for_submit = detail_now.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        let Some(detail) = &detail_for_submit else {
+            return;
+        };
+        if !promise_ready(detail) {
+            problems.set(vec![
+                "This purchase order cannot receive a supplier promise from your current access."
+                    .to_owned(),
+            ]);
+            return;
+        }
+        let kind_now = kind.read().clone();
+        let mut tuples: Vec<(String, String, String)> = Vec::new();
+        if kind_now.trim() == "confirmed" {
+            let qtys_now = qtys.read().clone();
+            let dates_now = dates.read().clone();
+            for (index, line) in detail.lines.iter().enumerate() {
+                let quantity = qtys_now.get(index).cloned().unwrap_or_default();
+                if quantity.trim().is_empty() {
+                    continue;
+                }
+                let promised = dates_now.get(index).cloned().unwrap_or_default();
+                tuples.push((line.id.clone(), quantity, promised));
+            }
+        }
+        let input = promise_input(
+            &kind_now,
+            detail.order.version,
+            &confirmation_date.read().clone(),
+            &supplier_reference.read().clone(),
+            &evidence.read().clone(),
+            &tuples,
+        );
+        let found = promise_problems(
+            &input.kind,
+            input.expected_version,
+            &input.confirmation_date,
+            &input.supplier_reference,
+            &input.evidence,
+            &input
+                .lines
+                .iter()
+                .map(|line| {
+                    (
+                        line.order_line_id.clone(),
+                        line.quantity.clone(),
+                        line.promised_date.clone(),
+                    )
+                })
+                .collect::<Vec<(String, String, String)>>(),
+        );
+        if !found.is_empty() {
+            problems.set(found);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail.order.id && *held_input == input {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_promise_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        done.set(None);
+        draft.set(Some((detail.order.id.clone(), input, key)));
+    });
+    let order_ref_now = order_ref.read().clone();
+    let kind_now = kind.read().clone();
+    let confirmation_now = confirmation_date.read().clone();
+    let reference_now = supplier_reference.read().clone();
+    let evidence_now = evidence.read().clone();
+    let qtys_now = qtys.read().clone();
+    let dates_now = dates.read().clone();
+    let problems_now = problems.read().clone();
+    let search_problem_now = search_problem.read().clone();
+    let done_now = done.read().clone();
+    let recorded = match (&done_now, &detail_now) {
+        (Some(receipt), Some(detail))
+            if receipt.id == detail.order.id && receipt.version == detail.order.version =>
+        {
+            Some(receipt.clone())
+        }
+        _ => None,
+    };
+    rsx! {
+        section { class: "sup-card", aria_label: "Supplier promises",
+            h2 { class: "sup-h2", "Supplier promises" }
+            p { class: "sup-muted", "Enter a purchase order reference to see the quantities still to confirm, then record the supplier's promise." }
+            div { class: "sup-form-field",
+                label { class: "sup-search-label", r#for: "sup-promise-order", "Purchase order reference" }
+                input {
+                    id: "sup-promise-order",
+                    class: "sup-search-input",
+                    r#type: "text",
+                    value: "{order_ref_now}",
+                    disabled: saving,
+                    placeholder: "Purchase order reference",
+                    oninput: move |evt| order_ref.set(evt.value()),
+                }
+            }
+            if let Some(problem) = &search_problem_now {
+                div { class: "sup-problems", role: "alert",
+                    p { class: "sup-error", "{problem}" }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn",
+                    disabled: saving,
+                    onclick: move |_| load.call(()),
+                    "Load purchase order"
+                }
+            }
+            if wanted_now.is_none() {
+                p { class: "sup-muted", "No purchase order loaded yet." }
+            }
+            if wanted_now.is_some() {
+                match view((*got_detail).as_ref()) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_detail),
+                    View::Ready(None) => not_found("Purchase order not found"),
+                    View::Ready(Some(detail)) => rsx! {
+                        {promise_order_view(detail)}
+                        h3 { class: "sup-h3", "Order lines" }
+                        if detail.lines.is_empty() {
+                            p { class: "sup-muted", "This purchase order has no lines." }
+                        } else {
+                            {promise_lines_view(&detail.lines)}
+                        }
+                        if let Some(receipt) = &recorded {
+                            div { class: "sup-created", role: "status",
+                                p { "Supplier promise recorded (version {receipt.version})." }
+                            }
+                        }
+                        if !promise_ready(detail) {
+                            p { class: "sup-muted", "You cannot record a supplier promise for this purchase order from your current access." }
+                        } else {
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-promise-kind", "Supplier response" }
+                                select {
+                                    id: "sup-promise-kind",
+                                    class: "sup-search-input",
+                                    value: "{kind_now}",
+                                    disabled: saving,
+                                    onchange: move |evt| kind.set(evt.value()),
+                                    option { value: "confirmed", "Confirms quantities" }
+                                    option { value: "withdrawn", "Withdraws confirmation" }
+                                }
+                            }
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-promise-confirmation", "Supplier confirmation date" }
+                                input {
+                                    id: "sup-promise-confirmation",
+                                    class: "sup-search-input",
+                                    r#type: "date",
+                                    value: "{confirmation_now}",
+                                    disabled: saving,
+                                    oninput: move |evt| confirmation_date.set(evt.value()),
+                                }
+                            }
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-promise-reference", "Supplier reference" }
+                                input {
+                                    id: "sup-promise-reference",
+                                    class: "sup-search-input",
+                                    r#type: "text",
+                                    value: "{reference_now}",
+                                    disabled: saving,
+                                    placeholder: "Supplier reference for this confirmation",
+                                    oninput: move |evt| supplier_reference.set(evt.value()),
+                                }
+                            }
+                            div { class: "sup-form-field",
+                                label { class: "sup-search-label", r#for: "sup-promise-evidence", "Supplier evidence" }
+                                textarea {
+                                    id: "sup-promise-evidence",
+                                    class: "sup-search-input",
+                                    rows: "3",
+                                    value: "{evidence_now}",
+                                    disabled: saving,
+                                    placeholder: "What did the supplier confirm, and how was it received?",
+                                    oninput: move |evt| evidence.set(evt.value()),
+                                }
+                            }
+                            if kind_now.trim() == "confirmed" {
+                                h3 { class: "sup-h3", "Promised quantities" }
+                                p { class: "sup-muted", "Leave a quantity blank for lines the supplier did not confirm." }
+                                for (index, line) in detail.lines.iter().enumerate() {
+                                    {
+                                        let label = promise_line_label(line);
+                                        let unconfirmed = plain_milli(line.unconfirmed_milli);
+                                        let qty = qtys_now.get(index).cloned().unwrap_or_default();
+                                        let promised = dates_now.get(index).cloned().unwrap_or_default();
+                                        rsx! {
+                                            div { class: "sup-line-row sup-promise-line", key: "{line.id}",
+                                                span { class: "sup-search-label", "{label} · unconfirmed {unconfirmed}" }
+                                                input {
+                                                    class: "sup-search-input",
+                                                    r#type: "text",
+                                                    inputmode: "decimal",
+                                                    value: "{qty}",
+                                                    disabled: saving,
+                                                    placeholder: "Quantity",
+                                                    aria_label: "Promised quantity for {label}",
+                                                    oninput: move |evt| {
+                                                        let mut next = qtys.read().clone();
+                                                        while next.len() <= index {
+                                                            next.push(String::new());
+                                                        }
+                                                        next[index] = evt.value();
+                                                        qtys.set(next);
+                                                    },
+                                                }
+                                                input {
+                                                    class: "sup-search-input",
+                                                    r#type: "date",
+                                                    value: "{promised}",
+                                                    disabled: saving,
+                                                    aria_label: "Promised date for {label}",
+                                                    oninput: move |evt| {
+                                                        let mut next = dates.read().clone();
+                                                        while next.len() <= index {
+                                                            next.push(String::new());
+                                                        }
+                                                        next[index] = evt.value();
+                                                        dates.set(next);
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                p { class: "sup-muted", "A withdrawal records no promised quantities." }
+                            }
+                            div { class: "sup-actions",
+                                button {
+                                    class: "sup-btn",
+                                    disabled: saving,
+                                    onclick: move |_| submit.call(()),
+                                    if saving { "Recording…" } else { "Record supplier promise" }
+                                }
+                            }
+                            if !problems_now.is_empty() {
+                                div { class: "sup-problems", role: "alert",
+                                    for problem in problems_now.clone() {
+                                        p { class: "sup-error", "{problem}" }
+                                    }
+                                }
+                            }
+                            if saving {
+                                p { class: "sup-muted", "Recording the supplier promise…" }
+                            }
+                            if let Some(error) = &record_error {
+                                {fail_block(error, retry_made)}
+                            }
+                        }
+                    },
                 }
             }
         }

@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 use crate::port::{
     CONTRACT_FILTERS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
-    assignable_state, checked_owner, checked_reason, filter_state, next_states,
+    assignable_state, checked_comment, checked_owner, checked_reason, filter_state, next_states,
 };
 
 const CSS: &str = include_str!("legal.css");
@@ -245,6 +245,8 @@ struct TransitionRequest {
     id: String,
     state: String,
     reason: String,
+    expected_version: i64,
+    expected_state: String,
 }
 
 #[derive(Clone)]
@@ -292,7 +294,14 @@ fn transition_form(
         async move {
             match intent.read().clone() {
                 Some(request) => p
-                    .transition_kind(&request.kind, &request.id, &request.state, &request.reason)
+                    .transition_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.state,
+                        &request.reason,
+                        request.expected_version,
+                        &request.expected_state,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -312,11 +321,15 @@ fn transition_form(
     let intent_now = intent.read().clone();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
         (Some(Ok(Some(done))), Some(request))
-            if request.id == record.id && done.id == record.id && done.state == request.state =>
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.state
+                && request.expected_version.checked_add(1) == Some(done.version) =>
         {
             (Some(done.clone()), None)
         }
-        (Some(Err(error)), Some(request)) if request.id == record.id => {
+        (Some(Err(error)), Some(request)) if request.kind == record.kind && request.id == record.id => {
             (None, Some(error.clone()))
         }
         _ => (None, None),
@@ -325,6 +338,10 @@ fn transition_form(
         .as_ref()
         .is_some_and(|request| request.id == record.id)
         && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
     let open_now = open.read().clone();
     let target_now = target.read().clone();
     let reason_now = reason.read().clone();
@@ -369,6 +386,9 @@ fn transition_form(
     let submit_kind = record.kind.clone();
     let submit_id = record.id.clone();
     let submit_options = options.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
     rsx! {
         div { class: "leg-transition", aria_label: "Change record state",
             h3 { class: "leg-h3", "Change state" }
@@ -454,6 +474,7 @@ fn transition_form(
                         select {
                             class: "leg-input",
                             value: "{target_now}",
+                            disabled: locked,
                             onchange: move |event| target.set(event.value()),
                             option { value: "", "Choose the next state" }
                             for state in options.clone() {
@@ -467,6 +488,7 @@ fn transition_form(
                             class: "leg-input",
                             rows: 3,
                             value: "{reason_now}",
+                            disabled: locked,
                             oninput: move |event| reason.set(event.value()),
                         }
                     }
@@ -478,7 +500,7 @@ fn transition_form(
                         button {
                             class: "leg-btn",
                             type: "button",
-                            disabled: submitting,
+                            disabled: locked,
                             onclick: move |_| {
                                 let picked = target.read().clone();
                                 let text = reason.read().clone();
@@ -494,17 +516,35 @@ fn transition_form(
                                             "Choose the next state.".to_owned(),
                                         ));
                                     }
-                                    Some(clean) => {
-                                        validation.set(None);
-                                        intent.set(Some(TransitionRequest {
-                                            kind: submit_kind.clone(),
-                                            id: submit_id.clone(),
-                                            state: picked,
-                                            reason: clean,
-                                        }));
-                                        let mut s = submit;
-                                        s.restart();
+                                    Some(clean)
+                                        if uncertain && matches!(&held_intent, Some(held) if held.state != picked || held.reason != clean) =>
+                                    {
+                                        validation.set(Some(
+                                            "Try again with the same details, or refresh the record."
+                                                .to_owned(),
+                                        ));
                                     }
+                                    Some(clean) => match &held_facts {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(facts) => {
+                                            validation.set(None);
+                                            let held_same = uncertain && matches!(&held_intent, Some(held) if held.state == picked && held.reason == clean);
+                                            if !held_same {
+                                                intent.set(Some(TransitionRequest {
+                                                    kind: submit_kind.clone(),
+                                                    id: submit_id.clone(),
+                                                    state: picked,
+                                                    reason: clean,
+                                                    expected_version: facts.version,
+                                                    expected_state: facts.state.clone(),
+                                                }));
+                                            }
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    },
                                 }
                             },
                             if submitting { "Recording…" } else { "Record state change" }
@@ -546,6 +586,8 @@ struct AssignRequest {
     id: String,
     owner: String,
     reason: String,
+    expected_version: i64,
+    expected_state: String,
 }
 
 #[component]
@@ -576,7 +618,14 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
         async move {
             match intent.read().clone() {
                 Some(request) => p
-                    .assign_kind(&request.kind, &request.id, &request.owner, &request.reason)
+                    .assign_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.owner,
+                        &request.reason,
+                        request.expected_version,
+                        &request.expected_state,
+                    )
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -596,11 +645,16 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
     let intent_now = intent.read().clone();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
         (Some(Ok(Some(done))), Some(request))
-            if request.id == record.id && done.id == record.id && done.owner_id == request.owner =>
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.owner_id == request.owner
+                && done.state == request.expected_state
+                && request.expected_version.checked_add(1) == Some(done.version) =>
         {
             (Some(done.clone()), None)
         }
-        (Some(Err(error)), Some(request)) if request.id == record.id => {
+        (Some(Err(error)), Some(request)) if request.kind == record.kind && request.id == record.id => {
             (None, Some(error.clone()))
         }
         _ => (None, None),
@@ -609,6 +663,10 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
         .as_ref()
         .is_some_and(|request| request.id == record.id)
         && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
     let open_now = open.read().clone();
     let owner_now = owner.read().clone();
     let reason_now = reason.read().clone();
@@ -651,6 +709,9 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
     let submit_kind = record.kind.clone();
     let submit_id = record.id.clone();
     let current_owner = record.owner_id.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
     rsx! {
         div { class: "leg-transition", aria_label: "Change record owner",
             h3 { class: "leg-h3", "Owner" }
@@ -737,6 +798,7 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                             class: "leg-input",
                             type: "text",
                             value: "{owner_now}",
+                            disabled: locked,
                             oninput: move |event| owner.set(event.value()),
                         }
                     }
@@ -747,6 +809,7 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                             class: "leg-input",
                             rows: 3,
                             value: "{reason_now}",
+                            disabled: locked,
                             oninput: move |event| reason.set(event.value()),
                         }
                     }
@@ -758,7 +821,7 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                         button {
                             class: "leg-btn",
                             type: "button",
-                            disabled: submitting,
+                            disabled: locked,
                             onclick: move |_| {
                                 let picked = owner.read().clone();
                                 let text = reason.read().clone();
@@ -779,17 +842,35 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                                             "Record a reason of at least 3 characters (at most 4000)."
                                                 .to_owned(),
                                         )),
-                                        Some(clean_reason) => {
-                                            validation.set(None);
-                                            intent.set(Some(AssignRequest {
-                                                kind: submit_kind.clone(),
-                                                id: submit_id.clone(),
-                                                owner: clean_owner,
-                                                reason: clean_reason,
-                                            }));
-                                            let mut s = submit;
-                                            s.restart();
+                                        Some(clean_reason)
+                                            if uncertain && matches!(&held_intent, Some(held) if held.owner != clean_owner || held.reason != clean_reason) =>
+                                        {
+                                            validation.set(Some(
+                                                "Try again with the same details, or refresh the record."
+                                                    .to_owned(),
+                                            ));
                                         }
+                                        Some(clean_reason) => match &held_facts {
+                                            None => validation.set(Some(
+                                                "Check this record before trying again.".to_owned(),
+                                            )),
+                                            Some(facts) => {
+                                                validation.set(None);
+                                                let held_same = uncertain && matches!(&held_intent, Some(held) if held.owner == clean_owner && held.reason == clean_reason);
+                                                if !held_same {
+                                                    intent.set(Some(AssignRequest {
+                                                        kind: submit_kind.clone(),
+                                                        id: submit_id.clone(),
+                                                        owner: clean_owner,
+                                                        reason: clean_reason,
+                                                        expected_version: facts.version,
+                                                        expected_state: facts.state.clone(),
+                                                    }));
+                                                }
+                                                let mut s = submit;
+                                                s.restart();
+                                            }
+                                        },
                                     },
                                 }
                             },
@@ -814,6 +895,299 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                 div { class: "leg-done", role: "status",
                     p { class: "leg-empty-title", "Owner change recorded" }
                     p { class: "leg-muted", "{kind_name(&record.kind)} {done.id} is now owned by {done.owner_id} (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommentRequest {
+    kind: String,
+    id: String,
+    body: String,
+    expected_version: i64,
+    expected_state: String,
+}
+
+#[component]
+fn CommentForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    comment_form(port.0, detail, on_saved)
+}
+
+fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut text = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<CommentRequest>);
+    let mut want_facts = use_signal(|| None::<(String, String)>);
+    let facts_port = port.clone();
+    let facts = use_resource(move || {
+        let p = facts_port.clone();
+        async move {
+            match want_facts.read().clone() {
+                Some((kind, id)) => p.facts_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    p.comment_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.body,
+                        request.expected_version,
+                        &request.expected_state,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_facts = facts.read();
+    let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
+        View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request)) if request.kind == record.kind && request.id == record.id => {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let text_now = text.read().clone();
+    let validation_now = validation.read().clone();
+    let facts_current = match &facts_now {
+        Some(facts) if facts.id == record.id && facts.state == record.state => {
+            Some(facts.clone())
+        }
+        _ => None,
+    };
+    let editable = facts_current.as_ref().is_some_and(|facts| facts.can_edit);
+    let retry_facts = Callback::new(move |_: ()| {
+        let mut f = facts;
+        f.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_facts.set(Some((check_kind.clone(), check_id.clone())));
+        let mut f = facts;
+        f.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        text.set(String::new());
+        want_facts.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_facts = facts_current.clone();
+    let locked = submitting || uncertain;
+    rsx! {
+        div { class: "leg-transition", aria_label: "Add a comment",
+            h3 { class: "leg-h3", "Comments" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Add an internal comment to this record. Your permission is checked again when it is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_facts.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut f = facts;
+                        f.restart();
+                    },
+                    "Add a comment…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &facts_error {
+                    {fail_block(error, retry_facts)}
+                }
+                if facts_error.is_none() && facts_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if facts_error.is_none() && !facts_waiting && facts_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if facts_error.is_none() && facts_now.is_some() && facts_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before commenting." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this record, but your role cannot add a comment." }
+                }
+                if editable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Comment"
+                        textarea {
+                            class: "leg-input",
+                            rows: 4,
+                            value: "{text_now}",
+                            disabled: locked,
+                            oninput: move |event| text.set(event.value()),
+                        }
+                    }
+                    p { class: "leg-muted", "An internal comment for people who can view this record, up to 20000 characters." }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let picked = text.read().clone();
+                                match checked_comment(&picked) {
+                                    None => validation.set(Some(
+                                        "Write a comment of at most 20000 characters."
+                                            .to_owned(),
+                                    )),
+                                    Some(clean)
+                                        if uncertain && matches!(&held_intent, Some(held) if held.body != clean) =>
+                                    {
+                                        validation.set(Some(
+                                            "Try again with the same comment, or refresh the record."
+                                                .to_owned(),
+                                        ));
+                                    }
+                                    Some(clean) => match &held_facts {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(facts) => {
+                                            validation.set(None);
+                                            let held_same = uncertain && matches!(&held_intent, Some(held) if held.body == clean);
+                                            if !held_same {
+                                                intent.set(Some(CommentRequest {
+                                                    kind: submit_kind.clone(),
+                                                    id: submit_id.clone(),
+                                                    body: clean,
+                                                    expected_version: facts.version,
+                                                    expected_state: facts.state.clone(),
+                                                }));
+                                            }
+                                            let mut s = submit;
+                                            s.restart();
+                                        }
+                                    },
+                                }
+                            },
+                            if submitting { "Adding…" } else { "Add comment" }
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Comment added" }
+                    p { class: "leg-muted", "Your internal comment on {kind_name(&record.kind)} {done.id} was recorded (version {done.version}). Reload to review the updated record." }
                     button {
                         class: "leg-btn leg-btn-ghost",
                         type: "button",
@@ -950,6 +1324,11 @@ fn record_detail(
                             on_saved: refresh_record,
                         }
                         AssignForm {
+                            port: FormPort(port.clone()),
+                            detail: detail.clone(),
+                            on_saved: refresh_record,
+                        }
+                        CommentForm {
                             port: FormPort(port.clone()),
                             detail: detail.clone(),
                             on_saved: refresh_record,
@@ -1171,6 +1550,11 @@ fn record_list(
                                 on_saved: refresh_all,
                             }
                             AssignForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            CommentForm {
                                 port: FormPort(port.clone()),
                                 detail: detail.clone(),
                                 on_saved: refresh_all,
@@ -1443,6 +1827,11 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                 on_saved: refresh_all,
                             }
                             AssignForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            CommentForm {
                                 port: FormPort(port.clone()),
                                 detail: detail.clone(),
                                 on_saved: refresh_all,
