@@ -1,10 +1,18 @@
-# ERPX Master Goal v2.3 for Muse CLI
+# ERPX Master Goal v2.4 for Muse CLI
 
 ## Owner command for Muse Code
 
-> Act as the sole Muse Ember 1.1 lead in this checkout. Execute GOAL.md end to end on codex/erpx-dioxus-foundation. Reconcile the current work, finish the migration exceptions and CI repairs, then deliver every remaining eligible task through P08-RELEASE readiness. Use the Foundation Dev Container immediately for the lead and all parallel Muse Ember 1.1 subagents. Migrate only necessary ERPX development infrastructure and databases under the operator procedure. Complete Next.js retirement. Push every reviewed milestone with [skip ci] and use focused checks until the final CI gate. Implement, test, review, integrate, document and continue automatically across batches and phases. Never finish merely because one milestone, prompt or worker completed. Keep advancing independent work around blockers. Preserve all authorization boundaries. Finish with verified readiness evidence or an actionable account of why no authorized work remains possible. Do not publish a release or deploy.
+> Act as the sole Muse Wonder 1.0 lead in this checkout. Execute GOAL.md end to end on codex/erpx-dioxus-foundation. Reconcile the current work, finish the migration exceptions and CI repairs, then deliver every remaining eligible task through P08-RELEASE readiness. Use the Foundation Dev Container immediately for the lead and all independent Muse Ember 1.1 CLI workers. Migrate only necessary ERPX development infrastructure and databases under the operator procedure. Complete Next.js retirement. Push every reviewed milestone with [skip ci] and use focused checks until the final CI gate. Implement, test, review, integrate, document and continue automatically across batches and phases. Never finish merely because one milestone, prompt or worker completed. Keep advancing independent work around blockers. Preserve all authorization boundaries. Finish with verified readiness evidence or an actionable account of why no authorized work remains possible. Do not publish a release or deploy.
 
 This file defines one objective across sessions. It takes effect when invoked by the owner. Continue in the existing lead if active. A worker receiving a bounded assignment must execute only its grant. The [Foundation plan](docs/production-plan.md#foundation) and [register](docs/status/foundation/queue.json) determine scope and state. The [progress table](docs/status/foundation/progress.md) is generated. Never create a parallel backlog.
+
+## External workers only
+
+Take over the existing checkout from Codex after checking [the latest handoff](docs/status/foundation/delivery/muse-handoff.md#wonder-cli-takeover). Use one fresh `muse-wonder-1.0` lead. Never use native subagents, inherited model delegation, agent teams or nested workers. Keep `run.subagent_delegation_mode` set to `"off"` for both roles. This overrides earlier Ember-lead instructions for Foundation. Keep contributor settings unchanged.
+
+Only Wonder may run the worker command in [Execution loop](#execution-loop) from the host checkout. Start a separate non-interactive process for each bounded Ember assignment. Use a single quoted prompt or a quoted here-document to prevent shell expansion of assignment text. Verify the requested model and delegation setting before dispatch. If unavailable, keep the grant pending and continue other safe work without falling back to a different model. Never let a worker run another Muse command.
+
+Track each process ID, task, file and resource scope, output path and exit status privately. Recover existing work before replacing a failed worker. A successful exit alone does not establish completion. Assign independent review to a different read-only Ember process, check its evidence, and integrate only accepted paths.
 
 ## Dev Container first
 
@@ -59,7 +67,7 @@ This owner directive supersedes earlier remote claim, milestone push and recurri
 6. Repeat until the exit conditions are satisfied. Budgets, context limits, a completed worker, a passing local suite or a progress report do not establish completion. Before interruption, persist the checkpoint below so the next invocation can resume without guessing.
 
 ```sh
-muse exec --model muse-ember-1.1 "Worker only. Read the Dev Container first policy in GOAL.md. Use <context/key/compose file> and exec -T workspace in /workspace/erpx for all work. Report environment and any required native exception. Task <ID> at <SHA>. Write only <paths>. Exclusive resources <resources>. Deliver <behavior>. Reuse first: <existing public/shared/upstream candidate with license, maintenance, security, platform and footprint check, or proven gap>. Preserve <constraints>. Run only <focused checks>; defer broad tests/TypeScript parity/CI to late P08 unless cutover safety. Implementation-first slice only. No CI or remote operations. Return changed paths, results, remaining callers, risks and next command. No Git writes, shared metadata edits or delegation."
+muse exec --model muse-ember-1.1 -c 'run.subagent_delegation_mode="off"' "Worker only. Read the Dev Container first policy in GOAL.md. Use <context/key/compose file> and exec -T workspace in /workspace/erpx for all work. Report environment and any required native exception. Task <ID> at <SHA>. Write only <paths>. Exclusive resources <resources>. Deliver <behavior>. Reuse first: <existing public/shared/upstream candidate with license, maintenance, security, platform and footprint check, or proven gap>. Preserve <constraints>. Run only <focused checks>; defer broad tests/TypeScript parity/CI to late P08 unless cutover safety. Implementation-first slice only. No CI or remote operations. Return changed paths, results, remaining callers, risks and next command. No Git writes, shared metadata edits or delegation."
 ```
 
 ## Delivery sequence and required evidence

@@ -3,6 +3,15 @@
 On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-first) to all grants. Continue the [P03 infrastructure checklist](p03.md#container-first-rollout) from evidence. No private data belongs in this handoff. For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
 
 
+## Wonder CLI takeover
+
+2026-12-17, branch `codex/erpx-dioxus-foundation`. Codex stopped dispatching and collected all its Muse workers at the owner's request. The last verified implementation and documentation base was `161d87fdaa`. Use current HEAD, including later handoff commits. Verify live processes, claims, HEAD, remote and dirty paths before taking ownership. Do not resume the paused lead or run two coordinators. Preserve unrelated `.vscode/settings.json` edits.
+
+1. Read [GOAL.md](../../../../GOAL.md) and [the environment guide](../../../development/environment.md). Inspect the live queue, then reconcile the uncommitted `ops/docker/erpx-local/`, `scripts/local/dev-container-docker-data.sh`, `scripts/local/docker-{cutover,db-transfer,native,web}.sh` and `scripts/local/docker-web.ts`. Include untracked files in review. Do not reset, clean or stage everything. Private local evidence, when available, is under `.scratch/dev/p01-p08/reviews/` in localLead37, localDb39, localPrep42, cutoverPlan46 and reconcile47. Recheck actual state if any evidence is missing.
+2. Keep the live Docker tunnel and the five development hosts healthy. Host tunnel and staging services are disabled. Internal and staging return 404. Do not reactivate them or infer DNS deletion. The host gateway, API, jobs and PostgreSQL still serve development. The isolated Docker workspace, scanner and ten-database rehearsal are preparation only. The legacy demo, leased databases and the active development set are separate.
+3. Give one Ember process exclusive ownership of cutover preparation. Reconcile the actual ten development databases with the runtime manifest and authentication, verify the scanner, Linux binaries, storage, rollback and loopback routing. Never bootstrap over restored data, redirect to the demo, attach a data volume twice, or allow concurrent writers. Require a frozen final transfer and verified privileges, schema, counts, recovery and application health before switching. Preserve the source and unrelated services. No staging, production or remote DNS changes.
+4. In parallel continue eligible P01–P08 implementation. Milestones `5b1a664b2c` and `969d40281c` cover the tunnel and product workflows. Native, Blitz and Web compilation passed at that checkpoint. Reconcile P04 readiness and P05 cases against live evidence. Compilation and proposed mappings do not certify workflows. Keep Next.js consumers until replacement and rollback gates pass. Broad regression, parity, E2E and final CI remain pending. Record progress in the shared queue and push reviewed milestones with `[skip ci]`.
+
 ## Current entry point
 
 Use the [continuous goal](../../../../GOAL.md) and [live register](../queue.json). Read the newest dated evidence at the end of this file, [verification](verification.md) and [P03](p03.md) before interpreting older instructions. The first handoff was resumed. Its unpublished commit, dirty file counts, failing jobs and commands describe an earlier checkout. Never roll back to match it.
@@ -56,10 +65,10 @@ git diff --check
 
 ## First parallel batch after the owner resumes
 
-The single lead session owns integration, shared files, root manifests, the lockfile, CI, the queue and Git. Assign a unique ID, base SHA, allowed paths, excluded paths, test command and return condition to each Ember worker. Assign one writer per file and resource. Workers must report changed files, evidence and any caller outside their scope. No nested agents or worker Git writes. Serialize Cargo commands on the shared target and route cross-owner changes back to the lead. Select `muse-ember-1.1` for both roles. Start subagents with the following command.
+The single lead session owns integration, shared files, root manifests, the lockfile, CI, the queue and Git. Assign a unique ID, base SHA, allowed paths, excluded paths, test command and return condition to each Ember worker. Assign one writer per file and resource. Workers must report changed files, evidence and any caller outside their scope. No nested agents or worker Git writes. Serialize Cargo commands on the shared target and route cross-owner changes back to the lead. Use Wonder 1.0 as lead and start independent Ember 1.1 processes with the following command. Native subagents are disabled.
 
 ```sh
-muse exec --model muse-ember-1.1 "Read AGENTS.md and GOAL.md. Work only on <task ID> at <base SHA> in <assigned paths>. Preserve all existing work. Run <focused check>. Report the diff, evidence, blockers and external callers. No nested agents or Git writes."
+muse exec --model muse-ember-1.1 -c 'run.subagent_delegation_mode="off"' "Read AGENTS.md and GOAL.md. Work only on <task ID> at <base SHA> in <assigned paths>. Preserve all existing work. Run <focused check>. Report the diff, evidence, blockers and external callers. No nested agents or Git writes."
 ```
 
 ### 1. Finish the native worker build
