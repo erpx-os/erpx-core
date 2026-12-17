@@ -32,7 +32,7 @@
 .ptl-field dd{margin:0;font-variant-numeric:tabular-nums}
 .ptl-label{display:block;font-size:13px;color:var(--ui-muted,#62748a);margin:8px 0 4px}
 .ptl-input{display:block;width:100%;box-sizing:border-box;margin-top:4px;min-height:var(--ui-control-height,44px);border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);padding:10px;font:inherit;font-size:14px;background:var(--ui-card,#fff);color:var(--ui-ink-strong,#17202b);transition:border-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,ease)}
-.ptl-input:focus-visible,.ptl-row:focus-visible,.ptl-btn:focus-visible,.ptl-pin:focus-visible{outline:2px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
+.ptl-input:focus-visible,.ptl-row:focus-visible,.ptl-btn:focus-visible,.ptl-pin:focus-visible,.ptl-root a:focus-visible{outline:2px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
 .ptl-input:disabled{opacity:.6}
 .ptl-action-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .ptl-hint{font-size:13px;color:var(--ui-muted,#62748a);margin:8px 0 0}

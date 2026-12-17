@@ -207,9 +207,14 @@ pub fn receipt_text(receipt: &RecordReceipt) -> String {
 }
 
 fn head(title: &str, slug: &str) -> Element {
+    let eyebrow = if slug.is_empty() {
+        "Customer portal".to_owned()
+    } else {
+        format!("Customer portal · {slug}")
+    };
     rsx! {
         div { class: "ptl-head",
-            p { class: "ptl-eyebrow", "Customer portal · {slug}" }
+            p { class: "ptl-eyebrow", "{eyebrow}" }
             h1 { class: "ptl-title", "{title}" }
         }
     }
@@ -1095,6 +1100,14 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     });
     let signup_value = (*signup_run.read()).clone().flatten();
     let accept_value = (*accept_run.read()).clone().flatten();
+    use_effect(move || {
+        if let Some(Some(Err(error))) = (*accept_run.read()).clone() {
+            if !retryable(&error) {
+                let mut t = accept_token;
+                t.set(None);
+            }
+        }
+    });
     let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_token.read().is_some());
     let name_now = name.read().clone();
     let password_now = password.read().clone();
@@ -1163,7 +1176,10 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                             h2 { class: "ptl-h2", "Create the invited account" }
                             p { class: "ptl-muted", "The account email is fixed to the address that received this invitation. After email verification, reopen the invitation and sign in before accepting." }
                             form {
-                                onsubmit: move |event| event.prevent_default(),
+                                onsubmit: move |event| {
+                                    event.prevent_default();
+                                    on_signup.call(());
+                                },
                                 label { class: "ptl-label", r#for: "ptl-enroll-name", "Your name" }
                                 input {
                                     id: "ptl-enroll-name",
@@ -1191,9 +1207,8 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                                 div { class: "ptl-action-row",
                                     button {
                                         class: "ptl-btn",
-                                        type: "button",
+                                        type: "submit",
                                         disabled: !armed,
-                                        onclick: move |_| on_signup.call(()),
                                         "Create invited account"
                                     }
                                 }
@@ -1226,7 +1241,7 @@ pub fn EnrollNotice(verified: bool) -> Element {
         div { class: "ptl-root",
             style { "{CSS}" }
             main { class: "ptl-enroll",
-                h1 { "Accept Customer Portal invitation" }
+                h1 { class: "ptl-title", "Accept Customer Portal invitation" }
                 if verified {
                     p { "Your email is verified. Continue to accept the invitation." }
                 } else {

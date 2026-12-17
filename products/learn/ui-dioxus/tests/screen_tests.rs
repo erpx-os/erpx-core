@@ -4,11 +4,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
-    Assignment, AssignmentPage, Course, CoursePage, EligibilityQuery, Fut, HttpLearnPort,
-    LearnError, LearnPort,
+    Assignment, AssignmentAction, AssignmentDetail, AssignmentPage, Course, CoursePage,
+    EligibilityQuery, Fut, HttpLearnPort, LearnError, LearnPort,
 };
 use erpx_learn_product_ui::screens::{
-    assignment_rows, course_rows, dur_text, error_line, retryable, score_text,
+    actions_for, assignment_rows, course_rows, dur_text, effective_pick, error_line, plan_draft,
+    retryable, score_text,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1086,4 +1087,152 @@ fn mock_detail_and_access_defaults_are_unavailable_not_fabricated() {
     );
     let page = run(mock.list_assignments_personal(false)).expect("workspace list");
     assert_eq!(page.items.len(), 2);
+}
+
+fn detail(state: &str, learner: &str, actor: &str, eligible: bool, write: bool, review: bool) -> AssignmentDetail {
+    AssignmentDetail {
+        assignment: Assignment {
+            id: "a1".to_owned(),
+            course_id: "c1".to_owned(),
+            course_title: "Safety basics".to_owned(),
+            learner_name: "Niran".to_owned(),
+            due_date: "2026-01-15".to_owned(),
+            state: state.to_owned(),
+            score_bps: None,
+        },
+        attendance: String::new(),
+        result_evidence: String::new(),
+        completion_reason: String::new(),
+        required_for: String::new(),
+        history: Vec::new(),
+        handoff: None,
+        certificate: None,
+        benefit_code: None,
+        version: 2,
+        learner_id: learner.to_owned(),
+        learner_eligible: eligible,
+        can_write: write,
+        can_review: review,
+        actor_id: actor.to_owned(),
+    }
+}
+
+#[test]
+fn actions_match_learner_and_reviewer_gates() {
+    let own = detail("assigned", "p1", "p1", true, true, false);
+    assert_eq!(actions_for(&own), vec![AssignmentAction::Start]);
+    let own_progress = detail("in_progress", "p1", "p1", true, true, false);
+    assert_eq!(actions_for(&own_progress), vec![AssignmentAction::Complete]);
+    let reviewer = detail("assigned", "p2", "p1", true, true, true);
+    assert_eq!(
+        actions_for(&reviewer),
+        vec![AssignmentAction::Waive, AssignmentAction::Cancel]
+    );
+    let ineligible = detail("assigned", "p1", "p1", false, true, true);
+    assert_eq!(
+        actions_for(&ineligible),
+        vec![AssignmentAction::Waive, AssignmentAction::Cancel]
+    );
+    let read_only = detail("assigned", "p1", "p1", true, false, true);
+    assert!(actions_for(&read_only).is_empty());
+    let finished = detail("completed", "p1", "p1", true, true, true);
+    assert!(actions_for(&finished).is_empty());
+}
+
+#[test]
+fn effective_pick_advances_stale_default_to_allowed_action() {
+    let own = detail("assigned", "p1", "p1", true, true, false);
+    assert_eq!(
+        effective_pick(&own, AssignmentAction::Start),
+        AssignmentAction::Start
+    );
+    let own_progress = detail("in_progress", "p1", "p1", true, true, false);
+    assert_eq!(
+        effective_pick(&own_progress, AssignmentAction::Start),
+        AssignmentAction::Complete
+    );
+    let reviewer = detail("assigned", "p2", "p1", true, true, true);
+    assert_eq!(
+        effective_pick(&reviewer, AssignmentAction::Complete),
+        AssignmentAction::Waive
+    );
+    let finished = detail("completed", "p1", "p1", true, true, true);
+    assert_eq!(
+        effective_pick(&finished, AssignmentAction::Start),
+        AssignmentAction::Start
+    );
+}
+
+#[test]
+fn plan_draft_reuses_held_key_for_same_change_only() {
+    let own_progress = detail("in_progress", "p1", "p1", true, true, false);
+    let first = plan_draft(
+        &None,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+    )
+    .expect("complete draft");
+    let held = Some(first.clone());
+    let again = plan_draft(
+        &held,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "done reason",
+    )
+    .expect("held draft");
+    assert_eq!(again.key, first.key);
+    let changed = plan_draft(
+        &held,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "other reason",
+    )
+    .expect("changed draft");
+    assert_ne!(changed.key, first.key);
+    assert!(plan_draft(
+        &None,
+        &own_progress,
+        AssignmentAction::Complete,
+        "attended",
+        "90",
+        "evidence sheet",
+        "no",
+    )
+    .is_none());
+}
+
+#[test]
+fn css_fallbacks_are_canonical_horizon_pulse_values() {
+    let css = include_str!("../src/learn.css");
+    for want in [
+        "var(--ui-brand,#2f69f5)",
+        "var(--ui-brand-strong,#2457d6)",
+        "var(--ui-brand-soft,#eaf0ff)",
+        "var(--ui-ink-strong,#182534)",
+        "var(--ui-muted,#586577)",
+        "var(--ui-line,#dce2e9)",
+        "var(--ui-line-strong,#b9c4d1)",
+        "var(--ui-red,#a43f39)",
+        "var(--ui-radius-md,9px)",
+        "var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))",
+    ] {
+        assert!(css.contains(want), "{want}");
+    }
+    for legacy in [
+        "#1d5fb8", "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#eef4fc", "#b3261e",
+    ] {
+        assert!(!css.contains(legacy), "{legacy}");
+    }
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(css.contains(":focus-visible"));
 }

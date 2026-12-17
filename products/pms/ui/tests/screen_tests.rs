@@ -4,12 +4,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomPage, Stay, StayAction, StayIntent,
-    StayPage, can_frontdesk, page_no, prev_cursor,
+    Folio, Fut, GuestOption, HttpPmsPort, PmsError, PmsPort, Room, RoomFilter, RoomPage, Stay,
+    StayAction, StayFilter, StayIntent, StayPage, build_stay_command, can_assign_room, can_cancel,
+    can_change_guest, can_check_in, can_checkout, can_frontdesk, can_move_room, can_no_show,
+    page_no, parse_minor, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
-    Pick, error_line, find_room, find_stay, money, pick_room, pick_stay, retryable, room_rows,
-    stay_rows,
+    Pick, error_line, find_room, find_stay, folio_due_line, money, next_intent, pick_room, pick_stay,
+    retryable, room_rows, stay_rows, terms_changed,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1248,4 +1250,290 @@ fn screens_source_has_no_mock_rows() {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
     }
+}
+
+fn intent(action: StayAction) -> StayIntent {
+    StayIntent {
+        stay_id: "s1".to_owned(),
+        action,
+        key: "key-12345678".to_owned(),
+    }
+}
+
+#[test]
+fn intent_key_reuse_rules_hold() {
+    let prev = intent(StayAction::Cancel {
+        reason: "guest asked".to_owned(),
+    });
+    let same = StayAction::Cancel {
+        reason: "guest asked".to_owned(),
+    };
+    assert_eq!(
+        next_intent(Some(prev.clone()), "s1", same.clone(), true),
+        Some(prev.clone())
+    );
+    assert_eq!(
+        next_intent(
+            Some(prev.clone()),
+            "s1",
+            StayAction::Cancel {
+                reason: "changed".to_owned()
+            },
+            true
+        ),
+        None
+    );
+    let fresh = next_intent(
+        Some(prev.clone()),
+        "s1",
+        StayAction::Cancel {
+            reason: "changed".to_owned(),
+        },
+        false,
+    )
+    .expect("certain change mints a new intent");
+    assert_ne!(fresh.key, prev.key);
+    assert_eq!(fresh.key.len(), 32);
+    assert!(fresh.key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let other = next_intent(Some(prev.clone()), "s2", same.clone(), true)
+        .expect("a different stay always mints");
+    assert_ne!(other.key, prev.key);
+    assert!(terms_changed(
+        Some(&prev),
+        "s1",
+        &StayAction::Cancel {
+            reason: "changed".to_owned()
+        },
+        true
+    ));
+    assert!(!terms_changed(Some(&prev), "s1", &same, true));
+    assert!(!terms_changed(
+        Some(&prev),
+        "s1",
+        &StayAction::Cancel {
+            reason: "changed".to_owned()
+        },
+        false
+    ));
+    assert!(!terms_changed(Some(&prev), "s1", &StayAction::CheckIn, true));
+}
+
+#[test]
+fn stay_command_envelope_and_validation_hold() {
+    let check_in = build_stay_command("prop1", 3, Some(2), &intent(StayAction::CheckIn))
+        .expect("check-in envelope");
+    assert_eq!(check_in["operation"], "stay.check_in");
+    assert_eq!(check_in["propertyId"], "prop1");
+    assert_eq!(check_in["expectedVersion"], 3);
+    assert_eq!(check_in["input"]["id"], "s1");
+    assert_eq!(check_in["input"].get("expectedStayVersion"), None);
+    let checkout = build_stay_command(
+        "prop1",
+        3,
+        Some(2),
+        &intent(StayAction::CheckOut {
+            late_fee_minor: 25_050,
+            reason: " late ".to_owned(),
+        }),
+    )
+    .expect("check-out envelope");
+    assert_eq!(checkout["operation"], "stay.check_out");
+    assert_eq!(checkout["input"]["lateFee"], 25_050);
+    assert_eq!(checkout["input"]["reason"], "late");
+    for action in [
+        StayAction::CheckOut {
+            late_fee_minor: -1,
+            reason: String::new(),
+        },
+        StayAction::CheckOut {
+            late_fee_minor: 100_000_000_000,
+            reason: String::new(),
+        },
+        StayAction::Cancel {
+            reason: "  ".to_owned(),
+        },
+        StayAction::NoShow {
+            reason: String::new(),
+        },
+        StayAction::AssignRoom {
+            room_id: String::new(),
+            reason: String::new(),
+        },
+        StayAction::ChangeGuest {
+            guest_id: String::new(),
+        },
+    ] {
+        assert!(
+            matches!(
+                build_stay_command("prop1", 3, Some(2), &intent(action.clone())),
+                Err(PmsError::Invalid(_))
+            ),
+            "action must be invalid: {action:?}"
+        );
+    }
+    let assign = build_stay_command(
+        "prop1",
+        3,
+        Some(2),
+        &intent(StayAction::AssignRoom {
+            room_id: "r9".to_owned(),
+            reason: String::new(),
+        }),
+    )
+    .expect("assign envelope");
+    assert_eq!(assign["operation"], "stay.assign");
+    assert_eq!(assign["input"]["roomId"], "r9");
+    assert_eq!(assign["input"]["expectedStayVersion"], 2);
+    let mut bad_key = intent(StayAction::CheckIn);
+    bad_key.key = "x".to_owned();
+    assert!(matches!(
+        build_stay_command("prop1", 3, Some(2), &bad_key),
+        Err(PmsError::Invalid(_))
+    ));
+    assert!(matches!(
+        build_stay_command("prop1", 0, Some(2), &intent(StayAction::CheckIn)),
+        Err(PmsError::Unavailable(_))
+    ));
+    assert!(matches!(
+        build_stay_command("prop1", 3, Some(0), &intent(StayAction::CheckIn)),
+        Err(PmsError::Unavailable(_))
+    ));
+}
+
+#[test]
+fn parse_minor_bounds_hold() {
+    assert_eq!(parse_minor(""), Some(0));
+    assert_eq!(parse_minor("0"), Some(0));
+    assert_eq!(parse_minor("250"), Some(25_000));
+    assert_eq!(parse_minor("250.5"), Some(25_050));
+    assert_eq!(parse_minor("250.50"), Some(25_050));
+    assert_eq!(parse_minor(" 12 "), Some(1_200));
+    assert_eq!(parse_minor("999999999.99"), Some(99_999_999_999));
+    assert_eq!(parse_minor("-1"), None);
+    assert_eq!(parse_minor("1.234"), None);
+    assert_eq!(parse_minor(".5"), None);
+    assert_eq!(parse_minor("abc"), None);
+    assert_eq!(parse_minor("1000000000.00"), None);
+}
+
+#[test]
+fn stay_state_gates_match_server() {
+    for state in ["reserved", "in_house", "checked_out", "cancelled", "no_show", "completed"] {
+        assert_eq!(can_check_in(state), state == "reserved", "{state}");
+        assert_eq!(can_cancel(state), state == "reserved", "{state}");
+        assert_eq!(can_no_show(state), state == "reserved", "{state}");
+        assert_eq!(can_assign_room(state), state == "reserved", "{state}");
+        assert_eq!(can_checkout(state), state == "in_house", "{state}");
+        assert_eq!(can_move_room(state), state == "in_house", "{state}");
+        assert_eq!(
+            can_change_guest(state),
+            state == "reserved" || state == "in_house",
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn filter_validation_rules_hold() {
+    let stay = StayFilter::new(
+        "reserved".to_owned(),
+        "  q ".to_owned(),
+        Some("2026-01-01".to_owned()),
+        Some("2026-03-01".to_owned()),
+    )
+    .expect("stay filter");
+    assert_eq!(stay.q, "q");
+    assert!(StayFilter::new("bogus".to_owned(), String::new(), None, None).is_err());
+    assert!(StayFilter::new(
+        String::new(),
+        String::new(),
+        Some("2026-01-01".to_owned()),
+        None
+    )
+    .is_err());
+    assert!(StayFilter::new(
+        String::new(),
+        String::new(),
+        Some("2026-03-01".to_owned()),
+        Some("2026-01-01".to_owned())
+    )
+    .is_err());
+    assert!(StayFilter::new(
+        String::new(),
+        String::new(),
+        Some("2026-01-01".to_owned()),
+        Some("2026-04-06".to_owned())
+    )
+    .is_err());
+    assert!(StayFilter::new(
+        String::new(),
+        String::new(),
+        Some("2026-02-30".to_owned()),
+        Some("2026-03-01".to_owned())
+    )
+    .is_err());
+    let room = RoomFilter::new(
+        "clean".to_owned(),
+        " 101 ".to_owned(),
+        " A ".to_owned(),
+        " 1 ".to_owned(),
+        Some(String::new()),
+        None,
+        None,
+    )
+    .expect("room filter");
+    assert_eq!(room.q, "101");
+    assert_eq!(room.building, "A");
+    assert_eq!(room.type_id, None);
+    assert!(RoomFilter::new("bogus".to_owned(), String::new(), String::new(), String::new(), None, None, None).is_err());
+    assert!(RoomFilter::new(
+        String::new(),
+        "x".repeat(201),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None
+    )
+    .is_err());
+}
+
+#[test]
+fn folio_lines_by_role_hold() {
+    let folio = Folio {
+        account_id: "ga1".to_owned(),
+        state: "open".to_owned(),
+        due_minor: Some(1_500),
+        advance_minor: Some(500),
+        deposit_minor: Some(200),
+        currency: "THB".to_owned(),
+    };
+    assert!(folio_due_line(&folio).contains("Amount due 15.00 THB"));
+    let held = Folio {
+        due_minor: Some(0),
+        ..folio.clone()
+    };
+    let held_line = folio_due_line(&held);
+    assert!(held_line.contains("advance 5.00 THB"), "{held_line}");
+    assert!(held_line.contains("remains to refund"), "{held_line}");
+    let clear = Folio {
+        due_minor: Some(0),
+        advance_minor: Some(0),
+        deposit_minor: Some(0),
+        ..folio.clone()
+    };
+    assert_eq!(folio_due_line(&clear), "No amount is due on this folio.");
+    let hidden = Folio {
+        due_minor: None,
+        advance_minor: None,
+        deposit_minor: None,
+        ..folio
+    };
+    assert!(folio_due_line(&hidden).contains("hidden for your role"));
+}
+
+#[test]
+fn screens_lock_every_action_while_result_unknown() {
+    let src = include_str!("../src/screens.rs");
+    assert_eq!(src.matches("disabled: submitting || uncertain").count(), 7);
 }

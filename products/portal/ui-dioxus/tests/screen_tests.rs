@@ -710,3 +710,12 @@ fn http_empty_binding_id_is_invalid_without_call() {
     assert!(matches!(err, PortalError::Invalid(_)));
     assert!(rec.calls().is_empty());
 }
+
+#[test]
+fn portal_css_covers_link_focus_and_reduced_motion() {
+    let css = include_str!("../src/portal.css");
+    assert!(css.contains("a:focus-visible"), "{css}");
+    assert!(css.contains("--ui-focus-ring-color"), "{css}");
+    assert!(css.contains("@media (prefers-reduced-motion: reduce)"), "{css}");
+    assert!(css.contains("transition:none"), "{css}");
+}

@@ -263,6 +263,15 @@ pub fn actions_for(detail: &AssignmentDetail) -> Vec<AssignmentAction> {
     out
 }
 
+pub fn effective_pick(detail: &AssignmentDetail, pick: AssignmentAction) -> AssignmentAction {
+    let allowed = actions_for(detail);
+    if allowed.contains(&pick) {
+        pick
+    } else {
+        allowed.first().copied().unwrap_or(pick)
+    }
+}
+
 pub fn score_bps_of(text: &str) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() {
@@ -1837,6 +1846,14 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut r = assignments;
         r.restart();
     });
+    let retry_courses = Callback::new(move |_: ()| {
+        let mut r = courses;
+        r.restart();
+    });
+    let course_error = match view((*got_courses).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -1914,6 +1931,12 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 section { class: "lrn-card", aria_label: "Course progress",
                     h2 { class: "lrn-h2", "Course progress" }
                     {fail_block(error, retry_assignments)}
+                }
+            }
+            if let Some(error) = &course_error {
+                section { class: "lrn-card", aria_label: "Courses",
+                    h2 { class: "lrn-h2", "Courses" }
+                    {fail_block(error, retry_courses)}
                 }
             }
         }
@@ -2781,7 +2804,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let act_now = action_pick.read().clone();
+    let act_now = match &shown_detail {
+        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        None => action_pick.read().clone(),
+    };
     let attendance_now = attendance.read().clone();
     let score_now = score_text_in.read().clone();
     let evidence_now = evidence_text.read().clone();
@@ -3262,7 +3288,10 @@ pub fn AssignmentRecord(
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let act_now = action_pick.read().clone();
+    let act_now = match &shown_detail {
+        Some(detail) => effective_pick(detail, action_pick.read().clone()),
+        None => action_pick.read().clone(),
+    };
     let attendance_now = attendance.read().clone();
     let score_now = score_text_in.read().clone();
     let evidence_now = evidence_text.read().clone();

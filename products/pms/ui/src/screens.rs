@@ -782,7 +782,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 p { class: "pms-muted", "Check-in runs on the arrival business date once payment is confirmed and the room is inspected." }
                 button {
                     class: "pms-btn",
-                    disabled: submitting,
+                    disabled: submitting || uncertain,
                     onclick: move |_| queue.call(StayAction::CheckIn),
                     if submitting { "Working…" } else { "Check in" }
                 }
@@ -802,7 +802,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     p { class: "pms-muted", "No cancellation fee is charged here. If a fee applies, finance must handle it separately." }
                     button {
                         class: "pms-btn pms-btn-ghost",
-                        disabled: submitting,
+                        disabled: submitting || uncertain,
                         onclick: move |_| {
                             let reason = d_cancel.read().trim().to_owned();
                             if reason.is_empty() || reason.chars().count() > 2000 {
@@ -832,7 +832,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     p { class: "pms-muted", "Use this when the guest did not arrive for {stay.arrival}. The hotel accepts a no-show only once the arrival date has arrived on the business date. No fee is charged here; if a fee applies, finance must handle it separately." }
                     button {
                         class: "pms-btn pms-btn-ghost",
-                        disabled: submitting,
+                        disabled: submitting || uncertain,
                         onclick: move |_| {
                             let reason = d_noshow.read().trim().to_owned();
                             if reason.is_empty() || reason.chars().count() > 2000 {
@@ -852,7 +852,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 div { class: "pms-form-actions",
                     button {
                         class: "pms-btn pms-btn-ghost",
-                        disabled: submitting,
+                        disabled: submitting || uncertain,
                         onclick: move |_| queue.call(StayAction::PreviewCheckout),
                         if submitting { "Working…" } else { "Preview checkout" }
                     }
@@ -883,7 +883,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                     button {
                         class: "pms-btn",
-                        disabled: submitting,
+                        disabled: submitting || uncertain,
                         onclick: move |_| {
                             match parse_minor(&d_late.read()) {
                                 Some(late_fee_minor) => {
@@ -952,7 +952,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                     button {
                         class: "pms-btn",
-                        disabled: submitting || rooms_waiting || rooms_error.is_some() || room_opts.is_empty(),
+                        disabled: submitting || uncertain || rooms_waiting || rooms_error.is_some() || room_opts.is_empty(),
                         onclick: move |_| {
                             let room_id = d_room.read().trim().to_owned();
                             let reason = d_room_reason.read().trim().to_owned();
@@ -998,7 +998,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                     }
                     button {
                         class: "pms-btn",
-                        disabled: submitting || guests_waiting || guests_error.is_some() || guest_opts.is_empty(),
+                        disabled: submitting || uncertain || guests_waiting || guests_error.is_some() || guest_opts.is_empty(),
                         onclick: move |_| {
                             let guest_id = d_guest.read().trim().to_owned();
                             if guest_id.is_empty() {
