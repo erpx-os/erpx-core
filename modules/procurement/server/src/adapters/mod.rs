@@ -33,6 +33,8 @@ pub(crate) mod native_r3_rfq_read;
 pub(crate) mod native_r3_rfq_write;
 pub(crate) mod rfq_write_staging;
 pub(crate) mod procurement_work;
+pub(crate) mod supplier_payment_read;
+pub(crate) mod supplier_payment_read_http;
 pub(crate) mod owner_projection_head;
 
 pub fn rfq_version_assertion_predicate() -> &'static str {

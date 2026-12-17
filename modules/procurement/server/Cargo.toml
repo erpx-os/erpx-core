@@ -117,3 +117,7 @@ path = "tests/rust-supplier-bill-command-http.test.rs"
 [[test]]
 name = "planned_write_postgres"
 path = "tests/rust-planned-write-postgres.test.rs"
+
+[[test]]
+name = "supplier_payment_read"
+path = "tests/rust-supplier-payment-read.test.rs"
