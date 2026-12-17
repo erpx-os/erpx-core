@@ -472,6 +472,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                 minlength: "3",
                                 maxlength: "1000",
                                 required: true,
+                                disabled: busy || held,
                                 aria_label: "Security review reason",
                                 oninput: move |e| {
                                     let mut r = reason;
@@ -724,6 +725,7 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
                                     minlength: "{password_min}",
                                     maxlength: "128",
                                     required: true,
+                                    disabled: busy || held,
                                     value: "{password_now}",
                                     aria_label: "{password_label}",
                                     oninput: move |e| {
@@ -749,6 +751,7 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
                                         minlength: "12",
                                         maxlength: "128",
                                         required: true,
+                                        disabled: busy || held,
                                         value: "{confirm_now}",
                                         aria_label: "Confirm password",
                                         oninput: move |e| {
