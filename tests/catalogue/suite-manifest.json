@@ -192436,6 +192436,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "learning.rust-learn-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "learning",
+      "modules": [
+        "learning"
+      ],
+      "files": [
+        "tests/integration/learning/rust-learn-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "LEARN EXIT step-4 live read proof: workspace (bare and personal) and assignment-detail reads return seeded rows for scoped actors, deny missing-permission, wrong-module and expired contexts with the ports' real codes, report missing assignments as LEARNING_ASSIGNMENT_NOT_FOUND, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "learn_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "learn"
+      ],
+      "packages": [
+        "@erpx/learning-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
