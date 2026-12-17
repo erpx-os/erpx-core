@@ -280,6 +280,71 @@ pub fn attribute_usage(
     finish(grouped)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementRecord {
+    pub provider: String,
+    pub provider_class: ProviderClass,
+    pub reference: String,
+    pub total_cost_satang: i64,
+}
+
+impl StatementRecord {
+    pub fn validate(&self) -> Result<(), BillingError> {
+        if !bounded(&self.provider, 120)
+            || !bounded(&self.reference, 180)
+            || !in_range(self.total_cost_satang)
+        {
+            return Err(BillingError::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+pub fn attribute_reconciled(
+    usage: &[UsageRecord],
+    evals: &[EvalRecord],
+    statements: &[StatementRecord],
+) -> Result<BillingAttribution, BillingError> {
+    for statement in statements {
+        statement.validate()?;
+    }
+    for record in usage {
+        record.validate()?;
+    }
+    let mut totals: BTreeMap<(String, ProviderClass), i64> = BTreeMap::new();
+    for statement in statements {
+        let entry = totals
+            .entry((statement.provider.clone(), statement.provider_class))
+            .or_insert(0);
+        *entry = checked_add(*entry, statement.total_cost_satang)?;
+    }
+    let mut flagged: BTreeMap<(String, ProviderClass), i64> = BTreeMap::new();
+    for record in usage {
+        if record.provider_class.is_erpx_ai() && record.succeeded && record.reconciled {
+            let entry = flagged
+                .entry((record.provider.clone(), record.provider_class))
+                .or_insert(0);
+            *entry = checked_add(*entry, record.verified_cost_satang)?;
+        }
+    }
+    let adjusted: Vec<UsageRecord> = usage
+        .iter()
+        .map(|record| {
+            let mut record = record.clone();
+            if record.provider_class.is_erpx_ai() {
+                let key = (record.provider.clone(), record.provider_class);
+                let reconciles =
+                    flagged.get(&key).is_some() && totals.get(&key) == flagged.get(&key);
+                if !reconciles {
+                    record.reconciled = false;
+                }
+            }
+            record
+        })
+        .collect();
+    attribute_usage(&adjusted, evals)
+}
+
 fn finish(grouped: BTreeMap<Key, Totals>) -> Result<BillingAttribution, BillingError> {
     let mut by_extension: BTreeMap<String, Totals> = BTreeMap::new();
     let mut by_provider: BTreeMap<(String, ProviderClass), Totals> = BTreeMap::new();
@@ -693,6 +758,98 @@ mod tests {
         ];
         assert_eq!(
             attribute_usage(&big, &[]).unwrap_err(),
+            BillingError::Overflow
+        );
+    }
+
+    fn stmt(provider: &str, provider_class: ProviderClass, reference: &str, total: i64) -> StatementRecord {
+        StatementRecord {
+            provider: provider.into(),
+            provider_class,
+            reference: reference.into(),
+            total_cost_satang: total,
+        }
+    }
+
+    #[test]
+    fn complete_statement_keeps_verified_and_rated_amounts() {
+        let (usage, evals) = fixture();
+        let statements = vec![stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-2026-11", 3_000)];
+        let reconciled = attribute_reconciled(&usage, &evals, &statements).unwrap();
+        let direct = attribute_usage(&usage, &evals).unwrap();
+        assert_eq!(reconciled, direct);
+        assert_eq!(reconciled.total.verified_cost_satang, 3_000);
+        assert_eq!(reconciled.total.rated_charge_satang, 3_300);
+        assert_eq!(reconciled.total.unverified_erpx_cost_satang, 700);
+    }
+
+    #[test]
+    fn missing_statement_moves_flagged_cost_to_unverified() {
+        let (usage, evals) = fixture();
+        let out = attribute_reconciled(&usage, &evals, &[]).unwrap();
+        assert_eq!(out.total.requests, 7);
+        assert_eq!(out.total.verified_cost_satang, 0);
+        assert_eq!(out.total.rated_charge_satang, 0);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 3_700);
+        let erpx = out
+            .by_provider_class
+            .iter()
+            .find(|row| row.provider_class == ProviderClass::ErpxAi)
+            .unwrap();
+        assert_eq!(erpx.totals.verified_cost_satang, 0);
+        assert_eq!(erpx.totals.unverified_erpx_cost_satang, 3_700);
+    }
+
+    #[test]
+    fn mismatched_statement_total_blocks_verification() {
+        let (usage, evals) = fixture();
+        let statements = vec![stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-2026-11", 2_999)];
+        let out = attribute_reconciled(&usage, &evals, &statements).unwrap();
+        assert_eq!(out.total.verified_cost_satang, 0);
+        assert_eq!(out.total.rated_charge_satang, 0);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 3_700);
+    }
+
+    #[test]
+    fn split_statements_summing_to_flagged_total_reconcile() {
+        let (usage, evals) = fixture();
+        let statements = vec![
+            stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-2026-11-a", 1_000),
+            stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-2026-11-b", 2_000),
+        ];
+        let out = attribute_reconciled(&usage, &evals, &statements).unwrap();
+        assert_eq!(out.total.verified_cost_satang, 3_000);
+        assert_eq!(out.total.rated_charge_satang, 3_300);
+    }
+
+    #[test]
+    fn statement_for_other_provider_does_not_verify() {
+        let (usage, evals) = fixture();
+        let statements = vec![stmt("prov-local", ProviderClass::Local, "stmt-local", 3_000)];
+        let out = attribute_reconciled(&usage, &evals, &statements).unwrap();
+        assert_eq!(out.total.verified_cost_satang, 0);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 3_700);
+    }
+
+    #[test]
+    fn invalid_and_overflowing_statements_are_rejected() {
+        let (usage, evals) = fixture();
+        let bad = vec![stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-x", -1)];
+        assert_eq!(
+            attribute_reconciled(&usage, &evals, &bad).unwrap_err(),
+            BillingError::InvalidInput
+        );
+        let bad = vec![stmt("prov-erpx", ProviderClass::ErpxAi, "  ", 3_000)];
+        assert_eq!(
+            attribute_reconciled(&usage, &evals, &bad).unwrap_err(),
+            BillingError::InvalidInput
+        );
+        let big = vec![
+            stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-a", MAX_SAFE),
+            stmt("prov-erpx", ProviderClass::ErpxAi, "stmt-b", MAX_SAFE),
+        ];
+        assert_eq!(
+            attribute_reconciled(&usage, &evals, &big).unwrap_err(),
             BillingError::Overflow
         );
     }

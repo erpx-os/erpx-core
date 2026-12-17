@@ -1,6 +1,6 @@
 use crate::application::billing::BillingStore;
 use crate::domain::billing::{
-    BillingError, EvalRecord, ProviderClass, UsageRecord, validate_tenant_id,
+    BillingError, EvalRecord, ProviderClass, StatementRecord, UsageRecord, validate_tenant_id,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 struct TenantData {
     usage: Vec<UsageRecord>,
     evals: Vec<EvalRecord>,
+    statements: Vec<StatementRecord>,
 }
 
 #[derive(Default)]
@@ -61,14 +62,35 @@ impl BillingStore for MemoryStore {
         Ok(())
     }
 
+    fn record_statements(
+        &mut self,
+        tenant_id: &str,
+        records: &[StatementRecord],
+    ) -> Result<(), BillingError> {
+        validate_tenant_id(tenant_id)?;
+        for record in records {
+            record.validate()?;
+        }
+        self.tenants
+            .entry(tenant_id.into())
+            .or_default()
+            .statements
+            .extend(records.iter().cloned());
+        Ok(())
+    }
+
     fn load(
         &self,
         tenant_id: &str,
-    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>), BillingError> {
+    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>, Vec<StatementRecord>), BillingError> {
         validate_tenant_id(tenant_id)?;
         Ok(match self.tenants.get(tenant_id) {
-            Some(data) => (data.usage.clone(), data.evals.clone()),
-            None => (Vec::new(), Vec::new()),
+            Some(data) => (
+                data.usage.clone(),
+                data.evals.clone(),
+                data.statements.clone(),
+            ),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         })
     }
 }
@@ -162,6 +184,16 @@ fn render(tenants: &BTreeMap<String, TenantData>) -> String {
                 record.provider_class.as_str(),
                 record.requests,
                 record.passed,
+            );
+        }
+        for record in &data.statements {
+            let _ = writeln!(
+                out,
+                "statement {} {} {} {}",
+                esc(&record.provider),
+                record.provider_class.as_str(),
+                esc(&record.reference),
+                record.total_cost_satang,
             );
         }
     }
@@ -261,6 +293,25 @@ fn parse(text: &str) -> Result<BTreeMap<String, TenantData>, BillingError> {
                     .get_mut(&tenant_id)
                     .ok_or(BillingError::InvalidInput)?
                     .evals
+                    .push(record);
+            }
+            "statement" => {
+                let tenant_id = current.clone().ok_or(BillingError::InvalidInput)?;
+                let fields: Vec<&str> = parts.collect();
+                if fields.len() != 4 {
+                    return Err(BillingError::InvalidInput);
+                }
+                let record = StatementRecord {
+                    provider: unesc(fields[0])?,
+                    provider_class: ProviderClass::parse(fields[1])?,
+                    reference: unesc(fields[2])?,
+                    total_cost_satang: num(fields[3])?,
+                };
+                record.validate()?;
+                tenants
+                    .get_mut(&tenant_id)
+                    .ok_or(BillingError::InvalidInput)?
+                    .statements
                     .push(record);
             }
             _ => return Err(BillingError::InvalidInput),
@@ -377,16 +428,46 @@ impl BillingStore for FileStore {
         Ok(())
     }
 
+    fn record_statements(
+        &mut self,
+        tenant_id: &str,
+        records: &[StatementRecord],
+    ) -> Result<(), BillingError> {
+        validate_tenant_id(tenant_id)?;
+        for record in records {
+            record.validate()?;
+        }
+        self.reload()?;
+        let prior = {
+            let mut tenants = self.tenants.borrow_mut();
+            let data = tenants.entry(tenant_id.into()).or_default();
+            let prior = data.statements.len();
+            data.statements.extend(records.iter().cloned());
+            prior
+        };
+        if let Err(error) = self.save() {
+            if let Some(data) = self.tenants.borrow_mut().get_mut(tenant_id) {
+                data.statements.truncate(prior);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn load(
         &self,
         tenant_id: &str,
-    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>), BillingError> {
+    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>, Vec<StatementRecord>), BillingError> {
         validate_tenant_id(tenant_id)?;
         self.reload()?;
         let tenants = self.tenants.borrow();
         Ok(match tenants.get(tenant_id) {
-            Some(data) => (data.usage.clone(), data.evals.clone()),
-            None => (Vec::new(), Vec::new()),
+            Some(data) => (
+                data.usage.clone(),
+                data.evals.clone(),
+                data.statements.clone(),
+            ),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         })
     }
 }
@@ -616,6 +697,130 @@ mod tests {
         assert_eq!(out.total.requests, 2);
         assert_eq!(out.total.input_tokens, 110);
         assert_eq!(out.total.verified_cost_satang, 1_400);
+        clean(&root);
+    }
+
+    fn stmt(total: i64) -> StatementRecord {
+        StatementRecord {
+            provider: "prov-erpx".into(),
+            provider_class: ProviderClass::ErpxAi,
+            reference: "stmt-2026-11".into(),
+            total_cost_satang: total,
+        }
+    }
+
+    #[test]
+    fn statement_round_trip_survives_reopen_and_verifies() {
+        let root = dir("stmtroundtrip");
+        let file = root.join("billing.txt");
+        let records = vec![usage(100, 1_000), usage(10, 400)];
+        let mut memory = MemoryStore::new();
+        BillingService::record_usage(&mut memory, "tenant-a", &records).unwrap();
+        BillingService::record_statements(&mut memory, "tenant-a", &[stmt(1_400)]).unwrap();
+        let mut store = FileStore::open(&file).unwrap();
+        BillingService::record_usage(&mut store, "tenant-a", &records).unwrap();
+        BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_400)]).unwrap();
+        let reopened = FileStore::open(&file).unwrap();
+        assert_eq!(
+            BillingService::attribute_tenant_reconciled(&reopened, "tenant-a").unwrap(),
+            BillingService::attribute_tenant_reconciled(&memory, "tenant-a").unwrap()
+        );
+        let out = BillingService::attribute_tenant_reconciled(&reopened, "tenant-a").unwrap();
+        assert_eq!(out.total.verified_cost_satang, 1_400);
+        assert_eq!(out.total.rated_charge_satang, 1_400);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 0);
+        clean(&root);
+    }
+
+    #[test]
+    fn statements_are_isolated_on_disk() {
+        let root = dir("stmtisolated");
+        let file = root.join("billing.txt");
+        let mut store = FileStore::open(&file).unwrap();
+        BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
+        BillingService::record_usage(&mut store, "tenant-b", &[usage(7, 1_000)]).unwrap();
+        BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000)]).unwrap();
+        let reopened = FileStore::open(&file).unwrap();
+        let a = BillingService::attribute_tenant_reconciled(&reopened, "tenant-a").unwrap();
+        let b = BillingService::attribute_tenant_reconciled(&reopened, "tenant-b").unwrap();
+        assert_eq!(a.total.verified_cost_satang, 1_000);
+        assert_eq!(b.total.verified_cost_satang, 0);
+        assert_eq!(b.total.unverified_erpx_cost_satang, 1_000);
+        clean(&root);
+    }
+
+    #[test]
+    fn legacy_file_without_statements_loads_as_unreconciled() {
+        let root = dir("stmtlegacy");
+        let file = root.join("billing.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            &file,
+            "ERPXAI1\ntenant tenant-a\nusage ext-a prov-erpx erpx_ai menu-generation 1 100 10 1000 1100 1 1 images=2\n",
+        )
+        .unwrap();
+        let store = FileStore::open(&file).unwrap();
+        let flagged = BillingService::attribute_tenant(&store, "tenant-a").unwrap();
+        assert_eq!(flagged.total.verified_cost_satang, 1_000);
+        let reconciled =
+            BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
+        assert_eq!(reconciled.total.verified_cost_satang, 0);
+        assert_eq!(reconciled.total.unverified_erpx_cost_satang, 1_000);
+        clean(&root);
+    }
+
+    #[test]
+    fn corrupt_statement_line_is_rejected_on_open() {
+        let root = dir("stmtcorrupt");
+        let file = root.join("billing.txt");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&file, "ERPXAI1\ntenant tenant-a\nstatement garbage\n").unwrap();
+        assert_eq!(
+            FileStore::open(&file).map(|_| ()).unwrap_err(),
+            BillingError::InvalidInput
+        );
+        fs::write(
+            &file,
+            "ERPXAI1\ntenant tenant-a\nstatement prov-erpx nope stmt-2026-11 100\n",
+        )
+        .unwrap();
+        assert_eq!(
+            FileStore::open(&file).map(|_| ()).unwrap_err(),
+            BillingError::InvalidInput
+        );
+        clean(&root);
+    }
+
+    #[test]
+    fn invalid_statement_batch_persists_nothing_across_reopen() {
+        let root = dir("stmtbadbatch");
+        let file = root.join("billing.txt");
+        let mut store = FileStore::open(&file).unwrap();
+        BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
+        assert_eq!(
+            BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000), stmt(-1)])
+                .unwrap_err(),
+            BillingError::InvalidInput
+        );
+        let reopened = FileStore::open(&file).unwrap();
+        let out = BillingService::attribute_tenant_reconciled(&reopened, "tenant-a").unwrap();
+        assert_eq!(out.total.verified_cost_satang, 0);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 1_000);
+        clean(&root);
+    }
+
+    #[test]
+    fn statement_from_second_instance_reconciles_after_reopen() {
+        let root = dir("stmtmerge");
+        let file = root.join("billing.txt");
+        let mut a = FileStore::open(&file).unwrap();
+        let mut b = FileStore::open(&file).unwrap();
+        BillingService::record_usage(&mut a, "tenant-a", &[usage(100, 1_000)]).unwrap();
+        BillingService::record_statements(&mut b, "tenant-a", &[stmt(1_000)]).unwrap();
+        let reopened = FileStore::open(&file).unwrap();
+        let out = BillingService::attribute_tenant_reconciled(&reopened, "tenant-a").unwrap();
+        assert_eq!(out.total.requests, 1);
+        assert_eq!(out.total.verified_cost_satang, 1_000);
         clean(&root);
     }
 }

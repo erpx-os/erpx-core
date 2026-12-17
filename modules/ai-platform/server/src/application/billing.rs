@@ -1,6 +1,6 @@
 use crate::domain::billing::{
-    BillingAttribution, BillingError, EvalRecord, UsageRecord, attribute_usage,
-    validate_tenant_id,
+    BillingAttribution, BillingError, EvalRecord, StatementRecord, UsageRecord,
+    attribute_reconciled, attribute_usage, validate_tenant_id,
 };
 
 pub trait BillingStore {
@@ -14,10 +14,15 @@ pub trait BillingStore {
         tenant_id: &str,
         records: &[EvalRecord],
     ) -> Result<(), BillingError>;
+    fn record_statements(
+        &mut self,
+        tenant_id: &str,
+        records: &[StatementRecord],
+    ) -> Result<(), BillingError>;
     fn load(
         &self,
         tenant_id: &str,
-    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>), BillingError>;
+    ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>, Vec<StatementRecord>), BillingError>;
 }
 
 pub struct BillingService;
@@ -54,13 +59,34 @@ impl BillingService {
         store.record_evals(tenant_id, records)
     }
 
+    pub fn record_statements<S: BillingStore>(
+        store: &mut S,
+        tenant_id: &str,
+        records: &[StatementRecord],
+    ) -> Result<(), BillingError> {
+        validate_tenant_id(tenant_id)?;
+        for record in records {
+            record.validate()?;
+        }
+        store.record_statements(tenant_id, records)
+    }
+
     pub fn attribute_tenant<S: BillingStore>(
         store: &S,
         tenant_id: &str,
     ) -> Result<BillingAttribution, BillingError> {
         validate_tenant_id(tenant_id)?;
-        let (usage, evals) = store.load(tenant_id)?;
+        let (usage, evals, _) = store.load(tenant_id)?;
         attribute_usage(&usage, &evals)
+    }
+
+    pub fn attribute_tenant_reconciled<S: BillingStore>(
+        store: &S,
+        tenant_id: &str,
+    ) -> Result<BillingAttribution, BillingError> {
+        validate_tenant_id(tenant_id)?;
+        let (usage, evals, statements) = store.load(tenant_id)?;
+        attribute_reconciled(&usage, &evals, &statements)
     }
 }
 
@@ -179,5 +205,74 @@ mod tests {
         assert_eq!(out.total, Totals::default());
         assert!(out.by_extension.is_empty());
         assert!(out.by_provider_class.is_empty());
+    }
+
+    fn stmt(total: i64) -> StatementRecord {
+        StatementRecord {
+            provider: "prov-erpx".into(),
+            provider_class: ProviderClass::ErpxAi,
+            reference: "stmt-2026-11".into(),
+            total_cost_satang: total,
+        }
+    }
+
+    #[test]
+    fn reconciled_query_requires_complete_statement_in_store() {
+        let records = vec![usage(100, 1_000), usage(10, 400)];
+        let mut store = MemoryStore::new();
+        BillingService::record_usage(&mut store, "tenant-a", &records).unwrap();
+        let before = BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
+        assert_eq!(before.total.verified_cost_satang, 0);
+        assert_eq!(before.total.rated_charge_satang, 0);
+        assert_eq!(before.total.unverified_erpx_cost_satang, 1_400);
+        BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_400)]).unwrap();
+        let after = BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
+        let direct = crate::domain::billing::attribute_reconciled(&records, &[], &[stmt(1_400)])
+            .unwrap();
+        assert_eq!(after, direct);
+        assert_eq!(after.total.verified_cost_satang, 1_400);
+        assert_eq!(after.total.unverified_erpx_cost_satang, 0);
+    }
+
+    #[test]
+    fn statements_are_isolated_per_tenant() {
+        let mut store = MemoryStore::new();
+        BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
+        BillingService::record_usage(&mut store, "tenant-b", &[usage(7, 1_000)]).unwrap();
+        BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000)]).unwrap();
+        let a = BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
+        let b = BillingService::attribute_tenant_reconciled(&store, "tenant-b").unwrap();
+        assert_eq!(a.total.verified_cost_satang, 1_000);
+        assert_eq!(b.total.verified_cost_satang, 0);
+        assert_eq!(b.total.unverified_erpx_cost_satang, 1_000);
+    }
+
+    #[test]
+    fn invalid_tenant_rejected_for_statement_command_and_query() {
+        let mut store = MemoryStore::new();
+        for bad in ["", "  ", "a\nb"] {
+            assert_eq!(
+                BillingService::record_statements(&mut store, bad, &[stmt(1)]).unwrap_err(),
+                BillingError::InvalidInput
+            );
+            assert_eq!(
+                BillingService::attribute_tenant_reconciled(&store, bad).unwrap_err(),
+                BillingError::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_statement_batch_stores_nothing() {
+        let mut store = MemoryStore::new();
+        BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
+        assert_eq!(
+            BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000), stmt(-1)])
+                .unwrap_err(),
+            BillingError::InvalidInput
+        );
+        let out = BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
+        assert_eq!(out.total.verified_cost_satang, 0);
+        assert_eq!(out.total.unverified_erpx_cost_satang, 1_000);
     }
 }
