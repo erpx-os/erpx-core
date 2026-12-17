@@ -5,6 +5,7 @@ pub mod native_talent_owner_read;
 pub mod native_talent_read_sql;
 pub mod native_talent_write_sql;
 pub mod offer;
+pub mod plan_execute;
 pub mod requisition;
 pub mod requisition_http;
 pub mod talent_application;

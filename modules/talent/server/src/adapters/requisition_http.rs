@@ -58,6 +58,17 @@ impl TalentRequisitionHttpResponse {
     }
 }
 
+pub struct TalentRequisitionPlanRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: String,
+    pub values: Vec<Value>,
+    pub sql: String,
+    pub guard: bool,
+    pub write: bool,
+}
+
 /// Composition-owned Account session, scope and owner-unit adapter. The router
 /// never mints a session, actor, Company, permission or purchase.
 pub trait TalentRequisitionHttpBackend: Send + Sync {
@@ -65,6 +76,13 @@ pub trait TalentRequisitionHttpBackend: Send + Sync {
         &'a self,
         request: TalentRequisitionHttpRequest<'a>,
     ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse>;
+
+    fn plan_execute<'a>(
+        &'a self,
+        _request: TalentRequisitionPlanRequest<'a>,
+    ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+        Box::pin(async move { Err(plan_unavailable()) })
+    }
 }
 
 pub struct TalentRequisitionHttpTarget {
@@ -92,6 +110,13 @@ fn configuration_invalid() -> BusinessError {
         "Use exact distinct registered Holding targets.",
     )
 }
+fn plan_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TALENT_COMMAND_PLAN_UNAVAILABLE",
+        "The Talent command plan execution is unavailable.",
+    )
+}
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
@@ -113,7 +138,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -121,7 +146,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -269,11 +294,12 @@ struct OwnerReadCommand {
     write: bool,
 }
 
-/// Plan an owner-owned caller-unit read, assertion or write. No SQL is accepted
-/// from the wire: the allow-listed `kind` resolves to the exact statement in
-/// the native Talent registry for the selected branch (read, guard or write),
-/// which the TS caller prepares and executes on its own open unit. Nothing
-/// executes here.
+/// Execute an owner-owned caller-unit read, assertion or write. No SQL is
+/// accepted from the wire: the allow-listed `kind` resolves to the exact
+/// statement in the native Talent registry for the selected branch (read,
+/// guard or write), and the backend executes it with the full payload on its
+/// owner unit. Unknown targets stay not-found; unknown kinds and wrong bind
+/// counts stay malformed before any execution.
 async fn plan_read(
     State(state): State<Arc<TalentRequisitionHttpState>>,
     Path(slug): Path<String>,
@@ -281,7 +307,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         ensure_no_query(&request)?;
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
@@ -310,13 +336,23 @@ async fn plan_read(
         if command.values.len() != binds {
             return Err(malformed());
         }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": command.values, "guard": command.guard }]
-        }))
+        target
+            .backend
+            .plan_execute(TalentRequisitionPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                kind: command.kind,
+                values: command.values,
+                sql,
+                guard: command.guard,
+                write: command.write,
+            })
+            .await
     }
     .await;
     match result {
-        Ok(data) => bounded(serde_json::json!({ "data": data })),
+        Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
     }
 }
@@ -441,5 +477,197 @@ async fn change_requisition(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::serve;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    type Seen = Arc<Mutex<Option<(String, Vec<Value>, String, bool, bool)>>>;
+
+    struct Probe {
+        seen: Seen,
+    }
+
+    impl TalentRequisitionHttpBackend for Probe {
+        fn execute<'a>(
+            &'a self,
+            _request: TalentRequisitionHttpRequest<'a>,
+        ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+            Box::pin(async move { Err(malformed()) })
+        }
+
+        fn plan_execute<'a>(
+            &'a self,
+            request: TalentRequisitionPlanRequest<'a>,
+        ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+            *self.seen.lock().unwrap() = Some((
+                request.kind,
+                request.values,
+                request.sql,
+                request.guard,
+                request.write,
+            ));
+            Box::pin(async move {
+                Ok(TalentRequisitionHttpResponse {
+                    data: json!({"rows": [{"id": "app-1"}]}),
+                    context: json!({"holding": "acme"}),
+                })
+            })
+        }
+    }
+
+    struct Noop;
+
+    impl TalentRequisitionHttpBackend for Noop {
+        fn execute<'a>(
+            &'a self,
+            _request: TalentRequisitionHttpRequest<'a>,
+        ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+            Box::pin(async move { Err(malformed()) })
+        }
+    }
+
+    fn target(backend: Arc<dyn TalentRequisitionHttpBackend>) -> TalentRequisitionHttpTarget {
+        TalentRequisitionHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }
+    }
+
+    async fn serve_router(router: Router) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        (port, server)
+    }
+
+    async fn http(port: u16, raw: String) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    fn post(body: &str, host: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/talent/command-plan HTTP/1.1\r\n\
+             Host: {host}\r\nAccept: application/json\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n\
+             {body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn command_plan_executes_through_backend_with_full_payload() {
+        let seen: Seen = Arc::new(Mutex::new(None));
+        let probe = Probe { seen: seen.clone() };
+        let router = talent_requisition_http_router(vec![target(Arc::new(probe))]).unwrap();
+        let (port, server) = serve_router(router).await;
+        let body = r#"{"kind":"talent_rd_offers","values":["app-1"]}"#;
+        let (status, reply) = http(port, post(body, "acme.example.test")).await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(reply["data"]["rows"][0]["id"], "app-1");
+        assert_eq!(reply["context"]["holding"], "acme");
+        let recorded = seen.lock().unwrap().clone().expect("backend executed");
+        assert_eq!(recorded.0, "talent_rd_offers");
+        assert_eq!(recorded.1, vec![json!("app-1")]);
+        assert_eq!(
+            recorded.2, "SELECT * FROM talent_offers WHERE application_id=?"
+        );
+        assert!(!recorded.3 && !recorded.4);
+    }
+
+    #[tokio::test]
+    async fn command_plan_guard_and_write_payloads_reach_the_backend() {
+        let seen: Seen = Arc::new(Mutex::new(None));
+        let probe = Probe { seen: seen.clone() };
+        let router = talent_requisition_http_router(vec![target(Arc::new(probe))]).unwrap();
+        let (port, server) = serve_router(router).await;
+        let guard_body = r#"{"kind":"talent_gd_hire_not_consumed","values":["handoff-1"],"guard":true}"#;
+        let (status, _) = http(port, post(guard_body, "acme.example.test")).await;
+        assert_eq!(status, 200);
+        let recorded = seen.lock().unwrap().clone().expect("guard executed");
+        assert_eq!(recorded.0, "talent_gd_hire_not_consumed");
+        assert!(recorded.2.starts_with("NOT EXISTS"));
+        assert!(recorded.3 && !recorded.4);
+        let write_body = r#"{"kind":"talent_write_attachment_version_candidate","values":[1,"cand-1",1],"write":true}"#;
+        let (status, _) = http(port, post(write_body, "acme.example.test")).await;
+        server.abort();
+        assert_eq!(status, 200);
+        let recorded = seen.lock().unwrap().clone().expect("write executed");
+        assert_eq!(recorded.0, "talent_write_attachment_version_candidate");
+        assert!(recorded.2.starts_with("UPDATE talent_candidates"));
+        assert!(!recorded.3 && recorded.4);
+    }
+
+    #[tokio::test]
+    async fn command_plan_rejects_before_execution_and_preserves_not_found() {
+        let seen: Seen = Arc::new(Mutex::new(None));
+        let probe = Probe { seen: seen.clone() };
+        let router = talent_requisition_http_router(vec![target(Arc::new(probe))]).unwrap();
+        let (port, server) = serve_router(router).await;
+        for (body, host, want) in [
+            (
+                r#"{"kind":"SELECT * FROM talent_offers","values":[]}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_rd_offers","values":[]}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_gd_hire_not_consumed","values":["h"],"guard":true,"write":true}"#,
+                "acme.example.test",
+                422,
+            ),
+            (
+                r#"{"kind":"talent_rd_offers","values":["app-1"]}"#,
+                "other.example.test",
+                404,
+            ),
+        ] {
+            let (status, _) = http(port, post(body, host)).await;
+            assert_eq!(status, want, "{body} {host}");
+        }
+        server.abort();
+        assert!(seen.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn command_plan_without_executor_fails_closed_unavailable() {
+        let router = talent_requisition_http_router(vec![target(Arc::new(Noop))]).unwrap();
+        let (port, server) = serve_router(router).await;
+        let body = r#"{"kind":"talent_rd_offers","values":["app-1"]}"#;
+        let (status, reply) = http(port, post(body, "acme.example.test")).await;
+        let (missing_status, _) = http(port, post(body, "other.example.test")).await;
+        server.abort();
+        assert_eq!(status, 503);
+        assert_eq!(reply["error"]["code"], "TALENT_COMMAND_PLAN_UNAVAILABLE");
+        assert_eq!(missing_status, 404);
     }
 }

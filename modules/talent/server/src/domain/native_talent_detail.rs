@@ -46,7 +46,7 @@ pub fn unavailable() -> BusinessError {
 /// Validate a wire-supplied record identifier before it reaches SQL.
 pub fn validate_id(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > MAX_IDENTIFIER
+        || value.chars().count() > MAX_IDENTIFIER
         || value.contains('\u{0000}')
         || !value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
@@ -63,7 +63,7 @@ pub fn validate_optional_scope(value: Option<&str>) -> Result<(), BusinessError>
         None => Ok(()),
         Some(value) => {
             if value.is_empty()
-                || value.len() > MAX_IDENTIFIER
+                || value.chars().count() > MAX_IDENTIFIER
                 || value.contains('\u{0000}')
                 || !value
                     .bytes()

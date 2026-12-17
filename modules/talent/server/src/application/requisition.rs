@@ -177,7 +177,7 @@ pub async fn create_requisition<R: TalentRequisitionCommandRepository>(
     let id = crate::domain::requisition::requisition_id(key.as_str());
     let identity = create_identity(actor, key.as_str(), &id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -213,7 +213,7 @@ pub async fn change_requisition<R: TalentRequisitionCommandRepository>(
     let identity = change_identity(actor, key.as_str(), id, &input);
     let operation = input.action.operation();
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(

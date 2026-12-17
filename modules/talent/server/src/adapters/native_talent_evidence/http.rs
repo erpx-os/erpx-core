@@ -71,7 +71,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -247,9 +247,9 @@ async fn read_evidence(
         let from = timestamp(unique_header(&headers, EVIDENCE_FROM)?)?;
         let to_exclusive = timestamp(unique_header(&headers, EVIDENCE_TO)?)?;
         if company.is_empty()
-            || company.len() > MAX_IDENTIFIER
+            || company.chars().count() > MAX_IDENTIFIER
             || actor.is_empty()
-            || actor.len() > MAX_IDENTIFIER
+            || actor.chars().count() > MAX_IDENTIFIER
         {
             return Err(invalid_request());
         }
@@ -302,9 +302,9 @@ fn gate_headers(headers: &HeaderMap) -> Result<GateHeaders, BusinessError> {
     let company = unique_header(headers, CONTEXT_COMPANY)?.ok_or_else(invalid_request)?;
     let actor = unique_header(headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
     if company.is_empty()
-        || company.len() > MAX_IDENTIFIER
+        || company.chars().count() > MAX_IDENTIFIER
         || actor.is_empty()
-        || actor.len() > MAX_IDENTIFIER
+        || actor.chars().count() > MAX_IDENTIFIER
     {
         return Err(invalid_request());
     }

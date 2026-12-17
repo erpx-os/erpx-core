@@ -119,7 +119,7 @@ pub fn handoff_source_invalid() -> BusinessError {
 
 /// Decimal minor units from the retained `^\d+(\.\d{1,2})?$` offer schema.
 pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || chars_len(value) > 32 {
         return Err(offer_invalid());
     }
     let (whole, fraction) = match value.split_once('.') {
@@ -128,10 +128,10 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || whole.len() > 18
+        || chars_len(whole) > 18
         || fraction.is_some_and(|fraction| {
             fraction.is_empty()
-                || fraction.len() > 2
+                || chars_len(fraction) > 2
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
     {
@@ -140,7 +140,7 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
     let whole: i64 = whole.parse().map_err(|_| offer_invalid())?;
     let fraction = match fraction {
         None => 0,
-        Some(value) if value.len() == 1 => value.parse::<i64>().unwrap_or(0) * 10,
+        Some(value) if chars_len(value) == 1 => value.parse::<i64>().unwrap_or(0) * 10,
         Some(value) => value.parse::<i64>().unwrap_or(0),
     };
     let amount = whole
@@ -154,7 +154,7 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
 }
 
 pub fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+    chars_len(value) == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
 #[derive(Clone, Debug, Deserialize)]

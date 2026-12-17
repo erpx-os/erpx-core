@@ -1,0 +1,491 @@
+use crate::adapters::native_talent_read_sql::{
+    guard_condition, read_statement, witness_guard_condition,
+};
+use crate::adapters::native_talent_write_sql::write_statement;
+use crate::domain::requisition::request_invalid;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
+use sqlx::postgres::{PgArguments, PgConnection, PgRow};
+use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
+
+pub const MAX_ROWS: usize = 5000;
+pub const MAX_TEXT: usize = 16 * 1024;
+
+pub fn invalid() -> BusinessError {
+    request_invalid()
+}
+
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TALENT_COMMAND_PLAN_UNAVAILABLE",
+        "The Talent command plan execution is unavailable.",
+    )
+}
+
+pub fn transaction_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TALENT_COMMAND_PLAN_TRANSACTION_REQUIRED",
+        "The Talent command plan lock requires the caller's transaction.",
+    )
+}
+
+fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub fn pg_sql(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut bind = 0usize;
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                out.push(character);
+                while let Some(next) = chars.next() {
+                    out.push(next);
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            out.push(chars.next().unwrap());
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            '?' => {
+                bind += 1;
+                out.push('$');
+                out.push_str(&bind.to_string());
+            }
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
+pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+    let mut arguments = PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| invalid())?,
+            Value::Bool(flag) => arguments.add(*flag).map_err(|_| invalid())?,
+            Value::Number(number) => {
+                if let Some(int) = number.as_i64() {
+                    arguments.add(int).map_err(|_| invalid())?;
+                } else if let Some(float) = number.as_f64() {
+                    arguments.add(float).map_err(|_| invalid())?;
+                } else {
+                    return Err(invalid());
+                }
+            }
+            Value::String(text) => {
+                if text.chars().count() > MAX_TEXT {
+                    return Err(invalid());
+                }
+                arguments.add(text.clone()).map_err(|_| invalid())?;
+            }
+            Value::Array(_) | Value::Object(_) => return Err(invalid()),
+        }
+    }
+    Ok(arguments)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPlan {
+    pub kind: String,
+    pub sql: String,
+    pub binds: Vec<Value>,
+    pub guard: bool,
+    pub write: bool,
+}
+
+pub fn resolve_plan(
+    kind: &str,
+    values: &[Value],
+    guard: bool,
+    write: bool,
+) -> Result<ResolvedPlan, BusinessError> {
+    if guard && write {
+        return Err(invalid());
+    }
+    let (sql, binds) = if write {
+        let statement = write_statement(kind).ok_or_else(invalid)?;
+        (statement.sql.to_owned(), statement.bind_count)
+    } else if guard {
+        match guard_condition(kind) {
+            Some(resolved) => (resolved.condition.to_owned(), resolved.bind_count),
+            None => witness_guard_condition(kind).ok_or_else(invalid)?,
+        }
+    } else {
+        let statement = read_statement(kind).ok_or_else(invalid)?;
+        (statement.sql.to_owned(), statement.bind_count)
+    };
+    if values.len() != binds {
+        return Err(invalid());
+    }
+    Ok(ResolvedPlan {
+        kind: kind.to_owned(),
+        sql,
+        binds: values.to_vec(),
+        guard,
+        write,
+    })
+}
+
+pub fn is_lock_sql(sql: &str) -> bool {
+    sql.contains("FOR UPDATE")
+        || sql.contains("FOR SHARE")
+        || sql.contains("LOCK TABLE")
+        || sql.contains("pg_advisory_xact_lock")
+}
+
+pub fn returns_rows(sql: &str) -> bool {
+    let head = sql.trim_start().to_ascii_uppercase();
+    (head.starts_with("SELECT") || head.starts_with("WITH"))
+        && !sql.contains("pg_advisory_xact_lock")
+}
+
+pub fn row_to_json(row: &PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for column in row.columns() {
+        let name = column.name();
+        let value = cell(row, column)?;
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+fn cell(row: &PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, BusinessError> {
+    let name = column.name();
+    match column.type_info().name() {
+        "BOOL" => Ok(row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT8" => Ok(row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            match raw {
+                None => Ok(Value::Null),
+                Some(value) => serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+            }
+        }
+        "JSON" | "JSONB" => Ok(row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(Value::Null)),
+        _ => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(int)) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::from(int));
+            }
+            if let Ok(None::<i64>) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(float)) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::from(float));
+            }
+            if let Ok(None::<f64>) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(value) = row.try_get::<Option<Value>, _>(name) {
+                return Ok(value.unwrap_or(Value::Null));
+            }
+            Err(unavailable())
+        }
+    }
+}
+
+pub async fn execute_plan_statement(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+    guard: bool,
+) -> Result<Value, BusinessError> {
+    if is_lock_sql(sql) && !connection.is_in_transaction() {
+        return Err(transaction_required());
+    }
+    let arguments = bind_values(values)?;
+    let converted = pg_sql(sql);
+    let effective = if guard {
+        format!("SELECT ({converted}) AS allowed")
+    } else {
+        converted
+    };
+    if guard || returns_rows(sql) {
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(effective), arguments)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        if rows.len() > MAX_ROWS {
+            return Err(unavailable());
+        }
+        let rows = rows
+            .iter()
+            .map(row_to_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(serde_json::json!({"rows": rows}))
+    } else {
+        let result = sqlx::query_with(sqlx::AssertSqlSafe(effective), arguments)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(serde_json::json!({"affected": result.rows_affected()}))
+    }
+}
+
+pub async fn execute_plan(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+    guard: bool,
+    write: bool,
+) -> Result<Value, BusinessError> {
+    let resolved = resolve_plan(kind, values, guard, write)?;
+    execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await
+}
+
+pub struct PgTalentPlanExecutor {
+    pool: DatabasePool,
+}
+
+impl PgTalentPlanExecutor {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn execute(
+        &self,
+        kind: &str,
+        values: &[Value],
+        guard: bool,
+        write: bool,
+    ) -> Result<Value, BusinessError> {
+        let resolved = resolve_plan(kind, values, guard, write)?;
+        self.execute_resolved(resolved.sql, resolved.binds, resolved.guard)
+            .await
+    }
+
+    pub async fn execute_statement(
+        &self,
+        sql: &str,
+        values: &[Value],
+        guard: bool,
+    ) -> Result<Value, BusinessError> {
+        self.execute_resolved(sql.to_owned(), values.to_vec(), guard)
+            .await
+    }
+
+    async fn execute_resolved(
+        &self,
+        sql: String,
+        values: Vec<Value>,
+        guard: bool,
+    ) -> Result<Value, BusinessError> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let sql = sql.clone();
+            let values = values.clone();
+            Box::pin(async move {
+                execute_plan_statement(connection, &sql, &values, guard)
+                    .await
+                    .map_err(PgTransactionError::Business)
+            })
+        })
+        .await
+        .map_err(persistence)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bind_values_accept_scalars_and_count_text_in_scalars() {
+        assert!(bind_values(&[
+            Value::Null,
+            Value::Bool(true),
+            json!(42),
+            json!(-7),
+            json!(1.5),
+            json!("\u{0e01}".repeat(MAX_TEXT)),
+            json!("\u{1f600}".repeat(MAX_TEXT)),
+        ])
+        .is_ok());
+        assert!(bind_values(&[json!("\u{0e01}".repeat(MAX_TEXT + 1))]).is_err());
+        assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT + 1))]).is_err());
+        assert!(bind_values(&[json!([1, 2])]).is_err());
+        assert!(bind_values(&[json!({"a": 1})]).is_err());
+    }
+
+    #[test]
+    fn pg_sql_numbers_placeholders_outside_literals() {
+        assert_eq!(
+            pg_sql("SELECT '?' , ?::text, \"a?b\", (?,?)"),
+            "SELECT '?' , $1::text, \"a?b\", ($2,$3)"
+        );
+        assert_eq!(pg_sql("SELECT 'it''s ?', ?"), "SELECT 'it''s ?', $1");
+        assert_eq!(pg_sql("LOCK TABLE t"), "LOCK TABLE t");
+    }
+
+    #[test]
+    fn resolve_covers_read_guard_witness_and_write_branches() {
+        let read = resolve_plan("talent_rd_offers", &[json!("app-1")], false, false).unwrap();
+        assert_eq!(read.sql, "SELECT * FROM talent_offers WHERE application_id=?");
+        assert!(!read.guard && !read.write);
+        let guard = resolve_plan(
+            "talent_gd_hire_not_consumed",
+            &[json!("handoff-1")],
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(guard.sql.starts_with("NOT EXISTS"));
+        assert!(guard.guard && !guard.write);
+        let witness = resolve_plan(
+            "talent_gd_candidate_source_image",
+            &[json!("c"), json!("co"), json!("w")],
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(witness.sql.starts_with("(SELECT "));
+        assert!(witness.sql.ends_with(")=?"));
+        assert_eq!(witness.binds.len(), 3);
+        assert!(witness.guard && !witness.write);
+        let write = resolve_plan(
+            "talent_write_attachment_version_candidate",
+            &[json!(1), json!("cand-1"), json!(1)],
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(write.sql.starts_with("UPDATE talent_candidates"));
+        assert!(write.write && !write.guard);
+    }
+
+    #[test]
+    fn resolve_rejects_forged_kinds_wrong_arity_and_mixed_branches() {
+        for (kind, values, guard, write) in [
+            ("talent_rd_offers_missing", vec![json!("a")], false, false),
+            ("SELECT * FROM talent_offers", vec![], false, false),
+            (
+                "talent_write_attachment_version_candidate",
+                vec![json!(1)],
+                false,
+                true,
+            ),
+            (
+                "talent_rd_sensitive_offer",
+                vec![json!("o"), json!("c")],
+                false,
+                true,
+            ),
+            ("talent_gd_hire_not_consumed", vec![json!("h")], true, true),
+            ("talent_rd_offers", vec![json!("a"), json!("b")], false, false),
+            ("talent_gd_hire_source", vec![json!("h")], true, false),
+            ("", vec![], false, false),
+        ] {
+            assert!(
+                resolve_plan(kind, &values, guard, write).is_err(),
+                "{kind} guard={guard} write={write}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_registered_branch_resolves_with_exact_arity() {
+        for kind in [
+            "talent_rd_application_events",
+            "talent_rd_proposals",
+            "talent_rd_offers",
+            "talent_rd_privacy_history",
+            "talent_rd_workspace_requisitions",
+            "talent_rd_workspace_candidates",
+        ] {
+            let statement = read_statement(kind).expect("registered read");
+            let values = vec![Value::Null; statement.bind_count];
+            let resolved = resolve_plan(kind, &values, false, false).expect("read resolves");
+            assert_eq!(resolved.sql, statement.sql, "{kind}");
+            assert_eq!(pg_sql(&resolved.sql).matches('?').count(), 0, "{kind}");
+            assert_eq!(
+                pg_sql(&resolved.sql).matches('$').count(),
+                statement.bind_count,
+                "{kind}"
+            );
+        }
+        for kind in [
+            "talent_gd_sensitive_candidate_version",
+            "talent_gd_sensitive_offer_version",
+            "talent_gd_hire_source",
+            "talent_gd_hire_not_consumed",
+            "talent_gd_file_authority",
+        ] {
+            let guard = guard_condition(kind).expect("registered guard");
+            let values = vec![Value::Null; guard.bind_count];
+            let resolved = resolve_plan(kind, &values, true, false).expect("guard resolves");
+            assert_eq!(resolved.sql, guard.condition, "{kind}");
+        }
+        for kind in [
+            "talent_write_attachment_version_candidate",
+            "talent_write_attachment_version_offer",
+            "talent_write_hire_consumption_receipt",
+        ] {
+            let statement = write_statement(kind).expect("registered write");
+            let values = vec![Value::Null; statement.bind_count];
+            let resolved = resolve_plan(kind, &values, false, true).expect("write resolves");
+            assert_eq!(resolved.sql, statement.sql, "{kind}");
+        }
+    }
+
+    #[test]
+    fn lock_and_row_classification_separates_effects_from_reads() {
+        let lock = read_statement("talent_rd_owner_source_locks").expect("lock read");
+        assert!(is_lock_sql(lock.sql));
+        assert!(!returns_rows(lock.sql));
+        let read = read_statement("talent_rd_offers").expect("read");
+        assert!(!is_lock_sql(read.sql));
+        assert!(returns_rows(read.sql));
+        let write = write_statement("talent_write_attachment_version_offer").expect("write");
+        assert!(!is_lock_sql(write.sql));
+        assert!(!returns_rows(write.sql));
+        let receipt = write_statement("talent_write_hire_consumption_receipt").expect("write");
+        assert!(!returns_rows(receipt.sql));
+    }
+}

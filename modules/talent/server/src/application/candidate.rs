@@ -163,7 +163,7 @@ pub async fn create_candidate<R: TalentCandidateCommandRepository>(
     let id = crate::domain::candidate::candidate_id(key.as_str());
     let identity = create_identity(actor, key.as_str(), &id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -230,7 +230,7 @@ async fn change_candidate_privacy_with_receipt<R: TalentCandidateCommandReposito
     let operation = input.action.operation();
     let identity = privacy_identity(actor, key.as_str(), id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     let receipt = repository.receipt(key.as_str()).await?;
