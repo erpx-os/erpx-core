@@ -177,7 +177,7 @@ async fn save_policies(
             let policies = policies.clone();
             Box::pin(async move {
                 let mut repository = PgFieldSharing::new(connection);
-                repository.save_field_sharing_policies(&policies).await
+                repository.save_field_sharing_policies(&policies, &[]).await
             })
         })
         .await

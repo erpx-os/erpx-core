@@ -380,3 +380,7 @@ path = "../../../tests/integration/identity_access/rust-field-sharing-postgres.t
 [[test]]
 name = "field_sharing_pilot_postgres"
 path = "../../../tests/integration/identity_access/rust-field-sharing-pilot-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_disposition_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-disposition-postgres.test.rs"

@@ -6,12 +6,12 @@ pub use crate::application::field_sharing::{
     resume_installation_pair, revoke_installation_pair, suspend_installation_pair,
 };
 pub use crate::domain::field_sharing::{
-    AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, DecidePair, FieldAccess, FieldClass,
-    FieldDisposition, FieldPublication, FieldRegistration, FieldSharingKey, FieldSharingPolicy,
-    FreshnessDecision, InstallationId, InstallationPair, PairAppGrant, PairAppGrantState,
-    PairDirection, PairState, ProjectedField, ProposePair, PublicationRegistry, PublishedField,
-    SharingDecision, SharingDisposition, SnapshotFreshness, admit_field_export, admit_field_read,
-    admit_field_write, admits, app_grant_ambiguous, app_grant_batch_digest,
+    AppGrantBatch, AppGrantBatchOutcome, AppGrantChange, DecidePair, FieldAccess, FieldAccessGrant,
+    FieldClass, FieldDisposition, FieldPublication, FieldRegistration, FieldSharingKey,
+    FieldSharingPolicy, FreshnessDecision, InstallationId, InstallationPair, PairAppGrant,
+    PairAppGrantState, PairDirection, PairState, ProjectedField, ProposePair, PublicationRegistry,
+    PublishedField, SharingDecision, SharingDisposition, SnapshotFreshness, admit_field_export,
+    admit_field_read, admit_field_write, admits, app_grant_ambiguous, app_grant_batch_digest,
     app_grant_direction_denied, app_grant_idempotency_conflict, app_grant_invalid,
     app_grant_not_found, app_grant_revision_stale, app_grant_revoked, app_grant_version_stale,
     app_permission_unknown, apply_app_grant_batch, assess_freshness, cross_company_forbidden,

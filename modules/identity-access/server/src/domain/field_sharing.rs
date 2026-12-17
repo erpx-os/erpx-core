@@ -206,6 +206,13 @@ pub struct FieldAccess {
 }
 
 impl FieldAccess {
+    pub const DENY_ALL: Self = Self {
+        disposition: FieldDisposition::Locked,
+        can_read: false,
+        can_write: false,
+        can_export: false,
+    };
+
     pub fn validate(&self) -> Result<(), BusinessError> {
         match self.disposition {
             FieldDisposition::Locked => Ok(()),
@@ -218,6 +225,12 @@ impl FieldAccess {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldAccessGrant {
+    pub key: FieldSharingKey,
+    pub access: FieldAccess,
 }
 
 #[derive(Clone, Debug)]

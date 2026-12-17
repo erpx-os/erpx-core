@@ -2,9 +2,10 @@ use crate::application::field_sharing::{
     AppGrantBatchReceipt, InstallationPairRepository, PairAppGrantRepository, PairFuture,
 };
 use crate::domain::field_sharing::{
-    AppGrantBatchOutcome, FieldClass, FieldSharingKey, FieldSharingPolicy, InstallationId,
-    InstallationPair, PairAppGrant, PairAppGrantState, PairDirection, PairState,
-    PublicationRegistry, PublishedField, SharingDisposition, SnapshotFreshness, app_grant_invalid,
+    AppGrantBatchOutcome, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
+    FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
+    PairAppGrantState, PairDirection, PairState, PublicationRegistry, PublishedField,
+    SharingDisposition, SnapshotFreshness, app_grant_invalid, field_policy_invalid,
     pair_revision_stale,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -88,6 +89,47 @@ fn map_grant(row: &sqlx::postgres::PgRow) -> Result<PairAppGrant, FieldSharingEr
         grant_revision: row.try_get("grant_revision")?,
         state,
         version: row.try_get("version")?,
+    })
+}
+
+fn map_access(row: &sqlx::postgres::PgRow) -> Result<FieldAccessGrant, FieldSharingError> {
+    let disposition: Option<String> = row.try_get("disposition")?;
+    let range_min: Option<i64> = row.try_get("range_min")?;
+    let range_max: Option<i64> = row.try_get("range_max")?;
+    let can_read: bool = row.try_get("can_read")?;
+    let can_write: bool = row.try_get("can_write")?;
+    let can_export: bool = row.try_get("can_export")?;
+    let access = match (disposition.as_deref(), range_min, range_max) {
+        (None, None, None) => FieldAccess::DENY_ALL,
+        (Some("locked"), None, None) => FieldAccess {
+            disposition: FieldDisposition::Locked,
+            can_read,
+            can_write,
+            can_export,
+        },
+        (Some("ranged"), Some(min), Some(max)) => FieldAccess {
+            disposition: FieldDisposition::Ranged { min, max },
+            can_read,
+            can_write,
+            can_export,
+        },
+        (Some("delegated"), Some(min), Some(max)) => FieldAccess {
+            disposition: FieldDisposition::Delegated { min, max },
+            can_read,
+            can_write,
+            can_export,
+        },
+        _ => return Err(stored_invalid()),
+    };
+    access.validate().map_err(|_| stored_invalid())?;
+    Ok(FieldAccessGrant {
+        key: FieldSharingKey {
+            app_id: row.try_get("app_id")?,
+            module_id: row.try_get("module_id")?,
+            record_type: row.try_get("record_type")?,
+            field_id: row.try_get("field_id")?,
+        },
+        access,
     })
 }
 
@@ -195,15 +237,43 @@ impl<'c> PgFieldSharing<'c> {
     pub async fn save_field_sharing_policies(
         &mut self,
         policies: &[FieldSharingPolicy],
+        accesses: &[FieldAccessGrant],
     ) -> Result<(), FieldSharingError> {
         self.ready().await?;
+        let mut seen: Vec<FieldSharingKey> = Vec::with_capacity(accesses.len());
+        for grant in accesses {
+            grant.access.validate()?;
+            if seen.contains(&grant.key) || !policies.iter().any(|policy| policy.key() == grant.key)
+            {
+                return Err(field_policy_invalid().into());
+            }
+            seen.push(grant.key.clone());
+        }
         for policy in policies {
             policy.validate()?;
+            let access = accesses
+                .iter()
+                .find(|grant| grant.key == policy.key())
+                .map(|grant| grant.access);
+            let disposition = access.map(|value| value.disposition.as_str());
+            let range_min = access.and_then(|value| match value.disposition {
+                FieldDisposition::Ranged { min, .. } | FieldDisposition::Delegated { min, .. } => {
+                    Some(min)
+                }
+                FieldDisposition::Locked => None,
+            });
+            let range_max = access.and_then(|value| match value.disposition {
+                FieldDisposition::Ranged { max, .. } | FieldDisposition::Delegated { max, .. } => {
+                    Some(max)
+                }
+                FieldDisposition::Locked => None,
+            });
             let written = sqlx::query(
                 "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,\
                  record_type,field_id,sharing,purpose,approver_person_id,effective_at,\
-                 grant_revision,version,field_class,fresh_until,created_at,updated_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,\
+                 grant_revision,version,field_class,fresh_until,disposition,range_min,range_max,\
+                 can_read,can_write,can_export,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,\
                  floor(extract(epoch from clock_timestamp())*1000)::bigint,\
                  floor(extract(epoch from clock_timestamp())*1000)::bigint) \
                  ON CONFLICT(pair_id,app_id,module_id,record_type,field_id) DO UPDATE SET \
@@ -211,6 +281,9 @@ impl<'c> PgFieldSharing<'c> {
                  approver_person_id=EXCLUDED.approver_person_id,effective_at=EXCLUDED.effective_at,\
                  grant_revision=EXCLUDED.grant_revision,version=EXCLUDED.version,\
                  field_class=EXCLUDED.field_class,fresh_until=EXCLUDED.fresh_until,\
+                 disposition=EXCLUDED.disposition,range_min=EXCLUDED.range_min,\
+                 range_max=EXCLUDED.range_max,can_read=EXCLUDED.can_read,\
+                 can_write=EXCLUDED.can_write,can_export=EXCLUDED.can_export,\
                  updated_at=EXCLUDED.updated_at \
                  WHERE installation_pair_field_sharing.version = EXCLUDED.version - 1",
             )
@@ -227,6 +300,12 @@ impl<'c> PgFieldSharing<'c> {
             .bind(policy.version)
             .bind(policy.field_class.map(|kind| kind.as_str()))
             .bind(policy.fresh_until)
+            .bind(disposition)
+            .bind(range_min)
+            .bind(range_max)
+            .bind(access.is_some_and(|value| value.can_read))
+            .bind(access.is_some_and(|value| value.can_write))
+            .bind(access.is_some_and(|value| value.can_export))
             .execute(&mut *self.connection)
             .await?;
             if written.rows_affected() != 1 {
@@ -234,6 +313,22 @@ impl<'c> PgFieldSharing<'c> {
             }
         }
         Ok(())
+    }
+
+    pub async fn load_field_accesses(
+        &mut self,
+        pair_id: &str,
+    ) -> Result<Vec<FieldAccessGrant>, FieldSharingError> {
+        self.ready().await?;
+        let rows = sqlx::query(
+            "SELECT app_id,module_id,record_type,field_id,disposition,range_min,range_max,\
+             can_read,can_write,can_export FROM installation_pair_field_sharing \
+             WHERE pair_id=$1 ORDER BY app_id,module_id,record_type,field_id",
+        )
+        .bind(pair_id)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter().map(map_access).collect()
     }
 }
 

@@ -1,5 +1,5 @@
 ALTER TABLE installation_pair_field_sharing
-    ADD COLUMN disposition TEXT CHECK (disposition IN ('locked', 'ranged', 'delegated')),
+    ADD COLUMN disposition TEXT,
     ADD COLUMN range_min BIGINT,
     ADD COLUMN range_max BIGINT,
     ADD COLUMN can_read BOOLEAN NOT NULL DEFAULT FALSE,
