@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
+use erpx_client::wire::{command_key, cursor_suffix, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -728,13 +728,6 @@ fn permission_of(row: &Value) -> Option<AccessPermission> {
         if found.is_empty() { id.clone() } else { found }
     };
     Some(AccessPermission { id, label })
-}
-
-fn cursor_suffix(cursor: Option<&str>) -> String {
-    match cursor {
-        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
-        _ => String::new(),
-    }
 }
 
 fn rows_req<'a>(data: &'a Value, key: &str) -> Result<Vec<&'a Value>, ItError> {

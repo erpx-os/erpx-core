@@ -3,7 +3,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::wire::{
-    command_key as shared_command_key, error_code, error_message, escape, valid_command_key,
+    command_key as shared_command_key, cursor_suffix, error_code, error_message, escape,
+    valid_command_key,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -776,13 +777,6 @@ fn items_of(data: &Value) -> Result<&Vec<Value>, CrmError> {
     data.get("items")
         .and_then(Value::as_array)
         .ok_or_else(|| CrmError::Unavailable("missing items in CRM response".into()))
-}
-
-fn cursor_suffix(cursor: Option<&str>) -> String {
-    match cursor {
-        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
-        _ => String::new(),
-    }
 }
 
 impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {

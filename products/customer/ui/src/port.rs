@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{error_message, escape};
+use erpx_client::wire::{cursor_suffix, error_message, escape};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -723,13 +723,6 @@ fn data_of(body: &str) -> Result<Value, CustomerError> {
     root.get("data")
         .cloned()
         .ok_or_else(|| CustomerError::Unavailable("missing data envelope".into()))
-}
-
-fn cursor_suffix(cursor: Option<&str>) -> String {
-    match cursor {
-        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
-        _ => String::new(),
-    }
 }
 
 impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {

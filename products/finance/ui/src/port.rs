@@ -3,7 +3,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::wire::{
-    command_key as wire_command_key, error_code, error_message, escape, valid_command_key,
+    command_key as wire_command_key, cursor_suffix, error_code, error_message, escape,
+    valid_command_key,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -1123,13 +1124,6 @@ fn data_of(body: &str) -> Result<Value, FinanceError> {
     root.get("data")
         .cloned()
         .ok_or_else(|| FinanceError::Unavailable("missing data envelope".into()))
-}
-
-fn cursor_suffix(cursor: Option<&str>) -> String {
-    match cursor {
-        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
-        _ => String::new(),
-    }
 }
 
 impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {

@@ -38,6 +38,13 @@ pub fn escape(value: &str) -> String {
     utf8_percent_encode(value, SET).to_string()
 }
 
+pub fn cursor_suffix(cursor: Option<&str>) -> String {
+    match cursor {
+        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
+        _ => String::new(),
+    }
+}
+
 pub fn error_code(body: &str) -> Option<String> {
     error_fields(body).0
 }
@@ -62,7 +69,10 @@ pub fn error_fields(body: &str) -> (Option<String>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_key, error_code, error_fields, error_message, escape, valid_command_key};
+    use super::{
+        command_key, cursor_suffix, error_code, error_fields, error_message, escape,
+        valid_command_key,
+    };
 
     #[test]
     fn escape_keeps_unreserved() {
@@ -83,6 +93,19 @@ mod tests {
     fn escape_encodes_thai_as_uppercase_utf8() {
         assert_eq!(escape("ก"), "%E0%B8%81");
         assert_eq!(escape("ไทย"), "%E0%B9%84%E0%B8%97%E0%B8%A2");
+    }
+
+    #[test]
+    fn cursor_suffix_matches_crm_port() {
+        assert_eq!(cursor_suffix(None), "");
+        assert_eq!(cursor_suffix(Some("")), "");
+        assert_eq!(cursor_suffix(Some("abc123-._~")), "?cursor=abc123-._~");
+        assert_eq!(
+            cursor_suffix(Some("a/b%c+d e")),
+            "?cursor=a%2Fb%25c%2Bd%20e"
+        );
+        assert_eq!(cursor_suffix(Some(" ")), "?cursor=%20");
+        assert_eq!(cursor_suffix(Some("ก")), "?cursor=%E0%B8%81");
     }
 
     #[test]

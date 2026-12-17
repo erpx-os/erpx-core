@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{error_code, error_message, escape};
+use erpx_client::wire::{cursor_suffix, error_code, error_message, escape};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -672,13 +672,6 @@ fn cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
         return Err(AppsError::Unavailable("malformed post page".into()));
     }
     Ok(next_cursor)
-}
-
-fn cursor_suffix(cursor: Option<&str>) -> String {
-    match cursor {
-        Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
-        _ => String::new(),
-    }
 }
 
 impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {

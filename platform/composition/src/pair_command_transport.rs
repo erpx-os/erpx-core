@@ -301,10 +301,15 @@ fn validate_peer_map(peers: &BTreeMap<String, PairPeerDestination>) -> Result<()
     for (pair_id, destination) in peers {
         RecordId::new(pair_id).map_err(|_| peer_config_invalid())?;
         destination.validate()?;
-        if !bindings.insert((
-            destination.base_url.clone(),
+        let parsed = peer_base(&destination.base_url).map_err(|_| peer_config_invalid())?;
+        let binding = (
+            parsed.scheme().to_owned(),
+            parsed.host_str().unwrap_or_default().to_owned(),
+            parsed.port_or_known_default(),
+            parsed.path().trim_end_matches('/').to_owned(),
             destination.tls_fingerprint.clone(),
-        )) {
+        );
+        if !bindings.insert(binding) {
             return Err(peer_config_invalid());
         }
     }
@@ -2021,6 +2026,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
     ) -> PairFuture<'a, TransportReply, Self::Error> {
         Box::pin(async move {
             let pair_id = envelope.pair_id.as_str().to_owned();
+            validate_peer_map(&self.peers).map_err(FieldSharingError::from)?;
             let destination = self
                 .peers
                 .get(&pair_id)
@@ -2030,6 +2036,8 @@ impl PairCommandTransport for HttpPairCommandTransport {
             let url = peer_url(&destination.base_url, &pair_id, None)?;
             let base_url = format!("{}/commands", url.trim_end_matches('/'));
             let wire = envelope_wire(envelope);
+            self.known
+                .insert(envelope.command_id.clone(), pair_id.clone());
             let (status, bytes) = peer_request(
                 reqwest::Method::POST,
                 &base_url,
@@ -2038,7 +2046,6 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 destination.tls_fingerprint.as_deref(),
             )
             .await?;
-            self.known.insert(envelope.command_id.clone(), pair_id);
             if status != 200 {
                 return Err(unavailable().into());
             }
@@ -2057,6 +2064,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
             if self.peers.is_empty() {
                 return Err(peer_not_configured().into());
             }
+            validate_peer_map(&self.peers).map_err(FieldSharingError::from)?;
             let Some(pair_id) = self.known.get(command_id).cloned() else {
                 return Ok(None);
             };
@@ -3510,6 +3518,96 @@ mod tests {
             );
         }
         assert!(HttpPairCommandTransport::validated(peers, None).is_err());
+    }
+
+    #[test]
+    fn pair_peer_transport_validated_rejects_canonical_duplicate_bindings() {
+        let pin = "a".repeat(64);
+        for (left, right) in [
+            ("https://peer.example", "https://peer.example/"),
+            ("https://peer.example", "https://peer.example:443"),
+            ("https://peer.example:443/", "https://PEER.example"),
+            ("https://peer.example/api", "https://peer.example/api/"),
+        ] {
+            let peers = BTreeMap::from([
+                (
+                    "pair-1".to_owned(),
+                    PairPeerDestination::pinned(left.to_owned(), pin.clone()),
+                ),
+                (
+                    "pair-2".to_owned(),
+                    PairPeerDestination::pinned(right.to_owned(), pin.clone()),
+                ),
+            ]);
+            assert!(
+                HttpPairCommandTransport::validated(peers, None).is_err(),
+                "{left} vs {right}"
+            );
+        }
+        let raw = r#"[{"pair_id":"pair-1","base_url":"https://peer.example:443","tls_fingerprint":"{pin}"},{"pair_id":"pair-2","base_url":"https://peer.example","tls_fingerprint":"{pin}"}]"#
+            .replace("{pin}", &pin);
+        assert!(pair_peer_destinations_from_json(&raw).is_err());
+        let peers = BTreeMap::from([
+            (
+                "pair-1".to_owned(),
+                PairPeerDestination::pinned(
+                    "https://peer.example/api".to_owned(),
+                    pin.clone(),
+                ),
+            ),
+            (
+                "pair-2".to_owned(),
+                PairPeerDestination::pinned(
+                    "https://peer.example/other".to_owned(),
+                    pin,
+                ),
+            ),
+        ]);
+        assert!(HttpPairCommandTransport::validated(peers, None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn pair_command_send_rejects_duplicate_peer_bindings_before_request() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let peer = PairPeerDestination::new(base);
+        let peers = BTreeMap::from([
+            ("pair-1".to_owned(), peer.clone()),
+            ("pair-2".to_owned(), peer),
+        ]);
+        let mut transport =
+            HttpPairCommandTransport::new_pinned(peers, Some(source_identity()));
+        let error = transport.send(&envelope()).await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_PEER_CONFIG_INVALID");
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_lookup_rejects_duplicate_peer_bindings_before_request() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let peer = PairPeerDestination::new(base);
+        let peers = BTreeMap::from([
+            ("pair-1".to_owned(), peer.clone()),
+            ("pair-2".to_owned(), peer),
+        ]);
+        let mut transport =
+            HttpPairCommandTransport::new_pinned(peers, Some(source_identity()));
+        transport
+            .known
+            .insert("cmd-0001".to_owned(), "pair-1".to_owned());
+        let error = transport.lookup_receipt("cmd-0001").await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_PEER_CONFIG_INVALID");
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_failed_send_still_scopes_receipt_lookup() {
+        let (base, _requests) = stub_server(StubMode::Drop).await;
+        let mut transport = transport_to(base);
+        assert!(transport.send(&envelope()).await.is_err());
+        assert_eq!(
+            transport.known.get("cmd-0001").map(String::as_str),
+            Some("pair-1")
+        );
     }
 
     #[tokio::test]
