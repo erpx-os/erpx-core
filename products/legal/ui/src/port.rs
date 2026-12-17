@@ -218,17 +218,7 @@ pub fn comment_key(id: &str, expected_version: i64, body: &str) -> String {
 }
 
 pub trait LegalPort: Send + Sync {
-    fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
-        match kind {
-            "request" => self.list_requests(page),
-            "contract" => self.list_contracts(page),
-            _ => Box::pin(async move {
-                Err(LegalError::Invalid(format!(
-                    "unsupported legal kind: {kind}"
-                )))
-            }),
-        }
-    }
+    fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage>;
 
     fn list_filtered<'a>(
         &'a self,
@@ -247,17 +237,7 @@ pub trait LegalPort: Send + Sync {
         })
     }
 
-    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
-        match kind {
-            "request" => self.get_request(id),
-            "contract" => self.get_contract(id),
-            _ => Box::pin(async move {
-                Err(LegalError::Invalid(format!(
-                    "unsupported legal kind: {kind}"
-                )))
-            }),
-        }
-    }
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>>;
 
     fn list_requests<'a>(&'a self, page: i64) -> Fut<'a, RecordPage> {
         self.list_kind("request", page)
@@ -377,6 +357,7 @@ const CTX_HEADERS: [&str; 6] = [
 ];
 
 const PAGE_SIZE: i64 = 30;
+const MAX_PAGE: i64 = 100_000;
 
 pub struct HttpLegalPort<T: Transport> {
     base: String,
@@ -511,6 +492,11 @@ impl<T: Transport> HttpLegalPort<T> {
         if page < 1 {
             return Err(LegalError::Invalid("page must be at least 1".into()));
         }
+        if page > MAX_PAGE {
+            return Err(LegalError::Invalid(
+                "choose a current Legal page".into(),
+            ));
+        }
         if state.chars().count() > 40 || state.chars().any(char::is_control) {
             return Err(LegalError::Invalid(
                 "choose a current contract filter".into(),
@@ -570,9 +556,7 @@ impl<T: Transport> HttpLegalPort<T> {
                 "unsupported legal kind: {kind}"
             )));
         }
-        if id.is_empty() {
-            return Err(LegalError::Invalid("record id is required".into()));
-        }
+        detail_id(id)?;
         let suffix = format!("/records/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
             return Ok(None);
@@ -607,9 +591,7 @@ impl<T: Transport> HttpLegalPort<T> {
                 "unsupported legal kind: {kind}"
             )));
         }
-        if id.is_empty() {
-            return Err(LegalError::Invalid("record id is required".into()));
-        }
+        detail_id(id)?;
         let suffix = format!("/records/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
             return Ok(None);
@@ -1059,6 +1041,18 @@ fn record_of(row: &Value) -> Option<LegalRecord> {
         owner_id: text_of(row, "owner_id")?,
         state: text_of(row, "state")?,
     })
+}
+
+fn detail_id(id: &str) -> Result<(), LegalError> {
+    if id.is_empty() {
+        return Err(LegalError::Invalid("record id is required".into()));
+    }
+    if id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Err(LegalError::Invalid(
+            "choose a current Legal record".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn count_of(data: &Value, key: &str) -> Result<usize, LegalError> {

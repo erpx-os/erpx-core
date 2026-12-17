@@ -1,14 +1,14 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    Fut, HttpLegalPort, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    RecordFacts,
 };
-use erpx_legal_product_ui::screens::{
-    Pick, error_line, find_record, pick_record, record_rows, retryable,
-};
+use erpx_legal_product_ui::screens::{error_line, record_rows, retryable};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -120,8 +120,13 @@ impl Mock {
 }
 
 impl LegalPort for Mock {
-    fn list_requests<'a>(&'a self, _page: i64) -> Fut<'a, RecordPage> {
-        let page = Self::page(self.requests.clone());
+    fn list_kind<'a>(&'a self, kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+        let items = match kind {
+            "request" => self.requests.clone(),
+            "contract" => self.contracts.clone(),
+            _ => Vec::new(),
+        };
+        let page = Self::page(items);
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -131,47 +136,24 @@ impl LegalPort for Mock {
         })
     }
 
-    fn get_request<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
         let found = self
             .requests
             .iter()
-            .find(|rec| rec.id == id)
-            .map(|record| LegalDetail {
-                record: record.clone(),
-                doc_count: 1,
-                event_count: 2,
-                comment_count: 0,
-            });
-        let fail = self.fail.clone();
-        Box::pin(async move {
-            match fail {
-                Some(error) => Err(error),
-                None => Ok(found),
-            }
-        })
-    }
-
-    fn list_contracts<'a>(&'a self, _page: i64) -> Fut<'a, RecordPage> {
-        let page = Self::page(self.contracts.clone());
-        let fail = self.fail.clone();
-        Box::pin(async move {
-            match fail {
-                Some(error) => Err(error),
-                None => Ok(page),
-            }
-        })
-    }
-
-    fn get_contract<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
-        let found = self
-            .contracts
-            .iter()
-            .find(|rec| rec.id == id)
-            .map(|record| LegalDetail {
-                record: record.clone(),
-                doc_count: 0,
-                event_count: 1,
-                comment_count: 3,
+            .chain(self.contracts.iter())
+            .find(|rec| rec.kind == kind && rec.id == id)
+            .map(|record| {
+                let (doc_count, event_count, comment_count) = if record.kind == "contract" {
+                    (0, 1, 3)
+                } else {
+                    (1, 2, 0)
+                };
+                LegalDetail {
+                    record: record.clone(),
+                    doc_count,
+                    event_count,
+                    comment_count,
+                }
             });
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -184,7 +166,7 @@ impl LegalPort for Mock {
 }
 
 #[test]
-fn mock_request_list_then_record_selection() {
+fn mock_request_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_requests(1)).expect("request page");
     let rows = record_rows(&page);
@@ -192,35 +174,33 @@ fn mock_request_list_then_record_selection() {
     assert_eq!(rows[0].title, "Review NDA");
     assert_eq!(rows[0].sub, "active · high");
     assert_eq!(rows[0].amount, "2026-01-31");
-    assert_eq!(pick_record(&page, "r1"), Pick::Show("r1".to_owned()));
-    assert_eq!(
-        pick_record(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
-    let found = run(mock.get_request("r1")).expect("request read");
+    let found = run(mock.get_kind("request", "r1")).expect("request read");
     assert_eq!(
         found.map(|detail| detail.record.title),
         Some("Review NDA".to_owned())
     );
-    let absent = run(mock.get_request("gone")).expect("missing read");
+    let bridged = run(mock.get_request("r1")).expect("request bridge read");
+    assert_eq!(
+        bridged.map(|detail| detail.record.title),
+        Some("Review NDA".to_owned())
+    );
+    let absent = run(mock.get_kind("request", "gone")).expect("missing read");
     assert_eq!(absent, None);
-    assert!(find_record(&page, "r1").is_some());
+    let wrong_kind = run(mock.get_kind("contract", "r1")).expect("wrong kind read");
+    assert_eq!(wrong_kind, None);
 }
 
 #[test]
-fn mock_contract_list_then_record_selection() {
+fn mock_contract_list_then_by_id_record() {
     let mock = Mock::sample();
     let page = run(mock.list_contracts(1)).expect("contract page");
     let rows = record_rows(&page);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "MSA Acme");
-    assert_eq!(pick_record(&page, "c1"), Pick::Show("c1".to_owned()));
-    assert_eq!(pick_record(&page, "nope"), Pick::Missing("nope".to_owned()));
-    let found = run(mock.get_contract("c1")).expect("contract read");
-    assert_eq!(
-        found.map(|detail| detail.comment_count),
-        Some(3)
-    );
+    let found = run(mock.get_kind("contract", "c1")).expect("contract read");
+    assert_eq!(found.map(|detail| detail.comment_count), Some(3));
+    let absent = run(mock.get_kind("contract", "nope")).expect("missing read");
+    assert_eq!(absent, None);
 }
 
 #[test]
@@ -232,7 +212,12 @@ fn empty_pages_have_no_rows() {
         has_more: false,
     };
     assert!(record_rows(&page).is_empty());
-    assert_eq!(pick_record(&page, "x"), Pick::Missing("x".to_owned()));
+    let mock = Mock {
+        requests: Vec::new(),
+        contracts: Vec::new(),
+        fail: None,
+    };
+    assert_eq!(run(mock.get_kind("matter", "x")).expect("missing read"), None);
 }
 
 #[test]
@@ -679,4 +664,366 @@ fn http_get_denied_and_transport_stay_errors() {
         err,
         LegalError::Unavailable("connection refused".to_owned())
     );
+}
+
+#[derive(Clone)]
+struct Map {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    by: Arc<HashMap<String, (u16, String)>>,
+}
+
+impl Map {
+    fn new(pairs: &[(&str, u16, &str)]) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            by: Arc::new(
+                pairs
+                    .iter()
+                    .map(|(url, status, body)| {
+                        ((*url).to_owned(), (*status, (*body).to_owned()))
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Map {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.by.get(url) {
+            Some((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            None => Ok(TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_owned(),
+            }),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+fn http_map(map: Map) -> HttpLegalPort<Map> {
+    HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        map,
+    )
+    .with_context(ctx())
+}
+
+const ROW_T: &str = r#"{"id":"%id%","kind":"%kind%","title":"Title %id%","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"%state%","version":2}"#;
+const DET_T: &str = r#"{"data":{"item":%row%,"documents":[{"id":"d1"}],"events":[{"id":"e1"},{"id":"e2"}],"comments":[{"id":"c1"},{"id":"c2"},{"id":"c3"}],"can_edit":true},"context":{}}"#;
+const LIST_T: &str =
+    r#"{"data":{"records":[%row%],"total":%total%,"page":%page%},"context":{}}"#;
+
+fn row(kind: &str, id: &str, state: &str) -> String {
+    ROW_T.replace("%kind%", kind)
+        .replace("%id%", id)
+        .replace("%state%", state)
+}
+
+fn det(kind: &str, id: &str, state: &str) -> String {
+    DET_T.replace("%row%", &row(kind, id, state))
+}
+
+fn listb(kind: &str, id: &str, state: &str, total: i64, page: i64) -> String {
+    LIST_T.replace("%row%", &row(kind, id, state))
+        .replace("%total%", &total.to_string())
+        .replace("%page%", &page.to_string())
+}
+
+fn api(suffix: &str) -> String {
+    format!("http://127.0.0.1:4100/api/v1/holdings/acme/legal{suffix}")
+}
+
+fn other(kind: &str) -> &'static str {
+    KINDS
+        .iter()
+        .copied()
+        .find(|seen| *seen != kind)
+        .expect("other kind")
+}
+
+#[test]
+fn http_by_id_detail_is_not_bounded_list() {
+    let list_url = api("/records?kind=matter&page=1");
+    let det_url = api("/records/m1");
+    let map = Map::new(&[
+        (list_url.as_str(), 200, &listb("matter", "other", "active", 1, 1)),
+        (det_url.as_str(), 200, &det("matter", "m1", "active")),
+    ]);
+    let port = http_map(map.clone());
+    let page = run(port.list_kind("matter", 1)).expect("matter page");
+    assert_eq!(page.items[0].id, "other");
+    let detail = run(port.get_kind("matter", "m1"))
+        .expect("by-id read")
+        .expect("some detail");
+    assert_eq!(detail.record.title, "Title m1");
+    assert_eq!(detail.doc_count, 1);
+    assert_eq!(detail.event_count, 2);
+    assert_eq!(detail.comment_count, 3);
+    let calls = map.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, list_url);
+    assert_eq!(calls[1].1, det_url);
+    let solo = Map::new(&[(det_url.as_str(), 200, &det("matter", "m1", "active"))]);
+    let port = http_map(solo.clone());
+    assert!(run(port.get_kind("matter", "m1"))
+        .expect("by-id read")
+        .is_some());
+    let calls = solo.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, det_url);
+}
+
+#[test]
+fn http_list_every_kind_request_shape() {
+    for kind in KINDS {
+        let rec = Rec::new(200, &listb(kind, "x1", "active", 61, 2));
+        let port = http(rec.clone());
+        let page = run(port.list_kind(kind, 2)).expect("kind page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].kind, kind);
+        assert_eq!(page.items[0].id, "x1");
+        assert_eq!(page.total, 61);
+        assert!(page.has_more);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, api(&format!("/records?kind={kind}&page=2")));
+        let rec = Rec::new(200, &listb(other(kind), "x1", "active", 1, 1));
+        let port = http(rec);
+        let err = run(port.list_kind(kind, 1)).expect_err("wrong-kind row must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed record row in Legal response".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_get_every_kind_by_id_and_errors() {
+    for kind in KINDS {
+        let rec = Rec::new(200, &det(kind, "x1", "active"));
+        let port = http(rec.clone());
+        let detail = run(port.get_kind(kind, "x1"))
+            .expect("by-id read")
+            .expect("some detail");
+        assert_eq!(detail.record.kind, kind);
+        assert_eq!(detail.doc_count, 1);
+        assert_eq!(detail.event_count, 2);
+        assert_eq!(detail.comment_count, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, api("/records/x1"));
+        let port = http(Rec::new(200, &det(other(kind), "x1", "active")));
+        assert_eq!(run(port.get_kind(kind, "x1")).expect("kind mismatch"), None);
+        let port = http(Rec::new(200, &det(kind, "x2", "active")));
+        let err = run(port.get_kind(kind, "x1")).expect_err("id mismatch must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+        );
+        let port = http(Rec::new(
+            404,
+            r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#,
+        ));
+        assert_eq!(run(port.get_kind(kind, "x1")).expect("not found"), None);
+        let port = http(Rec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ));
+        let err = run(port.get_kind(kind, "x1")).expect_err("generic 404 must fail");
+        assert_eq!(err, LegalError::NotFound);
+        let port = http(Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        ));
+        let err = run(port.get_kind(kind, "x1")).expect_err("denied detail must fail");
+        assert_eq!(err, LegalError::Unauthorized);
+        let port = http(Rec::down("connection refused"));
+        let err = run(port.get_kind(kind, "x1")).expect_err("transport must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("connection refused".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_facts_every_kind_by_id_and_errors() {
+    for kind in KINDS {
+        let rec = Rec::new(200, &det(kind, "x1", "active"));
+        let port = http(rec.clone());
+        let facts = run(port.facts_kind(kind, "x1"))
+            .expect("facts read")
+            .expect("some facts");
+        assert_eq!(
+            facts,
+            RecordFacts {
+                id: "x1".to_owned(),
+                version: 2,
+                state: "active".to_owned(),
+                can_edit: true,
+            }
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, api("/records/x1"));
+        let port = http(Rec::new(200, &det(other(kind), "x1", "active")));
+        assert_eq!(run(port.facts_kind(kind, "x1")).expect("kind mismatch"), None);
+        let port = http(Rec::new(
+            404,
+            r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#,
+        ));
+        assert_eq!(run(port.facts_kind(kind, "x1")).expect("not found"), None);
+        let port = http(Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        ));
+        let err = run(port.facts_kind(kind, "x1")).expect_err("denied facts must fail");
+        assert_eq!(err, LegalError::Unauthorized);
+        let port = http(Rec::down("connection refused"));
+        let err = run(port.facts_kind(kind, "x1")).expect_err("transport must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("connection refused".to_owned())
+        );
+        let body = det(kind, "x1", "active").replace(",\"version\":2", "");
+        let port = http(Rec::new(200, &body));
+        let err = run(port.facts_kind(kind, "x1")).expect_err("missing version must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("missing version in Legal response".to_owned())
+        );
+        let body = det(kind, "x1", "active").replace(",\"can_edit\":true", "");
+        let port = http(Rec::new(200, &body));
+        let err = run(port.facts_kind(kind, "x1")).expect_err("missing can_edit must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("missing can_edit in Legal response".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_filtered_contracts_use_server_state() {
+    for state in ["active", "expired", "terminated"] {
+        let rec = Rec::new(200, &listb("contract", "c1", state, 5, 2));
+        let port = http(rec.clone());
+        let page = run(port.list_filtered("contract", 2, state)).expect("filtered page");
+        assert_eq!(page.items[0].state, state);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            api(&format!("/records?kind=contract&page=2&state={state}"))
+        );
+    }
+    let rec = Rec::new(200, &listb("contract", "c1", "active", 1, 1));
+    let port = http(rec.clone());
+    let err = run(port.list_filtered("contract", 1, "expired")).expect_err("state mismatch");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    assert_eq!(rec.calls()[0].1, api("/records?kind=contract&page=1&state=expired"));
+    let rec = Rec::new(200, &listb("contract", "c1", "active", 1, 1));
+    let port = http(rec.clone());
+    assert!(run(port.list_filtered("contract", 1, "")).is_ok());
+    assert_eq!(rec.calls()[0].1, api("/records?kind=contract&page=1"));
+}
+
+#[test]
+fn http_kind_read_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.list_kind("bogus", 1)).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.get_kind("bogus", "x1")).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.facts_kind("bogus", "x1")).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.list_filtered("bogus", 1, "active")).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.get_kind("matter", "")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record id is required".to_owned())
+    );
+    let long = "a".repeat(201);
+    let err = run(port.get_kind("matter", &long)).expect_err("long id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal record".to_owned())
+    );
+    let err = run(port.get_kind("matter", "a\u{0001}b")).expect_err("control id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal record".to_owned())
+    );
+    let err = run(port.facts_kind("matter", &long)).expect_err("long facts id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal record".to_owned())
+    );
+    let err = run(port.list_kind("matter", 0)).expect_err("page zero must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("page must be at least 1".to_owned())
+    );
+    let err = run(port.list_kind("matter", 100_001)).expect_err("page past max must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal page".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, &listb("matter", "x1", "active", 1, 100_000));
+    let port = http(rec.clone());
+    let page = run(port.list_kind("matter", 100_000)).expect("max page");
+    assert_eq!(page.page, 100_000);
+    assert_eq!(rec.calls().len(), 1);
+    let id = "a".repeat(200);
+    let rec = Rec::new(200, &det("matter", &id, "active"));
+    let port = http(rec.clone());
+    assert!(run(port.get_kind("matter", &id))
+        .expect("max id read")
+        .is_some());
+    assert_eq!(rec.calls().len(), 1);
 }

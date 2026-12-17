@@ -168,23 +168,6 @@ fn picked_is(want: &Option<(String, String)>, kind: &str, id: &str) -> bool {
         .is_some_and(|(seen_kind, seen_id)| seen_kind == kind && seen_id == id)
 }
 
-pub fn find_record<'a>(page: &'a RecordPage, id: &str) -> Option<&'a LegalRecord> {
-    page.items.iter().find(|record| record.id == id)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Show(String),
-    Missing(String),
-}
-
-pub fn pick_record(page: &RecordPage, id: &str) -> Pick {
-    match find_record(page, id) {
-        Some(record) => Pick::Show(record.id.clone()),
-        None => Pick::Missing(id.to_owned()),
-    }
-}
-
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
