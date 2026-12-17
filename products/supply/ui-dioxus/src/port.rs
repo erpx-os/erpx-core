@@ -778,7 +778,7 @@ fn movement_of(row: &Value) -> Option<Movement> {
 
 fn text_ok(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if (3..=2000).contains(&trimmed.len()) {
+    if (3..=2000).contains(&trimmed.chars().count()) {
         Some(trimmed.to_owned())
     } else {
         None
@@ -846,14 +846,24 @@ fn create_body(input: &RfqCreateInput, key: &str) -> Result<String, SupplyError>
     if !(1..=20).contains(&input.lines.len()) {
         return Err(invalid("Add between 1 and 20 product lines."));
     }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.lines.len());
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
         if line.product_id.is_empty() || line.product_id.len() > 200 {
             return Err(invalid("Each line needs a product."));
         }
-        if !valid_quantity_shape(&line.quantity) {
+        if seen.contains(&line.product_id.as_str()) {
+            return Err(invalid("Add each product once."));
+        }
+        seen.push(line.product_id.as_str());
+        if !valid_quantity_shape(&line.quantity)
+            || !line
+                .quantity
+                .bytes()
+                .any(|byte| (b'1'..=b'9').contains(&byte))
+        {
             return Err(invalid(
-                "Quantity must be a number with up to 3 decimal places.",
+                "Quantity must be a positive number with up to 3 decimal places.",
             ));
         }
         lines.push(serde_json::json!({

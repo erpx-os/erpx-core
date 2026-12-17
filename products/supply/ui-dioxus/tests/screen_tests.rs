@@ -4,15 +4,16 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
-    Bill, BillAccount, BillDetail, BillPage, CountProductOption, CountStockOption,
+    Availability, Bill, BillAccount, BillDetail, BillPage, CountProductOption, CountStockOption,
     CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine, PromiseOrder, Rfq,
-    RfqPage, StockCount, StockCountDetail, StockCountOptions, SupplyError, SupplyPort,
+    RfqCreateInput, RfqCreateLine, RfqPage, StockCount, StockCountDetail, StockCountOptions,
+    SupplyError, SupplyPort,
 };
 use erpx_supply_product_ui::screens::{
     CountSaveLineDraft, bill_rows, count_input, count_problems, count_ready, count_save_input,
     count_save_problems, count_save_ready, create_input, create_problems, decide_input,
     decide_problems, decide_ready, error_line, money, next_count_status, promise_input,
-    promise_problems, promise_ready, retryable, rfq_rows,
+    promise_problems, promise_ready, retryable, rfq_rows, stock_row,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1400,4 +1401,136 @@ fn http_record_promise_success_shape_receipt_and_confirmation() {
     assert_eq!(body["lines"][0]["promisedDate"], "2027-03-01");
     let confirmation = format!("Supplier promise recorded (version {}).", receipt.version);
     assert_eq!(confirmation, "Supplier promise recorded (version 5).");
+}
+
+#[test]
+fn rfq_create_validation_mirrors_server_rules() {
+    let lines = vec![("prod1".to_owned(), "12.5".to_owned())];
+    assert!(create_problems(
+        "New chairs quote",
+        "wh1",
+        "2027-02-30",
+        "Demand from facilities team",
+        &lines,
+    )
+    .iter()
+    .any(|problem| problem == "Choose a valid needed date."));
+    let zero = vec![("prod1".to_owned(), "0".to_owned())];
+    assert!(create_problems(
+        "New chairs quote",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &zero,
+    )
+    .iter()
+    .any(|problem| problem.contains("positive")));
+    let duplicate = vec![
+        ("prod1".to_owned(), "1".to_owned()),
+        ("prod1".to_owned(), "2".to_owned()),
+    ];
+    assert!(create_problems(
+        "New chairs quote",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &duplicate,
+    )
+    .iter()
+    .any(|problem| problem == "Add each product once."));
+    assert!(create_problems(
+        "กก",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &lines,
+    )
+    .iter()
+    .any(|problem| problem.contains("Title")));
+    assert!(create_problems(
+        &"ก".repeat(2000),
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &lines,
+    )
+    .is_empty());
+    assert!(decide_problems("approve", 3, &"é".repeat(2000), "").is_empty());
+    assert!(decide_problems("approve", 3, &"é".repeat(2001), "").iter().any(|problem| {
+        problem == "Reason needs at least 3 characters."
+    }));
+}
+
+#[test]
+fn http_create_and_decide_validation_stays_local() {
+    let key = "supply-rfq-0123456789abcdef0123456789abcdef-9";
+    let base = RfqCreateInput {
+        title: "New chairs quote".to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        needed_date: "2027-02-01".to_owned(),
+        demand_evidence: "Demand from facilities team".to_owned(),
+        lines: vec![RfqCreateLine {
+            product_id: "prod1".to_owned(),
+            quantity: "0".to_owned(),
+        }],
+    };
+    let rec = Rec::new(201, r#"{"data":{"id":"rfq-new-1","version":1}}"#);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.create_rfq(&base, key)).expect_err("zero quantity must fail locally"),
+        SupplyError::Invalid(
+            "Quantity must be a positive number with up to 3 decimal places.".to_owned()
+        )
+    );
+    let mut duplicate = base.clone();
+    duplicate.lines = vec![
+        RfqCreateLine {
+            product_id: "prod1".to_owned(),
+            quantity: "1".to_owned(),
+        },
+        RfqCreateLine {
+            product_id: "prod1".to_owned(),
+            quantity: "2".to_owned(),
+        },
+    ];
+    assert_eq!(
+        run(port.create_rfq(&duplicate, key)).expect_err("duplicate product must fail locally"),
+        SupplyError::Invalid("Add each product once.".to_owned())
+    );
+    let mut bad_date = base.clone();
+    bad_date.needed_date = "2027-02-30".to_owned();
+    bad_date.lines[0].quantity = "1".to_owned();
+    assert_eq!(
+        run(port.create_rfq(&bad_date, key)).expect_err("invalid date must fail locally"),
+        SupplyError::Invalid("Choose a valid needed date.".to_owned())
+    );
+    let long_reason = decide_input("approve", 3, &"é".repeat(2001), "");
+    assert_eq!(
+        run(port.decide_bill("bill1", &long_reason, key)).expect_err("long reason must fail locally"),
+        SupplyError::Invalid("Reason needs at least 3 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn stock_row_uses_server_available_quantity() {
+    let item = Availability {
+        warehouse_id: "wh1".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: "SKU-1".to_owned(),
+        name: "Chairs".to_owned(),
+        unit: "pcs".to_owned(),
+        tracking_mode: "none".to_owned(),
+        warehouse_name: "Main".to_owned(),
+        quantity_milli: 10_000,
+        reserved_milli: 1_000,
+        quarantined_milli: 0,
+        in_transit_milli: 2_000,
+        value_minor: 60_000,
+        version: 3,
+        available_milli: 1_234,
+    };
+    let row = stock_row(&item);
+    assert_eq!(row.tag, "1.234 pcs");
+    assert_eq!(row.title, "Chairs");
 }

@@ -167,14 +167,7 @@ pub fn stock_row(item: &Availability) -> Row {
         id: stock_key(&item.product_id, &item.warehouse_id),
         title,
         sub: join_bits(&[&item.warehouse_name, &item.sku]),
-        tag: qty_text(
-            available_milli(
-                item.quantity_milli,
-                item.reserved_milli,
-                item.quarantined_milli,
-            ),
-            &item.unit,
-        ),
+        tag: qty_text(item.available_milli, &item.unit),
     }
 }
 
@@ -370,26 +363,33 @@ pub fn create_problems(
     lines: &[(String, String)],
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    if !(3..=2000).contains(&title.trim().len()) {
+    if !(3..=2000).contains(&title.trim().chars().count()) {
         problems.push("Title needs at least 3 characters.".to_owned());
     }
     if warehouse_id.trim().is_empty() {
         problems.push("Choose a warehouse.".to_owned());
     }
-    if needed_date.trim().is_empty() {
-        problems.push("Choose a needed date.".to_owned());
+    if !date_ok(needed_date.trim()) {
+        problems.push("Choose a valid needed date.".to_owned());
     }
-    if !(3..=2000).contains(&demand_evidence.trim().len()) {
+    if !(3..=2000).contains(&demand_evidence.trim().chars().count()) {
         problems.push("Demand evidence needs at least 3 characters.".to_owned());
     }
     if lines.is_empty() || lines.len() > 20 {
         problems.push("Add between 1 and 20 product lines.".to_owned());
     }
+    let mut seen: Vec<String> = Vec::new();
     for (product_id, quantity) in lines {
         if product_id.trim().is_empty() {
             problems.push("Each line needs a product.".to_owned());
-        } else if !quantity_ok(quantity) {
-            problems.push("Quantity must be a number with up to 3 decimal places.".to_owned());
+        } else if seen.iter().any(|seen_id| seen_id == product_id.trim()) {
+            problems.push("Add each product once.".to_owned());
+        } else {
+            seen.push(product_id.trim().to_owned());
+        }
+        if !quantity_ok(quantity) || parse_milli(quantity) == Some(0) {
+            problems
+                .push("Quantity must be a positive number with up to 3 decimal places.".to_owned());
         }
     }
     problems
@@ -457,7 +457,7 @@ pub fn decide_problems(
     if version < 1 {
         problems.push("Refresh the bill before deciding.".to_owned());
     }
-    if !(3..=2000).contains(&reason.trim().len()) {
+    if !(3..=2000).contains(&reason.trim().chars().count()) {
         problems.push("Reason needs at least 3 characters.".to_owned());
     }
     if variance_account_id.len() > 200 {
