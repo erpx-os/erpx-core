@@ -356,7 +356,7 @@ pub fn parse_qty_milli(text: &str) -> Option<i64> {
 }
 
 pub fn approve_reason_ok(required: bool, reason: &str) -> bool {
-    !required || reason.trim().encode_utf16().count() >= 5
+    !required || (5..=1000).contains(&reason.trim().chars().count())
 }
 
 pub fn now_ms() -> Option<i64> {
@@ -973,9 +973,15 @@ fn detail_elements(
                                     return;
                                 }
                                 let text = reason.read().trim().to_owned();
+                                if text.chars().count() > 1000 {
+                                    let mut f = failed;
+                                    f.set(Some(SalesError::Invalid(
+                                        "Keep the reason to 1,000 characters or fewer.".to_owned(),
+                                    )));
+                                    return;
+                                }
                                 if act == Action::Approve
-                                    && discount_required
-                                    && text.encode_utf16().count() < 5
+                                    && !approve_reason_ok(discount_required, &text)
                                 {
                                     let mut f = failed;
                                     f.set(Some(SalesError::Invalid(
@@ -1977,10 +1983,10 @@ fn list_screen(
             section { class: "sal-card", aria_label: "{title}",
                 h2 { class: "sal-h2", "{title}" }
                 div { class: "sal-filter",
-                    label { class: "sal-label", r#for: "sal-search",
+                    label { class: "sal-label", r#for: "sal-search-{kind}",
                         "Search"
                         input {
-                            id: "sal-search",
+                            id: "sal-search-{kind}",
                             class: "sal-input",
                             value: "{search_text}",
                             placeholder: "Number, counterparty or status",
@@ -1991,10 +1997,10 @@ fn list_screen(
                             },
                         }
                     }
-                    label { class: "sal-label", r#for: "sal-status",
+                    label { class: "sal-label", r#for: "sal-status-{kind}",
                         "Status"
                         select {
-                            id: "sal-status",
+                            id: "sal-status-{kind}",
                             class: "sal-input",
                             value: "{status_value}",
                             aria_label: "Status filter for {title}",

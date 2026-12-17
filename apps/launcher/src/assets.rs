@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_assets_product_ui::{AssetsHome, AssetsPort, HttpAssetsPort};
+use erpx_assets_product_ui::{AssetsPort, HttpAssetsPort};
 
 #[component]
 pub fn AssetsStandalone() -> Element {
@@ -12,11 +12,13 @@ pub fn AssetsStandalone() -> Element {
         stand.headers,
         erpx_ui::live_transport(),
     );
-    if let Some(context) = crate::select::context("ASSETS") {
+    let context = crate::select::context("ASSETS")
+        .map(|context| context.with_module("assets").with_destination("assets"));
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     let port: Arc<dyn AssetsPort> = Arc::new(http);
     rsx! {
-        { AssetsHome(port, stand.slug) }
+        { erpx_assets_product_ui::AssetsStandalone(port, stand.slug) }
     }
 }

@@ -6,7 +6,9 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
     Doc, DocPage, Fut, HttpSalesPort, ReserveAction, SalesError, SalesPort,
 };
-use erpx_sales_product_ui::screens::{doc_rows, error_line, held_retry, money, retryable};
+use erpx_sales_product_ui::screens::{
+    approve_reason_ok, doc_rows, error_line, held_retry, money, retryable,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -864,6 +866,18 @@ fn css_keyboard_focus_and_reduced_motion_hold() {
     assert!(css.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(css.contains("transition:none"));
     assert!(css.contains("animation:none"));
+}
+
+#[test]
+fn approve_reason_counts_code_points() {
+    assert!(approve_reason_ok(true, "abcde"));
+    assert!(approve_reason_ok(true, "  abcde  "));
+    assert!(!approve_reason_ok(true, "abcd"));
+    assert!(!approve_reason_ok(true, "😀😀😀"));
+    assert!(approve_reason_ok(true, &"😀".repeat(5)));
+    assert!(approve_reason_ok(true, &"a".repeat(1000)));
+    assert!(!approve_reason_ok(true, &"a".repeat(1001)));
+    assert!(approve_reason_ok(false, ""));
 }
 
 #[test]
