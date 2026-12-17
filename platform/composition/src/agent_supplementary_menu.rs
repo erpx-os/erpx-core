@@ -18,10 +18,11 @@ use std::sync::Arc;
 
 type Error = SupplementaryMenuError;
 
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
-const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
+pub(crate) const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+pub(crate) const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+pub(crate) const CONTEXT_PERMISSIONS: HeaderName =
+    HeaderName::from_static("x-erpx-context-permissions");
+pub(crate) const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -45,7 +46,10 @@ fn invalid() -> BusinessError {
     )
 }
 
-fn single_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+pub(crate) fn single_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+) -> Result<Option<String>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
