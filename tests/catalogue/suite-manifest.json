@@ -192082,6 +192082,64 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "talent.rust-recruit-exit-read-proof-postgres.integration",
+      "lane": "integration",
+      "owner": "talent",
+      "modules": [
+        "talent"
+      ],
+      "files": [
+        "tests/integration/talent/rust-recruit-exit-read-proof-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Recruit EXIT step-4 live read proof: requisition list, requisition detail, workspace (requisitions/candidates/applications/people) and candidate privacy workspace reads return seeded rows for scoped actors, deny foreign-company, empty-permission, expired and revoked contexts with the ports' real codes, report missing records honestly, and re-read equal after live writes."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "recruit_exit_read_proof_postgres"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "recruit"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/talent-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
