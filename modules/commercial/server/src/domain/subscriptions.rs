@@ -233,7 +233,7 @@ fn validate_sources(
     for grant in grants {
         if grant.company_id != company_id
             || grant.package_id.is_empty()
-            || grant.package_id.len() > 200
+            || grant.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&grant.package_version)
             || !(1..=MAX_SAFE).contains(&grant.version)
             || !matches!(grant.state.as_str(), "active" | "draining" | "inactive")
@@ -250,11 +250,11 @@ fn validate_sources(
     for right in history {
         if right.company_id != company_id
             || right.package_id.is_empty()
-            || right.package_id.len() > 200
+            || right.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&right.package_version)
             || !(1..=MAX_SAFE).contains(&right.source_grant_version)
             || right.source_event_id.is_empty()
-            || right.source_event_id.len() > 200
+            || right.source_event_id.chars().count() > 200
             || !(0..=MAX_SAFE).contains(&right.retained_at)
             || !retained.insert((right.package_id.as_str(), right.package_version))
         {
@@ -263,7 +263,7 @@ fn validate_sources(
     }
     for transition in transitions {
         if transition.package_id.is_empty()
-            || transition.package_id.len() > 200
+            || transition.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&transition.package_version)
             || !(1..=MAX_SAFE).contains(&transition.version)
             || !matches!(
@@ -287,4 +287,38 @@ fn invalid() -> BusinessError {
         "COMMERCIAL_SUBSCRIPTION_FACTS_INVALID",
         "The current Commercial subscription facts are invalid.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::TimestampMillis;
+
+    fn grant(package_id: String) -> CompanyPackageGrant {
+        CompanyPackageGrant {
+            company_id: "company-1".into(),
+            package_id,
+            package_version: 1,
+            state: "active".into(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            reason: "r".into(),
+            evidence: "e".into(),
+        }
+    }
+
+    #[test]
+    fn package_id_bound_counts_unicode_scalars() {
+        let at_limit = vec![grant("ก".repeat(200))];
+        assert!(
+            company_subscriptions("company-1", &at_limit, &[], &[], TimestampMillis::new(1000))
+                .is_ok()
+        );
+        let over = vec![grant("😀".repeat(201))];
+        assert!(
+            company_subscriptions("company-1", &over, &[], &[], TimestampMillis::new(1000))
+                .is_err()
+        );
+    }
 }

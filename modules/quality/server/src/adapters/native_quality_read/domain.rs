@@ -61,14 +61,14 @@ pub fn configuration_invalid() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= MAX_SLUG_LEN
+        && slug.chars().count() <= MAX_SLUG_LEN
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 pub fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= MAX_HOST_LEN && !host.chars().any(char::is_control)
+    !host.is_empty() && host.chars().count() <= MAX_HOST_LEN && !host.chars().any(char::is_control)
 }
 
 /// Parse the bounded wire envelope. The kind and the bind count are checked
@@ -83,7 +83,7 @@ pub fn parse_query(value: &Value) -> Result<QualityReadQuery, BusinessError> {
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if kind.is_empty() || kind.len() > MAX_KIND_LEN {
+    if kind.is_empty() || kind.chars().count() > MAX_KIND_LEN {
         return Err(invalid());
     }
     let values = object
@@ -196,5 +196,8 @@ mod tests {
         assert!(!valid_slug(&"a".repeat(MAX_SLUG_LEN + 1)));
         assert!(valid_host("acme.example.test"));
         assert!(!valid_host("acme.example.test\n"));
+        assert!(valid_host(&"ก".repeat(MAX_HOST_LEN)));
+        assert!(valid_host(&"😀".repeat(MAX_HOST_LEN)));
+        assert!(!valid_host(&"ก".repeat(MAX_HOST_LEN + 1)));
     }
 }

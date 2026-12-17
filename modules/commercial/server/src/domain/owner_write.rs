@@ -51,7 +51,9 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
+            value.clone()
+        }
         _ => return Err(invalid()),
     };
     let _ = key;
@@ -83,5 +85,18 @@ mod tests {
         assert!(parse_owner_write(&good).is_ok());
         let bad = json!({"kind":"grant.revision-anchor","recordId":"c","values":[]});
         assert!(parse_owner_write(&bad).is_err());
+    }
+
+    #[test]
+    fn record_id_bound_counts_unicode_scalars() {
+        let at_limit =
+            json!({"kind":"grant.revision-anchor","recordId":"ก".repeat(200),"values":["c"]});
+        assert!(parse_owner_write(&at_limit).is_ok());
+        let emoji =
+            json!({"kind":"grant.revision-anchor","recordId":"😀".repeat(200),"values":["c"]});
+        assert!(parse_owner_write(&emoji).is_ok());
+        let over =
+            json!({"kind":"grant.revision-anchor","recordId":"ก".repeat(201),"values":["c"]});
+        assert!(parse_owner_write(&over).is_err());
     }
 }

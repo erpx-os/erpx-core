@@ -142,7 +142,7 @@ pub fn normalize_grant_batch(
             .expected_revision
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        || !(16..=128).contains(&input.idempotency_key.len())
+        || !(16..=128).contains(&input.idempotency_key.chars().count())
         || !input
             .idempotency_key
             .bytes()

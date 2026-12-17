@@ -81,11 +81,13 @@ impl GrantSaveInput {
         }
         let before_json = match raw.get("beforeJson") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= MAX_TEXT => Some(value.clone()),
+            Some(Value::String(value)) if value.chars().count() <= MAX_TEXT => Some(value.clone()),
             _ => return Err(invalid()),
         };
         let after_json = match raw.get("afterJson") {
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= MAX_TEXT => {
+            Some(Value::String(value))
+                if !value.is_empty() && value.chars().count() <= MAX_TEXT =>
+            {
                 value.clone()
             }
             _ => return Err(invalid()),
@@ -127,7 +129,9 @@ impl GrantSaveInput {
 
 fn text(raw: &Value, field: &str, max: usize) -> Result<String, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= max => Ok(value.clone()),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max => {
+            Ok(value.clone())
+        }
         _ => Err(invalid()),
     }
 }
@@ -177,6 +181,20 @@ mod tests {
         assert_eq!(input.company_id, "company-1");
         assert_eq!(input.record_id(), "company-1:supply.receiving");
         assert_eq!(input.plan().unwrap().next_version, 1);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut value = raw();
+        value["reason"] = json!("ก".repeat(4000));
+        value["evidence"] = json!("😀".repeat(4000));
+        assert!(GrantSaveInput::parse(&value).is_ok());
+        let mut value = raw();
+        value["reason"] = json!("ก".repeat(4001));
+        assert!(GrantSaveInput::parse(&value).is_err());
+        let mut value = raw();
+        value["afterJson"] = json!("ก".repeat(4001));
+        assert!(GrantSaveInput::parse(&value).is_err());
     }
 
     #[test]

@@ -686,6 +686,25 @@ fn workspace_metric_preserves_canonical_bounds_and_private_aliases() {
     assert_eq!(private.get("maximumValue"), public.get("maximum"));
 }
 
+#[test]
+fn inspection_attachment_ids_count_unicode_scalars() {
+    let key = || CommandKey::new("key-0001").unwrap();
+    let at_limit = json!({
+        "expectedVersion": 1,
+        "result": "pass",
+        "evidence": "evidence recorded",
+        "attachmentIds": ["ก".repeat(200)],
+    });
+    assert!(parse_inspection(&at_limit, "hold-1", key()).is_ok());
+    let over_limit = json!({
+        "expectedVersion": 1,
+        "result": "pass",
+        "evidence": "evidence recorded",
+        "attachmentIds": ["ก".repeat(201)],
+    });
+    assert!(parse_inspection(&over_limit, "hold-1", key()).is_err());
+}
+
 fn inspection(row: &QualityInspection) -> Value {
     json!({
         "id": row.id,
@@ -1080,7 +1099,7 @@ pub fn parse_inspection(
                     .map(|value| {
                         value
                             .as_str()
-                            .filter(|value| !value.is_empty() && value.len() <= 200)
+                            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                             .map(str::to_owned)
                             .ok_or_else(malformed)
                     })
@@ -1178,7 +1197,7 @@ pub fn parse_quality_history_query(
             revision: None,
         });
     };
-    if raw.len() > 256 {
+    if raw.chars().count() > 256 {
         return Err(invalid());
     }
     let mut values = BTreeMap::new();
@@ -1235,7 +1254,7 @@ async fn read_history(
         .query()
         .is_some_and(|raw| {
             let empty_public_query =
-                public_transport && raw.len() <= 256 && raw.bytes().all(|byte| byte == b'&');
+                public_transport && raw.chars().count() <= 256 && raw.bytes().all(|byte| byte == b'&');
             !raw.is_empty() && !empty_public_query
         });
     let result = async move {
@@ -1566,7 +1585,7 @@ pub fn parse_disposition(
                 .map(|value| {
                     value
                         .as_str()
-                        .filter(|value| !value.is_empty() && value.len() <= 200)
+                        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                         .map(str::to_owned)
                         .ok_or_else(invalid)
                 })

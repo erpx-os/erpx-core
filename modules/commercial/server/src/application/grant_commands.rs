@@ -74,7 +74,7 @@ pub async fn apply_package_grant<U: PackageGrantUnit>(
     catalogue: &CommercialCatalogue,
     input: &GrantChange,
 ) -> Result<CompanyPackageGrant, U::Error> {
-    if !(16..=128).contains(&input.idempotency_key.len())
+    if !(16..=128).contains(&input.idempotency_key.chars().count())
         || !input
             .idempotency_key
             .bytes()

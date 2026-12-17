@@ -1967,7 +1967,7 @@ fn report_query(
     }
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if value.contains('%') || value.len() > 200 {
+        if value.contains('%') || value.chars().count() > 200 {
             return Err(request_invalid());
         }
         match name {

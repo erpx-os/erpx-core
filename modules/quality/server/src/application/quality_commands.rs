@@ -616,7 +616,7 @@ pub fn normalize_quality_disposition(
             .attachment_set_ids
             .iter()
             .try_fold(std::collections::BTreeSet::new(), |mut seen, id| {
-                (!id.is_empty() && id.len() <= 200 && seen.insert(id))
+                (!id.is_empty() && id.chars().count() <= 200 && seen.insert(id))
                     .then_some(seen)
                     .ok_or(())
             })
@@ -649,4 +649,28 @@ pub fn normalize_quality_disposition(
         )?,
         ..command
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disposition(attachment_set_id: String) -> QualityDispositionCommand {
+        QualityDispositionCommand {
+            key: CommandKey::new("key-0001").unwrap(),
+            hold_id: RecordId::new("hold-1").unwrap(),
+            expected_version: 1,
+            attachment_set_ids: vec![attachment_set_id],
+            disposition_date: "2026-11-10".into(),
+            quantity: "1".into(),
+            reason: "Scrap damaged stock".into(),
+        }
+    }
+
+    #[test]
+    fn disposition_attachment_ids_count_unicode_scalars() {
+        assert!(normalize_quality_disposition(disposition("ก".repeat(200))).is_ok());
+        assert!(normalize_quality_disposition(disposition("😀".repeat(200))).is_ok());
+        assert!(normalize_quality_disposition(disposition("ก".repeat(201))).is_err());
+    }
 }
