@@ -3,12 +3,15 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    Access, AdminError, AdminPort, EvidenceWorkspace, Fut, HttpAdminPort, Invocation, KINDS,
+    Access, AdminError, AdminPort, AgentVersion, Assignment, AssignmentChange, EvidenceWorkspace,
+    Fut, GovernanceWorkspace, HttpAdminPort, Invocation, KINDS, Pool, PoolAction, PoolChange,
     RecordDetail, RecordKind, Session, SessionAction, SessionChange,
 };
 use erpx_admin_product_ui::screens::{
-    error_line, invocation_row, replay_held, retryable, session_action_key, session_action_note,
-    session_reason_ready, session_row, workspace_rows,
+    assignment_action_key, assignment_action_note, assignment_row, error_line, governance_rows,
+    invocation_row, pool_action_key, pool_action_note, pool_row, replay_held, retryable,
+    session_action_key, session_action_note, session_reason_ready, session_row, version_row,
+    workspace_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -380,7 +383,7 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
     let rec = Rec::new(200, INVOCATION_BODY);
     let port = http(rec.clone());
     for kind in KINDS {
-        if kind.evidence_kind().is_some() {
+        if kind.evidence_kind().is_some() || kind.governance_kind() {
             continue;
         }
         let err = run(port.get_record(kind, "any-1")).expect_err("unsupported kind must fail");
@@ -1283,6 +1286,739 @@ fn session_reason_ready_and_action_key_are_deterministic() {
     assert_eq!(key.len(), 72);
     assert!(key.starts_with("erpx-v1-"));
     assert!(erpx_client::wire::valid_command_key(&key));
+}
+
+const POOL_JSON: &str = r#"{"id":"pool-1","company_id":"co1","name":"Support agents","status":"active","created_by":"u1","version":2,"created_at":1730000000000,"updated_at":1730001000000}"#;
+
+const ASSIGNMENT_JSON: &str = r#"{"id":"asg-1","company_id":"co1","agent_version_id":"ver-1","version_number":3,"agent_name":"Desk assistant","pool_id":null,"user_id":"u1","scope_path":"/finance/invoices","status":"active","created_by":"u1","revoked_by":null,"version":1,"created_at":1730000000000,"updated_at":1730001000000}"#;
+
+const VERSION_JSON: &str = r#"{"id":"ver-1","agent_id":"agent-1","agent_name":"Desk assistant","version_number":3,"prompt":"hidden prompt text","allowed_sources_json":"[\"/finance\"]","prohibited_actions_json":"[\"pay\"]","status":"approved","created_by":"u1","reviewed_by":"u2","version":2,"created_at":1730000000000,"updated_at":1730001000000}"#;
+
+fn gov_body(pools: &[&str], assignments: &[&str], versions: &[&str]) -> String {
+    format!(
+        r#"{{"data":{{"agents":[],"versions":[{}],"pools":[{}],"assignments":[{}],"invocations":[],"people":[],"members":[],"poolHistory":[],"sessions":[]}},"context":{{}}}}"#,
+        versions.join(","),
+        pools.join(","),
+        assignments.join(",")
+    )
+}
+
+fn sample_pool() -> Pool {
+    Pool {
+        id: "pool-1".into(),
+        company_id: "co1".into(),
+        name: "Support agents".into(),
+        status: "active".into(),
+        created_by: "u1".into(),
+        version: 2,
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
+fn sample_assignment() -> Assignment {
+    Assignment {
+        id: "asg-1".into(),
+        company_id: "co1".into(),
+        agent_version_id: "ver-1".into(),
+        version_number: 3,
+        agent_name: "Desk assistant".into(),
+        pool_id: None,
+        user_id: Some("u1".into()),
+        scope_path: "/finance/invoices".into(),
+        status: "active".into(),
+        created_by: "u1".into(),
+        revoked_by: None,
+        version: 1,
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
+fn sample_version() -> AgentVersion {
+    AgentVersion {
+        id: "ver-1".into(),
+        agent_id: "agent-1".into(),
+        agent_name: "Desk assistant".into(),
+        version_number: 3,
+        status: "approved".into(),
+        created_by: "u1".into(),
+        reviewed_by: Some("u2".into()),
+        version: 2,
+        created_at: 1730000000000,
+        updated_at: 1730001000000,
+    }
+}
+
+fn sample_governance() -> GovernanceWorkspace {
+    GovernanceWorkspace {
+        pools: vec![sample_pool()],
+        assignments: vec![sample_assignment()],
+        versions: vec![sample_version()],
+    }
+}
+
+#[test]
+fn http_get_governance_workspace_reads_three_lists() {
+    let body = gov_body(&[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON]);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let got = run(port.get_governance_workspace()).expect("governance read");
+    assert_eq!(got, sample_governance());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+}
+
+#[test]
+fn http_governance_workspace_empty_lists_are_ready() {
+    let body = gov_body(&[], &[], &[]);
+    let port = http(Rec::new(200, &body));
+    let got = run(port.get_governance_workspace()).expect("governance read");
+    assert_eq!(
+        got,
+        GovernanceWorkspace {
+            pools: Vec::new(),
+            assignments: Vec::new(),
+            versions: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn http_governance_workspace_rejects_bad_shapes_without_fabricating_rows() {
+    let malformed = AdminError::Unavailable("malformed agent governance workspace".into());
+    let missing_pools = r#"{"data":{"assignments":[],"versions":[]},"context":{}}"#;
+    let port = http(Rec::new(200, missing_pools));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("missing pools must fail"),
+        malformed
+    );
+    let not_arrays = r#"{"data":{"pools":{},"assignments":[],"versions":[]},"context":{}}"#;
+    let port = http(Rec::new(200, &not_arrays));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("non-array pools must fail"),
+        malformed
+    );
+    let body = gov_body(&[POOL_JSON, POOL_JSON], &[], &[]);
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("duplicate pool ids must fail"),
+        malformed
+    );
+    let many: Vec<String> = (0..101)
+        .map(|index| POOL_JSON.replace("pool-1", &format!("pool-{index}")))
+        .collect();
+    let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let body = gov_body(&many_refs, &[], &[]);
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("pool limit must fail"),
+        malformed
+    );
+    let bad_pool = gov_body(
+        &[&POOL_JSON.replace(r#""status":"active""#, r#""status":"paused""#)],
+        &[],
+        &[],
+    );
+    let port = http(Rec::new(200, &bad_pool));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("bad pool status must fail"),
+        AdminError::Unavailable("malformed pool row".into())
+    );
+    let both = gov_body(
+        &[],
+        &[&ASSIGNMENT_JSON.replace(r#""pool_id":null"#, r#""pool_id":"pool-1""#)],
+        &[],
+    );
+    let port = http(Rec::new(200, &both));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("both targets must fail"),
+        AdminError::Unavailable("malformed assignment row".into())
+    );
+    let neither = gov_body(
+        &[],
+        &[&ASSIGNMENT_JSON.replace(r#""user_id":"u1""#, r#""user_id":null"#)],
+        &[],
+    );
+    let port = http(Rec::new(200, &neither));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("no target must fail"),
+        AdminError::Unavailable("malformed assignment row".into())
+    );
+    let revoked_no_by = gov_body(
+        &[],
+        &[&ASSIGNMENT_JSON.replace(r#""status":"active""#, r#""status":"revoked""#)],
+        &[],
+    );
+    let port = http(Rec::new(200, &revoked_no_by));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("revoked without by must fail"),
+        AdminError::Unavailable("malformed assignment row".into())
+    );
+    let active_with_by = gov_body(
+        &[],
+        &[&ASSIGNMENT_JSON.replace(r#""revoked_by":null"#, r#""revoked_by":"u9""#)],
+        &[],
+    );
+    let port = http(Rec::new(200, &active_with_by));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("active with by must fail"),
+        AdminError::Unavailable("malformed assignment row".into())
+    );
+    let bad_version = gov_body(
+        &[],
+        &[],
+        &[&VERSION_JSON.replace(r#""status":"approved""#, r#""status":"live""#)],
+    );
+    let port = http(Rec::new(200, &bad_version));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("bad version status must fail"),
+        AdminError::Unavailable("malformed version row".into())
+    );
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.get_governance_workspace()).expect_err("malformed json must fail"),
+        AdminError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_governance_workspace_errors_are_not_an_empty_workspace() {
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("unauthenticated must fail"),
+        AdminError::Unauthorized
+    );
+    let port = http(Rec::new(404, GENERIC_404_BODY));
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("generic 404 must fail"),
+        AdminError::NotFound
+    );
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("transport must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, &gov_body(&[], &[], &[]));
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    assert_eq!(
+        run(port.get_governance_workspace()).expect_err("empty slug must fail"),
+        AdminError::Invalid("holding slug is required".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_record_reads_governance_kinds_from_workspace() {
+    let body = gov_body(&[POOL_JSON], &[ASSIGNMENT_JSON], &[VERSION_JSON]);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_pool("pool-1")).expect("pool read"),
+        Some(sample_pool())
+    );
+    assert_eq!(
+        run(port.get_assignment("asg-1")).expect("assignment read"),
+        Some(sample_assignment())
+    );
+    assert_eq!(
+        run(port.get_version("ver-1")).expect("version read"),
+        Some(sample_version())
+    );
+    assert_eq!(run(port.get_pool("gone")).expect("absent pool"), None);
+    assert_eq!(
+        run(port.get_record(RecordKind::AgentPool, "pool-1")).expect("record read"),
+        Some(RecordDetail::Pool(sample_pool()))
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+        );
+    }
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let err = run(port.get_pool("")).expect_err("empty id must fail");
+    assert_eq!(err, AdminError::Invalid("record id is required".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_governance_reads_and_changes_fail_closed() {
+    let err = run(Mock.get_governance_workspace()).expect_err("mock workspace must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable(
+            "agent governance workspace read is not available in this workspace.".into()
+        )
+    );
+    let err = run(Mock.get_pool("pool-1")).expect_err("mock pool must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable(
+            "agent_pool record read is not available in this workspace.".into()
+        )
+    );
+    let err = run(Mock.change_pool(
+        "pool-1",
+        PoolAction::Retire,
+        2,
+        &[],
+        "pool closed",
+        "pool-key-1",
+    ))
+    .expect_err("mock pool change must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("pool change is not available in this workspace.".into())
+    );
+    let err = run(Mock.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+        .expect_err("mock assignment change must fail closed");
+    assert_eq!(
+        err,
+        AdminError::Unavailable("assignment change is not available in this workspace.".into())
+    );
+}
+
+#[test]
+fn governance_rows_notes_and_keys() {
+    let workspace = sample_governance();
+    let (pools, assignments, versions) = governance_rows(&workspace);
+    assert_eq!(pools, vec![pool_row(&sample_pool())]);
+    assert_eq!(pools[0].title, "Support agents");
+    assert_eq!(pools[0].sub, "active · pool-1");
+    assert_eq!(assignments[0].title, "Desk assistant");
+    assert_eq!(assignments[0].sub, "active · /finance/invoices");
+    assert_eq!(assignments[0].amount, "u1");
+    assert_eq!(versions[0].sub, "approved · v3");
+    let empty = GovernanceWorkspace {
+        pools: Vec::new(),
+        assignments: Vec::new(),
+        versions: Vec::new(),
+    };
+    let (pools, assignments, versions) = governance_rows(&empty);
+    assert!(pools.is_empty() && assignments.is_empty() && versions.is_empty());
+    let pool_perm = "Your role can view agent pools but cannot change them. Pool changes need the ai.manage permission.";
+    let active_pool = sample_pool();
+    assert_eq!(
+        pool_action_note(&Access::none(), &active_pool, PoolAction::Retire).as_deref(),
+        Some(pool_perm)
+    );
+    assert_eq!(
+        pool_action_note(&Access::none(), &active_pool, PoolAction::ReplaceMembers).as_deref(),
+        Some(pool_perm)
+    );
+    let manage = manage_access();
+    assert_eq!(
+        pool_action_note(&manage, &active_pool, PoolAction::Retire),
+        None
+    );
+    let mut retired = sample_pool();
+    retired.status = "retired".into();
+    assert_eq!(
+        pool_action_note(&manage, &retired, PoolAction::Retire).as_deref(),
+        Some("This pool is already retired.")
+    );
+    assert_eq!(
+        pool_action_note(&manage, &retired, PoolAction::ReplaceMembers).as_deref(),
+        Some("This pool is retired and cannot take members.")
+    );
+    let asg_perm = "Your role can view agent assignments but cannot change them. Assignment changes need the ai.manage permission.";
+    let active_asg = sample_assignment();
+    assert_eq!(
+        assignment_action_note(&Access::none(), &active_asg).as_deref(),
+        Some(asg_perm)
+    );
+    assert_eq!(assignment_action_note(&manage, &active_asg), None);
+    let mut revoked = sample_assignment();
+    revoked.status = "revoked".into();
+    revoked.revoked_by = Some("u9".into());
+    assert_eq!(
+        assignment_action_note(&manage, &revoked).as_deref(),
+        Some("This assignment has already been revoked.")
+    );
+    let key = pool_action_key("pool-1", PoolAction::Retire, 2, "pool closed");
+    assert_eq!(
+        key,
+        pool_action_key("pool-1", PoolAction::Retire, 2, "  pool closed  ")
+    );
+    assert_ne!(
+        key,
+        pool_action_key("pool-1", PoolAction::ReplaceMembers, 2, "pool closed")
+    );
+    assert_ne!(
+        key,
+        assignment_action_key("pool-1", 2, "pool closed")
+    );
+    let asg_key = assignment_action_key("asg-1", 1, "no longer needed");
+    assert_ne!(
+        asg_key,
+        assignment_action_key("asg-1", 2, "no longer needed")
+    );
+    assert_eq!(key.len(), 72);
+    assert!(key.starts_with("erpx-v1-"));
+    assert!(erpx_client::wire::valid_command_key(&key));
+    assert!(erpx_client::wire::valid_command_key(&asg_key));
+    assert_eq!(PoolAction::parse("retire"), Some(PoolAction::Retire));
+    assert_eq!(
+        PoolAction::parse("replace-members"),
+        Some(PoolAction::ReplaceMembers)
+    );
+    assert_eq!(PoolAction::parse("bogus"), None);
+}
+
+const POOL_RETIRE_BODY: &str = r#"{"data":{"id":"pool-1","status":"retired","version":3}}"#;
+const POOL_MEMBERS_BODY: &str = r#"{"data":{"id":"pool-1","status":"active","version":3}}"#;
+const ASSIGNMENT_REVOKE_BODY: &str = r#"{"data":{"id":"asg-1","status":"revoked","version":2}}"#;
+
+#[test]
+fn http_change_pool_retire_posts_pool_entity_and_parses_reply() {
+    let rec = Rec::posting(200, POOL_RETIRE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.change_pool(
+        "pool-1",
+        PoolAction::Retire,
+        2,
+        &[],
+        "  pool closed  ",
+        "pool-key-1",
+    ))
+    .expect("pool retire");
+    assert_eq!(
+        got,
+        PoolChange {
+            id: "pool-1".into(),
+            status: "retired".into(),
+            version: 3,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"pool""#), "{sent}");
+    assert!(sent.contains(r#""id":"pool-1""#), "{sent}");
+    assert!(sent.contains(r#""action":"retire""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":2"#), "{sent}");
+    assert!(sent.contains(r#""reason":"pool closed""#), "{sent}");
+    assert!(!sent.contains("userIds"), "{sent}");
+    let headers = &calls[0].2;
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "pool-key-1")
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "x-erpx-context-company" && value == "co1")
+    );
+}
+
+#[test]
+fn http_change_pool_replace_members_sends_trimmed_user_ids() {
+    let rec = Rec::posting(200, POOL_MEMBERS_BODY);
+    let port = http(rec.clone());
+    let members = vec!["u1".to_owned(), "  u2  ".to_owned()];
+    let got = run(port.change_pool(
+        "pool-1",
+        PoolAction::ReplaceMembers,
+        2,
+        &members,
+        "rotate members",
+        "pool-key-2",
+    ))
+    .expect("pool replace members");
+    assert_eq!(
+        got,
+        PoolChange {
+            id: "pool-1".into(),
+            status: "active".into(),
+            version: 3,
+        }
+    );
+    let sent = rec.calls()[0].0.clone();
+    assert!(sent.contains(r#""action":"replace-members""#), "{sent}");
+    assert!(sent.contains(r#""userIds":["u1","u2"]"#), "{sent}");
+}
+
+#[test]
+fn http_change_pool_validation_fails_without_transport() {
+    let cases: Vec<(&str, i64, Vec<String>, &str, &str, AdminError)> = vec![
+        (
+            "",
+            2,
+            vec![],
+            "pool closed",
+            "pool-key-1",
+            AdminError::Invalid("pool id is required".into()),
+        ),
+        (
+            "pool-1",
+            0,
+            vec![],
+            "pool closed",
+            "pool-key-1",
+            AdminError::Invalid("pool version must be positive".into()),
+        ),
+        (
+            "pool-1",
+            2,
+            vec![],
+            "ab",
+            "pool-key-1",
+            AdminError::Invalid("Provide a pool change reason.".into()),
+        ),
+        (
+            "pool-1",
+            2,
+            vec![],
+            "pool closed",
+            "short",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, members, reason, key, want) in cases {
+        let rec = Rec::posting(200, POOL_RETIRE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_pool(id, PoolAction::Retire, version, &members, reason, key))
+            .expect_err("invalid pool change must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let member_cases: Vec<(Vec<String>, AdminError)> = vec![
+        (
+            vec![],
+            AdminError::Invalid("Choose 1 to 100 eligible pool members.".into()),
+        ),
+        (
+            vec!["u1".into(), "u1".into()],
+            AdminError::Invalid("Choose an eligible pool member.".into()),
+        ),
+        (
+            vec!["  ".into()],
+            AdminError::Invalid("Choose an eligible pool member.".into()),
+        ),
+        (
+            (0..101).map(|index| format!("u{index}")).collect(),
+            AdminError::Invalid("Choose 1 to 100 eligible pool members.".into()),
+        ),
+    ];
+    for (members, want) in member_cases {
+        let rec = Rec::posting(200, POOL_MEMBERS_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_pool(
+            "pool-1",
+            PoolAction::ReplaceMembers,
+            2,
+            &members,
+            "rotate members",
+            "pool-key-2",
+        ))
+        .expect_err("invalid members must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, POOL_RETIRE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    let err = run(port.change_pool(
+        "pool-1",
+        PoolAction::Retire,
+        2,
+        &[],
+        "pool closed",
+        "pool-key-1",
+    ))
+    .expect_err("empty slug must fail");
+    assert_eq!(err, AdminError::Invalid("holding slug is required".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_change_pool_errors_and_mismatches_are_typed() {
+    let port = http(Rec::posting(403, DENIED_BODY));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("denied must fail"),
+        AdminError::Forbidden
+    );
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("stale version must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let rec = Rec::post_down("connection refused");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("transport must fail"),
+        AdminError::Unavailable("connection refused".into())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let wrong_status = r#"{"data":{"id":"pool-1","status":"active","version":3}}"#;
+    let port = http(Rec::posting(200, wrong_status));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("pool change status mismatch".into())
+    );
+    let wrong_id = r#"{"data":{"id":"pool-9","status":"retired","version":3}}"#;
+    let port = http(Rec::posting(200, wrong_id));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("id mismatch must fail"),
+        AdminError::Unavailable("pool change id mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"pool-1","status":"retired","version":9}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("pool change version mismatch".into())
+    );
+    let short = r#"{"data":{"id":"pool-1"}}"#;
+    let port = http(Rec::posting(200, short));
+    assert_eq!(
+        run(port.change_pool("pool-1", PoolAction::Retire, 2, &[], "pool closed", "pool-key-1"))
+            .expect_err("short reply must fail"),
+        AdminError::Unavailable("malformed pool change row".into())
+    );
+}
+
+#[test]
+fn http_change_assignment_revoke_posts_and_parses() {
+    let rec = Rec::posting(200, ASSIGNMENT_REVOKE_BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    let got = run(port.change_assignment(
+        "asg-1",
+        1,
+        "  no longer needed  ",
+        "asg-key-1",
+    ))
+    .expect("assignment revoke");
+    assert_eq!(
+        got,
+        AssignmentChange {
+            id: "asg-1".into(),
+            status: "revoked".into(),
+            version: 2,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let sent = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(sent.contains(r#""entity":"assignment""#), "{sent}");
+    assert!(sent.contains(r#""id":"asg-1""#), "{sent}");
+    assert!(sent.contains(r#""action":"revoke""#), "{sent}");
+    assert!(sent.contains(r#""expectedVersion":1"#), "{sent}");
+    assert!(sent.contains(r#""reason":"no longer needed""#), "{sent}");
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "asg-key-1")
+    );
+}
+
+#[test]
+fn http_change_assignment_validation_and_mismatches_fail_closed() {
+    let cases: Vec<(&str, i64, &str, &str, AdminError)> = vec![
+        (
+            "",
+            1,
+            "no longer needed",
+            "asg-key-1",
+            AdminError::Invalid("assignment id is required".into()),
+        ),
+        (
+            "asg-1",
+            0,
+            "no longer needed",
+            "asg-key-1",
+            AdminError::Invalid("assignment version must be positive".into()),
+        ),
+        (
+            "asg-1",
+            1,
+            "ab",
+            "asg-key-1",
+            AdminError::Invalid("Provide an assignment change reason.".into()),
+        ),
+        (
+            "asg-1",
+            1,
+            "no longer needed",
+            "bad key 1234",
+            AdminError::Invalid("valid command key is required".into()),
+        ),
+    ];
+    for (id, version, reason, key, want) in cases {
+        let rec = Rec::posting(200, ASSIGNMENT_REVOKE_BODY);
+        let port = http(rec.clone());
+        let err = run(port.change_assignment(id, version, reason, key))
+            .expect_err("invalid assignment change must fail");
+        assert_eq!(err, want);
+        assert!(rec.calls().is_empty());
+    }
+    let rec = Rec::posting(200, ASSIGNMENT_REVOKE_BODY);
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone());
+    let err = run(port.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+        .expect_err("empty slug must fail");
+    assert_eq!(err, AdminError::Invalid("holding slug is required".into()));
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::posting(409, CONFLICT_BODY));
+    assert_eq!(
+        run(port.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+            .expect_err("stale version must fail"),
+        AdminError::Conflict("Use the current session version.".into())
+    );
+    let wrong_status = r#"{"data":{"id":"asg-1","status":"active","version":2}}"#;
+    let port = http(Rec::posting(200, wrong_status));
+    assert_eq!(
+        run(port.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+            .expect_err("status mismatch must fail"),
+        AdminError::Unavailable("assignment change status mismatch".into())
+    );
+    let wrong_version = r#"{"data":{"id":"asg-1","status":"revoked","version":7}}"#;
+    let port = http(Rec::posting(200, wrong_version));
+    assert_eq!(
+        run(port.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+            .expect_err("version mismatch must fail"),
+        AdminError::Unavailable("assignment change version mismatch".into())
+    );
+    let short = r#"{"data":{"id":"asg-1"}}"#;
+    let port = http(Rec::posting(200, short));
+    assert_eq!(
+        run(port.change_assignment("asg-1", 1, "no longer needed", "asg-key-1"))
+            .expect_err("short reply must fail"),
+        AdminError::Unavailable("malformed assignment change row".into())
+    );
 }
 
 #[test]

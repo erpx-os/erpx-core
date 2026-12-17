@@ -461,9 +461,18 @@ mod tests {
 
     #[test]
     fn bounded_parse_counts_unicode_scalars() {
-        let at_limit = format!("\"{}\"", "é".repeat(LIMIT));
+        let at_limit = format!("\"{}\"", "é".repeat(LIMIT - 2));
+        assert!(at_limit.len() > LIMIT);
         assert!(OrderedJson::parse(&at_limit).is_ok());
-        let over_limit = format!("\"{}\"", "é".repeat(LIMIT + 1));
+        let over_limit = format!("\"{}\"", "é".repeat(LIMIT - 1));
         assert!(OrderedJson::parse(&over_limit).is_err());
+    }
+
+    #[test]
+    fn bounded_encode_counts_unicode_scalars() {
+        let at_limit = OrderedJson::String(JsonString::Unicode("é".repeat(LIMIT - 2)));
+        assert!(at_limit.encode().is_ok());
+        let over_limit = OrderedJson::String(JsonString::Unicode("é".repeat(LIMIT - 1)));
+        assert!(over_limit.encode().is_err());
     }
 }

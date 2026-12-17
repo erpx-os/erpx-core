@@ -3,7 +3,7 @@ use crate::{
         WorkflowWave3Backend, WorkflowWave3ExecuteBackend, WorkflowWave3ExecuteFuture,
         WorkflowWave3ExecutePlanFuture, WorkflowWave3Future, WorkflowWave3Request,
     },
-    application::workflow_wave3::{WorkflowWave3Command, plan_workflow_wave3},
+    application::workflow_wave3::{WorkflowWave3Command, WorkflowWave3Port, plan_workflow_wave3},
     domain::workflow_wave3::WorkflowWave3Statement,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, header};
@@ -348,6 +348,21 @@ impl WorkflowWave3ExecuteBackend for PgWorkflowWave3Executor {
     }
 }
 
+impl WorkflowWave3Port for PgWorkflowWave3Executor {
+    fn statement<'a>(
+        &'a self,
+        command: &'a WorkflowWave3Command,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<WorkflowWave3Statement, BusinessError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move { plan_workflow_wave3(command) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,6 +543,32 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "WORKFLOW_WAVE3_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn application_port_plans_supported_kind_without_pool() {
+        let executor = dead_executor();
+        let command = WorkflowWave3Command {
+            kind: crate::domain::workflow_wave3::COMMAND_RECEIPT.to_owned(),
+            values: updater_command(),
+            now: 42,
+        };
+        let statement = executor.statement(&command).await.unwrap();
+        let planned = plan_workflow_wave3(&command).unwrap();
+        assert_eq!(statement.sql, planned.sql);
+        assert_eq!(statement.values, planned.values);
+    }
+
+    #[tokio::test]
+    async fn application_port_refuses_unsupported_kind() {
+        let executor = dead_executor();
+        let command = WorkflowWave3Command {
+            kind: "workflow.unknown".to_owned(),
+            values: Vec::new(),
+            now: 42,
+        };
+        let error = executor.statement(&command).await.unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_WAVE3_WRITE_INVALID");
     }
 
     fn updater_command() -> Vec<Value> {

@@ -97,6 +97,96 @@ pub struct SessionChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pool {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub status: String,
+    pub created_by: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub id: String,
+    pub company_id: String,
+    pub agent_version_id: String,
+    pub version_number: i64,
+    pub agent_name: String,
+    pub pool_id: Option<String>,
+    pub user_id: Option<String>,
+    pub scope_path: String,
+    pub status: String,
+    pub created_by: String,
+    pub revoked_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentVersion {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub version_number: i64,
+    pub status: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceWorkspace {
+    pub pools: Vec<Pool>,
+    pub assignments: Vec<Assignment>,
+    pub versions: Vec<AgentVersion>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolAction {
+    ReplaceMembers,
+    Retire,
+}
+
+impl PoolAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReplaceMembers => "replace-members",
+            Self::Retire => "retire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "replace-members" => Some(Self::ReplaceMembers),
+            "retire" => Some(Self::Retire),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentChange {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub const GOVERNANCE_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceWorkspace {
     pub now: i64,
     pub invocations: Vec<Invocation>,
@@ -168,6 +258,13 @@ impl RecordKind {
             _ => None,
         }
     }
+
+    pub fn governance_kind(self) -> bool {
+        matches!(
+            self,
+            Self::AgentPool | Self::AgentAssignment | Self::AgentVersion
+        )
+    }
 }
 
 pub const KINDS: [RecordKind; 24] = [
@@ -201,6 +298,9 @@ pub const KINDS: [RecordKind; 24] = [
 pub enum RecordDetail {
     Invocation(Invocation),
     Session(Session),
+    Pool(Pool),
+    Assignment(Assignment),
+    Version(AgentVersion),
 }
 
 impl RecordDetail {
@@ -208,6 +308,9 @@ impl RecordDetail {
         match self {
             Self::Invocation(row) => &row.id,
             Self::Session(row) => &row.id,
+            Self::Pool(row) => &row.id,
+            Self::Assignment(row) => &row.id,
+            Self::Version(row) => &row.id,
         }
     }
 }
@@ -266,6 +369,50 @@ pub trait AdminPort: Send + Sync {
         })
     }
 
+    fn get_pool<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Pool>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::AgentPool, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::Pool(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Agent governance response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::AgentAssignment, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::Assignment(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Agent governance response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_version<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AgentVersion>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::AgentVersion, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::Version(row)) => Ok(Some(row)),
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Agent governance response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_governance_workspace<'a>(&'a self) -> Fut<'a, GovernanceWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "agent governance workspace read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
     fn get_evidence_workspace<'a>(&'a self) -> Fut<'a, EvidenceWorkspace> {
         Box::pin(async move {
             Err(AdminError::Unavailable(
@@ -289,6 +436,36 @@ pub trait AdminPort: Send + Sync {
         Box::pin(async move {
             Err(AdminError::Unavailable(
                 "session change is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn change_pool<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: PoolAction,
+        _expected_version: i64,
+        _user_ids: &'a [String],
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, PoolChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "pool change is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn change_assignment<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, AssignmentChange> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "assignment change is not available in this workspace.".into(),
             ))
         })
     }
@@ -431,6 +608,48 @@ impl<T: Transport> HttpAdminPort<T> {
         }
         Ok(())
     }
+
+    fn governance_workspace(&self) -> Result<GovernanceWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send("") {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        governance_of(&data)
+    }
+
+    fn post_command(&self, body: &Value, key: &str) -> Result<Value, AdminError> {
+        let mut headers: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"))
+            .collect();
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let url = format!(
+            "{}/api/v1/holdings/{}/agents",
+            self.base,
+            escape(&self.slug)
+        );
+        let reply = self
+            .transport
+            .post(&url, &headers, &body.to_string())
+            .map_err(FetchError::Transport)
+            .map_err(|error| error.into_error())?;
+        if !(200..300).contains(&reply.status) {
+            let status = reply.status;
+            return Err(FetchError::Http {
+                status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+            }
+            .into_error());
+        }
+        self.capture_access(&reply.body);
+        data_of(&reply.body)
+    }
 }
 
 enum FetchError {
@@ -465,6 +684,28 @@ impl FetchError {
 impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
     fn get_record<'a>(&'a self, kind: RecordKind, id: &'a str) -> Fut<'a, Option<RecordDetail>> {
         Box::pin(async move {
+            if kind.governance_kind() {
+                self.check_record(id, "record id is required")?;
+                let workspace = self.governance_workspace()?;
+                return Ok(match kind {
+                    RecordKind::AgentPool => workspace
+                        .pools
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::Pool),
+                    RecordKind::AgentAssignment => workspace
+                        .assignments
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::Assignment),
+                    RecordKind::AgentVersion => workspace
+                        .versions
+                        .into_iter()
+                        .find(|row| row.id == id)
+                        .map(RecordDetail::Version),
+                    _ => unreachable!(),
+                });
+            }
             let Some(evidence) = kind.evidence_kind() else {
                 return Err(AdminError::Unavailable(format!(
                     "{} record read is not available in this workspace.",
@@ -509,6 +750,10 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                 ))),
             }
         })
+    }
+
+    fn get_governance_workspace<'a>(&'a self) -> Fut<'a, GovernanceWorkspace> {
+        Box::pin(async move { self.governance_workspace() })
     }
 
     fn get_evidence_workspace<'a>(&'a self) -> Fut<'a, EvidenceWorkspace> {
@@ -601,6 +846,105 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             self.capture_access(&reply.body);
             let data = data_of(&reply.body)?;
             session_change_of(&data, id, action, expected_version)
+        })
+    }
+
+    fn change_pool<'a>(
+        &'a self,
+        id: &'a str,
+        action: PoolAction,
+        expected_version: i64,
+        user_ids: &'a [String],
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PoolChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("pool id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(AdminError::Invalid(
+                    "pool version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=3000).contains(&reason.encode_utf16().count()) {
+                return Err(AdminError::Invalid("Provide a pool change reason.".into()));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let mut body = serde_json::json!({
+                "entity": "pool",
+                "id": id,
+                "action": action.as_str(),
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            if action == PoolAction::ReplaceMembers {
+                if user_ids.is_empty() || user_ids.len() > 100 {
+                    return Err(AdminError::Invalid(
+                        "Choose 1 to 100 eligible pool members.".into(),
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut members = Vec::with_capacity(user_ids.len());
+                for member in user_ids {
+                    let member = member.trim();
+                    if !text(member, 200) || !seen.insert(member.to_owned()) {
+                        return Err(AdminError::Invalid(
+                            "Choose an eligible pool member.".into(),
+                        ));
+                    }
+                    members.push(member.to_owned());
+                }
+                body["userIds"] = serde_json::json!(members);
+            }
+            let data = self.post_command(&body, key)?;
+            pool_change_of(&data, id, action, expected_version)
+        })
+    }
+
+    fn change_assignment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AssignmentChange> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            if id.is_empty() {
+                return Err(AdminError::Invalid("assignment id is required".into()));
+            }
+            if expected_version < 1 {
+                return Err(AdminError::Invalid(
+                    "assignment version must be positive".into(),
+                ));
+            }
+            let reason = reason.trim();
+            if !(3..=3000).contains(&reason.encode_utf16().count()) {
+                return Err(AdminError::Invalid(
+                    "Provide an assignment change reason.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let body = serde_json::json!({
+                "entity": "assignment",
+                "id": id,
+                "action": "revoke",
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let data = self.post_command(&body, key)?;
+            assignment_change_of(&data, id, expected_version)
         })
     }
 }
@@ -825,5 +1169,196 @@ fn workspace_of(data: &Value) -> Result<EvidenceWorkspace, AdminError> {
         now,
         invocations,
         sessions,
+    })
+}
+
+fn pool_of(row: &Value) -> Option<Pool> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(status.as_str(), "active" | "retired") {
+        return None;
+    }
+    Some(Pool {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        name: req_text(row, "name", 200)?,
+        status,
+        created_by: req_text(row, "created_by", 200)?,
+        version: req_int(row, "version", 1)?,
+        created_at: req_int(row, "created_at", 0)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
+fn assignment_of(row: &Value) -> Option<Assignment> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(status.as_str(), "active" | "revoked") {
+        return None;
+    }
+    let pool_id = opt_text(row, "pool_id", 200)?;
+    let user_id = opt_text(row, "user_id", 200)?;
+    if pool_id.is_some() == user_id.is_some() {
+        return None;
+    }
+    let revoked_by = opt_text(row, "revoked_by", 200)?;
+    if (status == "revoked") != revoked_by.is_some() {
+        return None;
+    }
+    Some(Assignment {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        agent_version_id: req_text(row, "agent_version_id", 200)?,
+        version_number: req_int(row, "version_number", 1)?,
+        agent_name: req_text(row, "agent_name", 200)?,
+        pool_id,
+        user_id,
+        scope_path: req_text(row, "scope_path", 300)?,
+        status,
+        created_by: req_text(row, "created_by", 200)?,
+        revoked_by,
+        version: req_int(row, "version", 1)?,
+        created_at: req_int(row, "created_at", 0)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
+fn version_of(row: &Value) -> Option<AgentVersion> {
+    let status = req_text(row, "status", 16)?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "approved" | "rejected" | "retired"
+    ) {
+        return None;
+    }
+    Some(AgentVersion {
+        id: req_text(row, "id", 200)?,
+        agent_id: req_text(row, "agent_id", 200)?,
+        agent_name: req_text(row, "agent_name", 200)?,
+        version_number: req_int(row, "version_number", 1)?,
+        status,
+        created_by: req_text(row, "created_by", 200)?,
+        reviewed_by: opt_text(row, "reviewed_by", 200)?,
+        version: req_int(row, "version", 1)?,
+        created_at: req_int(row, "created_at", 0)?,
+        updated_at: req_int(row, "updated_at", 0)?,
+    })
+}
+
+fn governance_of(data: &Value) -> Result<GovernanceWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed agent governance workspace".into());
+    let raw_pools = data.get("pools").and_then(Value::as_array).ok_or_else(malformed)?;
+    let raw_assignments = data
+        .get("assignments")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_versions = data
+        .get("versions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_pools.len() > GOVERNANCE_LIMIT
+        || raw_assignments.len() > GOVERNANCE_LIMIT
+        || raw_versions.len() > GOVERNANCE_LIMIT
+    {
+        return Err(malformed());
+    }
+    let mut pools = Vec::with_capacity(raw_pools.len());
+    for row in raw_pools {
+        pools.push(
+            pool_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed pool row".into()))?,
+        );
+    }
+    let mut assignments = Vec::with_capacity(raw_assignments.len());
+    for row in raw_assignments {
+        assignments.push(
+            assignment_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed assignment row".into()))?,
+        );
+    }
+    let mut versions = Vec::with_capacity(raw_versions.len());
+    for row in raw_versions {
+        versions.push(
+            version_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed version row".into()))?,
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !pools.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !assignments.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !versions.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(GovernanceWorkspace {
+        pools,
+        assignments,
+        versions,
+    })
+}
+
+fn pool_change_of(
+    data: &Value,
+    id: &str,
+    action: PoolAction,
+    expected_version: i64,
+) -> Result<PoolChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed pool change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable("pool change id mismatch".into()));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    let want = match action {
+        PoolAction::Retire => "retired",
+        PoolAction::ReplaceMembers => "active",
+    };
+    if status != want {
+        return Err(AdminError::Unavailable(
+            "pool change status mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "pool change version mismatch".into(),
+        ));
+    }
+    Ok(PoolChange {
+        id: got_id,
+        status,
+        version,
+    })
+}
+
+fn assignment_change_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<AssignmentChange, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed assignment change row".into());
+    let got_id = req_text(data, "id", 200).ok_or_else(malformed)?;
+    if got_id != id {
+        return Err(AdminError::Unavailable("assignment change id mismatch".into()));
+    }
+    let status = req_text(data, "status", 16).ok_or_else(malformed)?;
+    if status != "revoked" {
+        return Err(AdminError::Unavailable(
+            "assignment change status mismatch".into(),
+        ));
+    }
+    let version = req_int(data, "version", 1).ok_or_else(malformed)?;
+    if version != expected_version.saturating_add(1) {
+        return Err(AdminError::Unavailable(
+            "assignment change version mismatch".into(),
+        ));
+    }
+    Ok(AssignmentChange {
+        id: got_id,
+        status,
+        version,
     })
 }
