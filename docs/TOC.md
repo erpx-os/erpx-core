@@ -4,10 +4,10 @@
 | --- | --- |
 | Start contributing in a Dev Container | [Foundation setup and first focused test](../.devcontainer/foundation/README.md#contributor-quickstart) |
 | Continue ERPX Foundation | [Integration baseline, queue and architecture](status/foundation/README.md) |
-| Run a local demo | [Service Count quickstart](start-here.md) |
+| Evaluate the separate Service Count demo (legacy workspace) | [Service Count quickstart](start-here.md) |
 | Find a screen, business rule, or test | [Find the code](find-the-code.md) |
 | Prepare a change for review | [Contributing](../CONTRIBUTING.md) and [verification commands](testing/README.md) |
-| Use the host development setup | [Local development](development.md) and [seed data](local-seed.md) |
+| Set up the environment (Foundation container first) | [Foundation quickstart](../.devcontainer/foundation/README.md#contributor-quickstart), [environment guide](development/environment.md), and [seed data](local-seed.md) |
 | Understand who owns a business rule | [Context map](../CONTEXT-MAP.md) and [owner contracts](contracts/next/README.md) |
 | Understand an architecture decision | [ADR index](adr/README.md) |
 | See what the Foundation team is working on | [Foundation delivery plan](production-plan.md#foundation) and [task register](status/foundation/queue.json) |

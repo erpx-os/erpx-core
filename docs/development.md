@@ -1,6 +1,6 @@
 # Work on ERPX locally
 
-Start with the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart). Run development commands in Linux with the required tool layers. The host gateway instructions below describe the existing installation during migration. Do not start duplicate services. Only native Apple tasks require macOS.
+Start with the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart) and the [environment guide](development/environment.md). Run development commands in Linux with the required tool layers. The host gateway instructions below describe the existing installation during migration. Do not start duplicate services. Only native Apple tasks require macOS.
 
 Use this guide to run the native development gateway and select checks for the app you changed. For a self-contained first run, use the [Service Count quickstart](start-here.md).
 

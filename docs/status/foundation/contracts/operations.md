@@ -77,6 +77,16 @@ The code enforces loopback binds, loopback upstreams, and header stripping. It c
 3. The native listener must be reachable only from the edge over loopback, apart from its own authenticated local and LAN TLS paths in [Local, LAN, and Server connection](#local-lan-and-server-connection). Direct-to-native callers bypass the edge scrub; with a key configured the native gate still requires a valid proof for public writes, and without one per-address limits must be treated as bypassable by local callers.
 4. Keep clocks synchronised (NTP) on both processes so the 30-second proof skew does not reject legitimate traffic or widen the acceptance window.
 
+### Shared development tunnel connector (operator-only, current state)
+
+Separate from the edge trust opt-in above, the shared `erpx-local` tunnel connector now runs in Docker on the `colima-erpx-foundation` context, and the host `com.erpx.tunnel` connector is disabled and unloaded. Run exactly one connector at a time — never a second tunnel. The operating procedure — read-only checks, restart, token-directory isolation, and rollback — is in [the tunnel manual](../../../../ops/cloudflare/erpx-local/README.md). In brief:
+
+- Only the five registered development hostnames (`acme.jesadakorn.com`, `northstar.jesadakorn.com`, `admin.jesadakorn.com`, `account-dev-erpx.jesadakorn.com`, `console-dev-erpx.jesadakorn.com`) are forwarded to the host gateway on loopback 3100, and their public `/api/health` endpoints return 200. Staging hostnames and `erpx-internal.jesadakorn.com` return the generic 404 at the proxy.
+- Ports: container-loopback 3100 forwards as above and container-loopback 3103 returns the generic 404 only; no port is published to the host. The host gateway on 3100, private-api on 3197, jobs, and the database remain authoritative until a separate verified cutover, and there is no tunnel route to private-api, private production, jobs, or the database. Moving the connector promotes no other work in progress to a supported path.
+- The token lives only in a dedicated directory containing only `erpx-local.token` (directory mode `0700`, file mode `0600`, operator-owned, mounted read-only). Never mount a home or shared configuration directory, and never put the token in the repository, arguments, environment, image, or logs.
+- Rollback to the host connector must run `launchctl enable system/com.erpx.tunnel` before bootstrap, because the host connector is currently disabled; the manual gives the exact safe sequence.
+- Connector status is not DNS state: a 200 or a generic 404 proves only what the live connector and proxy answered for a name that still resolves. Remote DNS deletion for retired names is not verified by these checks and must not be claimed from them. Cloudflare remains operator-only and is not a contributor prerequisite; the Foundation Linux workspace is the default for every contributor.
+
 ### Development database migration (opt-in only)
 
 Starting the Foundation workspace performs no database provisioning, migration, or seeding. Database work happens only in the separate keyed contributor container, and only when the lead explicitly opts in:

@@ -62,8 +62,9 @@ companies and teams. Its bounded contexts include:
 
 The full ownership map is in [CONTEXT-MAP.md](CONTEXT-MAP.md), and the
 shared business vocabulary is in [CONTEXT.md](CONTEXT.md). Coverage is
-being migrated module by module; the [progress register](docs/status/foundation/progress.md)
-is the live source for what is done, in review, or still planned.
+being migrated module by module. The
+[progress register](docs/status/foundation/progress.md) is the live source for
+what is done, in review, or still planned.
 
 ## Architecture
 
@@ -83,7 +84,7 @@ Design rules that keep the platform coherent:
 - One Rust workspace and lockfile for server, shared crates, and Dioxus,
   with domain-driven bounded contexts behind ports and adapters.
 - Commands and queries are separate. Queries never change business state.
-- The frontend owns interaction state; business rules and calculations
+- The frontend owns interaction state. Business rules and calculations
   stay in the owning Rust backend.
 - Users choose a role-allowed start page. Tiles and Inbox share one
   interface across standalone, embedded, and detached windows, with
@@ -96,34 +97,42 @@ and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md). The
 
 ## Quick start
 
-The fastest honest way to see ERPX is the Service Count demo — a
-fictional company, fictional data, and a draft stock count you create
-and reopen yourself. Development runs in the shared Foundation Dev
-Container; use macOS only for tasks that truly need Apple frameworks.
+**To contribute:** Start in the shared Foundation Dev Container. It is the
+default Linux workspace for source changes and focused checks. A Git
+checkout and a running Docker engine with Compose are sufficient to start.
+The pinned Bun, Node.js, PostgreSQL, and Rust toolchains come from the
+relevant container layers for tasks that need them. Editor attach is
+optional. Use native macOS only for work that needs Apple frameworks.
+Cloudflare is operator only and is not a prerequisite.
+
+For a first contribution, [start the Foundation Dev Container](.devcontainer/foundation/README.md#contributor-quickstart).
+Then use [Find the code](docs/find-the-code.md) to trace a screen to its
+owner and run its focused test. The [environment guide](docs/development/environment.md)
+covers setup and check commands. It also records that the host gateway on
+`3100` and the private API on `3197` remain authoritative until a verified
+cutover.
+
+**Demo only:** The command below starts the separate Service Count demo.
+It uses fictional data for evaluation. It is not the contributor path and
+it does not qualify other applications.
 
 ```sh
-# from the root of your checkout
+# Demo only. Run from the root of your checkout.
 export ERPX_DEV_WORKSPACE_KEY=my-count-arm64-rust1991
 export ERPX_DEV_SOURCE_REF=$(git rev-parse HEAD)
 scripts/local/dev-container up --app=service
 ```
 
-The first run installs locked dependencies and prepares fictional data
-in isolated PostgreSQL databases. Then open
-<https://acme.erpx.localhost:3443>, sign in as **Synthetic Count maker**,
-select Company `acme-co`, and create a draft count under Field Service.
-The full walkthrough, local HTTPS setup, and recovery commands are in
-the [Service Count quickstart](docs/start-here.md).
-
-For a first contribution, [start the Foundation Dev Container](.devcontainer/foundation/README.md#contributor-quickstart),
-then use [Find the code](docs/find-the-code.md) to trace a screen to its
-owner and run its focused test. The [local development guide](docs/development.md)
-covers the host setup, gateway ports, seed data, and every check command.
+The first run installs locked dependencies and prepares fictional data in
+isolated PostgreSQL databases. Then open
+<https://acme.erpx.localhost:3443> and sign in as **Synthetic Count maker**.
+Select Company `acme-co` and create a draft count under Field Service. The
+full walkthrough and recovery commands are in the [Service Count quickstart](docs/start-here.md).
 
 | I want to… | Start here |
 | --- | --- |
-| Evaluate ERPX with fictional data | [Service Count quickstart](docs/start-here.md) |
-| Run ERPX on my own machine | [Local development guide](docs/development.md) and [local seed guide](docs/local-seed.md) |
+| Evaluate the separate Service Count demo | [Service Count quickstart](docs/start-here.md) |
+| Set up your environment or run checks | [Foundation quickstart](.devcontainer/foundation/README.md#contributor-quickstart) and [environment guide](docs/development/environment.md) |
 | Understand who owns a business rule | [Context map](CONTEXT-MAP.md) and [owner contracts](docs/contracts/next/README.md) |
 | Contribute code, tests, or docs | [Contributing](#contributing) below and [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Report a vulnerability | [SECURITY.md](.github/SECURITY.md) — privately, never in a public issue |
@@ -160,10 +169,10 @@ maintainers alike.
   another module's implementation.
 - **Write in English, preserve the evidence.** Engineering and community
   documentation is English. Preserve localized product strings, exact
-  business names, and immutable dated evidence; add new evidence instead
+  business names, and immutable dated evidence. Add new evidence instead
   of rewriting history.
 - **Explain in docs and tests, not code comments.** Decisions belong in
-  ADRs and owner contracts; behavior belongs in registered tests under
+  ADRs and owner contracts. Behavior belongs in registered tests under
   `tests/<lane>/<suite-owner>/` with fictional fixtures.
 - **Update the contract, not just the code.** When behavior changes,
   update the affected owner contract, keep the [production plan](docs/production-plan.md)
@@ -214,8 +223,8 @@ used to recover earlier implementations and documentation.
 
 ERPX-owned current source code and documentation are available under
 the [Apache License 2.0](LICENSE), with attribution in [NOTICE](NOTICE).
-Third-party code, fonts, and assets keep their own licenses and notices;
-the Apache-2.0 grant is not a claim that every historical snapshot or
+Third-party code, fonts, and assets keep their own licenses and notices.
+The Apache-2.0 grant is not a claim that every historical snapshot or
 dependency has already been reviewed. See [LICENSING.md](docs/community/LICENSING.md)
 and the [open-source preparation guide](docs/community/open-source.md)
 for the full scope, and [SECURITY.md](.github/SECURITY.md) for private

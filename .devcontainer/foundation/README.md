@@ -11,13 +11,24 @@ Use this Linux workspace for Foundation development from the first change. A Git
 | Build Web or use specialist tools | Add the relevant shared Linux tool layer first. The Rust image alone does not provide these tools |
 | Verify a native Mac window or Apple SDK | Native macOS with its own build output |
 
+### Real Foundation workspace vs isolated legacy demo
+
+The Foundation Linux workspace in this directory is the default for all contributors and agents. The root `.devcontainer/` plus `ops/containers/development-services.compose.yaml` lifecycle is a separate, isolated legacy demo: a cloned source volume at one committed ref on the `erpx-opensource-dev` Colima profile, with its own PostgreSQL, scanner, mailbox and HTTPS sidecar on loopback 3443. It is not the Foundation onboarding path, and neither path promotes uncommitted work in progress to a supported path or to evidence. See [transitional development containers](../../ops/containers/README.md).
+
+- Foundation prerequisites: a Git checkout and a Docker engine with Compose (v2 plugin or `docker-compose` fallback, as in the quickstart helper). No Compose `profiles:` are defined in any of these files; selection is by compose-file set and, for the editor, `devcontainer.json`. On WSL 2 run every step inside the distro with the checkout in the WSL filesystem, not under `/mnt/c`; bind-mount performance differs there. On macOS use Docker Desktop or the dedicated Colima profile. Linux volumes are container storage only and are never a native macOS `target/`.
+- Reuse: one shared workspace per checkout key. Start it once with `--no-recreate --pull never`, check `foundation_compose ps`, and attach or `exec` into it. Only the workspace owner stops it, after all users finish. Do not create a container per worker.
+- Persistence: caches live in keyed named volumes (`erpx-foundation-<ERPX_FOUNDATION_KEY>-rust1.99.1-*`); stopping the workspace preserves them. Never prune other projects' volumes, and remove only your own test key's volumes when no one else is using that key.
+- Limits: this variant runs no database, scanner, mailbox or HTTPS sidecar, and full-workspace builds needing libvips stay with the default `.devcontainer/` variant (see Contents below). Starting it provisions, migrates and seeds nothing.
+
 ### Start the shared workspace
 
-Use a local Docker engine for the checkout. On Windows run these commands in WSL 2 with Docker integration. On a Mac using the existing dedicated Colima profile, run `export DOCKER_CONTEXT=colima-erpx-foundation` first. Other contributors should select their own local engine. Check the context before starting. Never redirect another project's Docker daemon.
+Use a local Docker engine for the checkout. On Windows run these commands in WSL 2 with Docker integration. On the operator Mac using the existing dedicated Colima profile, run the operator-only `export DOCKER_CONTEXT=colima-erpx-foundation` first. Other contributors should select their own local engine. Check the context before starting. Never redirect another project's Docker daemon.
 
 ```sh
 docker context show
 docker info --format '{{.OSType}}/{{.Architecture}}'
+# Operator host only; other contributors keep their own local engine context:
+# export DOCKER_CONTEXT=colima-erpx-foundation
 export ERPX_FOUNDATION_KEY="erpx-$(pwd -P | cksum | cut -d' ' -f1)-$(uname -m)"
 foundation_compose() {
   if docker compose version >/dev/null 2>&1; then
@@ -27,11 +38,12 @@ foundation_compose() {
   fi
 }
 foundation_compose config --quiet
+docker image inspect erpx-foundation-rust1.99.1:local >/dev/null 2>&1 || foundation_compose build workspace
 foundation_compose up -d --no-recreate --pull never workspace
 foundation_compose exec -T workspace sh -ec 'test "$PWD" = /workspace/erpx && test -f Cargo.toml && rustc -V && sccache --version && cargo metadata --locked --offline --no-deps --format-version 1 >/dev/null'
 ```
 
-On a fresh engine build the workspace with `foundation_compose build workspace` before the first `up`. If the image is stale, coordinate a rebuild and recreation after all writers finish. The metadata probe checks the mount and workspace manifest. Run a focused test for behavioral evidence. The first test may download dependencies.
+Build before `up`, only on a fresh engine: the image is local-only, so `--pull never` cannot fetch it, and the `docker image inspect` guard skips the build when the image already exists, so an existing engine needs no needless rebuild. If the image is stale, coordinate a rebuild and recreation after all writers finish. The metadata probe checks the mount and workspace manifest. Run a focused test for behavioral evidence. The first test may download dependencies.
 
 ```sh
 foundation_compose exec -T workspace cargo test --locked -p erpx-catalog --test trust
@@ -44,9 +56,13 @@ For an interactive shell use `foundation_compose exec workspace sh`. An editor c
 
 The lead starts or reuses one workspace. Give each worker the exact Docker context, Compose file, key, root, resource grant and focused command. Shell functions do not pass automatically into fresh sessions. Repeat the setup or use the equivalent explicit Compose command. Do not create a container per worker. Coordinate shared build output, lockfiles, databases, ports and fixtures. Independent edits, reviews and isolated tests can proceed in parallel.
 
-Run repository commands, dependency installation, code generation, Rust checks, Web/WASM work, documentation tooling and supported tests inside Linux. Use the host only for necessary orchestration, credential-backed Git transport and genuinely native tasks such as the Apple SDK, native Blitz windows and VoiceOver. Keep credentials outside images. Record each host exception and the reason. Missing tools require a reproducible shared layer or a documented blocker. Never silently install or run the missing tool on the host. Keep Linux package directories separate from host artifacts.
+Run repository commands, dependency installation, code generation, Rust checks, Web/WASM work, documentation tooling and supported tests inside Linux. Use the host only for necessary orchestration, credential-backed Git transport and genuinely native tasks such as the Apple SDK, native Blitz windows and VoiceOver. Keep credentials outside images. Record each host exception and the reason. Missing tools use a reproducible shared layer, a recorded local isolated install, or a documented blocker. Never silently install or run the missing tool on the host. Keep Linux package directories separate from host artifacts.
 
 If Compose cannot find a service, compare context, project key and checkout root with the lead. For missing dependencies check the required layer. Never fix a cache issue by pruning other projects. Public development uses synthetic data in disposable services. No private dump is part of onboarding. See [development operations](../../docs/status/foundation/contracts/operations.md) for the separate operator migration.
+
+### Development edge status (operator-owned)
+
+Cloudflare is operator-only and is not a prerequisite for Foundation work. The shared development connector now runs in Docker on the `colima-erpx-foundation` context (host `com.erpx.tunnel` disabled and unloaded); the five registered development health endpoints returned 200 and the retired staging and `erpx-internal` hostnames returned 404 at last check. Remote DNS deletion is not verified, so do not rely on it. The host development gateway on 3100, private API on 3197, jobs and database remain authoritative until a verified cutover replaces them; this workspace only forwards development traffic and changes none of them. See the [erpx-local tunnel project](../../ops/cloudflare/erpx-local/README.md), the [environment guide](../../docs/development/environment.md), and [local development](../../docs/development.md). The 2026-12-17 database rehearsal snapshot recorded there (10 databases rehearsed into an isolated destination, host still authoritative, final transfer not executed) and the scanner state (none in this variant; legacy-demo scanner private, retirement last at any future cutover) change none of these boundaries. A lead or agent working inside the running workspace can use the explicit form `docker --context colima-erpx-foundation exec -w /workspace/erpx <workspace-container> sh -c '<command>'` from the host, or `foundation_compose exec` from a shell that has the helper.
 
 ## Optional trusted edge and development migration (opt-in only)
 
@@ -184,7 +200,7 @@ foundation_compose exec -T workspace sh -c 'cargo build --locked --timings -p er
 foundation_compose exec -T workspace sh .devcontainer/foundation/measure-cache.sh snapshot
 ```
 
-Repeat the timed `erpx-catalog` build (a backend crate whose `cargo tree` avoids the libvips-dependent files server) three times on the unchanged SHA, then take a final `snapshot`. Remove only the test-key volumes after recording, and only with lead approval; the helper never removes them.
+Repeat the timed `erpx-catalog` build (a backend crate whose `cargo tree` avoids the libvips-dependent files server) three times on the unchanged SHA, then take a final `snapshot`. Remove only your own test-key volumes after recording, when no one else is using that key; the helper never removes them.
 
 ### WSL 2
 
