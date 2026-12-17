@@ -322,7 +322,10 @@ fn http_transport_and_denied_are_errors_not_none() {
     assert_eq!(err, AdminError::Unavailable("connection refused".into()));
     let port = http(Rec::new(403, DENIED_BODY));
     let err = run(port.get_invocation("ai-1")).expect_err("denied must fail");
-    assert_eq!(err, AdminError::Unauthorized);
+    assert_eq!(err, AdminError::Forbidden);
+    let port = http(Rec::new(403, DENIED_BODY));
+    let err = run(port.get_session("s-1")).expect_err("denied must fail");
+    assert_eq!(err, AdminError::Forbidden);
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
@@ -472,8 +475,13 @@ fn screen_rows_and_error_lines() {
         error_line(&AdminError::NotFound),
         "That record was not found."
     );
+    assert_eq!(
+        error_line(&AdminError::Forbidden),
+        "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+    );
     assert_eq!(error_line(&AdminError::Invalid("bad".into())), "bad");
     assert!(retryable(&AdminError::Unauthorized));
+    assert!(retryable(&AdminError::Forbidden));
     assert!(retryable(&AdminError::Unavailable("down".into())));
     assert!(!retryable(&AdminError::NotFound));
     assert!(!retryable(&AdminError::Invalid("bad".into())));
@@ -485,4 +493,16 @@ fn screen_rows_and_error_lines() {
         &None::<Invocation>,
         Some(&AdminError::Unavailable("down".into()))
     ));
+}
+
+#[test]
+fn invocation_token_total_saturates_instead_of_overflowing() {
+    let mut huge = sample_invocation();
+    huge.input_tokens = Some(i64::MAX);
+    huge.output_tokens = Some(i64::MAX);
+    assert_eq!(invocation_row(&huge).amount, "9223372036854775807 tok");
+    let mut partial = sample_invocation();
+    partial.output_tokens = None;
+    partial.input_tokens = Some(7);
+    assert_eq!(invocation_row(&partial).amount, "7 tok");
 }

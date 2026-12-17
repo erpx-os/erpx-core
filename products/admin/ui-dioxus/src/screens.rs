@@ -33,6 +33,10 @@ pub fn view<'a, T>(value: Option<&'a Result<T, AdminError>>) -> View<'a, T> {
 pub fn error_line(error: &AdminError) -> String {
     match error {
         AdminError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        AdminError::Forbidden => {
+            "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
         AdminError::NotFound => "That record was not found.".to_owned(),
         AdminError::Unavailable(message) => message.clone(),
         AdminError::Invalid(message) => message.clone(),
@@ -40,7 +44,10 @@ pub fn error_line(error: &AdminError) -> String {
 }
 
 pub fn retryable(error: &AdminError) -> bool {
-    matches!(error, AdminError::Unauthorized | AdminError::Unavailable(_))
+    matches!(
+        error,
+        AdminError::Unauthorized | AdminError::Forbidden | AdminError::Unavailable(_)
+    )
 }
 
 pub fn replay_held<T>(held: &Option<T>, error: Option<&AdminError>) -> bool {
@@ -68,7 +75,7 @@ pub fn invocation_row(row: &Invocation) -> Row {
 
 fn token_text(row: &Invocation) -> String {
     match (row.input_tokens, row.output_tokens) {
-        (Some(input), Some(output)) => format!("{} tok", input + output),
+        (Some(input), Some(output)) => format!("{} tok", input.saturating_add(output)),
         (Some(input), None) => format!("{input} tok"),
         (None, Some(output)) => format!("{output} tok"),
         (None, None) => String::new(),
@@ -98,18 +105,36 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &AdminError, retry: Callback<()>) -> Element {
+    if matches!(error, AdminError::Forbidden) {
+        return rsx! {
+            div { class: "ad-signin", role: "alert",
+                p { class: "ad-signin-title", "No permission" }
+                p { class: "ad-muted", "{error_line(error)}" }
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        };
+    }
     if matches!(error, AdminError::Unauthorized) {
         return rsx! {
-            div { class: "ad-signin",
+            div { class: "ad-signin", role: "alert",
                 p { class: "ad-signin-title", "Sign-in required" }
                 p { class: "ad-muted", "{SIGN_IN_TEXT}" }
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
             }
         };
     }
     let line = error_line(error);
     rsx! {
         div { class: "ad-load-error",
-            p { class: "ad-error", "{line}" }
+            p { class: "ad-error", role: "alert", "{line}" }
             if retryable(error) {
                 button {
                     class: "ad-btn",
@@ -131,10 +156,11 @@ fn not_found(title: &str) -> Element {
 }
 
 fn field(name: &str, value: &str) -> Element {
+    let shown = if value.trim().is_empty() { "—" } else { value };
     rsx! {
         div { class: "ad-field",
             dt { "{name}" }
-            dd { "{value}" }
+            dd { "{shown}" }
         }
     }
 }
@@ -195,7 +221,7 @@ pub fn InvocationRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
             {head("Agent invocation", &holding_slug)}
             section { class: "ad-card", aria_label: "Agent invocation record",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "ad-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(row)) => invocation_view(row),
                     View::Ready(None) => not_found("Agent invocation not found"),
@@ -225,7 +251,7 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
             {head("Agent session", &holding_slug)}
             section { class: "ad-card", aria_label: "Agent session record",
                 match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "ad-muted", "Loading…" } },
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(row)) => session_view(row),
                     View::Ready(None) => not_found("Agent session not found"),

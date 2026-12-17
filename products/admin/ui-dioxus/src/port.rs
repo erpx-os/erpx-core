@@ -154,6 +154,7 @@ impl RecordDetail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminError {
     Unauthorized,
+    Forbidden,
     NotFound,
     Invalid(String),
     Unavailable(String),
@@ -163,6 +164,7 @@ impl fmt::Display for AdminError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unauthorized => write!(f, "unauthorized"),
+            Self::Forbidden => write!(f, "forbidden"),
             Self::NotFound => write!(f, "not found"),
             Self::Invalid(message) => write!(f, "invalid: {message}"),
             Self::Unavailable(message) => write!(f, "unavailable: {message}"),
@@ -348,7 +350,8 @@ impl FetchError {
             Self::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => AdminError::Unauthorized,
+                401 => AdminError::Unauthorized,
+                403 => AdminError::Forbidden,
                 404 => AdminError::NotFound,
                 400 | 422 => AdminError::Invalid(message),
                 _ => AdminError::Unavailable(message),
